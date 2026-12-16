@@ -767,9 +767,11 @@ export async function adminSetAppVersion(request, env) {
     releaseNotes: cleanString(pick(body, "releaseNotes", "release_notes"), 2000),
     publishedAt: nowIso(),
   };
-  await setSetting(env, "app_version", JSON.stringify(info));
+  const app = pick(body, "app") === "admin" ? "admin" : "public";
+  await setSetting(env, app === "admin" ? "app_version_admin" : "app_version", JSON.stringify(info));
   if (body.manifest && typeof body.manifest === "object") {
-    await setSetting(env, "ota_manifest", JSON.stringify(body.manifest).slice(0, 200_000));
+    await setSetting(env, app === "admin" ? "ota_manifest_admin" : "ota_manifest",
+      JSON.stringify(body.manifest).slice(0, 200_000));
   }
   return ok({ appVersion: info, message: `Version ${version} published.` });
 }

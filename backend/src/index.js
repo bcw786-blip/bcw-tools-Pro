@@ -246,8 +246,13 @@ async function toolEvent(request, env) {
 // previous bundle for rollback. minNativeVersion gates bundles that need a
 // newer native shell. Only web assets are updated this way, never native code.
 
-async function appVersion(env) {
-  const stored = await getJsonSetting(env, "app_version", null);
+function otaApp(request) {
+  try { return new URL(request.url).searchParams.get("app") === "admin" ? "admin" : "public"; }
+  catch { return "public"; }
+}
+async function appVersion(env, request) {
+  const app = otaApp(request);
+  const stored = await getJsonSetting(env, app === "admin" ? "app_version_admin" : "app_version", null);
   const info = stored || {
     version: env.APP_VERSION || "1.0.0",
     build: Number(env.APP_BUILD) || null,
@@ -262,10 +267,11 @@ async function appVersion(env) {
   return ok({ ...info, appVersion: info });
 }
 
-async function appBundle(env) {
-  const storedManifest = await getJsonSetting(env, "ota_manifest", null);
+async function appBundle(env, request) {
+  const app = otaApp(request);
+  const storedManifest = await getJsonSetting(env, app === "admin" ? "ota_manifest_admin" : "ota_manifest", null);
   if (storedManifest) return ok({ manifest: storedManifest, ...storedManifest });
-  const info = (await getJsonSetting(env, "app_version", null)) || {};
+  const info = (await getJsonSetting(env, app === "admin" ? "app_version_admin" : "app_version", null)) || {};
   const manifest = {
     version: info.version || env.APP_VERSION || "1.0.0",
     build: info.build || Number(env.APP_BUILD) || null,
@@ -331,9 +337,9 @@ const routes = [
   ["POST", /^\/api\/admin\/app\/version$/, admin.adminSetAppVersion],
 
   ["GET", /^\/api\/videos$/, (req, env) => videos(env)],
-  ["GET", /^\/api\/app\/version$/, (req, env) => appVersion(env)],
-  ["GET", /^\/app\/bundle$/, (req, env) => appBundle(env)],
-  ["GET", /^\/api\/app\/bundle$/, (req, env) => appBundle(env)],
+  ["GET", /^\/api\/app\/version$/, (req, env) => appVersion(env, req)],
+  ["GET", /^\/app\/bundle$/, (req, env) => appBundle(env, req)],
+  ["GET", /^\/api\/app\/bundle$/, (req, env) => appBundle(env, req)],
 
   ["GET", /^\/api\/notes$/, (req, env) => notes(req, env, null)],
   ["POST", /^\/api\/notes$/, (req, env) => notes(req, env, null)],

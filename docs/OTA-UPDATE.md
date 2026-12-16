@@ -6,9 +6,22 @@ both apps: the public BCW Tools Pro APK and the private BCW Admin APK
 (each with its own web bundle; the admin bundle is never served as part
 of the public app or website).
 
-Status: **designed, not implemented or tested yet.** The first APK
-simply uses the frontend bundled inside it. This document is the plan
-to implement after the basic APK + backend are tested.
+Status: **implemented in both APKs (2026-12-16)** — native
+`OtaUpdater` in each shell checks
+`GET /api/app/bundle?app=public|admin` on launch (background), and if
+the manifest version is newer than the running web version (bundled
+1.1.0) with a `bundleUrl`, downloads the zip, verifies `bundleSha256`,
+unzips to staging (zip-slip guarded, `index.html` required), swaps
+atomically into `ota/current` keeping `ota/previous` for rollback,
+and applies it on the **next launch** via
+`Bridge.setServerBasePath`. Any failure keeps the current/bundled
+bundle. Version-compare unit-tested; full launch test pending on a
+real phone (no emulator/KVM in the build VM).
+
+Publishing a bundle: zip the web folder contents (index.html at zip
+root), host the zip at a public HTTPS URL, then owner publishes
+{app, version, bundleUrl, bundleSha256} via the admin OTA endpoint.
+Until a bundle is published, apps simply use their bundled copy.
 
 ## The idea
 
