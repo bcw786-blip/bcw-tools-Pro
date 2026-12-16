@@ -17,7 +17,7 @@ import {
   getJsonSetting, ADMIN_USER_ID, ADMIN_SESSION_DAYS, userSearchFields,
 } from "./db.js";
 import { buildSearchText } from "./util.js";
-import { emailStatus, emailDiagnostics, saveBrevoApiKey, sendTestEmail } from "./email.js";
+import { emailStatus, emailDiagnostics, saveBrevoApiKey, saveSenderEmail, sendTestEmail } from "./email.js";
 
 function adminEmail(env) {
   return normalizeEmail(env.ADMIN_EMAIL || "");
@@ -740,13 +740,20 @@ export async function adminSaveEmailSettings(request, env) {
   await rateLimit(env, `admin-email-settings:${clientIp(request)}`, 20, 3600);
   const body = await readBody(request);
   const brevoKey = pick(body, "brevoApiKey", "brevo_api_key", "apiKey", "key");
+  const sender = pick(body, "senderEmail", "sender_email");
+  // Optional owner-chosen sender address; default stays as configured.
+  // Changing it is always the owner's explicit choice, never automatic.
+  if (typeof sender === "string" && sender.trim()) {
+    await saveSenderEmail(env, sender);
+    await logSecurityEvent(env, "brevo_sender_saved", "", clientIp(request));
+  }
   if (typeof brevoKey !== "string" || !brevoKey.trim()) {
-    // Empty field: keep whatever is already saved, erase nothing.
+    // Empty key field: keep whatever is already saved, erase nothing.
     const email = await emailStatus(env);
     return ok({
       email,
       message: email.configured
-        ? "No new key was entered, so the saved key was kept. Email verification is on."
+        ? `Saved. Mail will be sent from ${email.senderEmail}. The saved key was kept.`
         : "Paste your Brevo API key first, then tap Save.",
     });
   }
@@ -754,7 +761,7 @@ export async function adminSaveEmailSettings(request, env) {
   await logSecurityEvent(env, "brevo_key_saved", "", clientIp(request));
   return ok({
     email,
-    message: "The key is saved. Email verification is on. Now send a test email; it will go to your admin email.",
+    message: `The key is saved. Mail will be sent from ${email.senderEmail}. Now send a test email; it will go to your admin email.`,
   });
 }
 

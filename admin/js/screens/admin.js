@@ -373,6 +373,8 @@ export function adminEmailSettingsScreen(ctx) {
   const status = el("p", { class: "hint", role: "status" });
   const keyInput = textInput({ type: "password", autocomplete: "off" });
   keyInput.className = "large-field";
+  const senderInput = textInput({ type: "email", autocomplete: "off" });
+  senderInput.className = "large-field";
   const show = (message, isError = false) => {
     status.className = isError ? "error" : "success";
     status.textContent = message;
@@ -388,13 +390,9 @@ export function adminEmailSettingsScreen(ctx) {
 
   const saveBtn = button("Save", async () => {
     const key = keyInput.value.trim();
-    if (!key) {
-      show("No new key was entered, so the saved key was kept.", false);
-      return;
-    }
     saveBtn.disabled = true;
     try {
-      const data = await api.adminSaveEmailSettings(key);
+      const data = await api.adminSaveEmailSettings(key, senderInput.value.trim());
       keyInput.value = "";
       show(describe(data));
     } catch (e) {
@@ -436,6 +434,9 @@ export function adminEmailSettingsScreen(ctx) {
   (async () => {
     try {
       const data = await api.adminGetEmailSettings();
+      if (data && data.email && data.email.senderEmail) {
+        senderInput.value = data.email.senderEmail;
+      }
       status.className = "hint";
       status.textContent = describe(data);
     } catch (e) {
@@ -453,6 +454,10 @@ export function adminEmailSettingsScreen(ctx) {
       + "shown here, and leaving the field empty never erases it." }),
     field("Brevo API key (paste the key here)", keyInput,
       "Sender name is BCW. The test email goes to your admin email."),
+    field("Sender email (mail is sent from this address)", senderInput,
+      "This address must be verified once in Brevo as a sender. " +
+      "Verification is one-time only; after that, all future mail works. " +
+      "Change it only if you want mail sent from a different address."),
     saveBtn, testBtn, checkBtn, status, diagBox,
     button(t("back"), () => ctx.nav.back()),
   ]);

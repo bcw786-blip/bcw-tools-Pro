@@ -91,6 +91,25 @@ async function resolveBrevoApiKey(env) {
   return { key: "", source: "" };
 }
 
+const SENDER_SETTING = "brevo_sender_email";
+
+/** Owner-chosen sender (Email Settings), else the configured default. */
+export async function senderEmail(env) {
+  const saved = await getSetting(env, SENDER_SETTING, null).catch(() => null);
+  return String(saved || env.BREVO_SENDER_EMAIL || env.ADMIN_EMAIL || "").trim().toLowerCase();
+}
+
+/** Owner-only: change which address mail is sent FROM. Never automatic. */
+export async function saveSenderEmail(env, email) {
+  const value = String(email || "").trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) {
+    throw new ApiError(400, "sender_email_invalid",
+      "Enter a valid sender email address.");
+  }
+  await setSetting(env, SENDER_SETTING, value);
+  return emailStatus(env);
+}
+
 export async function emailStatus(env) {
   const { key, source } = await resolveBrevoApiKey(env);
   return {
@@ -100,7 +119,7 @@ export async function emailStatus(env) {
     // itself is never included.
     keySource: source,
     senderName: "BCW",
-    senderEmail: env.BREVO_SENDER_EMAIL || env.ADMIN_EMAIL || "",
+    senderEmail: await senderEmail(env),
   };
 }
 
@@ -201,6 +220,12 @@ export async function emailDiagnostics(env) {
     senderEmail: status.senderEmail,
     brevoReachable: false,
     accountOk: false,
+    // The owner was instructed to create a RESTRICTED Brevo key (Transactional
+    // email only). Such a key correctly gets HTTP 403 permission_denied on
+    // /account, /senders etc. That is the safe, expected setup — NOT a wrong
+    // or expired key — and diagnostics must say so, never advise a new key.
+    keyRestricted: false,
+    senderCheckable: false,
     senderFound: false,
     senderActive: false,
     senders: [],
@@ -216,29 +241,43 @@ export async function emailDiagnostics(env) {
   lines.push("Brevo API key is saved.");
 
   const adminEmail = (env.ADMIN_EMAIL || status.senderEmail || "").toLowerCase();
-  const [account, senders, events] = await Promise.all([
+  const isRestricted = (r) =>
+    r.status === 403 &&
+    String((r.data && r.data.code) || "").toLowerCase().includes("permission_denied");
+  const [account, senders, events, emails] = await Promise.all([
     brevoRequest(key, "/account"),
     brevoRequest(key, "/senders"),
     brevoRequest(key,
       `/smtp/statistics/events?limit=20&days=7&email=${encodeURIComponent(adminEmail)}`),
+    brevoRequest(key,
+      `/smtp/emails?limit=10&days=7&email=${encodeURIComponent(adminEmail)}`),
   ]);
 
-  result.brevoReachable = account.status !== 0;
-  if (account.networkError) {
+  result.brevoReachable = [account, senders, events, emails].some((r) => r.status !== 0);
+  if (!result.brevoReachable) {
     lines.push("The server could not reach Brevo right now.");
     result.nextStep = "Check again in a few minutes.";
     return result;
   }
-  if (!account.ok) {
+  if (account.ok) {
+    result.accountOk = true;
+    const plans = Array.isArray(account.data.plan) ? account.data.plan : [];
+    const planText = plans.map((p) => `${p.type || "plan"}${p.credits !== undefined ? `, ${p.credits} credits left` : ""}`).join("; ");
+    lines.push(`Brevo account is reachable and the key works${planText ? ` (${planText})` : ""}.`);
+  } else if (isRestricted(account)) {
+    result.keyRestricted = true;
+    lines.push(
+      "Your Brevo key is restricted to sending email only. That is correct " +
+      "and safe, exactly as it was set up. The key is not wrong or expired, " +
+      "and you do not need a new key.");
+  } else if (account.status === 401) {
     const detail = brevoErrorDetail(account.data);
-    lines.push(`Brevo rejected the saved API key (HTTP ${account.status})${detail ? `: ${detail}` : ""}.`);
+    lines.push(`Brevo did not accept the saved API key (HTTP 401)${detail ? `: ${detail}` : ""}.`);
     result.nextStep = "The key may be wrong, expired or deleted. Generate a new API key in Brevo, paste it above and tap Save.";
     return result;
+  } else {
+    lines.push(`Brevo account details could not be read (HTTP ${account.status}). This alone does not mean the key is wrong.`);
   }
-  result.accountOk = true;
-  const plans = Array.isArray(account.data.plan) ? account.data.plan : [];
-  const planText = plans.map((p) => `${p.type || "plan"}${p.credits !== undefined ? `, ${p.credits} credits left` : ""}`).join("; ");
-  lines.push(`Brevo account is reachable and the key works${planText ? ` (${planText})` : ""}.`);
 
   const senderList = senders.ok && Array.isArray(senders.data.senders) ? senders.data.senders : [];
   result.senders = senderList.map((s) => ({
@@ -248,7 +287,14 @@ export async function emailDiagnostics(env) {
     (s) => s.email.toLowerCase() === String(status.senderEmail).toLowerCase());
   result.senderFound = Boolean(mine);
   result.senderActive = Boolean(mine && mine.active);
-  if (!senders.ok) {
+  result.senderCheckable = senders.ok;
+  if (!senders.ok && isRestricted(senders)) {
+    result.keyRestricted = true;
+    lines.push(
+      `Sender verification for ${status.senderEmail} cannot be checked with ` +
+      "this restricted key. That is expected. To see it, open " +
+      "https://app.brevo.com/settings/senders in Brevo.");
+  } else if (!senders.ok) {
     lines.push(`Could not read the sender list from Brevo (HTTP ${senders.status}).`);
   } else if (!mine) {
     lines.push(`Sender ${status.senderEmail} is NOT in Brevo's sender list, so it is not verified. Brevo can accept an email and then not deliver it for this reason.`);
@@ -264,8 +310,23 @@ export async function emailDiagnostics(env) {
     subject: String(e.subject || ""), reason: String(e.reason || "").slice(0, 200),
     from: String(e.from || ""),
   }));
-  if (!events.ok) {
-    lines.push(`Could not read recent email events from Brevo (HTTP ${events.status}).`);
+  // Fallback: transactional email list, which a sending-only key may allow
+  // even when statistics events are forbidden.
+  if (!result.recentEvents.length && emails.ok && Array.isArray(emails.data.transactionalEmails)) {
+    result.recentEvents = emails.data.transactionalEmails.slice(0, 10).map((e) => ({
+      date: String(e.date || ""), event: "accepted",
+      subject: String(e.subject || ""), reason: "", from: String(e.from || ""),
+    }));
+  }
+  if (!events.ok && !result.recentEvents.length) {
+    if (isRestricted(events)) {
+      result.keyRestricted = true;
+      lines.push(
+        "Recent delivery results cannot be read with this restricted key. " +
+        "That is expected; the key can send email but cannot read reports.");
+    } else {
+      lines.push(`Could not read recent email events from Brevo (HTTP ${events.status}).`);
+    }
   } else if (!result.recentEvents.length) {
     lines.push(`Brevo has no email events for ${adminEmail} in the last 7 days. If a test email was accepted but no event exists, Brevo did not actually send it.`);
   } else {
@@ -275,9 +336,9 @@ export async function emailDiagnostics(env) {
   }
 
   const latest = result.recentEvents[0];
-  if (!result.senderFound || !result.senderActive) {
+  if (result.senderCheckable && (!result.senderFound || !result.senderActive)) {
     result.nextStep =
-      `Verify the sender in Brevo: open https://app.brevo.com/settings/senders , ` +
+      `Sender verification is one-time only, not every time. Verify the sender once in Brevo: open https://app.brevo.com/settings/senders , ` +
       `add ${status.senderEmail} as a sender if it is not there, then open the ` +
       `verification email Brevo sends to that Gmail inbox (check Spam too) and ` +
       `tap its confirmation link. Then come back here and tap Check email delivery again.`;
@@ -291,6 +352,14 @@ export async function emailDiagnostics(env) {
   } else if (latest && latest.event === "requests") {
     result.nextStep =
       "Brevo accepted the email but has not delivered it yet. Wait a few minutes, check Spam, then tap Check email delivery again. If it stays like this, the Brevo account may still need activation for sending.";
+  } else if (!result.senderCheckable) {
+    result.nextStep =
+      `Do not make a new key. First check Gmail Spam, Promotions and All Mail for BCW test email. ` +
+      `If it is not there, the likely reason is the sender is not verified in Brevo yet. ` +
+      `Verification is one-time only: open https://app.brevo.com/settings/senders and confirm ` +
+      `${status.senderEmail} is listed as a sender and active; if Brevo sent a ` +
+      `verification email to that Gmail inbox, tap its confirmation link once, ` +
+      `and all future mail will work. Then send a test email again.`;
   } else {
     result.nextStep = "Send a test email, wait one minute, then tap Check email delivery again.";
   }
