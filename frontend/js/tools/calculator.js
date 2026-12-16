@@ -42,7 +42,7 @@ export function evaluateExpression(expr) {
 export function calculatorTool(ctx) {
   const status = statusLine();
   const display = el("p", {
-    class: "big-display", role: "status", "aria-label": "Calculator display, 0", text: "0",
+    class: "big-display", role: "status", text: "0",
   });
   const historyBox = el("div", {}, el("p", { text: "No calculations yet." }));
   const history = [];
@@ -50,7 +50,6 @@ export function calculatorTool(ctx) {
 
   function show() {
     display.textContent = expr || "0";
-    display.setAttribute("aria-label", `Calculator display, ${expr || "0"}`);
   }
   function press(value, spoken) {
     expr += value; show(); announce(spoken || value);

@@ -4,7 +4,7 @@ import { el, button, announce } from "../ui.js";
 import { toolScreen } from "./common.js";
 
 export function stopwatchTool(ctx) {
-  const display = el("p", { class: "big-display", role: "status", text: "0:00.0" });
+  const display = el("p", { class: "big-display", role: "status", text: "Stopwatch, 0 minutes 0 seconds" });
   const lapsBox = el("div", {}, el("p", { text: "No laps yet." }));
   let startedAt = 0, elapsedBefore = 0, timer = null, laps = [];
 
@@ -20,8 +20,7 @@ export function stopwatchTool(ctx) {
     return `${Math.floor(sec / 60)} minutes ${sec % 60} seconds`;
   }
   function show() {
-    display.textContent = format(elapsed());
-    display.setAttribute("aria-label", `Stopwatch, ${spoken(elapsed())}`);
+    display.textContent = `Stopwatch, ${spoken(elapsed())}`;
   }
   const startBtn = button("Start stopwatch", () => {
     if (timer) { announce("Stopwatch already running."); return; }

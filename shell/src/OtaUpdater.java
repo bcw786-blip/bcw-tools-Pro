@@ -27,7 +27,7 @@ public final class OtaUpdater {
     private static final String TAG = "BCW-OTA";
     private static final String MANIFEST_URL =
         "__MANIFEST_URL__";
-    private static final String BUNDLED_VERSION = "1.2.0";
+    private static final String BUNDLED_VERSION = "1.3.0";
     private static final String PREFS = "bcw_ota";
 
     private OtaUpdater() {}

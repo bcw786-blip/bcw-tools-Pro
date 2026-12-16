@@ -432,6 +432,10 @@ export async function recordVisit(request, env) {
     if (session && session.role === "user") userId = session.user_id;
   }
   const cf = request.cf || {};
+  // Never store a filename/path (the shell's page is /index.html and that
+  // must never be spoken to the admin). Only a plain screen word is kept.
+  const rawPath = cleanString(pick(body, "path", "screen", "tool"), 200);
+  const safePath = /^[a-z][a-z-]{0,40}$/.test(rawPath) ? rawPath : "";
   await run(
     env,
     `INSERT INTO visits (id, user_id, device_id, device_name, device_company, os,
@@ -439,7 +443,7 @@ export async function recordVisit(request, env) {
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     crypto.randomUUID(), userId, device.deviceId || null, device.deviceName,
     device.deviceCompany, device.os, device.osVersion, device.appVersion,
-    device.language, cleanString(pick(body, "path", "screen", "tool"), 200),
+    device.language, safePath,
     cleanString(cf.country || "", 10), pakistanDate(), nowIso(),
   );
   return ok({ recorded: true, datePk: pakistanDate() }, 201);

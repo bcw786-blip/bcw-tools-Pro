@@ -72,7 +72,7 @@ async function boot() {
   if (!store.visitRecorded) {
     store.visitRecorded = true;
     api.recordVisit({
-      device: deviceInfo(), language: getLanguage(), path: location.pathname,
+      device: deviceInfo(), language: getLanguage(),
     }).catch(() => { /* visits must never block opening the app */ });
   }
   if (!store.userToken) { ctx.openLogin(); return; }

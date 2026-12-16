@@ -39,7 +39,7 @@ export function homeScreen(ctx, user = {}) {
   children.push(el("a", {
     class: "btn btn-primary", href: `${CHANNEL_URL}?sub_confirmation=1`,
     target: "_blank", rel: "noopener",
-    "aria-label": t("subscribe"), text: t("subscribe"),
+    text: t("subscribe"),
   }));
   const videosBox = el("div", {}, el("p", { text: t("loading") }));
   children.push(el("h3", { text: t("latestVideos") }), videosBox);
@@ -53,7 +53,7 @@ export function homeScreen(ctx, user = {}) {
       // Fallback: never a dead end, always the channel's videos page.
       videosBox.replaceChildren(el("a", {
         class: "btn", href: `${CHANNEL_URL}/videos`, target: "_blank", rel: "noopener",
-        "aria-label": t("watchOnYoutube"), text: t("watchOnYoutube"),
+        text: t("watchOnYoutube"),
       }));
       return;
     }
@@ -64,8 +64,7 @@ export function homeScreen(ctx, user = {}) {
       const li = el("li");
       li.append(el("a", {
         class: "btn", href: url, target: "_blank", rel: "noopener",
-        "aria-label": `${title}${v.publishedAt ? ", " + new Date(v.publishedAt).toLocaleDateString() : ""}`,
-        text: title,
+        text: `${title}${v.publishedAt ? ", " + new Date(v.publishedAt).toLocaleDateString() : ""}`,
       }));
       ul.append(li);
     }

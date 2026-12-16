@@ -29,11 +29,8 @@ export function passwordGeneratorTool(ctx) {
     box.checked = true;
     toggles[key] = box;
     const lab = el("label", { for: `pw-${key}` });
-    lab.append(box, document.createTextNode(` ${label}, on`));
-    box.addEventListener("change", () => {
-      lab.lastChild.textContent = ` ${label}, ${box.checked ? "on" : "off"}`;
-      announce(lab.textContent.trim());
-    });
+    lab.append(box, document.createTextNode(` ${label}`));
+    // No on/off in the label: the native checkbox state is spoken itself.
     toggleBox.append(lab);
   }
   const output = textInput({ autocomplete: "off", ariaLabel: "Generated password" });

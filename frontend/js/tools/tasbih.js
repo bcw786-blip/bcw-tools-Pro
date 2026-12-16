@@ -31,10 +31,9 @@ export function tasbihTool(ctx) {
   }, { primary: true });
 
   function show() {
-    display.textContent = `${count} / ${target}`;
-    display.setAttribute("aria-label", `Count ${count} of ${target}`);
-    countBtn.textContent = `Count, ${count} of ${target}`;
-    countBtn.setAttribute("aria-label", `Count. Current ${count} of ${target}. Tap to add one.`);
+    display.textContent = `Count ${count} of ${target}`;
+    countBtn.textContent = `Count, ${count} of ${target}. Tap to add one.`;
+    countBtn.removeAttribute("aria-label");
   }
   targetSelect.addEventListener("change", () => {
     target = Number(targetSelect.value);

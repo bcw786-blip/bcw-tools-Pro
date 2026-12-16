@@ -5,14 +5,13 @@ import { toolScreen, statusLine } from "./common.js";
 
 export function voiceRecorderTool(ctx) {
   const status = statusLine();
-  const timer = el("p", { class: "big-display", role: "status", "aria-label": "Recording time, 0 seconds", text: "0:00" });
+  const timer = el("p", { class: "big-display", role: "status", text: "Recording time, 0 seconds" });
   const player = el("audio", { controls: true, "aria-label": "Recorded audio player" });
   let recorder = null, chunks = [], stream = null, startedAt = 0, tick = null, blob = null, url = "";
 
   function showTime() {
     const secs = Math.floor((Date.now() - startedAt) / 1000);
-    timer.textContent = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
-    timer.setAttribute("aria-label", `Recording time, ${secs} seconds`);
+    timer.textContent = `Recording time, ${secs} seconds`;
   }
   function stopStream() {
     if (stream) stream.getTracks().forEach((tr) => tr.stop());

@@ -138,7 +138,7 @@ export function setLanguage(lang) {
   document.documentElement.lang = lang;
   document.documentElement.dir = RTL.has(lang) ? "rtl" : "ltr";
   const sel = document.getElementById("language-select");
-  if (sel) { sel.value = lang; sel.setAttribute("aria-label", t("language")); }
+  if (sel) { sel.value = lang; }
   const langLabel = document.querySelector(".lang-label");
   if (langLabel) langLabel.textContent = t("language");
 }
