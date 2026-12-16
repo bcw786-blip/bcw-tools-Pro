@@ -1,8 +1,11 @@
 # BCW Tools Pro API — Cloudflare Worker configuration (template).
 # NO SECRETS IN THIS FILE. Secrets are set with `wrangler secret put <NAME>`:
-#   BREVO_API_KEY      Brevo transactional email API key
 #   ADMIN_SETUP_TOKEN  one-time token for first admin setup
-#   CODE_PEPPER        optional extra secret mixed into email-code hashes
+#   CODE_PEPPER        required: mixed into email-code hashes and used to
+#                      derive the encryption key for the Brevo API key
+#                      saved in BCW Admin -> Email Settings (encrypted in D1)
+#   BREVO_API_KEY      optional fallback only; normally the owner saves
+#                      the Brevo key inside BCW Admin, no dashboard needed
 #   ADMIN_PASSWORD_HASH optional bootstrap hash (normally set via admin setup)
 
 name = "bcw-tools-pro-api"

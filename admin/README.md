@@ -8,9 +8,10 @@ only. It is a completely separate app from the public BCW Tools Pro:
   exists or where approval happens.
 - This folder (`admin/`) holds the full admin interface: admin login
   (email + password), recovery with the owner's own recovery key, user
-  categories and lists, approve/block, recent visits, announcements and
-  email settings (including the Brevo key field and Send test email), and
-  setting a custom recovery key.
+  categories and lists, approve/block, recent visits, announcements,
+  **Email Settings** (one large Brevo API key field, Save, Send test
+  email — so the owner never needs the Cloudflare dashboard to paste
+  the key), and setting a custom recovery key.
 - Both apps talk to the **same backend and database** (Cloudflare Worker
   + D1), so approving, blocking or changing a setting here reflects in
   the public app immediately.
@@ -104,8 +105,10 @@ login/recover.
 | `POST /api/admin/users/:id/block` | `{blocked:true|false}` (false = unblock) |
 | `GET /api/admin/visits?page` | `{visits:[{createdAt,name?,email?,device,language,path}],totalPages}` |
 | `GET /api/admin/settings` | `{settings:{announcementTitle,announcementBody,emailVerificationEnabled}}` — never return a saved Brevo key |
-| `PUT /api/admin/settings` | `{announcementTitle,announcementBody,emailVerificationEnabled,brevoApiKey?}` — key sent only when newly typed |
-| `POST /api/admin/settings/test-email` | `{}` → `{message}` |
+| `PUT /api/admin/settings` | `{announcementTitle,announcementBody,emailVerificationEnabled,brevoApiKey?}` — key sent only when newly typed; empty never erases |
+| `GET /api/admin/email-settings` | → `{email:{configured,keySource,senderName:"BCW",senderEmail},message}` — never the key |
+| `POST /api/admin/email-settings` | `{brevoApiKey}` — stored AES-GCM-encrypted in D1 (key derived from `CODE_PEPPER`); empty field keeps the saved key; result message announced beside the buttons |
+| `POST /api/admin/test-email` | `{}` → `{message}`; test email goes to the admin email |
 | `POST /api/admin/recovery-key` | `{currentPassword,recoveryKey}` — owner sets their own long memorable key; frontend enforces ≥12 chars + confirmation, clears fields, stores nothing |
 
 ## Honest status
@@ -116,8 +119,11 @@ login/recover.
   been built yet** (APK building still depends on the GitHub Actions
   workflows, which are not yet enabled for this repo).
 - The admin password has **not yet been set** on the new Cloudflare
-  backend, and the Brevo secret is **not yet set** there, so admin login
-  and email codes on the new backend are not yet proven end to end.
+  backend, and the Brevo key has **not yet been saved** in Email
+  Settings, so admin login and email codes on the new backend are not
+  yet proven end to end. Saving the key needs no Cloudflare dashboard:
+  log in to BCW Admin → Email Settings → paste key → Save → Send test
+  email. The backend change must be deployed to the Worker first.
 - The existing Muse artifact version of BCW Tools Pro (which still has
   its in-app Admin Panel) remains the working version until this
   GitHub + Cloudflare + two-APK version is tested end to end and

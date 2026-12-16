@@ -83,7 +83,12 @@ phone is off.
     information attached automatically (device/company/OS as reported
     by the app) to help the admin spot fake accounts.
   - Email verification codes and password-reset codes via Brevo,
-    sent server-side. The Brevo API key is a Cloudflare Worker secret.
+    sent server-side. The owner saves the Brevo API key inside
+    BCW Admin → Email Settings (no Cloudflare dashboard needed); it is
+    stored in D1 only as AES-GCM ciphertext, encrypted with a key
+    derived from the `CODE_PEPPER` Worker secret via HKDF, and is never
+    returned or logged. A `BREVO_API_KEY` Worker secret, if ever set,
+    is only a fallback.
   - Login sessions; remembering the same mobile after approval.
   - Approval state: a registered user sees "waiting for approval"
     until the admin approves, then enters automatically.
@@ -141,7 +146,8 @@ phone is off.
 
 | Secret | Lives in | Never in |
 | --- | --- | --- |
-| `BREVO_API_KEY` | Cloudflare Worker secret (`wrangler secret put`) | Git, frontend, chat |
+| Brevo API key | Saved in BCW Admin → Email Settings; AES-GCM ciphertext in D1 (derived from `CODE_PEPPER`); optional `BREVO_API_KEY` Worker-secret fallback | Git, frontend, chat, API responses |
+| `CODE_PEPPER` | Cloudflare Worker secret (already set on the deployed Worker) | Git, frontend, chat |
 | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | GitHub Actions secrets | Git, frontend, chat |
 | Admin password + recovery code | Owner's own safe storage only | Git, chat, assistants |
 | Android release keystore + passwords | Owner's backups; later GitHub Actions secrets for release builds | Git (`.gitignore` blocks `*.keystore`/`*.jks`) |
@@ -162,8 +168,9 @@ phone is off.
 ## Honest status
 
 The backend is deployed on Cloudflare (Worker + D1) but live flows are
-not yet verified end to end: the `BREVO_API_KEY` secret is not yet set
-there, the admin password is not yet set on the new backend, the public
+. The Brevo key is not yet saved in BCW Admin → Email Settings (and
+this backend change still needs deploying to the Worker), the admin
+password is not yet set on the new backend, the public
 frontend is not yet hosted, and the BCW Admin app (split out
 2026-12-16) is not yet live-tested. No APK (public or admin) has been
 built yet — GitHub Actions workflows are blocked because the GitHub App

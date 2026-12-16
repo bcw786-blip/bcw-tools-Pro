@@ -313,6 +313,10 @@ const routes = [
   ["POST", /^\/api\/admin\/settings$/, admin.adminSetSettings],
   ["PUT", /^\/api\/admin\/settings$/, admin.adminSetSettings],
   ["POST", /^\/api\/admin\/test-email$/, admin.adminTestEmail],
+  ["POST", /^\/api\/admin\/settings\/test-email$/, admin.adminTestEmail],
+  ["GET", /^\/api\/admin\/email-settings$/, admin.adminGetEmailSettings],
+  ["POST", /^\/api\/admin\/email-settings$/, admin.adminSaveEmailSettings],
+  ["PUT", /^\/api\/admin\/email-settings$/, admin.adminSaveEmailSettings],
   ["POST", /^\/api\/admin\/app\/version$/, admin.adminSetAppVersion],
 
   ["GET", /^\/api\/videos$/, (req, env) => videos(env)],

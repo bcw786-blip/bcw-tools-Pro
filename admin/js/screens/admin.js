@@ -75,7 +75,9 @@ export function adminDashboardScreen(ctx) {
       stats = (data && (data.stats || data.counts)) || data || {};
     } catch (e) { body.replaceChildren(errorBox(ctx, e)); return; }
     const count = (key, alt) => {
-      const v = stats[key] ?? (alt ? stats[alt] : undefined);
+      const cats = stats.categories || {};
+      const v = cats[key] ?? stats[key] ?? stats[`${key}Users`]
+        ?? (alt ? (cats[alt] ?? stats[alt]) : undefined);
       return v === undefined || v === null ? "" : `, ${v}`;
     };
     const children = [el("h3", { text: "Users" })];
@@ -85,11 +87,14 @@ export function adminDashboardScreen(ctx) {
         ctx.nav.show((c) => adminUserListScreen(c, cat.key, cat.label))));
     }
     children.push(el("h3", { text: "Visits" }));
-    children.push(button(`Recent visits${count("visits", "totalVisits")}`, () =>
+    children.push(button(`Recent visits${count("visitsTotal", "visits")}`, () =>
       ctx.nav.show((c) => adminVisitsScreen(c))));
     if (stats.visitsToday !== undefined) {
       children.push(el("p", { class: "detail-field", text: `Visits today: ${stats.visitsToday}` }));
     }
+    children.push(el("h3", { text: "Email settings" }));
+    children.push(button("Email settings", () =>
+      ctx.nav.show((c) => adminEmailSettingsScreen(c))));
     children.push(el("h3", { text: "Announcements and settings" }));
     children.push(button("Announcements and settings", () =>
       ctx.nav.show((c) => adminSettingsScreen(c))));
@@ -266,7 +271,6 @@ export function adminSettingsScreen(ctx) {
   const annTitle = textInput({});
   const annBody = el("textarea", {});
   const verifyOn = el("input", { type: "checkbox", id: "email-verification-on" });
-  const brevoKey = textInput({ type: "password", autocomplete: "off" });
   const body = el("div", {}, el("p", { text: t("loading") }));
   const node = el("section", {}, [heading("Announcements and settings"), body]);
 
@@ -276,30 +280,14 @@ export function adminSettingsScreen(ctx) {
       announcementBody: annBody.value.trim(),
       emailVerificationEnabled: verifyOn.checked,
     };
-    // Only send a key when a new one was typed; a saved key is never shown.
-    if (brevoKey.value.trim()) payload.brevoApiKey = brevoKey.value.trim();
     saveBtn.disabled = true;
     try {
       await api.adminSaveSettings(payload);
-      brevoKey.value = "";
       status.className = "success"; status.textContent = "Settings saved.";
       announce(status.textContent);
     } catch (e) { body.prepend(errorBox(ctx, e)); }
     finally { saveBtn.disabled = false; }
   }, { primary: true });
-
-  const testBtn = button("Send test email", async () => {
-    testBtn.disabled = true;
-    try {
-      const data = await api.adminTestEmail();
-      status.className = "success";
-      status.textContent = (data && data.message) || "Test email sent.";
-      announce(status.textContent);
-    } catch (e) {
-      status.className = "error"; status.textContent = e.message || t("errorGeneric");
-      announce(status.textContent, true);
-    } finally { testBtn.disabled = false; }
-  });
 
   (async () => {
     let s = {};
@@ -324,13 +312,86 @@ export function adminSettingsScreen(ctx) {
       field("Announcement message", annBody),
       el("h3", { text: "Email verification" }),
       verifyLabel,
-      field("Brevo API key", brevoKey,
-        "Leave blank to keep the saved key. The saved key is never shown here."),
-      status, saveBtn, testBtn,
+      el("p", { class: "hint",
+        text: "The Brevo API key is set in Email settings, from the main admin screen." }),
+      status, saveBtn,
       button(t("back"), () => ctx.nav.back()),
     );
   })();
   return node;
+}
+
+// Email Settings: the owner pastes the Brevo API key here once, inside
+// BCW Admin — no Cloudflare dashboard needed. One large field, Save, and
+// Send test email; the result is announced beside the buttons. The saved
+// key is never displayed, and an empty field never erases it (the backend
+// enforces the same rule).
+export function adminEmailSettingsScreen(ctx) {
+  const status = el("p", { class: "hint", role: "status" });
+  const keyInput = textInput({ type: "password", autocomplete: "off" });
+  keyInput.className = "large-field";
+  const show = (message, isError = false) => {
+    status.className = isError ? "error" : "success";
+    status.textContent = message;
+    announce(message, isError);
+  };
+  const describe = (data) => {
+    const email = (data && data.email) || {};
+    if (data && data.message) return data.message;
+    return email.configured
+      ? "Email verification is on. The key is saved. Now send a test email; it will go to your admin email."
+      : "Email is not set up yet. Paste your Brevo API key and tap Save.";
+  };
+
+  const saveBtn = button("Save", async () => {
+    const key = keyInput.value.trim();
+    if (!key) {
+      show("No new key was entered, so the saved key was kept.", false);
+      return;
+    }
+    saveBtn.disabled = true;
+    try {
+      const data = await api.adminSaveEmailSettings(key);
+      keyInput.value = "";
+      show(describe(data));
+    } catch (e) {
+      show(e.message || t("errorGeneric"), true);
+    } finally { saveBtn.disabled = false; }
+  }, { primary: true });
+
+  const testBtn = button("Send test email", async () => {
+    testBtn.disabled = true;
+    try {
+      const data = await api.adminTestEmail();
+      show((data && data.message) || "Test email sent to your admin email.");
+    } catch (e) {
+      show(e.message || t("errorGeneric"), true);
+    } finally { testBtn.disabled = false; }
+  });
+
+  (async () => {
+    try {
+      const data = await api.adminGetEmailSettings();
+      status.className = "hint";
+      status.textContent = describe(data);
+    } catch (e) {
+      if (e.status === 401) { store.clearAdmin(); ctx.openLogin(); return; }
+      status.className = "error";
+      status.textContent = e.message || t("errorGeneric");
+    }
+  })();
+
+  return el("section", {}, [
+    heading("Email settings"),
+    el("p", { text: "Paste your Brevo API key here once and tap Save. "
+      + "Registration and password-reset codes will then be sent by the "
+      + "server, even when your phone is off. The saved key is never "
+      + "shown here, and leaving the field empty never erases it." }),
+    field("Brevo API key (paste the key here)", keyInput,
+      "Sender name is BCW. The test email goes to your admin email."),
+    saveBtn, testBtn, status,
+    button(t("back"), () => ctx.nav.back()),
+  ]);
 }
 
 export function adminRecoveryKeyScreen(ctx) {

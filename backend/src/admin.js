@@ -13,7 +13,7 @@ import {
   getJsonSetting, ADMIN_USER_ID, ADMIN_SESSION_DAYS, userSearchFields,
 } from "./db.js";
 import { buildSearchText } from "./util.js";
-import { emailStatus, sendTestEmail } from "./email.js";
+import { emailStatus, saveBrevoApiKey, sendTestEmail } from "./email.js";
 
 export async function requireAdmin(request, env) {
   const session = await getSession(env, bearerToken(request));
@@ -166,6 +166,9 @@ export async function adminStats(request, env) {
   const tools = await all(env,
     `SELECT tool, COUNT(*) AS n FROM tool_events GROUP BY tool ORDER BY n DESC LIMIT 50`);
   const waiting = byStatus.waiting || 0;
+  const registeredToday = (await first(env,
+    "SELECT COUNT(*) AS n FROM users WHERE date(created_at, '+5 hours') = ?",
+    today))?.n || 0;
   return ok({
     totalUsers: total,
     registeredUsers: total,
@@ -174,17 +177,19 @@ export async function adminStats(request, env) {
     approvedUsers: byStatus.approved || 0,
     blockedUsers: byStatus.blocked || 0,
     unverifiedUsers: byStatus.unverified || 0,
+    registeredToday,
+    today: registeredToday,
     categories: {
       registered: total, waiting, pending: waiting,
       approved: byStatus.approved || 0, blocked: byStatus.blocked || 0,
-      unverified: byStatus.unverified || 0,
+      unverified: byStatus.unverified || 0, today: registeredToday,
     },
     visitsToday: visitsToday?.n || 0,
     uniqueDevicesToday: visitsToday?.devices || 0,
     visitsTotal: visitsTotal?.n || 0,
     todayPk: today,
     toolUsage: tools.map((t) => ({ tool: t.tool, count: t.n })),
-    email: emailStatus(env),
+    email: await emailStatus(env),
   });
 }
 
@@ -192,6 +197,7 @@ const CATEGORIES = {
   all: null, registered: null, total: null,
   waiting: "waiting", pending: "waiting",
   approved: "approved", blocked: "blocked", unverified: "unverified",
+  today: "today", // registered today (Pakistan date)
 };
 
 export async function adminUsers(request, env, url) {
@@ -199,7 +205,7 @@ export async function adminUsers(request, env, url) {
   const category = (url.searchParams.get("category") || "all").toLowerCase();
   if (!(category in CATEGORIES)) {
     throw new ApiError(400, "category_invalid",
-      "Category must be registered, waiting, approved, blocked or unverified.");
+      "Category must be registered, waiting, approved, blocked, unverified or today.");
   }
   const search = normalizeSearch(url.searchParams.get("search") || "");
   const page = Math.max(1, Number.parseInt(url.searchParams.get("page") || "1", 10) || 1);
@@ -207,7 +213,11 @@ export async function adminUsers(request, env, url) {
 
   const where = [];
   const params = [];
-  if (CATEGORIES[category]) { where.push("status = ?"); params.push(CATEGORIES[category]); }
+  if (category === "today") {
+    where.push("date(created_at, '+5 hours') = ?"); params.push(pakistanDate());
+  } else if (CATEGORIES[category]) {
+    where.push("status = ?"); params.push(CATEGORIES[category]);
+  }
   // Exact contiguous substring: instr() finds the whole query inside the
   // lower-cased search_text; fields are newline-joined so matches cannot
   // span fields. No tokenising, no fuzzy matching.
@@ -338,10 +348,16 @@ export async function adminVisits(request, env, url) {
 
 export async function adminGetSettings(request, env) {
   await requireAdmin(request, env);
+  const email = await emailStatus(env);
+  const announcementTitle = (await getSetting(env, "announcement_title", "")) || "";
+  const announcementBody = (await getSetting(env, "announcement_body", "")) || "";
+  const emailVerificationEnabled =
+    (await getSetting(env, "email_verification_enabled", "1")) !== "0";
   return ok({
     announcement: (await getSetting(env, "announcement", "")) || "",
+    settings: { announcementTitle, announcementBody, emailVerificationEnabled },
     toolVisibility: await getJsonSetting(env, "tool_visibility", {}),
-    email: emailStatus(env), // status only: configured/sender; the key is never returned
+    email, // status only: configured/source/sender; the key is never returned
     recoveryKeySet: Boolean(await getSetting(env, "admin_recovery_key_hash", null)),
     appVersion: await getJsonSetting(env, "app_version", null),
   });
@@ -352,6 +368,28 @@ export async function adminSetSettings(request, env) {
   const body = await readBody(request);
   if (body.announcement !== undefined) {
     await setSetting(env, "announcement", cleanString(body.announcement, 2000));
+  }
+  if (body.announcementTitle !== undefined) {
+    await setSetting(env, "announcement_title", cleanString(body.announcementTitle, 200));
+  }
+  if (body.announcementBody !== undefined) {
+    await setSetting(env, "announcement_body", cleanString(body.announcementBody, 2000));
+  }
+  if (body.announcementTitle !== undefined || body.announcementBody !== undefined) {
+    const title = cleanString(body.announcementTitle ?? await getSetting(env, "announcement_title", ""), 200);
+    const text = cleanString(body.announcementBody ?? await getSetting(env, "announcement_body", ""), 2000);
+    await setSetting(env, "announcement", [title, text].filter(Boolean).join("\n"));
+  }
+  if (body.emailVerificationEnabled !== undefined) {
+    await setSetting(env, "email_verification_enabled",
+      body.emailVerificationEnabled ? "1" : "0");
+  }
+  // A Brevo key typed in settings is stored encrypted (see email.js).
+  // An empty field must never erase the saved key.
+  const brevoKey = pick(body, "brevoApiKey", "brevo_api_key");
+  if (typeof brevoKey === "string" && brevoKey.trim()) {
+    await saveBrevoApiKey(env, brevoKey);
+    await logSecurityEvent(env, "brevo_key_saved", "", clientIp(request));
   }
   const tools = pick(body, "toolVisibility", "tool_visibility", "tools");
   if (tools !== undefined) {
@@ -365,6 +403,45 @@ export async function adminSetSettings(request, env) {
     await setSetting(env, "tool_visibility", JSON.stringify(clean));
   }
   return adminGetSettings(request, env);
+}
+
+// ---------- Email settings (Brevo key saved from BCW Admin) ----------
+// The owner pastes the Brevo API key once in the private BCW Admin app;
+// no Cloudflare dashboard access is needed. The key is stored encrypted
+// in D1 (see email.js), never returned, and an empty field never erases it.
+
+export async function adminGetEmailSettings(request, env) {
+  await requireAdmin(request, env);
+  const email = await emailStatus(env);
+  return ok({
+    email,
+    message: email.configured
+      ? "Email verification is on. The key is saved. Now send a test email; it will go to your admin email."
+      : "Email is not set up yet. Paste your Brevo API key and tap Save.",
+  });
+}
+
+export async function adminSaveEmailSettings(request, env) {
+  await requireAdmin(request, env);
+  await rateLimit(env, `admin-email-settings:${clientIp(request)}`, 20, 3600);
+  const body = await readBody(request);
+  const brevoKey = pick(body, "brevoApiKey", "brevo_api_key", "apiKey", "key");
+  if (typeof brevoKey !== "string" || !brevoKey.trim()) {
+    // Empty field: keep whatever is already saved, erase nothing.
+    const email = await emailStatus(env);
+    return ok({
+      email,
+      message: email.configured
+        ? "No new key was entered, so the saved key was kept. Email verification is on."
+        : "Paste your Brevo API key first, then tap Save.",
+    });
+  }
+  const email = await saveBrevoApiKey(env, brevoKey);
+  await logSecurityEvent(env, "brevo_key_saved", "", clientIp(request));
+  return ok({
+    email,
+    message: "The key is saved. Email verification is on. Now send a test email; it will go to your admin email.",
+  });
 }
 
 export async function adminTestEmail(request, env) {

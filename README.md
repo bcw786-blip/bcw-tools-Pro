@@ -98,8 +98,9 @@ repo yet.
 The backend is deployed on Cloudflare in Muhammad Arslan's name
 (Worker `bcw-tools-pro-api`, D1 database `bcw-tools-pro`, API at
 `https://bcw-tools-pro-api.bcw786.workers.dev`), and both apps' shared
-config points at it. Still pending: setting the `BREVO_API_KEY` Worker
-secret (by the owner himself), setting the admin password on the new
+config points at it. Still pending: the owner saving the Brevo API key
+inside BCW Admin → Email Settings (no Cloudflare dashboard needed; the
+key is stored encrypted in D1), setting the admin password on the new
 backend, hosting the public frontend, and live end-to-end testing. The
 full step-by-step list is in `docs/SETUP-CHECKLIST.md`.
 
@@ -118,7 +119,7 @@ a new APK / Play Store update. Details: `docs/OTA-UPDATE.md`.
 | Public frontend screens and tools | Written; admin code removed 2026-12-16; not yet tested with real users |
 | Private BCW Admin app (`admin/`) | Split out 2026-12-16; not yet live-tested against the deployed backend |
 | Backend API + D1 schema | Deployed on Cloudflare (Worker + D1); live health/flows not yet verified end to end |
-| Brevo email codes (register / password reset) | Wired in code; `BREVO_API_KEY` secret not yet set on Cloudflare, so codes not yet proven |
+| Brevo email codes (register / password reset) | Key is saved from BCW Admin → Email Settings and stored encrypted in D1; owner has not saved it yet, so codes not yet proven |
 | Admin password on new backend | Not yet set by the owner |
 | Android shells (public + admin) | Config written; no APK has been built or installed from this repo yet (Actions workflows blocked) |
 | OTA web-bundle update | Designed in `docs/OTA-UPDATE.md`; not implemented/tested yet |
@@ -135,7 +136,9 @@ BCW Admin) and Muhammad Arslan accepts it.
 - **Never commit** API keys, passwords, recovery codes, keystore files,
   or `.dev.vars` / `.env` files. `.gitignore` blocks the common ones,
   but always check `git status` before committing.
-- Secrets live only in: Cloudflare Worker secrets (Brevo key),
+- Secrets live only in: BCW Admin → Email Settings (Brevo key, stored
+  encrypted in D1 with a key derived from the `CODE_PEPPER` Worker
+  secret; never shown again), Cloudflare Worker secrets,
   GitHub Actions secrets (Cloudflare token, later the Android signing
   key), and the owner's own safe storage (admin password, recovery
   code, keystore backups). No copy is stored in this repo.

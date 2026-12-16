@@ -12,7 +12,7 @@ phone is off.
 | `src/index.js` | Router, CORS, public settings, YouTube videos, notes/files metadata CRUD, tool events, OTA version + bundle manifest |
 | `src/auth.js` | Register, verify, resend, login, forgot/reset, `/api/me`, visits |
 | `src/admin.js` | Admin setup/login/recovery, stats, users, approve/block/unblock, visits, settings, recovery key, test email, OTA publishing |
-| `src/email.js` | Brevo sending. Key only from the `BREVO_API_KEY` Worker secret; sender name always `BCW` |
+| `src/email.js` | Brevo sending. Key saved by the admin in BCW Admin → Email Settings, stored AES-GCM-encrypted in D1 (derived from `CODE_PEPPER`); `BREVO_API_KEY` Worker secret is fallback only; sender name always `BCW` |
 | `src/db.js` | D1 helpers, settings, sessions, rate limiting, security events |
 | `src/util.js` | PBKDF2 hashing (WebCrypto), tokens, validation, exact-substring search helpers, Pakistan-time dates |
 | `schema.sql` | D1 schema (safe to re-run) |
@@ -32,9 +32,11 @@ npx wrangler d1 create bcw-tools-pro
 
 npm run db:schema:remote            # apply schema.sql to D1
 
-npx wrangler secret put BREVO_API_KEY
 npx wrangler secret put ADMIN_SETUP_TOKEN   # long random value, used once
-npx wrangler secret put CODE_PEPPER         # optional but recommended
+npx wrangler secret put CODE_PEPPER         # required: encrypts the saved Brevo key
+# No BREVO_API_KEY secret needed: the owner saves the Brevo key inside
+# BCW Admin -> Email Settings (encrypted in D1). Setting the secret is
+# only an optional fallback.
 
 npm run deploy
 ```
@@ -103,13 +105,15 @@ in `.dev.vars` returns email codes in API responses for local testing —
 | `POST /api/admin/recovery-key` | `currentPassword, recoveryKey` — admin's own long memorable key, hashed; weak/app-name-based keys rejected | `{message}` (key never echoed) |
 | `POST /api/admin/change-password` | `currentPassword, newPassword` | `{token}` (fresh session) |
 | `GET /api/admin/stats` | — | totals per category (`registered/waiting/pending/approved/blocked/unverified`), `visitsToday` + `uniqueDevicesToday` (Pakistan date), `visitsTotal`, `toolUsage`, email status |
-| `GET /api/admin/users?category&search&page` | category: `registered\|waiting\|approved\|blocked\|unverified`; **exact contiguous substring** search (whole query must appear inside one field — name/email/WhatsApp/device/OS/language/status/id; no tokenising, no fuzzy); 20 per page, newest first | `{users:[…publicUser, toolsUsed, accountsOnDevice, duplicateDevice], page, pageSize:20, total, totalPages}` |
+| `GET /api/admin/users?category&search&page` | category: `registered\|waiting\|approved\|blocked\|unverified\|today` (registered today, Pakistan date); **exact contiguous substring** search (whole query must appear inside one field — name/email/WhatsApp/device/OS/language/status/id; no tokenising, no fuzzy); 20 per page, newest first | `{users:[…publicUser, toolsUsed, accountsOnDevice, duplicateDevice], page, pageSize:20, total, totalPages}` |
 | `POST /api/admin/users/:id/approve` | also marks email verified (admin override) | `{user, status}` |
 | `POST /api/admin/users/:id/block` / `/unblock` | unblock restores pre-block status | `{user, status}` |
 | `GET /api/admin/visits?date&page` | 20 per page | `{visits, visitsToday, uniqueDevicesToday, byDate[30 days], total, totalPages}` |
-| `GET /api/admin/settings` | — | `{announcement, toolVisibility, email:{configured, provider, senderName:"BCW", senderEmail}, recoveryKeySet, appVersion}` — never the Brevo key or any hash |
-| `POST`/`PUT /api/admin/settings` | `{announcement?, toolVisibility?}` e.g. `{"calculator":true,"video-editor":false}` | updated settings |
-| `POST /api/admin/test-email` | `{to?}` defaults to admin email | `{sent, to, messageId}` |
+| `GET /api/admin/settings` | — | `{announcement, settings:{announcementTitle, announcementBody, emailVerificationEnabled}, toolVisibility, email:{configured, keySource, provider, senderName:"BCW", senderEmail}, recoveryKeySet, appVersion}` — never the Brevo key or any hash |
+| `POST`/`PUT /api/admin/settings` | `{announcement?, announcementTitle?, announcementBody?, emailVerificationEnabled?, brevoApiKey?, toolVisibility?}` — empty `brevoApiKey` never erases the saved key | updated settings |
+| `GET /api/admin/email-settings` | — | `{email:{configured, keySource, senderName:"BCW", senderEmail}, message}` — never the key |
+| `POST`/`PUT /api/admin/email-settings` | `{brevoApiKey}` from BCW Admin; stored AES-GCM-encrypted in D1; empty keeps saved key | `{email, message}` |
+| `POST /api/admin/test-email` (alias `/api/admin/settings/test-email`) | `{to?}` defaults to admin email | `{sent, to, messageId, message}` |
 | `POST /api/admin/app/version` | `{version, build?, minSupportedVersion?, minNativeVersion?, bundleUrl?, bundleSha256?, mandatory?, releaseNotes?, manifest?}` | publishes OTA info |
 
 ### Content (approved users) & public
@@ -143,9 +147,11 @@ as a static bundle (R2 / Cloudflare Pages / GitHub release) plus a manifest:
 
 ## Security notes
 
-- Secrets (`BREVO_API_KEY`, `ADMIN_SETUP_TOKEN`, `CODE_PEPPER`) exist only
-  as Worker secrets / local `.dev.vars`. Nothing secret is in Git, D1
-  settings responses, or logs. Brevo error bodies are not echoed to clients.
+- `ADMIN_SETUP_TOKEN` and `CODE_PEPPER` exist only as Worker secrets /
+  local `.dev.vars`. The Brevo key is saved through BCW Admin and stored
+  in D1 only as AES-GCM ciphertext (HKDF-derived from `CODE_PEPPER`);
+  plaintext is never stored, logged or returned. Nothing secret is in
+  Git or settings responses. Brevo error bodies are not echoed.
 - The Brevo sender address must be a verified sender/domain in Brevo or
   sends will fail; sender name is fixed to `BCW` in `src/email.js`.
 - Email codes: 6 digits, hashed at rest, 15-minute expiry, 5 attempts,
@@ -171,9 +177,12 @@ as a static bundle (R2 / Cloudflare Pages / GitHub release) plus a manifest:
 
 **Not tested (needs the real deployment)**
 
-- No live Cloudflare D1, no `wrangler deploy`, no real Brevo send — so
-  whether codes reach another person while the admin's phone is off is
-  still unproven until deployed and tested end-to-end.
+- The Email Settings key-saving flow was unit-tested locally with an
+  in-memory D1 mock (ciphertext-only storage, empty-field keeps key,
+  invalid/unauthenticated rejected, DB key used with sender `BCW`, env
+  fallback). It still needs deploying to the live Worker and a real
+  Brevo send — whether codes reach another person while the admin's
+  phone is off is unproven until tested end-to-end.
 - No live YouTube RSS fetch (channel ID not yet configured); only the
   empty-list fallback was exercised.
 - PBKDF2 at 100,000 iterations under real Worker CPU limits, D1 behaviour

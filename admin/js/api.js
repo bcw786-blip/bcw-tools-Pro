@@ -24,7 +24,10 @@ export const api = {
   adminGetSettings: () => request("/api/admin/settings"),
   adminSaveSettings: (payload) =>
     request("/api/admin/settings", { method: "PUT", body: payload }),
-  adminTestEmail: () => post("/api/admin/settings/test-email", {}),
+  adminGetEmailSettings: () => request("/api/admin/email-settings"),
+  adminSaveEmailSettings: (brevoApiKey) =>
+    post("/api/admin/email-settings", { brevoApiKey }),
+  adminTestEmail: () => post("/api/admin/test-email", {}),
   adminSetRecoveryKey: (currentPassword, recoveryKey) =>
     post("/api/admin/recovery-key", { currentPassword, recoveryKey }),
 };

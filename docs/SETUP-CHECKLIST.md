@@ -33,10 +33,12 @@ Status key: ☐ = not done yet. Tick items only after testing them.
 
 - ☐ Brevo account created in Muhammad Arslan's name
 - ☐ Sender email/domain verified in Brevo (so codes are not spam)
-- ☐ Brevo API key created in Brevo, then set **only** as a Cloudflare
-  Worker secret, from inside `backend/`:
-  `npx wrangler secret put BREVO_API_KEY`
-  (paste the key only into that terminal prompt)
+- ☐ Brevo API key created in Brevo, then saved **inside BCW Admin →
+  Email Settings** (log in as admin, paste the key in the one large
+  field, tap Save, then Send test email). No Cloudflare dashboard is
+  needed; the key is stored encrypted in D1 and never shown again.
+  Never paste it into chat or code. (A `BREVO_API_KEY` Worker secret
+  remains an optional fallback only.)
 - ☐ Test: register a test account → code email arrives → code works
 - ☐ Test: password reset → code email arrives → new password works
 - ☐ Test again with the owner's phone switched off (sending is
@@ -124,5 +126,6 @@ BREVO_API_KEY=
 BREVO_SENDER_EMAIL=
 ```
 
-Use test values locally; real values live only in Cloudflare secrets.
+Use test values locally; the real Brevo key is saved only through
+BCW Admin → Email Settings (encrypted in D1).
 Check `backend/` code/README for the exact names it expects.

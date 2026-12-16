@@ -38,6 +38,7 @@ input,select,textarea{display:block;width:100%;min-height:3.2rem;margin-top:.3re
   padding:.7rem;font:inherit;color:var(--ink);background:#fff;
   border:2px solid var(--border);border-radius:.6rem}
 textarea{min-height:9rem}
+.large-field{min-height:4.5rem;font-size:1.15rem}
 textarea.large{min-height:55vh}
 .hint{color:var(--muted);margin:.3rem 0}
 .error{color:var(--danger);font-weight:700}
