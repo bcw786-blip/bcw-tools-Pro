@@ -91,7 +91,12 @@ export async function adminLoginScreen(ctx, notice = "") {
     try {
       const data = await api.adminLogin(email.value.trim(), password.value);
       if (data && data.token) store.adminToken = data.token;
-      ctx.nav.reset((c) => adminDashboardScreen(c));
+      if (data) { store.adminRole = data.role || ""; store.adminEmail = data.email || ""; }
+      if (data && data.mustChangePassword) {
+        ctx.nav.reset((c) => adminForcedPasswordScreen(c));
+      } else {
+        ctx.nav.reset((c) => adminDashboardScreen(c));
+      }
     } catch (e) {
       fail(e);
       // Backend says setup is still open (e.g. status check was offline):
@@ -135,5 +140,56 @@ export async function adminLoginScreen(ctx, notice = "") {
     field(t("recoveryKey"), recKey),
     field(t("newPassword"), recPassword),
     recBtn,
+  ]);
+}
+
+// Forced first-login step for a team admin on a temporary password:
+// set their own new password (and optionally their own recovery key)
+// before the dashboard opens. The backend blocks every other admin
+// endpoint until this is done.
+export function adminForcedPasswordScreen(ctx) {
+  const status = el("p", { class: "hint", role: "status" });
+  const fail = (e) => {
+    status.className = "error";
+    status.textContent = e.message || t("errorGeneric");
+    announce(status.textContent, true);
+  };
+  const current = textInput({ type: "password", autocomplete: "current-password" });
+  const password = textInput({ type: "password", autocomplete: "new-password" });
+  const password2 = textInput({ type: "password", autocomplete: "new-password" });
+  const recovery = textInput({ type: "password", autocomplete: "off" });
+  const recovery2 = textInput({ type: "password", autocomplete: "off" });
+  const saveBtn = button(t("saveOwnPassword"), async () => {
+    if (!current.value || !password.value) {
+      fail(new Error(`${t("currentTemporaryPassword")}. ${t("newAdminPassword")}.`));
+      return;
+    }
+    if (password.value !== password2.value) { fail(new Error(t("passwordMismatch"))); return; }
+    if (recovery.value && recovery.value !== recovery2.value) {
+      fail(new Error(t("recoveryMismatch"))); return;
+    }
+    saveBtn.disabled = true;
+    try {
+      const payload = { currentPassword: current.value, newPassword: password.value };
+      if (recovery.value) payload.recoveryKey = recovery.value;
+      const data = await api.adminChangePassword(payload);
+      if (data && data.token) store.adminToken = data.token;
+      if (data) { store.adminRole = data.role || ""; store.adminEmail = data.email || ""; }
+      current.value = ""; password.value = ""; password2.value = "";
+      recovery.value = ""; recovery2.value = "";
+      ctx.nav.reset((c) => adminDashboardScreen(c));
+    } catch (e) { fail(e); } finally { saveBtn.disabled = false; }
+  }, { primary: true });
+  return el("section", {}, [
+    heading(t("adminPanel")),
+    el("h3", { text: t("setOwnPassword") }),
+    el("p", { class: "hint", text: t("setOwnPasswordHint") }),
+    field(t("currentTemporaryPassword"), current),
+    field(t("newAdminPassword"), password),
+    field(t("repeatAdminPassword"), password2),
+    field(t("ownRecoveryKeyOptional"), recovery, t("recoveryKeyHint")),
+    field(t("repeatRecoveryKey"), recovery2),
+    status, saveBtn,
+    button(t("adminLogin"), () => { store.clearAdmin(); ctx.openLogin(); }),
   ]);
 }

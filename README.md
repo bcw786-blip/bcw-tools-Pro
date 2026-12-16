@@ -120,7 +120,8 @@ a new APK / Play Store update. Details: `docs/OTA-UPDATE.md`.
 | Private BCW Admin app (`admin/`) | Split out 2026-12-16; not yet live-tested against the deployed backend |
 | Backend API + D1 schema | Deployed on Cloudflare (Worker + D1); live health/flows not yet verified end to end |
 | Brevo email codes (register / password reset) | Key is saved from BCW Admin → Email Settings and stored encrypted in D1; owner has not saved it yet, so codes not yet proven |
-| Admin password on new backend | Not yet set by the owner |
+| Admin password on new backend | Not yet set by the owner (one-time setup, owner only) |
+| Admin team (multi-admin) | Built 2026-12-16: owner adds team admins in BCW Admin → Admin team with a temporary password; forced own-password change on first log in; owner-only Email Settings/admin management enforced by backend |
 | Android shells (public + admin) | Config written; no APK has been built or installed from this repo yet (Actions workflows blocked) |
 | OTA web-bundle update | Designed in `docs/OTA-UPDATE.md`; not implemented/tested yet |
 | Cloudflare deploy workflow | Placeholder only; needs the owner's Cloudflare secrets |

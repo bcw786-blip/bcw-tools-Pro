@@ -11,7 +11,7 @@ phone is off.
 | --- | --- |
 | `src/index.js` | Router, CORS, public settings, YouTube videos, notes/files metadata CRUD, tool events, OTA version + bundle manifest |
 | `src/auth.js` | Register, verify, resend, login, forgot/reset, `/api/me`, visits |
-| `src/admin.js` | Admin setup/login/recovery, stats, users, approve/block/unblock, visits, settings, recovery key, test email, OTA publishing |
+| `src/admin.js` | Admin setup (once, owner)/login/recovery, admin team management (owner-only add/reset/disable/remove; team admins forced to set own password first log in), stats, users, approve/block/unblock, visits, settings (owner-only), recovery key, test email (owner-only), OTA publishing (owner-only) |
 | `src/email.js` | Brevo sending. Key saved by the admin in BCW Admin → Email Settings, stored AES-GCM-encrypted in D1 (derived from `CODE_PEPPER`); `BREVO_API_KEY` Worker secret is fallback only; sender name always `BCW` |
 | `src/db.js` | D1 helpers, settings, sessions, rate limiting, security events |
 | `src/util.js` | PBKDF2 hashing (WebCrypto), tokens, validation, exact-substring search helpers, Pakistan-time dates |

@@ -71,6 +71,16 @@ phone is off.
   copy buttons, copy full/page/all, exact-contiguous search,
   jump-to-page, approve/block, recent visits, announcements/email
   settings (Brevo key field, Send test email), custom recovery key.
+- **Admin team (multi-admin):** exactly one **owner** (created by the
+  one-time setup) plus **team admins** the owner adds inside BCW Admin
+  → Admin team (email + temporary password; forced own-password change
+  on first log in; optional own recovery key). No setup code is ever
+  needed again. Owner-only on the server: admin management, Email
+  Settings, announcements/settings, OTA publishing. Team admins: users/
+  visits, approve/block, search/copy. Disabling a team admin deletes
+  their sessions immediately; the owner can never be removed, disabled
+  or demoted. Admins live in the D1 `admins` table (hashes only);
+  a legacy settings-only owner is migrated into it automatically.
 - **Future admin features are added here**, never in `frontend/`.
 - Same backend/database as the public app, so changes reflect
   immediately. Admin API endpoints remain protected by the admin login;

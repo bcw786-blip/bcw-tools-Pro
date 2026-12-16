@@ -32,4 +32,15 @@ export const api = {
   adminTestEmail: () => post("/api/admin/test-email", {}),
   adminSetRecoveryKey: (currentPassword, recoveryKey) =>
     post("/api/admin/recovery-key", { currentPassword, recoveryKey }),
+  adminMe: () => request("/api/admin/me"),
+  adminChangePassword: (payload) => post("/api/admin/change-password", payload),
+  // Admin team management (owner only; backend enforces it too)
+  adminListAdmins: () => request("/api/admin/admins"),
+  adminAddAdmin: (email, temporaryPassword) =>
+    post("/api/admin/admins", { email, temporaryPassword }),
+  adminResetAdminPassword: (id, temporaryPassword) =>
+    post(`/api/admin/admins/${encodeURIComponent(id)}/reset-password`, { temporaryPassword }),
+  adminDisableAdmin: (id) => post(`/api/admin/admins/${encodeURIComponent(id)}/disable`, {}),
+  adminEnableAdmin: (id) => post(`/api/admin/admins/${encodeURIComponent(id)}/enable`, {}),
+  adminRemoveAdmin: (id) => post(`/api/admin/admins/${encodeURIComponent(id)}/remove`, {}),
 };

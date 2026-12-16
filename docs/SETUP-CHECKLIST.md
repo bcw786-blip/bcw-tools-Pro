@@ -78,6 +78,24 @@ Values go only into GitHub's secret box:
   reflected immediately in the public app
 - ☐ User list shows device/company/OS for the test user
 
+### Adding team admins later (no setup code ever again)
+
+The one-time setup above happens **once, for the owner only**. To grow
+the team afterwards, the owner does everything inside BCW Admin:
+
+1. Owner logs in to BCW Admin → **Admin team / ایڈمن ٹیم** → **Add admin**.
+2. Type the team member's email and a temporary password (twice), tap
+   **Add admin**.
+3. Give that person the BCW Admin APK and the temporary password.
+4. On first log in they must set their own new password (and may set
+   their own recovery key) before the dashboard opens.
+5. Team admins can view users/visits and approve/block. Only the owner
+   can manage admins, Email Settings (Brevo key), announcements/
+   settings and app-version publishing — enforced by the backend.
+6. Owner can reset a team admin's password, disable/enable, or remove
+   them in **Admin team**. Disabling logs them out everywhere at once.
+   The owner account itself can never be removed, disabled or demoted.
+
 ## 6. Android APKs (testing)
 
 - ☐ Public app ID confirmed before any Play upload:

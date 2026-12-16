@@ -1,6 +1,10 @@
-// Admin: login (ADMIN_EMAIL env + password hash in settings), one-time setup,
-// recovery-key reset, stats, user categories/search, approve/block/unblock,
-// visits, settings, recovery-key change, test email, OTA version publishing.
+// Admin team: ONE owner (created by the one-time setup) plus team admins
+// the owner adds inside BCW Admin. Owner-only: admin management, Email
+// Settings (Brevo key), announcements/settings, OTA publishing. Team
+// admins: users/visits viewing, approve/block, search/copy. Permissions
+// are enforced here on the server, never only by hiding UI.
+// Also: login, recovery-key reset, stats, user categories/search,
+// approve/block/unblock, visits, settings, test email, OTA publishing.
 import {
   ApiError, ok, readBody, normalizeEmail, isValidEmail, cleanString, pick,
   nowIso, pakistanDate, hashPassword, verifyPassword, validatePassword,
@@ -15,14 +19,6 @@ import {
 import { buildSearchText } from "./util.js";
 import { emailStatus, saveBrevoApiKey, sendTestEmail } from "./email.js";
 
-export async function requireAdmin(request, env) {
-  const session = await getSession(env, bearerToken(request));
-  if (!session || session.role !== "admin") {
-    throw new ApiError(401, "admin_login_required", "Please log in to the Admin Panel.");
-  }
-  return session;
-}
-
 function adminEmail(env) {
   return normalizeEmail(env.ADMIN_EMAIL || "");
 }
@@ -31,16 +27,137 @@ async function storedAdminHash(env) {
   return (await getSetting(env, "admin_password_hash", null)) || env.ADMIN_PASSWORD_HASH || null;
 }
 
+// ---------- Admins table (additive; safe on the live database) ----------
+
+let adminsTableReady = false;
+export async function ensureAdminsTable(env) {
+  if (adminsTableReady) return;
+  await run(env, `CREATE TABLE IF NOT EXISTS admins (
+    id TEXT PRIMARY KEY,
+    email TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    recovery_key_hash TEXT,
+    role TEXT NOT NULL DEFAULT 'admin' CHECK (role IN ('owner', 'admin')),
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled')),
+    must_change_password INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    created_by TEXT,
+    last_login_at TEXT
+  )`);
+  await run(env, "CREATE INDEX IF NOT EXISTS idx_admins_role ON admins (role, status)");
+  adminsTableReady = true;
+}
+
+export function publicAdmin(a) {
+  if (!a) return null;
+  return {
+    id: a.id, email: a.email, role: a.role, status: a.status,
+    mustChangePassword: Boolean(a.must_change_password),
+    recoveryKeySet: Boolean(a.recovery_key_hash),
+    createdAt: a.created_at, createdBy: a.created_by || null,
+    lastLoginAt: a.last_login_at || null,
+  };
+}
+
+async function getAdminById(env, id) {
+  await ensureAdminsTable(env);
+  return first(env, "SELECT * FROM admins WHERE id = ?", id);
+}
+async function getAdminByEmail(env, email) {
+  await ensureAdminsTable(env);
+  return first(env, "SELECT * FROM admins WHERE email = ?", email);
+}
+async function getOwner(env) {
+  await ensureAdminsTable(env);
+  return first(env, "SELECT * FROM admins WHERE role = 'owner' ORDER BY created_at ASC LIMIT 1");
+}
+
 /**
- * One-time setup, only while no admin password exists. Requires the
+ * Legacy single-admin installs kept the owner's hashes in settings.
+ * If that owner exists but has no admins row yet, create the owner row
+ * from settings so login/setup-status/team features work unchanged.
+ * Returns the owner row, or null while first-time setup is still open.
+ */
+async function ensureOwner(env) {
+  await ensureAdminsTable(env);
+  const owner = await getOwner(env);
+  if (owner) return owner;
+  const hash = await storedAdminHash(env);
+  if (!hash || !adminEmail(env)) return null;
+  const recoveryHash = await getSetting(env, "admin_recovery_key_hash", null);
+  await run(env,
+    `INSERT OR IGNORE INTO admins
+       (id, email, password_hash, recovery_key_hash, role, status,
+        must_change_password, created_at, created_by)
+     VALUES (?, ?, ?, ?, 'owner', 'active', 0, ?, NULL)`,
+    ADMIN_USER_ID, adminEmail(env), hash, recoveryHash, nowIso());
+  return getOwner(env);
+}
+
+/** Keep the legacy settings copies in sync when the OWNER changes secrets. */
+async function syncOwnerSettings(env, admin) {
+  if (admin.role !== "owner") return;
+  await setSetting(env, "admin_password_hash", admin.password_hash);
+  if (admin.recovery_key_hash) {
+    await setSetting(env, "admin_recovery_key_hash", admin.recovery_key_hash);
+  }
+}
+
+/**
+ * Authenticate an admin session. Returns the admin row (with .session).
+ * A team admin still on a temporary password is blocked from everything
+ * except changing that password (allowMustChange) until they set their own.
+ */
+export async function requireAdmin(request, env, { allowMustChange = false } = {}) {
+  const session = await getSession(env, bearerToken(request));
+  if (!session || session.role !== "admin") {
+    throw new ApiError(401, "admin_login_required", "Please log in to the Admin Panel.");
+  }
+  await ensureOwner(env);
+  const admin = await getAdminById(env, session.user_id);
+  if (!admin || admin.status !== "active") {
+    await deleteUserSessions(env, session.user_id);
+    throw new ApiError(401, "admin_login_required", "Please log in to the Admin Panel.");
+  }
+  if (admin.must_change_password && !allowMustChange) {
+    throw new ApiError(403, "must_change_password",
+      "Please set your own new password first, then the Admin Panel will open.",
+      { mustChangePassword: true, email: admin.email, role: admin.role });
+  }
+  admin.session = session;
+  return admin;
+}
+
+/** Owner-only gate: team admins get 403 even if they call the API directly. */
+export async function requireOwner(request, env) {
+  const admin = await requireAdmin(request, env);
+  if (admin.role !== "owner") {
+    throw new ApiError(403, "owner_only",
+      "Only the owner admin can do this. Ask the owner if you need a change here.");
+  }
+  return admin;
+}
+
+/** Who am I (used by BCW Admin to show/hide owner-only sections). */
+export async function adminMe(request, env) {
+  const admin = await requireAdmin(request, env, { allowMustChange: true });
+  return ok({ admin: publicAdmin(admin), email: admin.email, role: admin.role,
+    mustChangePassword: Boolean(admin.must_change_password) });
+}
+
+/**
+ * One-time setup, only while no owner exists. Requires the
  * ADMIN_SETUP_TOKEN secret so a stranger cannot claim a fresh deployment.
- * The admin chooses the password and recovery key here; neither is ever
+ * This happens ONCE for the owner; team admins are added later inside
+ * BCW Admin (Admin team section) and never need this setup or code.
+ * The owner chooses the password and recovery key here; neither is ever
  * returned by the API or stored anywhere except as a PBKDF2 hash in D1.
  */
 /** Public status for the BCW Admin first screen: setup section or login. */
 export async function adminSetupStatus(request, env) {
   await rateLimit(env, `admin-setup-status:${clientIp(request)}`, 60, 3600);
-  const needsSetup = !(await storedAdminHash(env));
+  const owner = await ensureOwner(env);
+  const needsSetup = !owner;
   return ok({ needsSetup, adminEmail: needsSetup ? adminEmail(env) : "" });
 }
 
@@ -57,7 +174,7 @@ function validateRecoveryKeyDistinct(recoveryKey, password, email) {
 
 export async function adminSetup(request, env) {
   await rateLimit(env, `admin-setup:${clientIp(request)}`, 5, 3600);
-  if (await storedAdminHash(env)) {
+  if (await ensureOwner(env)) {
     throw new ApiError(409, "admin_already_setup",
       "Admin is already set up. Log in, or use the recovery key to reset the password.");
   }
@@ -82,11 +199,19 @@ export async function adminSetup(request, env) {
   validatePassword(password, "Admin password");
   validateRecoveryKey(recoveryKey);
   validateRecoveryKeyDistinct(recoveryKey, password, email);
-  await setSetting(env, "admin_password_hash", await hashPassword(password));
-  await setSetting(env, "admin_recovery_key_hash", await hashPassword(String(recoveryKey)));
+  const passwordHash = await hashPassword(password);
+  const recoveryHash = await hashPassword(String(recoveryKey));
+  await run(env,
+    `INSERT INTO admins
+       (id, email, password_hash, recovery_key_hash, role, status,
+        must_change_password, created_at, created_by, last_login_at)
+     VALUES (?, ?, ?, ?, 'owner', 'active', 0, ?, NULL, ?)`,
+    ADMIN_USER_ID, email, passwordHash, recoveryHash, nowIso(), nowIso());
+  await setSetting(env, "admin_password_hash", passwordHash);
+  await setSetting(env, "admin_recovery_key_hash", recoveryHash);
   await logSecurityEvent(env, "admin_setup", email, clientIp(request));
   const token = await createSession(env, ADMIN_USER_ID, "admin", request, ADMIN_SESSION_DAYS);
-  return ok({ token, role: "admin", email,
+  return ok({ token, role: "owner", email, mustChangePassword: false,
     message: "Admin setup complete. Keep your recovery key somewhere safe; it is not stored anywhere you can read it back." }, 201);
 }
 
@@ -95,26 +220,29 @@ export async function adminLogin(request, env) {
   const email = normalizeEmail(pick(body, "email", "identifier"));
   const password = pick(body, "password");
   await rateLimit(env, `admin-login:${clientIp(request)}`, 10, 900);
-  const hash = await storedAdminHash(env);
-  if (!hash) {
+  const owner = await ensureOwner(env);
+  if (!owner) {
     throw new ApiError(503, "admin_not_setup",
       "Admin is not set up yet. Complete the one-time admin setup first.",
       { needsSetup: true });
   }
-  if (!adminEmail(env) || email !== adminEmail(env) || !password ||
-      !(await verifyPassword(password, hash))) {
+  const admin = email ? await getAdminByEmail(env, email) : null;
+  if (!admin || admin.status !== "active" || !password ||
+      !(await verifyPassword(password, admin.password_hash))) {
     await logSecurityEvent(env, "admin_login_failed", email, clientIp(request));
     throw new ApiError(401, "admin_login_failed", "Admin email or password is wrong.");
   }
-  // Persist an env-bootstrapped hash into settings on first successful login.
-  if (!(await getSetting(env, "admin_password_hash", null))) {
-    await setSetting(env, "admin_password_hash", hash);
-  }
-  const token = await createSession(env, ADMIN_USER_ID, "admin", request, ADMIN_SESSION_DAYS);
-  return ok({ token, role: "admin", email, message: "Welcome to the Admin Panel." });
+  await run(env, "UPDATE admins SET last_login_at = ? WHERE id = ?", nowIso(), admin.id);
+  const token = await createSession(env, admin.id, "admin", request, ADMIN_SESSION_DAYS);
+  const mustChange = Boolean(admin.must_change_password);
+  return ok({ token, role: admin.role, email: admin.email,
+    mustChangePassword: mustChange,
+    message: mustChange
+      ? "Welcome. Please set your own new password first."
+      : "Welcome to the Admin Panel." });
 }
 
-/** Reset the admin password with the recovery key (forgot-password path). */
+/** Reset an admin password with that admin's own recovery key. */
 export async function adminRecover(request, env) {
   await rateLimit(env, `admin-recover:${clientIp(request)}`, 5, 3600);
   const body = await readBody(request);
@@ -122,60 +250,205 @@ export async function adminRecover(request, env) {
   const recoveryKey = String(pick(body, "recoveryKey", "recovery_key", "code") ?? "");
   const newPassword = pick(body, "newPassword", "new_password", "password");
   validatePassword(newPassword, "New admin password");
-  const recoveryHash = await getSetting(env, "admin_recovery_key_hash", null);
-  if (!recoveryHash) {
-    throw new ApiError(503, "recovery_not_setup",
-      "No recovery key has been set yet. Log in and set one in the Admin Panel.");
-  }
-  if (!adminEmail(env) || email !== adminEmail(env) ||
-      !(await verifyPassword(recoveryKey, recoveryHash))) {
+  await ensureOwner(env);
+  const admin = email ? await getAdminByEmail(env, email) : null;
+  if (!admin || admin.status !== "active" || !admin.recovery_key_hash ||
+      !(await verifyPassword(recoveryKey, admin.recovery_key_hash))) {
     await logSecurityEvent(env, "admin_recovery_failed", email, clientIp(request));
-    throw new ApiError(401, "recovery_failed", "Admin email or recovery key is wrong.");
+    throw new ApiError(401, "recovery_failed",
+      "Admin email or recovery key is wrong. Team admins without a recovery key: ask the owner to reset your password.");
   }
-  await setSetting(env, "admin_password_hash", await hashPassword(newPassword));
-  await deleteUserSessions(env, ADMIN_USER_ID);
+  admin.password_hash = await hashPassword(newPassword);
+  admin.must_change_password = 0;
+  await run(env,
+    "UPDATE admins SET password_hash = ?, must_change_password = 0 WHERE id = ?",
+    admin.password_hash, admin.id);
+  await syncOwnerSettings(env, admin);
+  await deleteUserSessions(env, admin.id);
   await logSecurityEvent(env, "admin_password_reset", email, clientIp(request));
   return ok({ message: "Admin password changed. Please log in with your new password." });
 }
 
-/** Set/replace the recovery key from inside the panel (current password required). */
+/** Set/replace YOUR OWN recovery key (current password required). */
 export async function adminSetRecoveryKey(request, env) {
-  await requireAdmin(request, env);
+  const admin = await requireAdmin(request, env);
   await rateLimit(env, `admin-recovery-key:${clientIp(request)}`, 10, 3600);
   const body = await readBody(request);
   const currentPassword = pick(body, "currentPassword", "current_password", "password");
   const recoveryKey = pick(body, "recoveryKey", "recovery_key", "newRecoveryKey", "customKey", "key");
-  const hash = await storedAdminHash(env);
-  if (!currentPassword || !hash || !(await verifyPassword(currentPassword, hash))) {
-    await logSecurityEvent(env, "admin_recovery_key_failed", "", clientIp(request));
+  if (!currentPassword || !(await verifyPassword(currentPassword, admin.password_hash))) {
+    await logSecurityEvent(env, "admin_recovery_key_failed", admin.email, clientIp(request));
     throw new ApiError(401, "current_password_wrong", "Current admin password is wrong.");
   }
   validateRecoveryKey(recoveryKey);
-  await setSetting(env, "admin_recovery_key_hash", await hashPassword(String(recoveryKey)));
-  await logSecurityEvent(env, "admin_recovery_key_changed", "", clientIp(request));
+  validateRecoveryKeyDistinct(recoveryKey, currentPassword, admin.email);
+  admin.recovery_key_hash = await hashPassword(String(recoveryKey));
+  await run(env, "UPDATE admins SET recovery_key_hash = ? WHERE id = ?",
+    admin.recovery_key_hash, admin.id);
+  await syncOwnerSettings(env, admin);
+  await logSecurityEvent(env, "admin_recovery_key_changed", admin.email, clientIp(request));
   return ok({ message: "Recovery key saved. Keep it somewhere safe; it cannot be shown again." });
 }
 
+/**
+ * Change YOUR OWN password. Also the forced first-login step for a team
+ * admin on a temporary password; they may set their own recovery key in
+ * the same step (optional). New password must differ from the current one.
+ */
 export async function adminChangePassword(request, env) {
-  await requireAdmin(request, env);
+  const admin = await requireAdmin(request, env, { allowMustChange: true });
+  await rateLimit(env, `admin-change-password:${clientIp(request)}`, 10, 3600);
   const body = await readBody(request);
-  const currentPassword = pick(body, "currentPassword", "current_password");
+  const currentPassword = pick(body, "currentPassword", "current_password", "temporaryPassword");
   const newPassword = pick(body, "newPassword", "new_password");
+  const recoveryKey = pick(body, "recoveryKey", "recovery_key");
   validatePassword(newPassword, "New admin password");
-  const hash = await storedAdminHash(env);
-  if (!currentPassword || !hash || !(await verifyPassword(currentPassword, hash))) {
+  if (!currentPassword || !(await verifyPassword(currentPassword, admin.password_hash))) {
     throw new ApiError(401, "current_password_wrong", "Current admin password is wrong.");
   }
-  await setSetting(env, "admin_password_hash", await hashPassword(newPassword));
-  await deleteUserSessions(env, ADMIN_USER_ID);
-  const token = await createSession(env, ADMIN_USER_ID, "admin", request, ADMIN_SESSION_DAYS);
-  return ok({ token, message: "Admin password changed." });
+  if (newPassword === currentPassword) {
+    throw new ApiError(400, "password_same",
+      "New password must be different from the temporary password.");
+  }
+  if (recoveryKey !== undefined && String(recoveryKey).trim() !== "") {
+    validateRecoveryKey(recoveryKey);
+    validateRecoveryKeyDistinct(recoveryKey, newPassword, admin.email);
+    admin.recovery_key_hash = await hashPassword(String(recoveryKey));
+  }
+  admin.password_hash = await hashPassword(newPassword);
+  admin.must_change_password = 0;
+  await run(env,
+    `UPDATE admins SET password_hash = ?, recovery_key_hash = ?,
+       must_change_password = 0 WHERE id = ?`,
+    admin.password_hash, admin.recovery_key_hash, admin.id);
+  await syncOwnerSettings(env, admin);
+  await deleteUserSessions(env, admin.id);
+  const token = await createSession(env, admin.id, "admin", request, ADMIN_SESSION_DAYS);
+  await logSecurityEvent(env, "admin_password_changed", admin.email, clientIp(request));
+  return ok({ token, role: admin.role, email: admin.email,
+    mustChangePassword: false, message: "Admin password changed." });
 }
+
+// ---------- Admin team management (OWNER ONLY) ----------
+// The owner adds team members here — no setup code, no Cloudflare.
+// Give the new admin the BCW Admin APK and the temporary password;
+// on first login they must set their own password before the dashboard.
+
+export async function adminListAdmins(request, env) {
+  await requireOwner(request, env);
+  const rows = await all(env,
+    `SELECT * FROM admins
+     ORDER BY CASE role WHEN 'owner' THEN 0 ELSE 1 END, created_at ASC`);
+  return ok({ admins: rows.map(publicAdmin), total: rows.length });
+}
+
+export async function adminAddAdmin(request, env) {
+  const owner = await requireOwner(request, env);
+  await rateLimit(env, `admin-add-admin:${clientIp(request)}`, 20, 3600);
+  const body = await readBody(request);
+  const email = normalizeEmail(pick(body, "email"));
+  const temporaryPassword =
+    pick(body, "temporaryPassword", "temporary_password", "password");
+  if (!isValidEmail(email)) {
+    throw new ApiError(400, "email_invalid", "Enter the team member's valid email address.");
+  }
+  validatePassword(temporaryPassword, "Temporary password");
+  if (await getAdminByEmail(env, email)) {
+    throw new ApiError(409, "admin_exists",
+      "This email is already an admin. Reset their password or enable them instead.");
+  }
+  const id = crypto.randomUUID();
+  await run(env,
+    `INSERT INTO admins
+       (id, email, password_hash, recovery_key_hash, role, status,
+        must_change_password, created_at, created_by)
+     VALUES (?, ?, ?, NULL, 'admin', 'active', 1, ?, ?)`,
+    id, email, await hashPassword(temporaryPassword), nowIso(), owner.email);
+  await logSecurityEvent(env, "admin_added", email, clientIp(request));
+  const created = await getAdminById(env, id);
+  return ok({ admin: publicAdmin(created),
+    message: `Admin added: ${email}. Give them the BCW Admin app and this temporary password. On first log in they will set their own password.` }, 201);
+}
+
+async function loadTeamAdmin(env, id) {
+  const target = await getAdminById(env, id);
+  if (!target) throw new ApiError(404, "admin_not_found", "Admin not found.");
+  if (target.role === "owner") {
+    throw new ApiError(403, "owner_protected",
+      "The owner admin cannot be removed, disabled or demoted.");
+  }
+  return target;
+}
+
+export async function adminResetAdminPassword(request, env, id) {
+  await requireOwner(request, env);
+  await rateLimit(env, `admin-reset-admin:${clientIp(request)}`, 20, 3600);
+  const target = await loadTeamAdmin(env, id);
+  const body = await readBody(request);
+  const temporaryPassword =
+    pick(body, "temporaryPassword", "temporary_password", "newPassword", "password");
+  validatePassword(temporaryPassword, "Temporary password");
+  await run(env,
+    `UPDATE admins SET password_hash = ?, must_change_password = 1,
+       status = 'active' WHERE id = ?`,
+    await hashPassword(temporaryPassword), target.id);
+  await deleteUserSessions(env, target.id);
+  await logSecurityEvent(env, "admin_password_reset_by_owner", target.email, clientIp(request));
+  return ok({ admin: publicAdmin(await getAdminById(env, target.id)),
+    message: `Temporary password set for ${target.email}. They will set their own password on next log in.` });
+}
+
+export async function adminSetAdminStatus(request, env, id, status) {
+  await requireOwner(request, env);
+  const target = await loadTeamAdmin(env, id);
+  await run(env, "UPDATE admins SET status = ? WHERE id = ?", status, target.id);
+  if (status === "disabled") await deleteUserSessions(env, target.id);
+  await logSecurityEvent(env,
+    status === "disabled" ? "admin_disabled" : "admin_enabled",
+    target.email, clientIp(request));
+  return ok({ admin: publicAdmin(await getAdminById(env, target.id)),
+    message: status === "disabled"
+      ? `Admin disabled: ${target.email}. They are logged out everywhere.`
+      : `Admin enabled: ${target.email}.` });
+}
+export function adminDisableAdmin(request, env, id) {
+  return adminSetAdminStatus(request, env, id, "disabled");
+}
+export function adminEnableAdmin(request, env, id) {
+  return adminSetAdminStatus(request, env, id, "active");
+}
+
+export async function adminRemoveAdmin(request, env, id) {
+  await requireOwner(request, env);
+  const target = await loadTeamAdmin(env, id);
+  await deleteUserSessions(env, target.id);
+  await run(env, "DELETE FROM admins WHERE id = ?", target.id);
+  await logSecurityEvent(env, "admin_removed", target.email, clientIp(request));
+  return ok({ removed: true, email: target.email,
+    message: `Admin removed: ${target.email}.` });
+}
+
+/** Owner may promote a team admin to owner; an owner can never be demoted. */
+export async function adminSetAdminRole(request, env, id) {
+  await requireOwner(request, env);
+  const target = await loadTeamAdmin(env, id); // owner target -> 403 owner_protected
+  const body = await readBody(request);
+  const role = cleanString(pick(body, "role"), 20).toLowerCase();
+  if (!["owner", "admin"].includes(role)) {
+    throw new ApiError(400, "role_invalid", "Role must be owner or admin.");
+  }
+  await run(env, "UPDATE admins SET role = ? WHERE id = ?", role, target.id);
+  await logSecurityEvent(env, "admin_role_changed",
+    `${target.email} -> ${role}`, clientIp(request));
+  return ok({ admin: publicAdmin(await getAdminById(env, target.id)),
+    message: `${target.email} is now ${role === "owner" ? "an owner" : "a team admin"}.` });
+}
+
 
 // ---------- Stats / users ----------
 
 export async function adminStats(request, env) {
-  await requireAdmin(request, env);
+  const me = await requireAdmin(request, env);
   const counts = await all(env,
     `SELECT status, COUNT(*) AS n FROM users GROUP BY status`);
   const byStatus = Object.fromEntries(counts.map((r) => [r.status, r.n]));
@@ -211,7 +484,7 @@ export async function adminStats(request, env) {
     visitsTotal: visitsTotal?.n || 0,
     todayPk: today,
     toolUsage: tools.map((t) => ({ tool: t.tool, count: t.n })),
-    email: await emailStatus(env),
+    email: me.role === "owner" ? await emailStatus(env) : null,
   });
 }
 
@@ -369,7 +642,7 @@ export async function adminVisits(request, env, url) {
 // ---------- Settings / email / OTA publishing ----------
 
 export async function adminGetSettings(request, env) {
-  await requireAdmin(request, env);
+  await requireOwner(request, env);
   const email = await emailStatus(env);
   const announcementTitle = (await getSetting(env, "announcement_title", "")) || "";
   const announcementBody = (await getSetting(env, "announcement_body", "")) || "";
@@ -380,13 +653,13 @@ export async function adminGetSettings(request, env) {
     settings: { announcementTitle, announcementBody, emailVerificationEnabled },
     toolVisibility: await getJsonSetting(env, "tool_visibility", {}),
     email, // status only: configured/source/sender; the key is never returned
-    recoveryKeySet: Boolean(await getSetting(env, "admin_recovery_key_hash", null)),
+    recoveryKeySet: Boolean((await getOwner(env))?.recovery_key_hash),
     appVersion: await getJsonSetting(env, "app_version", null),
   });
 }
 
 export async function adminSetSettings(request, env) {
-  await requireAdmin(request, env);
+  await requireOwner(request, env);
   const body = await readBody(request);
   if (body.announcement !== undefined) {
     await setSetting(env, "announcement", cleanString(body.announcement, 2000));
@@ -433,7 +706,7 @@ export async function adminSetSettings(request, env) {
 // in D1 (see email.js), never returned, and an empty field never erases it.
 
 export async function adminGetEmailSettings(request, env) {
-  await requireAdmin(request, env);
+  await requireOwner(request, env);
   const email = await emailStatus(env);
   return ok({
     email,
@@ -444,7 +717,7 @@ export async function adminGetEmailSettings(request, env) {
 }
 
 export async function adminSaveEmailSettings(request, env) {
-  await requireAdmin(request, env);
+  await requireOwner(request, env);
   await rateLimit(env, `admin-email-settings:${clientIp(request)}`, 20, 3600);
   const body = await readBody(request);
   const brevoKey = pick(body, "brevoApiKey", "brevo_api_key", "apiKey", "key");
@@ -467,7 +740,7 @@ export async function adminSaveEmailSettings(request, env) {
 }
 
 export async function adminTestEmail(request, env) {
-  await requireAdmin(request, env);
+  await requireOwner(request, env);
   await rateLimit(env, `admin-test-email:${clientIp(request)}`, 10, 3600);
   const body = await readBody(request).catch(() => ({}));
   const to = normalizeEmail(pick(body, "to", "email") || adminEmail(env));
@@ -479,7 +752,7 @@ export async function adminTestEmail(request, env) {
 
 /** Publish OTA version info / bundle manifest (see README "OTA design"). */
 export async function adminSetAppVersion(request, env) {
-  await requireAdmin(request, env);
+  await requireOwner(request, env);
   const body = await readBody(request);
   const version = cleanString(pick(body, "version"), 40);
   if (!version) throw new ApiError(400, "version_required", "Enter the new app version.");

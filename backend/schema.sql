@@ -36,8 +36,28 @@ CREATE INDEX IF NOT EXISTS idx_users_status ON users (status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_users_device ON users (device_id);
 CREATE INDEX IF NOT EXISTS idx_users_created ON users (created_at DESC);
 
+
+-- Admin team. Exactly one owner (created by the one-time setup, id
+-- '__admin__'); the owner adds team admins inside BCW Admin afterwards.
+-- role: owner | admin. status: active | disabled.
+-- must_change_password = 1 while a team admin still has the temporary
+-- password the owner gave them; they must set their own on first login.
+CREATE TABLE IF NOT EXISTS admins (
+  id TEXT PRIMARY KEY,
+  email TEXT NOT NULL UNIQUE,               -- stored lower-cased
+  password_hash TEXT NOT NULL,              -- pbkdf2-sha256$iterations$salt$hash
+  recovery_key_hash TEXT,                   -- nullable; set by the admin themself
+  role TEXT NOT NULL DEFAULT 'admin' CHECK (role IN ('owner', 'admin')),
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled')),
+  must_change_password INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  created_by TEXT,
+  last_login_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_admins_role ON admins (role, status);
+
 -- Bearer sessions. Only the SHA-256 of the token is stored.
--- user_id is a users.id, or '__admin__' with role 'admin'.
+-- user_id is a users.id, or an admins.id with role 'admin' (owner id '__admin__').
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY,
   user_id TEXT NOT NULL,

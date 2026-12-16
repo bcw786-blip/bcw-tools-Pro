@@ -70,6 +70,25 @@ export function adminDashboardScreen(ctx) {
   const node = el("section", {}, [heading(t("adminPanel")), body]);
   (async () => {
     let stats = {};
+    let me = { role: store.adminRole, email: store.adminEmail };
+    try {
+      const meData = await api.adminMe();
+      if (meData && meData.admin) me = meData.admin;
+      store.adminRole = me.role || ""; store.adminEmail = me.email || "";
+      if (me.mustChangePassword) {
+        const { adminForcedPasswordScreen } = await import("./admin-login.js");
+        ctx.nav.reset((c) => adminForcedPasswordScreen(c));
+        return;
+      }
+    } catch (e) {
+      if (e && e.data && e.data.mustChangePassword) {
+        const { adminForcedPasswordScreen } = await import("./admin-login.js");
+        ctx.nav.reset((c) => adminForcedPasswordScreen(c));
+        return;
+      }
+      if (e.status === 401) { body.replaceChildren(errorBox(ctx, e)); return; }
+    }
+    const isOwner = me.role === "owner";
     try {
       const data = await api.adminStats();
       stats = (data && (data.stats || data.counts)) || data || {};
@@ -80,7 +99,12 @@ export function adminDashboardScreen(ctx) {
         ?? (alt ? (cats[alt] ?? stats[alt]) : undefined);
       return v === undefined || v === null ? "" : `, ${v}`;
     };
-    const children = [el("h3", { text: "Users" })];
+    const children = [];
+    if (me.email) {
+      children.push(el("p", { class: "detail-field",
+        text: `${t("signedInAs")}: ${me.email}, ${isOwner ? t("ownerRole") : t("teamAdminRole")}` }));
+    }
+    children.push(el("h3", { text: "Users" }));
     for (const cat of CATEGORIES) {
       const label = `${cat.label}${count(cat.key, cat.key === "today" ? "registeredToday" : "")}`;
       children.push(button(label, () =>
@@ -92,12 +116,18 @@ export function adminDashboardScreen(ctx) {
     if (stats.visitsToday !== undefined) {
       children.push(el("p", { class: "detail-field", text: `Visits today: ${stats.visitsToday}` }));
     }
-    children.push(el("h3", { text: "Email settings" }));
-    children.push(button("Email settings", () =>
-      ctx.nav.show((c) => adminEmailSettingsScreen(c))));
-    children.push(el("h3", { text: "Announcements and settings" }));
-    children.push(button("Announcements and settings", () =>
-      ctx.nav.show((c) => adminSettingsScreen(c))));
+    if (isOwner) {
+      // Owner-only sections. The backend also refuses team admins here.
+      children.push(el("h3", { text: t("adminTeam") }));
+      children.push(button(t("adminTeam"), () =>
+        ctx.nav.show((c) => adminTeamScreen(c))));
+      children.push(el("h3", { text: "Email settings" }));
+      children.push(button("Email settings", () =>
+        ctx.nav.show((c) => adminEmailSettingsScreen(c))));
+      children.push(el("h3", { text: "Announcements and settings" }));
+      children.push(button("Announcements and settings", () =>
+        ctx.nav.show((c) => adminSettingsScreen(c))));
+    }
     children.push(el("h3", { text: "Recovery key" }));
     children.push(button("Set my recovery key", () =>
       ctx.nav.show((c) => adminRecoveryKeyScreen(c))));
@@ -430,4 +460,163 @@ export function adminRecoveryKeyScreen(ctx) {
     status, btn,
     button(t("back"), () => ctx.nav.back()),
   ]);
+}
+
+// ---------- Admin team (OWNER ONLY) ----------
+// The owner adds team admins here — no setup code ever again. Give the
+// new admin the BCW Admin app + the temporary password typed here; on
+// first log in they must set their own password. The backend enforces
+// owner-only on every one of these calls, not just this screen.
+function roleLabel(a) { return a.role === "owner" ? t("ownerRole") : t("teamAdminRole"); }
+function adminRowLabel(a) {
+  return `${a.email}, ${roleLabel(a)}, `
+    + `${a.status === "disabled" ? t("disabledStatus") : t("activeStatus")}`;
+}
+function passwordField(labelText, input) {
+  const toggle = button(t("showPassword"), () => {
+    const showing = input.type === "text";
+    input.type = showing ? "password" : "text";
+    toggle.textContent = showing ? t("showPassword") : t("hidePassword");
+    toggle.setAttribute("aria-label", toggle.textContent);
+    announce(toggle.textContent);
+    input.focus();
+  });
+  return el("div", {}, [field(labelText, input), toggle]);
+}
+
+export function adminTeamScreen(ctx) {
+  const status = el("p", { class: "hint", role: "status" });
+  const listBox = el("div", {}, el("p", { text: t("loading") }));
+  const show = (message, isError = false) => {
+    status.className = isError ? "error" : "success";
+    status.textContent = message;
+    announce(message, isError);
+  };
+  async function load() {
+    try {
+      const data = await api.adminListAdmins();
+      const admins = (data && data.admins) || [];
+      const ul = el("ul", { class: "plain-list" });
+      for (const a of admins) {
+        const li = el("li");
+        li.append(button(adminRowLabel(a), () =>
+          ctx.nav.show((c) => adminTeamDetailScreen(c, a)),
+          { id: `admin-row-${a.id}` }));
+        ul.append(li);
+      }
+      listBox.replaceChildren(ul);
+      announce(`${t("adminTeam")}, ${admins.length}`);
+    } catch (e) { listBox.replaceChildren(errorBox(ctx, e)); }
+  }
+
+  // Add-admin form: email + temporary password (typed twice).
+  const email = textInput({ type: "email", autocomplete: "email", inputmode: "email" });
+  const temp = textInput({ type: "password", autocomplete: "new-password" });
+  const temp2 = textInput({ type: "password", autocomplete: "new-password" });
+  const addBtn = button(t("addAdmin"), async () => {
+    if (!email.value.trim() || !temp.value) {
+      show(`${t("teamEmail")}. ${t("temporaryPassword")}.`, true); return;
+    }
+    if (temp.value !== temp2.value) { show(t("passwordMismatch"), true); return; }
+    addBtn.disabled = true;
+    try {
+      const data = await api.adminAddAdmin(email.value.trim(), temp.value);
+      email.value = ""; temp.value = ""; temp2.value = "";
+      show((data && data.message) || t("addAdmin"));
+      await load();
+    } catch (e) { show(e.message || t("errorGeneric"), true); }
+    finally { addBtn.disabled = false; }
+  }, { primary: true });
+
+  const node = el("section", {}, [
+    heading(t("adminTeam")),
+    el("p", { class: "hint", text: t("addAdminHint") }),
+    listBox,
+    el("h3", { text: t("addAdmin") }),
+    field(t("teamEmail"), email),
+    passwordField(t("temporaryPassword"), temp),
+    field(t("repeatTemporaryPassword"), temp2),
+    status, addBtn,
+    button(t("back"), () => ctx.nav.back()),
+  ]);
+  load();
+  return node;
+}
+
+export function adminTeamDetailScreen(ctx, admin) {
+  const status = el("p", { class: "hint", role: "status" });
+  const show = (message, isError = false) => {
+    status.className = isError ? "error" : "success";
+    status.textContent = message;
+    announce(message, isError);
+  };
+  const fieldsBox = el("div");
+  // Plain swipe stops only - no per-field copy buttons.
+  const rows = [
+    ["Email", admin.email], ["Role", roleLabel(admin)],
+    ["Status", admin.status === "disabled" ? t("disabledStatus") : t("activeStatus")],
+    ["Created", formatDate(admin.createdAt)],
+    ["Last login", formatDate(admin.lastLoginAt)],
+  ];
+  for (const [k, v] of rows) {
+    if (v) fieldsBox.append(el("p", { class: "detail-field", text: `${k}: ${v}` }));
+  }
+  const children = [heading(admin.email), fieldsBox, status];
+  if (admin.role === "owner") {
+    children.push(el("p", { class: "hint",
+      text: "The owner admin cannot be removed, disabled or demoted." }));
+    children.push(button(t("back"), () => ctx.nav.back()));
+    return el("section", {}, children);
+  }
+
+  // Reset temporary password.
+  const temp = textInput({ type: "password", autocomplete: "new-password" });
+  const temp2 = textInput({ type: "password", autocomplete: "new-password" });
+  const resetBtn = button(t("resetAdminPassword"), async () => {
+    if (!temp.value) { show(t("temporaryPassword"), true); return; }
+    if (temp.value !== temp2.value) { show(t("passwordMismatch"), true); return; }
+    resetBtn.disabled = true;
+    try {
+      const data = await api.adminResetAdminPassword(admin.id, temp.value);
+      temp.value = ""; temp2.value = "";
+      show((data && data.message) || t("resetAdminPassword"));
+    } catch (e) { show(e.message || t("errorGeneric"), true); }
+    finally { resetBtn.disabled = false; }
+  }, { primary: true });
+  children.push(el("h3", { text: t("resetAdminPassword") }));
+  children.push(passwordField(t("temporaryPassword"), temp));
+  children.push(field(t("repeatTemporaryPassword"), temp2));
+  children.push(resetBtn);
+
+  async function act(fn) {
+    try {
+      const data = await fn();
+      show((data && data.message) || "");
+      ctx.nav.back();
+    } catch (e) { show(e.message || t("errorGeneric"), true); }
+  }
+  if (admin.status === "disabled") {
+    children.push(button(`${t("enableAdmin")}, ${admin.email}`,
+      () => act(() => api.adminEnableAdmin(admin.id)), { good: true }));
+  } else {
+    children.push(button(`${t("disableAdmin")}, ${admin.email}`,
+      () => act(() => api.adminDisableAdmin(admin.id)), { danger: true }));
+  }
+  // Remove needs a second tap to confirm (no accidental removal).
+  let confirmRemove = false;
+  const removeBtn = button(`${t("removeAdmin")}, ${admin.email}`, async () => {
+    if (!confirmRemove) {
+      confirmRemove = true;
+      removeBtn.textContent = t("confirmRemoveAdmin");
+      removeBtn.setAttribute("aria-label", t("confirmRemoveAdmin"));
+      announce(t("confirmRemoveAdmin"), true);
+      return;
+    }
+    removeBtn.disabled = true;
+    await act(() => api.adminRemoveAdmin(admin.id));
+    removeBtn.disabled = false;
+  }, { danger: true });
+  children.push(removeBtn);
+  children.push(button(t("back"), () => ctx.nav.back()));
+  return el("section", {}, children);
 }
