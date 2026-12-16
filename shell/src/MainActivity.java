@@ -7,6 +7,7 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
 import android.util.Log;
+import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.ConsoleMessage;
 import android.webkit.JavascriptInterface;
@@ -62,6 +63,12 @@ public class MainActivity extends Activity {
 
     private void start() {
         webView = new WebView(this);
+        // Accessibility: the WebView and its DOM must be fully traversable
+        // by TalkBack/Jieshuo/CSR. No contentDescription here - that would
+        // label the whole container and hide the page structure inside.
+        webView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        webView.setFocusable(true);
+        webView.setFocusableInTouchMode(true);
         webView.setLayoutParams(new ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         WebSettings s = webView.getSettings();
@@ -96,6 +103,8 @@ public class MainActivity extends Activity {
             tv.setTextColor(Color.BLACK);
             tv.setTextSize(16);
             tv.setPadding(40, 40, 40, 40);
+            tv.setFocusable(true);
+            tv.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
             ScrollView scroll = new ScrollView(this);
             scroll.addView(tv);
             setContentView(scroll);
@@ -169,7 +178,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String shellInfo() {
-            return "{\"shell\":\"native-webview\",\"versionCode\":3}";
+            return "{\"shell\":\"native-webview\",\"versionCode\":4}";
         }
     }
 

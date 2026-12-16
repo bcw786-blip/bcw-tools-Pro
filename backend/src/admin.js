@@ -17,7 +17,7 @@ import {
   getJsonSetting, ADMIN_USER_ID, ADMIN_SESSION_DAYS, userSearchFields,
 } from "./db.js";
 import { buildSearchText } from "./util.js";
-import { emailStatus, saveBrevoApiKey, sendTestEmail } from "./email.js";
+import { emailStatus, emailDiagnostics, saveBrevoApiKey, sendTestEmail } from "./email.js";
 
 function adminEmail(env) {
   return normalizeEmail(env.ADMIN_EMAIL || "");
@@ -458,6 +458,16 @@ export async function adminStats(request, env) {
     `SELECT COUNT(*) AS n, COUNT(DISTINCT device_id) AS devices
      FROM visits WHERE visit_date_pk = ?`, today);
   const visitsTotal = await first(env, "SELECT COUNT(*) AS n FROM visits");
+  // Owner's definition: a visitor is an account holder reopening the app.
+  // Guest/login-screen opens are counted separately, never mixed in.
+  const accountVisits = await first(env,
+    `SELECT COUNT(*) AS n,
+       SUM(CASE WHEN visit_date_pk = ? THEN 1 ELSE 0 END) AS today
+     FROM visits WHERE user_id IS NOT NULL`, today);
+  const guestVisits = await first(env,
+    `SELECT COUNT(*) AS n,
+       SUM(CASE WHEN visit_date_pk = ? THEN 1 ELSE 0 END) AS today
+     FROM visits WHERE user_id IS NULL`, today);
   const tools = await all(env,
     `SELECT tool, COUNT(*) AS n FROM tool_events GROUP BY tool ORDER BY n DESC LIMIT 50`);
   const waiting = byStatus.waiting || 0;
@@ -482,6 +492,10 @@ export async function adminStats(request, env) {
     visitsToday: visitsToday?.n || 0,
     uniqueDevicesToday: visitsToday?.devices || 0,
     visitsTotal: visitsTotal?.n || 0,
+    accountHolderVisitsTotal: accountVisits?.n || 0,
+    accountHolderVisitsToday: accountVisits?.today || 0,
+    guestVisitsTotal: guestVisits?.n || 0,
+    guestVisitsToday: guestVisits?.today || 0,
     todayPk: today,
     toolUsage: tools.map((t) => ({ tool: t.tool, count: t.n })),
     email: me.role === "owner" ? await emailStatus(env) : null,
@@ -614,7 +628,10 @@ export async function adminVisits(request, env, url) {
   const params = date ? [date] : [];
   const totalRow = await first(env, `SELECT COUNT(*) AS n FROM visits ${where}`, ...params);
   const rows = await all(env,
-    `SELECT * FROM visits ${where} ORDER BY visited_at DESC LIMIT ? OFFSET ?`,
+    `SELECT v.*, u.name AS user_name, u.email AS user_email, u.status AS user_status
+     FROM visits v LEFT JOIN users u ON u.id = v.user_id
+     ${where ? where.replace("visit_date_pk", "v.visit_date_pk") : ""}
+     ORDER BY v.visited_at DESC LIMIT ? OFFSET ?`,
     ...params, pageSize, (page - 1) * pageSize);
   const byDate = await all(env,
     `SELECT visit_date_pk AS date, COUNT(*) AS visits, COUNT(DISTINCT device_id) AS devices
@@ -628,7 +645,9 @@ export async function adminVisits(request, env, url) {
       id: v.id, userId: v.user_id, deviceId: v.device_id || "",
       deviceName: v.device_name || "", deviceCompany: v.device_company || "",
       os: v.os || "", osVersion: v.os_version || "", appVersion: v.app_version || "",
-      language: v.language || "", path: v.path || "", country: v.country || "",
+      language: v.language || "", country: v.country || "",
+      name: v.user_name || "", email: v.user_email || "",
+      userStatus: v.user_status || "",
       datePk: v.visit_date_pk, visitedAt: v.visited_at,
     })),
     page, pageSize, total: totalRow?.n || 0,
@@ -746,8 +765,21 @@ export async function adminTestEmail(request, env) {
   const to = normalizeEmail(pick(body, "to", "email") || adminEmail(env));
   if (!isValidEmail(to)) throw new ApiError(400, "email_invalid", "Enter a valid email address.");
   const result = await sendTestEmail(env, to);
-  return ok({ sent: true, to, messageId: result.messageId,
-    message: `Test email sent to ${to}.` });
+  // Brevo HTTP 201 = accepted for sending, NOT proof of delivery. Say so,
+  // and point at the delivery check instead of claiming success.
+  return ok({ sent: true, accepted: true, to, messageId: result.messageId,
+    brevoStatus: result.brevoStatus,
+    message: `Brevo accepted the test email for ${to}. Accepted is not the same as delivered. ` +
+      "Wait one minute, check the inbox and Spam, then tap Check email delivery to see what Brevo did with it." });
+}
+
+/** Owner-only: why is email not arriving? (key, sender verification, events) */
+export async function adminEmailDiagnostics(request, env) {
+  await requireOwner(request, env);
+  await rateLimit(env, `admin-email-diagnostics:${clientIp(request)}`, 20, 3600);
+  const diagnostics = await emailDiagnostics(env);
+  return ok({ diagnostics,
+    message: [...diagnostics.lines, diagnostics.nextStep].filter(Boolean).join(" ") });
 }
 
 /** Publish OTA version info / bundle manifest (see README "OTA design"). */

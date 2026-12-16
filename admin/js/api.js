@@ -30,6 +30,7 @@ export const api = {
   adminSaveEmailSettings: (brevoApiKey) =>
     post("/api/admin/email-settings", { brevoApiKey }),
   adminTestEmail: () => post("/api/admin/test-email", {}),
+  adminEmailDiagnostics: () => request("/api/admin/email-diagnostics"),
   adminSetRecoveryKey: (currentPassword, recoveryKey) =>
     post("/api/admin/recovery-key", { currentPassword, recoveryKey }),
   adminMe: () => request("/api/admin/me"),

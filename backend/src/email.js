@@ -104,6 +104,40 @@ export async function emailStatus(env) {
   };
 }
 
+/** One Brevo API call. Returns status + parsed body; never throws on HTTP errors. */
+async function brevoRequest(key, path, { method = "GET", body } = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10_000);
+  try {
+    const response = await fetch(`https://api.brevo.com/v3${path}`, {
+      method,
+      signal: controller.signal,
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json",
+        "api-key": key,
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const data = await response.json().catch(() => ({}));
+    return { status: response.status, ok: response.ok, data };
+  } catch {
+    return { status: 0, ok: false, data: {}, networkError: true };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Brevo's own error wording, trimmed and with anything key-like removed. */
+function brevoErrorDetail(data) {
+  const code = String((data && data.code) || "").slice(0, 60);
+  const message = String((data && data.message) || "")
+    .replace(/xkeysib-[A-Za-z0-9_-]+/g, "[key]")
+    .slice(0, 300);
+  if (code && message) return `${code}: ${message}`;
+  return message || code || "";
+}
+
 export async function sendEmail(env, { to, subject, text, html }) {
   const status = await emailStatus(env);
   const { key } = await resolveBrevoApiKey(env);
@@ -120,41 +154,147 @@ export async function sendEmail(env, { to, subject, text, html }) {
     );
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 10_000);
-  let response;
-  try {
-    response = await fetch("https://api.brevo.com/v3/smtp/email", {
+  const { status: httpStatus, ok, data, networkError } = await brevoRequest(
+    key, "/smtp/email", {
       method: "POST",
-      signal: controller.signal,
-      headers: {
-        "content-type": "application/json",
-        accept: "application/json",
-        "api-key": key,
-      },
-      body: JSON.stringify({
+      body: {
         sender: { name: "BCW", email: status.senderEmail },
         to: [{ email: to }],
         subject,
         textContent: text,
         htmlContent: html,
-      }),
+      },
     });
-  } catch {
+
+  if (networkError) {
     throw new ApiError(502, "email_send_failed",
-      "Email could not be sent right now. Please try again in a few minutes.");
-  } finally {
-    clearTimeout(timer);
+      "Email could not be sent right now. The server could not reach Brevo. Please try again in a few minutes.");
+  }
+  if (!ok) {
+    // Report Brevo's actual refusal (code + message) so the owner can act
+    // on it, e.g. an unverified sender. The API key is never included.
+    const detail = brevoErrorDetail(data);
+    console.error("brevo_send_failed", httpStatus, detail);
+    throw new ApiError(502, "email_send_failed",
+      `Brevo did not accept the email (HTTP ${httpStatus})${detail ? `: ${detail}` : ""}. ` +
+      "Open Email settings and tap Check email delivery for the reason.",
+      { brevoStatus: httpStatus, brevoError: detail });
+  }
+  // HTTP 201 from Brevo means ACCEPTED for sending, not delivered.
+  return { ok: true, accepted: true, brevoStatus: httpStatus, messageId: data.messageId || null };
+}
+
+/**
+ * Owner-only delivery diagnostics using the saved Brevo key. Answers, in
+ * plain words: is a key saved, does Brevo accept it, is the sender address
+ * verified/active in Brevo, and what happened to recent emails to the
+ * admin address (delivered / blocked / bounced / spam / only requested).
+ * The key itself is never returned.
+ */
+export async function emailDiagnostics(env) {
+  const status = await emailStatus(env);
+  const { key } = await resolveBrevoApiKey(env);
+  const lines = [];
+  const result = {
+    keySaved: Boolean(key),
+    keySource: status.keySource,
+    senderEmail: status.senderEmail,
+    brevoReachable: false,
+    accountOk: false,
+    senderFound: false,
+    senderActive: false,
+    senders: [],
+    recentEvents: [],
+    lines,
+    nextStep: "",
+  };
+  if (!key) {
+    lines.push("No Brevo API key is saved yet.");
+    result.nextStep = "Paste your Brevo API key above and tap Save.";
+    return result;
+  }
+  lines.push("Brevo API key is saved.");
+
+  const adminEmail = (env.ADMIN_EMAIL || status.senderEmail || "").toLowerCase();
+  const [account, senders, events] = await Promise.all([
+    brevoRequest(key, "/account"),
+    brevoRequest(key, "/senders"),
+    brevoRequest(key,
+      `/smtp/statistics/events?limit=20&days=7&email=${encodeURIComponent(adminEmail)}`),
+  ]);
+
+  result.brevoReachable = account.status !== 0;
+  if (account.networkError) {
+    lines.push("The server could not reach Brevo right now.");
+    result.nextStep = "Check again in a few minutes.";
+    return result;
+  }
+  if (!account.ok) {
+    const detail = brevoErrorDetail(account.data);
+    lines.push(`Brevo rejected the saved API key (HTTP ${account.status})${detail ? `: ${detail}` : ""}.`);
+    result.nextStep = "The key may be wrong, expired or deleted. Generate a new API key in Brevo, paste it above and tap Save.";
+    return result;
+  }
+  result.accountOk = true;
+  const plans = Array.isArray(account.data.plan) ? account.data.plan : [];
+  const planText = plans.map((p) => `${p.type || "plan"}${p.credits !== undefined ? `, ${p.credits} credits left` : ""}`).join("; ");
+  lines.push(`Brevo account is reachable and the key works${planText ? ` (${planText})` : ""}.`);
+
+  const senderList = senders.ok && Array.isArray(senders.data.senders) ? senders.data.senders : [];
+  result.senders = senderList.map((s) => ({
+    name: String(s.name || ""), email: String(s.email || ""), active: Boolean(s.active),
+  }));
+  const mine = result.senders.find(
+    (s) => s.email.toLowerCase() === String(status.senderEmail).toLowerCase());
+  result.senderFound = Boolean(mine);
+  result.senderActive = Boolean(mine && mine.active);
+  if (!senders.ok) {
+    lines.push(`Could not read the sender list from Brevo (HTTP ${senders.status}).`);
+  } else if (!mine) {
+    lines.push(`Sender ${status.senderEmail} is NOT in Brevo's sender list, so it is not verified. Brevo can accept an email and then not deliver it for this reason.`);
+  } else if (!mine.active) {
+    lines.push(`Sender ${status.senderEmail} is in Brevo but NOT active yet. Its verification is still pending.`);
+  } else {
+    lines.push(`Sender ${status.senderEmail} is verified and active in Brevo.`);
   }
 
-  if (!response.ok) {
-    // Do not echo Brevo's body to clients; it can contain account details.
-    console.error("brevo_send_failed", response.status);
-    throw new ApiError(502, "email_send_failed",
-      "Email could not be sent right now. Please try again in a few minutes.");
+  const eventList = events.ok && Array.isArray(events.data.events) ? events.data.events : [];
+  result.recentEvents = eventList.slice(0, 10).map((e) => ({
+    date: String(e.date || ""), event: String(e.event || ""),
+    subject: String(e.subject || ""), reason: String(e.reason || "").slice(0, 200),
+    from: String(e.from || ""),
+  }));
+  if (!events.ok) {
+    lines.push(`Could not read recent email events from Brevo (HTTP ${events.status}).`);
+  } else if (!result.recentEvents.length) {
+    lines.push(`Brevo has no email events for ${adminEmail} in the last 7 days. If a test email was accepted but no event exists, Brevo did not actually send it.`);
+  } else {
+    for (const e of result.recentEvents.slice(0, 5)) {
+      lines.push(`Recent email: ${e.event || "unknown"}${e.subject ? `, subject "${e.subject}"` : ""}${e.date ? `, ${e.date}` : ""}${e.reason ? `, reason: ${e.reason}` : ""}.`);
+    }
   }
-  const data = await response.json().catch(() => ({}));
-  return { ok: true, messageId: data.messageId || null };
+
+  const latest = result.recentEvents[0];
+  if (!result.senderFound || !result.senderActive) {
+    result.nextStep =
+      `Verify the sender in Brevo: open https://app.brevo.com/settings/senders , ` +
+      `add ${status.senderEmail} as a sender if it is not there, then open the ` +
+      `verification email Brevo sends to that Gmail inbox (check Spam too) and ` +
+      `tap its confirmation link. Then come back here and tap Check email delivery again.`;
+  } else if (latest && ["blocked", "hardBounces", "softBounces", "spam", "invalid", "error"].includes(latest.event)) {
+    result.nextStep =
+      `Brevo reports the last email as ${latest.event}${latest.reason ? ` (${latest.reason})` : ""}. ` +
+      "Check the Spam folder in Gmail and mark BCW mail as not spam, then send a test email again.";
+  } else if (latest && latest.event === "delivered") {
+    result.nextStep =
+      "Brevo says the email was delivered. Check Gmail Inbox, Spam, Promotions and All Mail, and search for BCW test email.";
+  } else if (latest && latest.event === "requests") {
+    result.nextStep =
+      "Brevo accepted the email but has not delivered it yet. Wait a few minutes, check Spam, then tap Check email delivery again. If it stays like this, the Brevo account may still need activation for sending.";
+  } else {
+    result.nextStep = "Send a test email, wait one minute, then tap Check email delivery again.";
+  }
+  return result;
 }
 
 function codeEmail({ heading, intro, code }) {

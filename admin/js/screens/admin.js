@@ -116,6 +116,14 @@ export function adminDashboardScreen(ctx) {
     if (stats.visitsToday !== undefined) {
       children.push(el("p", { class: "detail-field", text: `Visits today: ${stats.visitsToday}` }));
     }
+    if (stats.accountHolderVisitsTotal !== undefined) {
+      children.push(el("p", { class: "detail-field",
+        text: `Account holder visits: ${stats.accountHolderVisitsTotal}, `
+          + `today ${stats.accountHolderVisitsToday || 0}` }));
+      children.push(el("p", { class: "detail-field",
+        text: `Guest visits, no account: ${stats.guestVisitsTotal || 0}, `
+          + `today ${stats.guestVisitsToday || 0}` }));
+    }
     if (isOwner) {
       // Owner-only sections. The backend also refuses team admins here.
       children.push(el("h3", { text: t("adminTeam") }));
@@ -269,17 +277,26 @@ export function adminVisitsScreen(ctx) {
       pageInfo.textContent = `${t("page")} ${page} ${t("of")} ${totalPages}, ${visits.length} visits`;
       if (!visits.length) listBox.replaceChildren(el("p", { text: "No visits yet." }));
       else {
-        const box = el("div");
+        const ul = el("ul", { class: "plain-list" });
         for (const v of visits) {
-          const who = v.name || v.email || "Guest";
-          const device = deviceSummary(v.device) || v.userAgent || "";
-          box.append(el("p", {
+          // Human words only: never a filename, path or raw user-agent.
+          const who = v.name || v.email
+            || (v.userId ? "Account holder" : "Guest visitor");
+          const deviceParts = [v.deviceCompany, v.deviceName,
+            [v.os, v.osVersion].filter(Boolean).join(" ")]
+            .filter((x, i, a) => x && a.indexOf(x) === i);
+          const device = deviceParts.join(", ");
+          const langNames = { en: "English", ur: "Urdu", ar: "Arabic", hi: "Hindi" };
+          const lang = langNames[String(v.language || "").slice(0, 2).toLowerCase()] || "";
+          const li = el("li");
+          li.append(el("p", {
             class: "detail-field",
-            text: `${formatDate(v.createdAt || v.at)}, ${who}${device ? ", " + device : ""}`
-              + `${v.language ? ", " + v.language : ""}${v.path ? ", " + v.path : ""}`,
+            text: `${who}, ${formatDate(v.visitedAt || v.createdAt || v.at)}`
+              + `${device ? ", " + device : ""}${lang ? ", " + lang : ""}`,
           }));
+          ul.append(li);
         }
-        listBox.replaceChildren(box);
+        listBox.replaceChildren(ul);
       }
       announce(pageInfo.textContent);
     } catch (e) { listBox.replaceChildren(errorBox(ctx, e)); }
@@ -330,12 +347,8 @@ export function adminSettingsScreen(ctx) {
     verifyOn.checked = s.emailVerificationEnabled !== false;
     const verifyLabel = el("label", { for: "email-verification-on" });
     verifyLabel.append(verifyOn, document.createTextNode(
-      ` Email verification is ${verifyOn.checked ? "on" : "off"}`));
-    verifyOn.addEventListener("change", () => {
-      verifyLabel.lastChild.textContent =
-        ` Email verification is ${verifyOn.checked ? "on" : "off"}`;
-      announce(verifyLabel.textContent.trim());
-    });
+      " Email verification"));
+    // Native checkbox state is spoken itself; label must not repeat on/off.
     body.replaceChildren(
       el("h3", { text: "Announcement for users" }),
       field("Announcement title", annTitle),
@@ -393,10 +406,31 @@ export function adminEmailSettingsScreen(ctx) {
     testBtn.disabled = true;
     try {
       const data = await api.adminTestEmail();
-      show((data && data.message) || "Test email sent to your admin email.");
+      show((data && data.message) ||
+        "Brevo accepted the test email. Accepted is not the same as delivered. " +
+        "Wait one minute, then tap Check email delivery.");
     } catch (e) {
       show(e.message || t("errorGeneric"), true);
     } finally { testBtn.disabled = false; }
+  });
+
+  // Delivery check: key saved, Brevo reachable, sender verified, and what
+  // happened to recent emails. Each line is its own swipe stop.
+  const diagBox = el("div", {});
+  const checkBtn = button("Check email delivery", async () => {
+    checkBtn.disabled = true;
+    try {
+      const data = await api.adminEmailDiagnostics();
+      const d = (data && data.diagnostics) || {};
+      const lines = [...(d.lines || []), d.nextStep].filter(Boolean);
+      diagBox.replaceChildren(
+        el("h3", { text: "Email delivery check" }),
+        ...lines.map((line) => el("p", { text: line })),
+      );
+      show(lines.join(" ") || "Email delivery check finished.");
+    } catch (e) {
+      show(e.message || t("errorGeneric"), true);
+    } finally { checkBtn.disabled = false; }
   });
 
   (async () => {
@@ -419,7 +453,7 @@ export function adminEmailSettingsScreen(ctx) {
       + "shown here, and leaving the field empty never erases it." }),
     field("Brevo API key (paste the key here)", keyInput,
       "Sender name is BCW. The test email goes to your admin email."),
-    saveBtn, testBtn, status,
+    saveBtn, testBtn, checkBtn, status, diagBox,
     button(t("back"), () => ctx.nav.back()),
   ]);
 }

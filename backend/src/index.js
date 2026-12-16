@@ -287,6 +287,23 @@ async function appBundle(env, request) {
   return ok({ manifest, ...manifest });
 }
 
+// Serves the published OTA zip bundle itself (stored base64 in settings by
+// the publish step), so no separate file host is needed. Public by design:
+// it is the same web code already inside every installed app.
+async function appBundleFile(env, request) {
+  const app = otaApp(request);
+  const b64 = await getSetting(env,
+    app === "admin" ? "ota_bundle_admin_b64" : "ota_bundle_public_b64", null);
+  if (!b64) throw new ApiError(404, "bundle_not_published", "No update bundle is published yet.");
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Response(bytes, {
+    headers: { "content-type": "application/zip",
+      "content-disposition": `attachment; filename="bcw-${app}-bundle.zip"` },
+  });
+}
+
 // ---------- Router ----------
 
 const routes = [
@@ -331,6 +348,7 @@ const routes = [
   ["PUT", /^\/api\/admin\/settings$/, admin.adminSetSettings],
   ["POST", /^\/api\/admin\/test-email$/, admin.adminTestEmail],
   ["POST", /^\/api\/admin\/settings\/test-email$/, admin.adminTestEmail],
+  ["GET", /^\/api\/admin\/email-diagnostics$/, admin.adminEmailDiagnostics],
   ["GET", /^\/api\/admin\/email-settings$/, admin.adminGetEmailSettings],
   ["POST", /^\/api\/admin\/email-settings$/, admin.adminSaveEmailSettings],
   ["PUT", /^\/api\/admin\/email-settings$/, admin.adminSaveEmailSettings],
@@ -340,6 +358,7 @@ const routes = [
   ["GET", /^\/api\/app\/version$/, (req, env) => appVersion(env, req)],
   ["GET", /^\/app\/bundle$/, (req, env) => appBundle(env, req)],
   ["GET", /^\/api\/app\/bundle$/, (req, env) => appBundle(env, req)],
+  ["GET", /^\/api\/app\/bundle-file$/, (req, env) => appBundleFile(env, req)],
 
   ["GET", /^\/api\/notes$/, (req, env) => notes(req, env, null)],
   ["POST", /^\/api\/notes$/, (req, env) => notes(req, env, null)],

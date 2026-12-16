@@ -76,7 +76,7 @@ def build(kind):
     run([BT / "aapt2", "link", "-o", unsigned, "-I", ANDROID_JAR,
          "--manifest", SHELL / cfg["manifest"], "-A", assets,
          "--min-sdk-version", "24", "--target-sdk-version", "35",
-         "--version-code", "3", "--version-name", "1.2", res_zip])
+         "--version-code", "4", "--version-name", "1.3", res_zip])
 
     # 3. java sources (package/url substituted)
     src_dir = work / "src" / Path(cfg["package"].replace(".", "/"))
