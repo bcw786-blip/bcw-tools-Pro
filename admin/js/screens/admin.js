@@ -15,6 +15,35 @@ import { deviceSummary } from "../../../frontend/js/device.js";
 import { t } from "../../../frontend/js/i18n.js";
 
 const PAGE_SIZE = 20;
+// Per-admin rights the owner can turn on/off for each team admin.
+// Defaults: everyday rights ON, sensitive rights OFF.
+export const PERMISSION_DEFS = [
+  { key: "viewUsers", label: "View users and statistics", def: true },
+  { key: "approveUsers", label: "Approve users", def: true },
+  { key: "blockUsers", label: "Block and unblock users", def: true },
+  { key: "copyUsers", label: "Copy user details", def: true },
+  { key: "viewVisits", label: "View visits and analytics", def: true },
+  { key: "markEmailVerified", label: "Mark email verified without code", def: false },
+  { key: "manageSettings", label: "Announcements and settings", def: false },
+  { key: "emailSettings", label: "Email settings and test email", def: false },
+  { key: "otaPublish", label: "Publish app updates (OTA)", def: false },
+  { key: "manageAdmins", label: "Manage admin team and rights", def: false },
+];
+function permissionCheckboxes(current) {
+  const boxes = {};
+  const nodes = [];
+  for (const def of PERMISSION_DEFS) {
+    const id = `perm-${def.key}-${Math.random().toString(36).slice(2, 8)}`;
+    const box = el("input", { type: "checkbox", id });
+    box.checked = current && def.key in current ? Boolean(current[def.key]) : def.def;
+    boxes[def.key] = box;
+    const label = el("label", { for: id });
+    label.append(box, document.createTextNode(` ${def.label}`));
+    nodes.push(label);
+  }
+  return { nodes, read: () =>
+    Object.fromEntries(PERMISSION_DEFS.map((d) => [d.key, boxes[d.key].checked])) };
+}
 const CATEGORIES = [
   { key: "waiting", label: "Waiting for approval users" },
   { key: "registered", label: "Registered users" },
@@ -75,6 +104,7 @@ export function adminDashboardScreen(ctx) {
       const meData = await api.adminMe();
       if (meData && meData.admin) me = meData.admin;
       store.adminRole = me.role || ""; store.adminEmail = me.email || "";
+      store.adminPermissions = me.permissions || null;
       if (me.mustChangePassword) {
         const { adminForcedPasswordScreen } = await import("./admin-login.js");
         ctx.nav.reset((c) => adminForcedPasswordScreen(c));
@@ -92,7 +122,10 @@ export function adminDashboardScreen(ctx) {
     try {
       const data = await api.adminStats();
       stats = (data && (data.stats || data.counts)) || data || {};
-    } catch (e) { body.replaceChildren(errorBox(ctx, e)); return; }
+    } catch (e) {
+      if (e.status !== 403) { body.replaceChildren(errorBox(ctx, e)); return; }
+      stats = {}; // no view rights: show only the sections allowed below
+    }
     const count = (key, alt) => {
       const cats = stats.categories || {};
       const v = cats[key] ?? stats[key] ?? stats[`${key}Users`]
@@ -104,15 +137,19 @@ export function adminDashboardScreen(ctx) {
       children.push(el("p", { class: "detail-field",
         text: `${t("signedInAs")}: ${me.email}, ${isOwner ? t("ownerRole") : t("teamAdminRole")}` }));
     }
-    children.push(el("h3", { text: "Users" }));
-    for (const cat of CATEGORIES) {
-      const label = `${cat.label}${count(cat.key, cat.key === "today" ? "registeredToday" : "")}`;
-      children.push(button(label, () =>
-        ctx.nav.show((c) => adminUserListScreen(c, cat.key, cat.label))));
+    if (store.can("viewUsers")) {
+      children.push(el("h3", { text: "Users" }));
+      for (const cat of CATEGORIES) {
+        const label = `${cat.label}${count(cat.key, cat.key === "today" ? "registeredToday" : "")}`;
+        children.push(button(label, () =>
+          ctx.nav.show((c) => adminUserListScreen(c, cat.key, cat.label))));
+      }
     }
-    children.push(el("h3", { text: "Visits" }));
-    children.push(button(`Recent visits${count("visitsTotal", "visits")}`, () =>
-      ctx.nav.show((c) => adminVisitsScreen(c))));
+    if (store.can("viewVisits")) {
+      children.push(el("h3", { text: "Visits" }));
+      children.push(button(`Recent visits${count("visitsTotal", "visits")}`, () =>
+        ctx.nav.show((c) => adminVisitsScreen(c))));
+    }
     if (stats.visitsToday !== undefined) {
       children.push(el("p", { class: "detail-field", text: `Visits today: ${stats.visitsToday}` }));
     }
@@ -124,14 +161,18 @@ export function adminDashboardScreen(ctx) {
         text: `Guest visits, no account: ${stats.guestVisitsTotal || 0}, `
           + `today ${stats.guestVisitsToday || 0}` }));
     }
-    if (isOwner) {
-      // Owner-only sections. The backend also refuses team admins here.
+    // Sections by rights; the backend enforces the same on every call.
+    if (store.can("manageAdmins")) {
       children.push(el("h3", { text: t("adminTeam") }));
       children.push(button(t("adminTeam"), () =>
         ctx.nav.show((c) => adminTeamScreen(c))));
+    }
+    if (store.can("emailSettings")) {
       children.push(el("h3", { text: "Email settings" }));
       children.push(button("Email settings", () =>
         ctx.nav.show((c) => adminEmailSettingsScreen(c))));
+    }
+    if (store.can("manageSettings")) {
       children.push(el("h3", { text: "Announcements and settings" }));
       children.push(button("Announcements and settings", () =>
         ctx.nav.show((c) => adminSettingsScreen(c))));
@@ -222,8 +263,8 @@ export function adminUserListScreen(ctx, category, label) {
       }
       page = target; load();
     }),
-    el("h3", { text: t("copy") }),
-    copyPageBtn, copyAllBtn,
+    ...(store.can("copyUsers")
+      ? [el("h3", { text: t("copy") }), copyPageBtn, copyAllBtn] : []),
     button(t("back"), () => ctx.nav.back()),
   ]);
   load();
@@ -244,22 +285,31 @@ export function adminUserDetailScreen(ctx, user) {
       announce(status.textContent, true);
     }
   }
-  const children = [
-    heading(user.name || user.email || "User"),
-    fieldsBox, status,
-    button("Copy full details", () =>
-      copyText(userToText(user), `${t("copied")}. ${user.name || ""}`), { primary: true }),
-  ];
-  if (statusOf(user) !== "approved") {
+  const children = [heading(user.name || user.email || "User"), fieldsBox, status];
+  if (store.can("copyUsers")) {
+    children.push(button("Copy full details", () =>
+      copyText(userToText(user), `${t("copied")}. ${user.name || ""}`), { primary: true }));
+  }
+  const unverified = statusOf(user) === "unverified" || user.emailVerified === false;
+  if (unverified && statusOf(user) !== "blocked" && store.can("markEmailVerified")) {
+    children.push(button(
+      `Mark email verified, ${user.name || user.email || "user"}, without code`,
+      () => act(() => api.adminMarkEmailVerified(user.id),
+        `Email marked verified. ${user.name || ""} is now waiting for approval.`),
+      { good: true }));
+  }
+  if (statusOf(user) !== "approved" && store.can("approveUsers")) {
     children.push(button(`${t("approve")} ${user.name || ""}`.trim(),
       () => act(() => api.adminApprove(user.id), `${t("approve")}. ${user.name || ""}`), { good: true }));
   }
-  if (statusOf(user) === "blocked") {
-    children.push(button(`${t("unblock")} ${user.name || ""}`.trim(),
-      () => act(() => api.adminBlock(user.id, false), `${t("unblock")}. ${user.name || ""}`)));
-  } else {
-    children.push(button(`${t("block")} ${user.name || ""}`.trim(),
-      () => act(() => api.adminBlock(user.id, true), `${t("block")}. ${user.name || ""}`), { danger: true }));
+  if (store.can("blockUsers")) {
+    if (statusOf(user) === "blocked") {
+      children.push(button(`${t("unblock")} ${user.name || ""}`.trim(),
+        () => act(() => api.adminBlock(user.id, false), `${t("unblock")}. ${user.name || ""}`)));
+    } else {
+      children.push(button(`${t("block")} ${user.name || ""}`.trim(),
+        () => act(() => api.adminBlock(user.id, true), `${t("block")}. ${user.name || ""}`), { danger: true }));
+    }
   }
   children.push(button(t("back"), () => ctx.nav.back()));
   return el("section", {}, children);
@@ -566,6 +616,7 @@ export function adminTeamScreen(ctx) {
   const email = textInput({ type: "email", autocomplete: "email", inputmode: "email" });
   const temp = textInput({ type: "password", autocomplete: "new-password" });
   const temp2 = textInput({ type: "password", autocomplete: "new-password" });
+  const rights = permissionCheckboxes(null);
   const addBtn = button(t("addAdmin"), async () => {
     if (!email.value.trim() || !temp.value) {
       show(`${t("teamEmail")}. ${t("temporaryPassword")}.`, true); return;
@@ -573,7 +624,7 @@ export function adminTeamScreen(ctx) {
     if (temp.value !== temp2.value) { show(t("passwordMismatch"), true); return; }
     addBtn.disabled = true;
     try {
-      const data = await api.adminAddAdmin(email.value.trim(), temp.value);
+      const data = await api.adminAddAdmin(email.value.trim(), temp.value, rights.read());
       email.value = ""; temp.value = ""; temp2.value = "";
       show((data && data.message) || t("addAdmin"));
       await load();
@@ -589,6 +640,10 @@ export function adminTeamScreen(ctx) {
     field(t("teamEmail"), email),
     passwordField(t("temporaryPassword"), temp),
     field(t("repeatTemporaryPassword"), temp2),
+    el("h3", { text: "Rights for this admin" }),
+    el("p", { class: "hint",
+      text: "Turn each right on or off. You can change these later: tap the admin, then Rights." }),
+    ...rights.nodes,
     status, addBtn,
     button(t("back"), () => ctx.nav.back()),
   ]);
@@ -617,10 +672,26 @@ export function adminTeamDetailScreen(ctx, admin) {
   const children = [heading(admin.email), fieldsBox, status];
   if (admin.role === "owner") {
     children.push(el("p", { class: "hint",
-      text: "The owner admin cannot be removed, disabled or demoted." }));
+      text: "The owner has all rights. The owner admin cannot be removed, disabled, demoted or restricted." }));
     children.push(button(t("back"), () => ctx.nav.back()));
     return el("section", {}, children);
   }
+
+  // Rights toggles for this admin (owner / manager; server enforces).
+  const rights = permissionCheckboxes(admin.permissions || null);
+  const saveRightsBtn = button(`Save rights, ${admin.email}`, async () => {
+    saveRightsBtn.disabled = true;
+    try {
+      const data = await api.adminSetAdminPermissions(admin.id, rights.read());
+      if (data && data.admin) admin.permissions = data.admin.permissions;
+      show((data && data.message) || "Rights saved.");
+    } catch (e) { show(e.message || t("errorGeneric"), true); }
+    finally { saveRightsBtn.disabled = false; }
+  }, { primary: true });
+  children.push(el("h3", { text: "Rights" }));
+  children.push(el("p", { class: "hint",
+    text: "Turn each right on or off, then tap Save rights. Changes apply at once." }));
+  children.push(...rights.nodes, saveRightsBtn);
 
   // Reset temporary password.
   const temp = textInput({ type: "password", autocomplete: "new-password" });

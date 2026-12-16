@@ -3,10 +3,10 @@
 // This file also serves public settings, YouTube videos, notes/files
 // metadata CRUD, tool events and the OTA version/bundle manifest.
 import {
-  ApiError, ok, fail, readBody, cleanString, pick, nowIso,
+  ApiError, ok, fail, readBody, cleanString, pick, nowIso, clientIp,
 } from "./util.js";
 import {
-  all, first, run, getSetting, getJsonSetting, rateLimit,
+  all, first, run, getSetting, getJsonSetting, rateLimit, logSecurityEvent,
 } from "./db.js";
 import * as auth from "./auth.js";
 import * as admin from "./admin.js";
@@ -21,7 +21,7 @@ function corsHeaders(request, env) {
   return {
     "access-control-allow-origin": allowOrigin,
     "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
-    "access-control-allow-headers": "authorization, content-type",
+    "access-control-allow-headers": "authorization, content-type, x-bcw-client",
     "access-control-max-age": "86400",
     vary: "origin",
   };
@@ -335,6 +335,7 @@ const routes = [
   ["POST", /^\/api\/admin\/admins\/([^/]+)\/disable$/, (req, env, url, m) => admin.adminDisableAdmin(req, env, decodeURIComponent(m[1]))],
   ["POST", /^\/api\/admin\/admins\/([^/]+)\/enable$/, (req, env, url, m) => admin.adminEnableAdmin(req, env, decodeURIComponent(m[1]))],
   ["POST", /^\/api\/admin\/admins\/([^/]+)\/role$/, (req, env, url, m) => admin.adminSetAdminRole(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/admin\/admins\/([^/]+)\/permissions$/, (req, env, url, m) => admin.adminSetAdminPermissions(req, env, decodeURIComponent(m[1]))],
   ["POST", /^\/api\/admin\/admins\/([^/]+)\/remove$/, (req, env, url, m) => admin.adminRemoveAdmin(req, env, decodeURIComponent(m[1]))],
   ["DELETE", /^\/api\/admin\/admins\/([^/]+)$/, (req, env, url, m) => admin.adminRemoveAdmin(req, env, decodeURIComponent(m[1]))],
   ["GET", /^\/api\/admin\/stats$/, admin.adminStats],
@@ -342,6 +343,7 @@ const routes = [
   ["POST", /^\/api\/admin\/users\/([^/]+)\/approve$/, (req, env, url, m) => admin.adminApprove(req, env, decodeURIComponent(m[1]))],
   ["POST", /^\/api\/admin\/users\/([^/]+)\/block$/, (req, env, url, m) => admin.adminBlock(req, env, decodeURIComponent(m[1]))],
   ["POST", /^\/api\/admin\/users\/([^/]+)\/unblock$/, (req, env, url, m) => admin.adminUnblock(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/admin\/users\/([^/]+)\/mark-email-verified$/, (req, env, url, m) => admin.adminMarkEmailVerified(req, env, decodeURIComponent(m[1]))],
   ["GET", /^\/api\/admin\/visits$/, (req, env, url) => admin.adminVisits(req, env, url)],
   ["GET", /^\/api\/admin\/settings$/, admin.adminGetSettings],
   ["POST", /^\/api\/admin\/settings$/, admin.adminSetSettings],
@@ -377,6 +379,34 @@ const routes = [
   ["POST", /^\/api\/tool-events$/, toolEvent],
 ];
 
+// Client-identity hardening (grace period): the real apps send
+// X-BCW-Client: public/<version> or admin/<version> on every request.
+// Requests to sensitive auth/admin endpoints without a valid header are
+// FLAGGED in security_events (at most one row per IP per hour) but NOT
+// rejected yet, so already-installed older bundles keep working. Once
+// OTA adoption is confirmed, this can become a rejection.
+const CLIENT_HEADER_PATHS = new Set([
+  "/api/auth/register", "/api/auth/login", "/api/auth/verify",
+  "/api/auth/forgot", "/api/auth/reset", "/api/admin/login",
+  "/api/admin/recover",
+]);
+async function flagMissingClientHeader(request, env, path) {
+  if (!CLIENT_HEADER_PATHS.has(path)) return;
+  const header = String(request.headers.get("x-bcw-client") || "").trim();
+  if (/^(public|admin)\/[0-9]+(\.[0-9]+){1,2}$/.test(header)) return;
+  try {
+    const ip = clientIp(request);
+    const recent = await first(env,
+      `SELECT id FROM security_events
+        WHERE type = 'missing_client_header' AND ip = ?
+          AND created_at > datetime('now', '-1 hour') LIMIT 1`, ip);
+    if (!recent) {
+      await logSecurityEvent(env, "missing_client_header",
+        `${path} header=${header.slice(0, 40) || "(none)"}`, ip);
+    }
+  } catch { /* flagging must never break the request */ }
+}
+
 export default {
   async fetch(request, env) {
     if (request.method === "OPTIONS") {
@@ -385,6 +415,7 @@ export default {
     try {
       const url = new URL(request.url);
       const path = url.pathname.replace(/\/+$/, "") || "/";
+      await flagMissingClientHeader(request, env, path);
       for (const [method, pattern, handler] of routes) {
         if (method !== request.method) continue;
         const match = path.match(pattern);

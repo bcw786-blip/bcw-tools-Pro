@@ -29,9 +29,12 @@ export function errorMessage(err, data) {
 }
 
 // getToken: () => current session token for this app ("" when signed out).
-export function makeRequest(getToken) {
+// client: "public" or "admin" — sent as X-BCW-Client so the backend can
+// tell real-app traffic from other callers (flagged only for now).
+export const CLIENT_VERSION = "1.3.4";
+export function makeRequest(getToken, client = "public") {
   async function request(path, opts = {}) {
-    const headers = { ...(opts.headers || {}) };
+    const headers = { "X-BCW-Client": `${client}/${CLIENT_VERSION}`, ...(opts.headers || {}) };
     let body = opts.body;
     if (body !== undefined && !(body instanceof FormData)) {
       headers["Content-Type"] = "application/json";

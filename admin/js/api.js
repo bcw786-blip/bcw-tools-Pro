@@ -5,7 +5,7 @@ import { store } from "./store.js";
 import { makeRequest, apiBase, ApiError } from "../../frontend/js/http.js";
 
 export { apiBase, ApiError };
-const { request, post } = makeRequest(() => store.adminToken);
+const { request, post } = makeRequest(() => store.adminToken, "admin");
 
 export const api = {
   adminSetupStatus: () => request("/api/admin/setup-status", { auth: false }),
@@ -21,7 +21,9 @@ export const api = {
   },
   adminApprove: (id) => post(`/api/admin/users/${encodeURIComponent(id)}/approve`, {}),
   adminBlock: (id, blocked = true) =>
-    post(`/api/admin/users/${encodeURIComponent(id)}/block`, { blocked }),
+    post(`/api/admin/users/${encodeURIComponent(id)}/${blocked ? "block" : "unblock"}`, {}),
+  adminMarkEmailVerified: (id) =>
+    post(`/api/admin/users/${encodeURIComponent(id)}/mark-email-verified`, {}),
   adminVisits: (page = 1) => request(`/api/admin/visits?page=${page}`),
   adminGetSettings: () => request("/api/admin/settings"),
   adminSaveSettings: (payload) =>
@@ -37,8 +39,10 @@ export const api = {
   adminChangePassword: (payload) => post("/api/admin/change-password", payload),
   // Admin team management (owner only; backend enforces it too)
   adminListAdmins: () => request("/api/admin/admins"),
-  adminAddAdmin: (email, temporaryPassword) =>
-    post("/api/admin/admins", { email, temporaryPassword }),
+  adminAddAdmin: (email, temporaryPassword, permissions) =>
+    post("/api/admin/admins", { email, temporaryPassword, permissions }),
+  adminSetAdminPermissions: (id, permissions) =>
+    post(`/api/admin/admins/${encodeURIComponent(id)}/permissions`, { permissions }),
   adminResetAdminPassword: (id, temporaryPassword) =>
     post(`/api/admin/admins/${encodeURIComponent(id)}/reset-password`, { temporaryPassword }),
   adminDisableAdmin: (id) => post(`/api/admin/admins/${encodeURIComponent(id)}/disable`, {}),

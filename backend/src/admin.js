@@ -1,8 +1,9 @@
 // Admin team: ONE owner (created by the one-time setup) plus team admins
-// the owner adds inside BCW Admin. Owner-only: admin management, Email
-// Settings (Brevo key), announcements/settings, OTA publishing. Team
-// admins: users/visits viewing, approve/block, search/copy. Permissions
-// are enforced here on the server, never only by hiding UI.
+// the owner adds inside BCW Admin. Every team admin has per-permission
+// rights the owner sets at creation and can edit later (checkboxes in
+// Admin team). The owner always has every permission and can never be
+// restricted, disabled, demoted or removed. Permissions are enforced
+// here on the server on every endpoint, never only by hiding UI.
 // Also: login, recovery-key reset, stats, user categories/search,
 // approve/block/unblock, visits, settings, test email, OTA publishing.
 import {
@@ -21,6 +22,59 @@ import { emailStatus, emailDiagnostics, saveBrevoApiKey, saveSenderEmail, sendTe
 
 function adminEmail(env) {
   return normalizeEmail(env.ADMIN_EMAIL || "");
+}
+
+// ---------- Per-admin permission rights ----------
+// Stored as JSON in admins.permissions. Owner: always all true.
+// Existing team admins with no stored value migrate to the defaults.
+export const PERMISSION_KEYS = [
+  "viewUsers", "approveUsers", "blockUsers", "copyUsers", "viewVisits",
+  "markEmailVerified", "manageSettings", "emailSettings", "otaPublish",
+  "manageAdmins",
+];
+export const DEFAULT_PERMISSIONS = Object.freeze({
+  viewUsers: true, approveUsers: true, blockUsers: true, copyUsers: true,
+  viewVisits: true, markEmailVerified: false, manageSettings: false,
+  emailSettings: false, otaPublish: false, manageAdmins: false,
+});
+export function effectivePermissions(admin) {
+  if (!admin) return { ...DEFAULT_PERMISSIONS };
+  if (admin.role === "owner") {
+    return Object.fromEntries(PERMISSION_KEYS.map((k) => [k, true]));
+  }
+  let stored = null;
+  if (admin.permissions && typeof admin.permissions === "object") stored = admin.permissions;
+  else if (typeof admin.permissions === "string" && admin.permissions.trim()) {
+    try { stored = JSON.parse(admin.permissions); } catch { stored = null; }
+  }
+  const out = {};
+  for (const k of PERMISSION_KEYS) {
+    // Stored rights are complete: a missing key means OFF. Only a
+    // legacy row with nothing stored gets the defaults.
+    out[k] = stored ? Boolean(stored[k]) : DEFAULT_PERMISSIONS[k];
+  }
+  return out;
+}
+export function hasPermission(admin, key) {
+  return Boolean(effectivePermissions(admin)[key]);
+}
+/**
+ * Clean a permissions object from the owner. Unknown keys dropped.
+ * A non-owner manager can never grant a permission they do not hold
+ * themselves (no privilege escalation); the owner can grant anything.
+ */
+export function sanitizePermissions(input, actor) {
+  const out = { ...DEFAULT_PERMISSIONS };
+  if (input && typeof input === "object" && !Array.isArray(input)) {
+    for (const k of PERMISSION_KEYS) {
+      if (k in input) out[k] = Boolean(input[k]);
+    }
+  }
+  if (actor && actor.role !== "owner") {
+    const mine = effectivePermissions(actor);
+    for (const k of PERMISSION_KEYS) if (!mine[k]) out[k] = false;
+  }
+  return out;
 }
 
 async function storedAdminHash(env) {
@@ -42,8 +96,15 @@ export async function ensureAdminsTable(env) {
     must_change_password INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     created_by TEXT,
-    last_login_at TEXT
+    last_login_at TEXT,
+    permissions TEXT
   )`);
+  // Migration for live databases created before per-admin rights:
+  // add the column once; existing rows keep NULL = default rights.
+  const cols = await all(env, "PRAGMA table_info(admins)");
+  if (!cols.some((c) => c.name === "permissions")) {
+    await run(env, "ALTER TABLE admins ADD COLUMN permissions TEXT");
+  }
   await run(env, "CREATE INDEX IF NOT EXISTS idx_admins_role ON admins (role, status)");
   adminsTableReady = true;
 }
@@ -56,6 +117,7 @@ export function publicAdmin(a) {
     recoveryKeySet: Boolean(a.recovery_key_hash),
     createdAt: a.created_at, createdBy: a.created_by || null,
     lastLoginAt: a.last_login_at || null,
+    permissions: effectivePermissions(a),
   };
 }
 
@@ -138,10 +200,23 @@ export async function requireOwner(request, env) {
   return admin;
 }
 
-/** Who am I (used by BCW Admin to show/hide owner-only sections). */
+/** Permission gate: owner always passes; team admin needs the right. */
+export async function requirePermission(request, env, ...keys) {
+  const admin = await requireAdmin(request, env);
+  if (admin.role === "owner") return admin;
+  const perms = effectivePermissions(admin);
+  if (!keys.some((k) => perms[k])) {
+    throw new ApiError(403, "permission_denied",
+      "You do not have permission for this. Ask the owner to turn it on in Admin team, Rights.");
+  }
+  return admin;
+}
+
+/** Who am I (used by BCW Admin to show/hide sections by rights). */
 export async function adminMe(request, env) {
   const admin = await requireAdmin(request, env, { allowMustChange: true });
   return ok({ admin: publicAdmin(admin), email: admin.email, role: admin.role,
+    permissions: effectivePermissions(admin),
     mustChangePassword: Boolean(admin.must_change_password) });
 }
 
@@ -236,6 +311,7 @@ export async function adminLogin(request, env) {
   const token = await createSession(env, admin.id, "admin", request, ADMIN_SESSION_DAYS);
   const mustChange = Boolean(admin.must_change_password);
   return ok({ token, role: admin.role, email: admin.email,
+    permissions: effectivePermissions(admin),
     mustChangePassword: mustChange,
     message: mustChange
       ? "Welcome. Please set your own new password first."
@@ -335,7 +411,7 @@ export async function adminChangePassword(request, env) {
 // on first login they must set their own password before the dashboard.
 
 export async function adminListAdmins(request, env) {
-  await requireOwner(request, env);
+  await requirePermission(request, env, "manageAdmins");
   const rows = await all(env,
     `SELECT * FROM admins
      ORDER BY CASE role WHEN 'owner' THEN 0 ELSE 1 END, created_at ASC`);
@@ -343,7 +419,7 @@ export async function adminListAdmins(request, env) {
 }
 
 export async function adminAddAdmin(request, env) {
-  const owner = await requireOwner(request, env);
+  const owner = await requirePermission(request, env, "manageAdmins");
   await rateLimit(env, `admin-add-admin:${clientIp(request)}`, 20, 3600);
   const body = await readBody(request);
   const email = normalizeEmail(pick(body, "email"));
@@ -357,14 +433,17 @@ export async function adminAddAdmin(request, env) {
     throw new ApiError(409, "admin_exists",
       "This email is already an admin. Reset their password or enable them instead.");
   }
+  const permissions = sanitizePermissions(pick(body, "permissions"), owner);
   const id = crypto.randomUUID();
   await run(env,
     `INSERT INTO admins
        (id, email, password_hash, recovery_key_hash, role, status,
-        must_change_password, created_at, created_by)
-     VALUES (?, ?, ?, NULL, 'admin', 'active', 1, ?, ?)`,
-    id, email, await hashPassword(temporaryPassword), nowIso(), owner.email);
-  await logSecurityEvent(env, "admin_added", email, clientIp(request));
+        must_change_password, created_at, created_by, permissions)
+     VALUES (?, ?, ?, NULL, 'admin', 'active', 1, ?, ?, ?)`,
+    id, email, await hashPassword(temporaryPassword), nowIso(), owner.email,
+    JSON.stringify(permissions));
+  await logSecurityEvent(env, "admin_added",
+    `${email} by ${owner.email}`, clientIp(request));
   const created = await getAdminById(env, id);
   return ok({ admin: publicAdmin(created),
     message: `Admin added: ${email}. Give them the BCW Admin app and this temporary password. On first log in they will set their own password.` }, 201);
@@ -381,9 +460,12 @@ async function loadTeamAdmin(env, id) {
 }
 
 export async function adminResetAdminPassword(request, env, id) {
-  await requireOwner(request, env);
+  const actor = await requirePermission(request, env, "manageAdmins");
   await rateLimit(env, `admin-reset-admin:${clientIp(request)}`, 20, 3600);
   const target = await loadTeamAdmin(env, id);
+  if (actor.id === target.id) {
+    throw new ApiError(403, "self_protected", "Use Change password for your own password.");
+  }
   const body = await readBody(request);
   const temporaryPassword =
     pick(body, "temporaryPassword", "temporary_password", "newPassword", "password");
@@ -399,8 +481,11 @@ export async function adminResetAdminPassword(request, env, id) {
 }
 
 export async function adminSetAdminStatus(request, env, id, status) {
-  await requireOwner(request, env);
+  const actor = await requirePermission(request, env, "manageAdmins");
   const target = await loadTeamAdmin(env, id);
+  if (actor.id === target.id) {
+    throw new ApiError(403, "self_protected", "You cannot disable or enable yourself.");
+  }
   await run(env, "UPDATE admins SET status = ? WHERE id = ?", status, target.id);
   if (status === "disabled") await deleteUserSessions(env, target.id);
   await logSecurityEvent(env,
@@ -419,13 +504,36 @@ export function adminEnableAdmin(request, env, id) {
 }
 
 export async function adminRemoveAdmin(request, env, id) {
-  await requireOwner(request, env);
+  const actor = await requirePermission(request, env, "manageAdmins");
   const target = await loadTeamAdmin(env, id);
+  if (actor.id === target.id) {
+    throw new ApiError(403, "self_protected", "You cannot remove yourself.");
+  }
   await deleteUserSessions(env, target.id);
   await run(env, "DELETE FROM admins WHERE id = ?", target.id);
   await logSecurityEvent(env, "admin_removed", target.email, clientIp(request));
   return ok({ removed: true, email: target.email,
     message: `Admin removed: ${target.email}.` });
+}
+
+/** Edit one team admin's rights (owner, or a manager who cannot grant
+ *  rights they do not hold and can never edit their own rights). */
+export async function adminSetAdminPermissions(request, env, id) {
+  const actor = await requirePermission(request, env, "manageAdmins");
+  const target = await loadTeamAdmin(env, id); // owner target -> 403
+  if (actor.id === target.id) {
+    throw new ApiError(403, "self_protected",
+      "You cannot change your own rights. Ask the owner.");
+  }
+  const body = await readBody(request);
+  const permissions = sanitizePermissions(pick(body, "permissions") ?? body, actor);
+  await run(env, "UPDATE admins SET permissions = ? WHERE id = ?",
+    JSON.stringify(permissions), target.id);
+  const on = PERMISSION_KEYS.filter((k) => permissions[k]).join(", ") || "none";
+  await logSecurityEvent(env, "admin_permissions_changed",
+    `${target.email} rights: ${on} (by ${actor.email})`, clientIp(request));
+  return ok({ admin: publicAdmin(await getAdminById(env, target.id)),
+    message: `Rights saved for ${target.email}.` });
 }
 
 /** Owner may promote a team admin to owner; an owner can never be demoted. */
@@ -448,7 +556,7 @@ export async function adminSetAdminRole(request, env, id) {
 // ---------- Stats / users ----------
 
 export async function adminStats(request, env) {
-  const me = await requireAdmin(request, env);
+  const me = await requirePermission(request, env, "viewUsers", "viewVisits");
   const counts = await all(env,
     `SELECT status, COUNT(*) AS n FROM users GROUP BY status`);
   const byStatus = Object.fromEntries(counts.map((r) => [r.status, r.n]));
@@ -498,7 +606,7 @@ export async function adminStats(request, env) {
     guestVisitsToday: guestVisits?.today || 0,
     todayPk: today,
     toolUsage: tools.map((t) => ({ tool: t.tool, count: t.n })),
-    email: me.role === "owner" ? await emailStatus(env) : null,
+    email: hasPermission(me, "emailSettings") ? await emailStatus(env) : null,
   });
 }
 
@@ -510,7 +618,7 @@ const CATEGORIES = {
 };
 
 export async function adminUsers(request, env, url) {
-  await requireAdmin(request, env);
+  await requirePermission(request, env, "viewUsers");
   const category = (url.searchParams.get("category") || "all").toLowerCase();
   if (!(category in CATEGORIES)) {
     throw new ApiError(400, "category_invalid",
@@ -577,7 +685,8 @@ export async function adminUsers(request, env, url) {
 }
 
 async function setUserStatus(request, env, userId, action) {
-  await requireAdmin(request, env);
+  const actor = await requirePermission(request, env,
+    action === "approve" ? "approveUsers" : "blockUsers");
   const user = await getUserById(env, userId);
   if (!user) throw new ApiError(404, "user_not_found", "User not found.");
   const now = nowIso();
@@ -604,7 +713,8 @@ async function setUserStatus(request, env, userId, action) {
   const fresh = await getUserById(env, userId);
   await run(env, "UPDATE users SET search_text = ? WHERE id = ?",
     buildSearchText(userSearchFields(fresh)), userId);
-  await logSecurityEvent(env, `user_${action}`, user.email, clientIp(request), userId);
+  await logSecurityEvent(env, `user_${action}`,
+    `${user.email} by ${actor.email}`, clientIp(request), userId);
   const messages = {
     approve: "User approved. Their app will enter automatically on its next check.",
     block: "User blocked.",
@@ -617,10 +727,43 @@ export function adminApprove(request, env, userId) { return setUserStatus(reques
 export function adminBlock(request, env, userId) { return setUserStatus(request, env, userId, "block"); }
 export function adminUnblock(request, env, userId) { return setUserStatus(request, env, userId, "unblock"); }
 
+/**
+ * Manual email verification override: for a user whose code email never
+ * arrived. Owner always; team admin only if the owner turned on their
+ * "Mark email verified" right (default OFF). Moves the user to waiting
+ * for approval; approval itself is still a separate step.
+ */
+export async function adminMarkEmailVerified(request, env, userId) {
+  const actor = await requirePermission(request, env, "markEmailVerified");
+  const user = await getUserById(env, userId);
+  if (!user) throw new ApiError(404, "user_not_found", "User not found.");
+  if (user.status === "blocked") {
+    throw new ApiError(409, "user_blocked",
+      "This user is blocked. Unblock them first, then mark the email verified.");
+  }
+  const now = nowIso();
+  const nextStatus = user.status === "approved" ? "approved" : "waiting";
+  await run(env,
+    `UPDATE users SET status = ?,
+       email_verified_at = COALESCE(email_verified_at, ?), updated_at = ?
+     WHERE id = ?`,
+    nextStatus, now, now, userId);
+  await run(env, "DELETE FROM email_verifications WHERE user_id = ?", userId);
+  const fresh = await getUserById(env, userId);
+  await run(env, "UPDATE users SET search_text = ? WHERE id = ?",
+    buildSearchText(userSearchFields(fresh)), userId);
+  await logSecurityEvent(env, "email_marked_verified",
+    `${user.email} by ${actor.email}`, clientIp(request), userId);
+  return ok({ user: publicUser(fresh), status: fresh.status,
+    message: nextStatus === "approved"
+      ? "Email marked verified. This user is already approved."
+      : "Email marked verified. This user is now waiting for approval." });
+}
+
 // ---------- Visits ----------
 
 export async function adminVisits(request, env, url) {
-  await requireAdmin(request, env);
+  await requirePermission(request, env, "viewVisits");
   const page = Math.max(1, Number.parseInt(url.searchParams.get("page") || "1", 10) || 1);
   const pageSize = 20;
   const date = cleanString(url.searchParams.get("date") || "", 10);
@@ -661,7 +804,7 @@ export async function adminVisits(request, env, url) {
 // ---------- Settings / email / OTA publishing ----------
 
 export async function adminGetSettings(request, env) {
-  await requireOwner(request, env);
+  const actor = await requirePermission(request, env, "manageSettings", "emailSettings");
   const email = await emailStatus(env);
   const announcementTitle = (await getSetting(env, "announcement_title", "")) || "";
   const announcementBody = (await getSetting(env, "announcement_body", "")) || "";
@@ -671,15 +814,28 @@ export async function adminGetSettings(request, env) {
     announcement: (await getSetting(env, "announcement", "")) || "",
     settings: { announcementTitle, announcementBody, emailVerificationEnabled },
     toolVisibility: await getJsonSetting(env, "tool_visibility", {}),
-    email, // status only: configured/source/sender; the key is never returned
+    email: hasPermission(actor, "emailSettings") ? email : null, // status only; key never returned
     recoveryKeySet: Boolean((await getOwner(env))?.recovery_key_hash),
     appVersion: await getJsonSetting(env, "app_version", null),
   });
 }
 
 export async function adminSetSettings(request, env) {
-  await requireOwner(request, env);
+  const actor = await requirePermission(request, env, "manageSettings", "emailSettings");
   const body = await readBody(request);
+  const wantsSettings = ["announcement", "announcementTitle", "announcementBody",
+    "emailVerificationEnabled", "toolVisibility", "tool_visibility", "tools"]
+    .some((k) => body[k] !== undefined);
+  if (wantsSettings && !hasPermission(actor, "manageSettings")) {
+    throw new ApiError(403, "permission_denied",
+      "You do not have permission for announcements and settings. Ask the owner.");
+  }
+  const brevoKeyEarly = pick(body, "brevoApiKey", "brevo_api_key");
+  if (typeof brevoKeyEarly === "string" && brevoKeyEarly.trim() &&
+      !hasPermission(actor, "emailSettings")) {
+    throw new ApiError(403, "permission_denied",
+      "You do not have permission for email settings. Ask the owner.");
+  }
   if (body.announcement !== undefined) {
     await setSetting(env, "announcement", cleanString(body.announcement, 2000));
   }
@@ -725,7 +881,7 @@ export async function adminSetSettings(request, env) {
 // in D1 (see email.js), never returned, and an empty field never erases it.
 
 export async function adminGetEmailSettings(request, env) {
-  await requireOwner(request, env);
+  await requirePermission(request, env, "emailSettings");
   const email = await emailStatus(env);
   return ok({
     email,
@@ -736,7 +892,7 @@ export async function adminGetEmailSettings(request, env) {
 }
 
 export async function adminSaveEmailSettings(request, env) {
-  await requireOwner(request, env);
+  await requirePermission(request, env, "emailSettings");
   await rateLimit(env, `admin-email-settings:${clientIp(request)}`, 20, 3600);
   const body = await readBody(request);
   const brevoKey = pick(body, "brevoApiKey", "brevo_api_key", "apiKey", "key");
@@ -766,7 +922,7 @@ export async function adminSaveEmailSettings(request, env) {
 }
 
 export async function adminTestEmail(request, env) {
-  await requireOwner(request, env);
+  await requirePermission(request, env, "emailSettings");
   await rateLimit(env, `admin-test-email:${clientIp(request)}`, 10, 3600);
   const body = await readBody(request).catch(() => ({}));
   const to = normalizeEmail(pick(body, "to", "email") || adminEmail(env));
@@ -782,7 +938,7 @@ export async function adminTestEmail(request, env) {
 
 /** Owner-only: why is email not arriving? (key, sender verification, events) */
 export async function adminEmailDiagnostics(request, env) {
-  await requireOwner(request, env);
+  await requirePermission(request, env, "emailSettings");
   await rateLimit(env, `admin-email-diagnostics:${clientIp(request)}`, 20, 3600);
   const diagnostics = await emailDiagnostics(env);
   // Store ONLY the latest report, overwriting the same settings key every
@@ -805,7 +961,7 @@ export async function adminEmailDiagnostics(request, env) {
 
 /** Publish OTA version info / bundle manifest (see README "OTA design"). */
 export async function adminSetAppVersion(request, env) {
-  await requireOwner(request, env);
+  await requirePermission(request, env, "otaPublish");
   const body = await readBody(request);
   const version = cleanString(pick(body, "version"), 40);
   if (!version) throw new ApiError(400, "version_required", "Enter the new app version.");

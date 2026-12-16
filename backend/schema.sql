@@ -52,7 +52,8 @@ CREATE TABLE IF NOT EXISTS admins (
   must_change_password INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   created_by TEXT,
-  last_login_at TEXT
+  last_login_at TEXT,
+  permissions TEXT                          -- JSON per-admin rights; NULL = defaults, owner = all
 );
 CREATE INDEX IF NOT EXISTS idx_admins_role ON admins (role, status);
 
