@@ -31,6 +31,8 @@ const STRINGS = {
     approve:"Approve", block:"Block", unblock:"Unblock",
     save:"Save", delete:"Delete", open:"Open", download:"Download",
     errorGeneric:"Something went wrong. Please try again.",
+    passwordHint:"Password must be at least 8 characters long.",
+    passwordTooShort:"Password must be at least 8 characters long. Please make it longer.",
     networkError:"Could not reach the server. Check your internet and try again.",
   },
   ur: {
@@ -59,6 +61,8 @@ const STRINGS = {
     approve:"منظور کریں", block:"بلاک کریں", unblock:"بلاک ختم کریں",
     save:"محفوظ کریں", delete:"حذف کریں", open:"کھولیں", download:"ڈاؤن لوڈ",
     errorGeneric:"کچھ غلط ہو گیا۔ براہ کرم دوبارہ کوشش کریں۔",
+    passwordHint:"پاس ورڈ کم از کم 8 حروف کا ہونا چاہیے۔",
+    passwordTooShort:"پاس ورڈ کم از کم 8 حروف کا ہونا چاہیے۔ براہ کرم اسے لمبا کریں۔",
     networkError:"سرور تک رسائی نہیں ہوئی۔ انٹرنیٹ چیک کر کے دوبارہ کوشش کریں۔",
   },
   ar: {
@@ -87,6 +91,8 @@ const STRINGS = {
     approve:"موافقة", block:"حظر", unblock:"إلغاء الحظر",
     save:"حفظ", delete:"حذف", open:"فتح", download:"تنزيل",
     errorGeneric:"حدث خطأ. يرجى المحاولة مرة أخرى.",
+    passwordHint:"يجب أن تكون كلمة المرور 8 أحرف على الأقل.",
+    passwordTooShort:"يجب أن تكون كلمة المرور 8 أحرف على الأقل. يرجى جعلها أطول.",
     networkError:"تعذّر الوصول إلى الخادم. تحقق من الإنترنت وحاول مرة أخرى.",
   },
   hi: {
@@ -115,6 +121,8 @@ const STRINGS = {
     approve:"मंज़ूर करें", block:"ब्लॉक करें", unblock:"ब्लॉक हटाएँ",
     save:"सहेजें", delete:"हटाएँ", open:"खोलें", download:"डाउनलोड",
     errorGeneric:"कुछ गलत हो गया। कृपया फिर कोशिश करें।",
+    passwordHint:"पासवर्ड कम से कम 8 अक्षरों का होना चाहिए।",
+    passwordTooShort:"पासवर्ड कम से कम 8 अक्षरों का होना चाहिए। कृपया इसे लंबा करें।",
     networkError:"सर्वर तक नहीं पहुँच सके। इंटरनेट जाँचकर फिर कोशिश करें।",
   },
 };

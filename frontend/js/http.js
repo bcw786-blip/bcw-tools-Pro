@@ -8,7 +8,24 @@ export function apiBase() {
 }
 
 export class ApiError extends Error {
-  constructor(message, status, data) { super(message); this.status = status; this.data = data; }
+  constructor(message, status, data) {
+    super(errorMessage(message, data));
+    this.status = status; this.data = data;
+    this.code = (data && data.error && typeof data.error === "object" && data.error.code) || (data && data.code) || "";
+  }
+}
+
+// Backend errors arrive as { error: { code, message }, message }.
+// Always reduce any error shape to a human string — never "[object Object]".
+export function errorMessage(err, data) {
+  const pick = (v) => {
+    if (!v) return "";
+    if (typeof v === "string") return v;
+    if (typeof v === "object") return pick(v.message) || pick(v.error) || "";
+    return "";
+  };
+  return pick(err) || pick(data && data.error) || pick(data && data.message) ||
+    pick(err && err.message) || t("errorGeneric");
 }
 
 // getToken: () => current session token for this app ("" when signed out).
@@ -32,8 +49,7 @@ export function makeRequest(getToken) {
     let data = null;
     try { data = text ? JSON.parse(text) : null; } catch { data = { message: text }; }
     if (!res.ok) {
-      const msg = (data && (data.error || data.message)) || t("errorGeneric");
-      throw new ApiError(msg, res.status, data);
+      throw new ApiError(errorMessage(null, data), res.status, data);
     }
     return data;
   }

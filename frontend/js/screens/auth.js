@@ -4,6 +4,7 @@
 // Verify, Send a new code. (Email/password are never asked again there.)
 import { el, button, heading, field, textInput, announce } from "../ui.js";
 import { api } from "../api.js";
+import { errorMessage } from "../http.js";
 import { store } from "../store.js";
 import { deviceInfo } from "../device.js";
 import { t, getLanguage } from "../i18n.js";
@@ -35,16 +36,16 @@ function statusLine() {
   const p = el("p", { class: "hint", role: "status" });
   return {
     node: p,
-    ok(msg) { p.className = "success"; p.textContent = msg; announce(msg); },
-    err(msg) { p.className = "error"; p.textContent = msg; announce(msg, true); },
-    info(msg) { p.className = "hint"; p.textContent = msg; announce(msg); },
+    ok(msg) { msg = errorMessage(msg); p.className = "success"; p.textContent = msg; announce(msg); },
+    err(msg) { msg = errorMessage(msg); p.className = "error"; p.textContent = msg; announce(msg, true); },
+    info(msg) { msg = errorMessage(msg); p.className = "hint"; p.textContent = msg; announce(msg); },
   };
 }
 async function run(btn, status, fn) {
   btn.disabled = true;
   try { await fn(); }
   catch (e) {
-    let msg = e.message || t("errorGeneric");
+    let msg = errorMessage(e);
     const left = e.data && (e.data.attemptsRemaining ?? e.data.attempts_left);
     if (left !== undefined && left !== null) msg += ` Attempts remaining: ${left}.`;
     const wait = e.data && (e.data.retryAfterSeconds ?? e.data.retry_after_seconds);
@@ -85,9 +86,10 @@ export function registerScreen(ctx) {
   const whatsapp = textInput({ type: "tel", autocomplete: "tel", inputmode: "tel" });
   const password = textInput({ type: "password", autocomplete: "new-password" });
   const btn = button(t("createAccount"), () => run(btn, status, async () => {
-    if (!name.value.trim() || !email.value.trim() || !password.value) {
-      status.err(`${t("fullName")}. ${t("email")}. ${t("password")}.`); return;
+    if (!name.value.trim() || !email.value.trim() || !whatsapp.value.trim() || !password.value) {
+      status.err(`${t("fullName")}. ${t("email")}. ${t("whatsapp")}. ${t("password")}.`); return;
     }
+    if (password.value.length < 8) { status.err(t("passwordTooShort")); password.focus(); return; }
     const data = await api.register({
       name: name.value.trim(), email: email.value.trim(),
       whatsapp: whatsapp.value.trim(), password: password.value,
@@ -96,8 +98,11 @@ export function registerScreen(ctx) {
     store.pendingEmail = email.value.trim();
     if (data && data.token) store.userToken = data.token;
     // Next step is always the code screen (unless backend already approved).
+    // Even if the email could not be sent, the code screen has
+    // "Send a new code", so the user is never stranded.
+    if (data && data.message) announce(errorMessage(data.message));
     if (userStatus(pickUser(data)) === "approved" && data.token) ctx.openHome(pickUser(data));
-    else ctx.nav.reset((c) => verifyScreen(c));
+    else ctx.nav.reset((c) => verifyScreen(c, data && data.emailSent === false ? errorMessage(data.message) : ""));
   }), { primary: true });
   return el("section", {}, [
     heading(t("register")),
@@ -105,12 +110,13 @@ export function registerScreen(ctx) {
     field(t("email"), email),
     field(t("whatsapp"), whatsapp),
     field(t("password"), password),
+    el("p", { class: "hint", text: t("passwordHint") }),
     status.node, btn,
     button(t("haveAccount"), () => ctx.nav.reset((c) => loginScreen(c))),
   ]);
 }
 
-export function verifyScreen(ctx) {
+export function verifyScreen(ctx, initialMessage = "") {
   const status = statusLine();
   const code = textInput({
     inputmode: "numeric", autocomplete: "one-time-code",
@@ -127,6 +133,7 @@ export function verifyScreen(ctx) {
     const data = await api.resend(store.pendingEmail);
     status.ok((data && data.message) || t("resendCode"));
   }));
+  if (initialMessage) status.err(initialMessage);
   // Code only + Verify + Send a new code. Nothing else on this screen.
   return el("section", {}, [
     heading(t("verifyTitle")),
@@ -152,7 +159,7 @@ export function waitingScreen(ctx) {
     } catch (e) {
       if (stopped) return;
       if (e.status === 401) { store.clearUser(); ctx.openLogin(); }
-      else if (manual) status.err(e.message || t("errorGeneric"));
+      else if (manual) status.err(errorMessage(e));
       // Silent on background polls: a dropped connection must not nag.
     }
   }
@@ -193,6 +200,7 @@ export function resetScreen(ctx) {
   const password = textInput({ type: "password", autocomplete: "new-password" });
   const btn = button(t("setNewPassword"), () => run(btn, status, async () => {
     if (!code.value.trim() || !password.value) { status.err(`${t("code")}. ${t("newPassword")}.`); return; }
+    if (password.value.length < 8) { status.err(t("passwordTooShort")); password.focus(); return; }
     const data = await api.reset(store.pendingEmail, code.value.trim(), password.value);
     if (data && data.token) routeAfterAuth(ctx, data);
     else { announce(t("setNewPassword")); ctx.openLogin(); }
@@ -206,6 +214,7 @@ export function resetScreen(ctx) {
     el("p", { text: t("resetHint") }),
     field(t("code"), code),
     field(t("newPassword"), password),
+    el("p", { class: "hint", text: t("passwordHint") }),
     status.node, btn, resendBtn,
     button(t("back"), () => ctx.nav.back()),
   ]);
