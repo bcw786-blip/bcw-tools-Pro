@@ -17,11 +17,12 @@ import org.json.JSONObject;
 
 /**
  * Self-hosted OTA web-bundle updater.
- * On launch: if a downloaded bundle exists it is served (next-launch apply).
- * In background: check backend manifest, download newer zip bundle, verify
+ * On launch (before the WebView loads): check backend manifest with short
+ * timeouts, download newer zip bundle, verify
  * SHA-256, unzip to staging, atomically swap into ota/current keeping the
- * previous bundle as ota/previous for rollback. Any failure leaves the
- * current/bundled version untouched.
+ * previous bundle as ota/previous for rollback, then serve the new bundle
+ * in the SAME launch. Any failure/timeout leaves the current/bundled
+ * version untouched and the app opens with it immediately.
  */
 public final class OtaUpdater {
     private static final String TAG = "BCW-OTA";
@@ -41,13 +42,15 @@ public final class OtaUpdater {
         return null;
     }
 
-    public static void checkInBackground(Context ctx) {
-        final Context app = ctx.getApplicationContext();
-        new Thread(new Runnable() {
-            public void run() {
-                try { check(app); } catch (Exception e) { Log.w(TAG, "OTA check failed, keeping current bundle", e); }
-            }
-        }, "bcw-ota").start();
+    /** Blocking pre-load check. Returns true if a new bundle was applied.
+     *  Short timeouts: offline/slow network returns false quickly and the
+     *  caller loads the current bundle without hanging. */
+    public static boolean checkBeforeLoad(Context ctx) {
+        try { return check(ctx.getApplicationContext()); }
+        catch (Exception e) {
+            Log.w(TAG, "OTA check failed, keeping current bundle", e);
+            return false;
+        }
     }
 
     static int compareVersions(String a, String b) {
@@ -64,7 +67,7 @@ public final class OtaUpdater {
         catch (Exception e) { return 0; }
     }
 
-    private static void check(Context ctx) throws Exception {
+    private static boolean check(Context ctx) throws Exception {
         SharedPreferences prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         String currentVersion = prefs.getString("version", BUNDLED_VERSION);
         JSONObject manifest = new JSONObject(httpGetString(MANIFEST_URL));
@@ -72,10 +75,10 @@ public final class OtaUpdater {
         String bundleUrl = manifest.optString("bundleUrl", "");
         String sha = manifest.optString("bundleSha256", "");
         String minNative = manifest.optString("minNativeVersion", "");
-        if (version.isEmpty() || bundleUrl.isEmpty() || "null".equals(bundleUrl)) return;
-        if (compareVersions(version, currentVersion) <= 0) return;
+        if (version.isEmpty() || bundleUrl.isEmpty() || "null".equals(bundleUrl)) return false;
+        if (compareVersions(version, currentVersion) <= 0) return false;
         if (!minNative.isEmpty() && !"null".equals(minNative)
-                && compareVersions(BUNDLED_VERSION, minNative) < 0) return;
+                && compareVersions(BUNDLED_VERSION, minNative) < 0) return false;
 
         File otaDir = new File(ctx.getFilesDir(), "ota");
         otaDir.mkdirs();
@@ -105,12 +108,13 @@ public final class OtaUpdater {
             throw new IllegalStateException("OTA swap failed (current)");
         }
         prefs.edit().putString("version", version).apply();
-        Log.i(TAG, "OTA bundle " + version + " ready for next launch");
+        Log.i(TAG, "OTA bundle " + version + " applied for this launch");
+        return true;
     }
 
     private static String httpGetString(String url) throws Exception {
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
-        c.setConnectTimeout(10000); c.setReadTimeout(15000);
+        c.setConnectTimeout(3000); c.setReadTimeout(4000);
         try (InputStream in = c.getInputStream();
              java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream()) {
             byte[] buf = new byte[8192]; int n;
@@ -121,7 +125,7 @@ public final class OtaUpdater {
 
     private static void download(String url, File dest) throws Exception {
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
-        c.setConnectTimeout(10000); c.setReadTimeout(60000);
+        c.setConnectTimeout(3000); c.setReadTimeout(15000);
         try (InputStream in = c.getInputStream();
              FileOutputStream out = new FileOutputStream(dest)) {
             byte[] buf = new byte[16384]; int n;

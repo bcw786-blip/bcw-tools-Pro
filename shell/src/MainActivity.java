@@ -95,9 +95,33 @@ public class MainActivity extends Activity {
                 openExternal(url);
             }
         });
-        setContentView(webView);
-        webView.loadUrl("https://" + HOST + "/index.html");
-        OtaUpdater.checkInBackground(this);
+        // Accessible updating screen while the pre-load OTA check runs.
+        // Offline/slow: short timeouts inside OtaUpdater, then we load the
+        // current bundle. Update found: downloaded, verified, swapped and
+        // loaded in this same launch - no close/reopen needed.
+        TextView updating = new TextView(this);
+        updating.setText("Updating, please wait");
+        updating.setTextColor(Color.BLACK);
+        updating.setTextSize(20);
+        updating.setPadding(40, 40, 40, 40);
+        updating.setFocusable(true);
+        updating.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        updating.setContentDescription("Updating, please wait");
+        setContentView(updating);
+        updating.announceForAccessibility("Updating, please wait");
+        final Activity self = this;
+        new Thread(new Runnable() {
+            public void run() {
+                OtaUpdater.checkBeforeLoad(self);
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (isFinishing()) return;
+                        setContentView(webView);
+                        webView.loadUrl("https://" + HOST + "/index.html");
+                    }
+                });
+            }
+        }, "bcw-ota-preload").start();
     }
 
     private void showError(Throwable t) {
@@ -196,7 +220,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String shellInfo() {
-            return "{\"shell\":\"native-webview\",\"versionCode\":5}";
+            return "{\"shell\":\"native-webview\",\"versionCode\":6}";
         }
     }
 
