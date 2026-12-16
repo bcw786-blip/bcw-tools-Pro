@@ -4,14 +4,14 @@ import {
   ApiError, ok, readBody, normalizeEmail, isValidEmail, normalizeWhatsapp,
   isValidWhatsapp, cleanString, pick, deviceFields, nowIso, addMinutesIso,
   pakistanDate, hashPassword, verifyPassword, validatePassword, randomCode,
-  hashCode, timingSafeEqual, clientIp, bearerToken, buildSearchText,
+  hashCode, timingSafeEqual, clientIp, bearerToken, buildSearchText, locationFields, gpsFields,
 } from "./util.js";
 import {
   all, first, run, publicUser, getUserById, createSession, getSession,
   deleteSession, deleteUserSessions, rateLimit, logSecurityEvent,
   userSearchFields, getJsonSetting, getSetting, ADMIN_USER_ID,
 } from "./db.js";
-import { sendVerificationCode, sendPasswordResetCode } from "./email.js";
+import { sendVerificationCode, sendPasswordResetCode, sendOwnerApprovalAlert } from "./email.js";
 
 export const CODE_TTL_MINUTES = 15;
 export const RESEND_COOLDOWN_SECONDS = 60;
@@ -140,7 +140,7 @@ async function findUserByEmail(env, email) {
 
 export async function register(request, env) {
   const ip = clientIp(request);
-  await rateLimit(env, `register:${ip}`, 10, 3600);
+  await rateLimit(env, `register:${ip}`, 5, 3600);
   const body = await readBody(request);
   const name = cleanString(pick(body, "name", "fullName", "full_name"), 120);
   const email = normalizeEmail(pick(body, "email"));
@@ -181,6 +181,8 @@ export async function register(request, env) {
   }
 
   const now = nowIso();
+  const loc = locationFields(request);
+  const gps = gpsFields(body);
   const user = {
     id: crypto.randomUUID(),
     name, email, whatsapp,
@@ -194,12 +196,16 @@ export async function register(request, env) {
     env,
     `INSERT INTO users (id, name, email, whatsapp, password_hash, status,
        device_id, device_name, device_company, os, os_version, app_version,
-       language, device_info, search_text, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, 'unverified', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       language, device_info, search_text, created_at, updated_at,
+       last_city, last_region, last_country, location_timezone, location_updated_at,
+       user_city, gps_city, gps_lat, gps_lng)
+     VALUES (?, ?, ?, ?, ?, 'unverified', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     user.id, name, email, whatsapp, await hashPassword(password),
     user.device_id, device.deviceName, device.deviceCompany, device.os,
     device.osVersion, device.appVersion, device.language, device.infoJson,
     buildSearchText(userSearchFields(user)), now, now,
+    loc.city, loc.region, loc.country, loc.timezone, now,
+    gps.userCity, gps.gpsCity, gps.gpsLat, gps.gpsLng,
   );
 
   const { code, emailSent, emailError } = await issueCode(
@@ -247,6 +253,21 @@ export async function verify(request, env) {
   const fresh = await getUserById(env, user.id);
   await run(env, "UPDATE users SET search_text = ? WHERE id = ?",
     buildSearchText(userSearchFields(fresh)), user.id);
+  // Owner alert, once per user, on becoming pending approval. A mail
+  // failure must never break verification: log it and carry on. The
+  // security-event row is the dedupe marker (checked before sending).
+  try {
+    const already = await first(env,
+      "SELECT id FROM security_events WHERE type = 'owner_approval_alert' AND user_id = ? LIMIT 1",
+      user.id);
+    if (!already) {
+      await logSecurityEvent(env, "owner_approval_alert", fresh.email, clientIp(request), user.id);
+      await sendOwnerApprovalAlert(env, fresh);
+    }
+  } catch (err) {
+    await logSecurityEvent(env, "owner_approval_alert_failed",
+      err instanceof ApiError ? err.message : "alert failed", clientIp(request), user.id);
+  }
   const sessionToken = token || (await createSession(env, user.id, "user", request));
   return ok({
     token: sessionToken,
@@ -318,20 +339,32 @@ export async function login(request, env) {
 
   // Refresh device details so the admin sees the current device.
   const device = deviceFields(body);
+  const loc = locationFields(request);
+  const gps = gpsFields(body);
   const now = nowIso();
   await run(
     env,
     `UPDATE users SET last_login_at = ?, updated_at = ?,
+       last_city = COALESCE(NULLIF(?, ''), last_city),
+       last_region = COALESCE(NULLIF(?, ''), last_region),
+       last_country = COALESCE(NULLIF(?, ''), last_country),
+       location_timezone = COALESCE(NULLIF(?, ''), location_timezone),
+       location_updated_at = ?,
        device_id = COALESCE(NULLIF(?, ''), device_id),
        device_name = COALESCE(NULLIF(?, ''), device_name),
        device_company = COALESCE(NULLIF(?, ''), device_company),
        os = COALESCE(NULLIF(?, ''), os),
        os_version = COALESCE(NULLIF(?, ''), os_version),
        app_version = COALESCE(NULLIF(?, ''), app_version),
-       language = COALESCE(NULLIF(?, ''), language)
+       language = COALESCE(NULLIF(?, ''), language),
+       user_city = COALESCE(NULLIF(?, ''), user_city),
+       gps_city = COALESCE(NULLIF(?, ''), gps_city),
+       gps_lat = COALESCE(?, gps_lat), gps_lng = COALESCE(?, gps_lng)
      WHERE id = ?`,
-    now, now, device.deviceId, device.deviceName, device.deviceCompany,
-    device.os, device.osVersion, device.appVersion, device.language, user.id,
+    now, now, loc.city, loc.region, loc.country, loc.timezone, now,
+    device.deviceId, device.deviceName, device.deviceCompany,
+    device.os, device.osVersion, device.appVersion, device.language,
+    gps.userCity, gps.gpsCity, gps.gpsLat, gps.gpsLng, user.id,
   );
   const fresh = await getUserById(env, user.id);
   await run(env, "UPDATE users SET search_text = ? WHERE id = ?",
@@ -401,6 +434,20 @@ export async function me(request, env) {
   });
 }
 
+export async function updateCity(request, env) {
+  const { user } = await requireUser(request, env);
+  const body = await readBody(request);
+  const gps = gpsFields(body);
+  await run(env,
+    `UPDATE users SET user_city = COALESCE(NULLIF(?, ''), user_city),
+       gps_city = COALESCE(NULLIF(?, ''), gps_city),
+       gps_lat = COALESCE(?, gps_lat), gps_lng = COALESCE(?, gps_lng),
+       updated_at = ? WHERE id = ?`,
+    gps.userCity, gps.gpsCity, gps.gpsLat, gps.gpsLng, nowIso(), user.id);
+  const fresh = await getUserById(env, user.id);
+  return ok({ user: publicUser(fresh), message: "City saved." });
+}
+
 export async function logout(request, env) {
   await deleteSession(env, bearerToken(request));
   return ok({ message: "Logged out." });
@@ -431,7 +478,7 @@ export async function recordVisit(request, env) {
     const session = await getSession(env, token);
     if (session && session.role === "user") userId = session.user_id;
   }
-  const cf = request.cf || {};
+  const loc = locationFields(request);
   // Never store a filename/path (the shell's page is /index.html and that
   // must never be spoken to the admin). Only a plain screen word is kept.
   const rawPath = cleanString(pick(body, "path", "screen", "tool"), 200);
@@ -439,12 +486,29 @@ export async function recordVisit(request, env) {
   await run(
     env,
     `INSERT INTO visits (id, user_id, device_id, device_name, device_company, os,
-       os_version, app_version, language, path, country, visit_date_pk, visited_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       os_version, app_version, language, path, country, city, region, visit_date_pk, visited_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     crypto.randomUUID(), userId, device.deviceId || null, device.deviceName,
     device.deviceCompany, device.os, device.osVersion, device.appVersion,
     device.language, safePath,
-    cleanString(cf.country || "", 10), pakistanDate(), nowIso(),
+    loc.country, loc.city, loc.region, pakistanDate(), nowIso(),
   );
+  if (userId && (loc.city || loc.country)) {
+    await run(env,
+      `UPDATE users SET last_city = COALESCE(NULLIF(?, ''), last_city),
+         last_region = COALESCE(NULLIF(?, ''), last_region),
+         last_country = COALESCE(NULLIF(?, ''), last_country),
+         location_timezone = COALESCE(NULLIF(?, ''), location_timezone),
+         location_updated_at = ?,
+         device_name = COALESCE(NULLIF(?, ''), device_name),
+         device_company = COALESCE(NULLIF(?, ''), device_company),
+         os = COALESCE(NULLIF(?, ''), os),
+         gps_city = COALESCE(NULLIF(?, ''), gps_city),
+         gps_lat = COALESCE(?, gps_lat), gps_lng = COALESCE(?, gps_lng)
+       WHERE id = ?`,
+      loc.city, loc.region, loc.country, loc.timezone, nowIso(),
+      device.deviceName, device.deviceCompany, device.os,
+      gpsFields(body).gpsCity, gpsFields(body).gpsLat, gpsFields(body).gpsLng, userId);
+  }
   return ok({ recorded: true, datePk: pakistanDate() }, 201);
 }

@@ -56,22 +56,34 @@ function statusOf(user) {
   return String(user.status || user.state || "waiting").toLowerCase();
 }
 function userFields(user) {
-  const d = user.device || {};
+  const d = (user.device && typeof user.device === "object") ? user.device : {};
+  const loc = (user.location && typeof user.location === "object") ? user.location : {};
+  const company = user.deviceCompany || d.company || "";
+  const model = user.deviceName || d.model || "";
+  const osName = user.os || d.os || "";
+  const osVer = user.osVersion || d.osVersion || "";
+  const osText = osName && osVer && !osName.includes(osVer) ? `${osName} ${osVer}` : osName;
+  const locText = [loc.city, loc.region, loc.country].filter(Boolean).join(", ");
+  const dup = user.duplicateDevice
+    ? `Yes, ${user.accountsOnDevice || 2} accounts on this device`
+    : (user.duplicateFlag || user.fakeFlag || "No");
   const rows = [
     ["Name", user.name], ["Email", user.email], ["WhatsApp", user.whatsapp || user.phone],
     ["Status", statusOf(user)],
     ["Registered", formatDate(user.createdAt || user.registeredAt)],
     ["Email verified", user.emailVerified === undefined ? "" : (user.emailVerified ? "Yes" : "No")],
+    ["City (written by user)", user.userCity || "Not given"],
+    ["Location (from phone location)", user.gpsCity || "Not shared"],
+    ["Approximate location (from internet connection, may show internet company city)", locText || "Not known yet, will appear when the user next opens the app"],
+    ["Device company", company || "Not known yet"],
+    ["Device model", model || "Not known yet"],
+    ["Operating system", osText || "Not known yet"],
+    ["App language", user.language || d.language || ""],
     ["Last login", formatDate(user.lastLoginAt)],
-    ["Language", user.language],
-    ["Device", deviceSummary(d)],
-    ["Device model", typeof d === "object" ? d.model : ""],
-    ["Operating system", typeof d === "object" ? d.os : ""],
-    ["Platform", typeof d === "object" ? d.platform : ""],
-    ["Browser", typeof d === "object" ? d.userAgent : ""],
-    ["IP address", user.ip],
-    ["Tools used", Array.isArray(user.toolsUsed) ? user.toolsUsed.join(", ") : user.toolsUsed],
-    ["Duplicate or fake flag", user.duplicateFlag || user.fakeFlag || ""],
+    ["Visits", user.visits === undefined ? "" : String(user.visits)],
+    ["Last visit", formatDate(user.lastVisitAt)],
+    ["Tools used", Array.isArray(user.toolsUsed) ? (user.toolsUsed.join(", ") || "None yet") : user.toolsUsed],
+    ["Duplicate or fake flag", dup],
     ["User ID", user.id],
   ];
   return rows.filter(([, v]) => v !== undefined && v !== null && String(v) !== "");

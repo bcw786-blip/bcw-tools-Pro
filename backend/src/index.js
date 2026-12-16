@@ -318,6 +318,7 @@ const routes = [
   ["POST", /^\/api\/auth\/reset$/, auth.reset],
   ["POST", /^\/api\/auth\/logout$/, auth.logout],
   ["GET", /^\/api\/me$/, auth.me],
+  ["POST", /^\/api\/me\/city$/, auth.updateCity],
   ["POST", /^\/api\/visits$/, auth.recordVisit],
 
   ["GET", /^\/api\/admin\/setup-status$/, admin.adminSetupStatus],

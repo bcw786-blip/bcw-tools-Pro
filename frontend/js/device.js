@@ -14,8 +14,19 @@ export function deviceInfo() {
   let model = "";
   const m = ua.match(/;\s*([^;)]+?)\s+Build\//);
   if (m) model = m[1].trim();
+  const company =
+    /^SM-|^GT-|Galaxy/i.test(model) ? "Samsung" :
+    /Redmi|Xiaomi|POCO|^Mi\b/i.test(model) ? "Xiaomi" :
+    /OPPO|^CPH/i.test(model) ? "OPPO" :
+    /vivo|^V\d{4}/i.test(model) ? "vivo" :
+    /realme|^RMX/i.test(model) ? "realme" :
+    /Infinix/i.test(model) ? "Infinix" :
+    /TECNO|Spark|Camon/i.test(model) ? "TECNO" :
+    /Pixel/i.test(model) ? "Google" :
+    /iPhone|iPad/i.test(model) ? "Apple" : "";
   return {
-    userAgent: ua, platform, os, model,
+    userAgent: ua, platform, os, model, company,
+    osVersion: (os.match(/Android\s+([\d.]+)/i) || [])[1] || "",
     language: navigator.language || "",
     screen: `${window.screen.width}x${window.screen.height}`,
     timezone: (Intl.DateTimeFormat().resolvedOptions().timeZone) || "",
@@ -24,5 +35,43 @@ export function deviceInfo() {
 export function deviceSummary(d) {
   if (!d) return "";
   if (typeof d === "string") return d;
-  return [d.model, d.os, d.platform].filter(Boolean).join(", ") || d.userAgent || "";
+  return [d.company, d.model, d.os].filter(Boolean).join(", ") || d.userAgent || "";
+}
+
+// Location choice is asked ONCE (register screen), remembered here.
+// Declining never blocks the app; approximate connection city is used.
+export function locationChoice() {
+  try { return localStorage.getItem("bcw_location_choice") || ""; } catch { return ""; }
+}
+export function storedGps() {
+  try { return JSON.parse(localStorage.getItem("bcw_gps") || "null"); } catch { return null; }
+}
+export async function requestGpsOnce() {
+  try { localStorage.setItem("bcw_location_choice", "asked"); } catch {}
+  if (window.BCWNative && BCWNative.requestPermission) {
+    try { BCWNative.requestPermission("android.permission.ACCESS_FINE_LOCATION"); } catch {}
+    await new Promise((r) => setTimeout(r, 1200));
+  }
+  const pos = await new Promise((resolve, reject) => {
+    if (!navigator.geolocation) return reject(new Error("no geolocation"));
+    navigator.geolocation.getCurrentPosition(resolve, reject,
+      { timeout: 15000, maximumAge: 600000 });
+  });
+  const lat = Math.round(pos.coords.latitude * 100) / 100;
+  const lng = Math.round(pos.coords.longitude * 100) / 100;
+  let city = "";
+  try {
+    const r = await fetch(`https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat}&longitude=${lng}&localityLanguage=en`);
+    const j = await r.json();
+    city = j.city || j.locality || j.principalSubdivision || "";
+  } catch {}
+  const gps = { gpsCity: city, gpsLat: lat, gpsLng: lng };
+  try {
+    localStorage.setItem("bcw_gps", JSON.stringify(gps));
+    localStorage.setItem("bcw_location_choice", "granted");
+  } catch {}
+  return gps;
+}
+export function declineLocation() {
+  try { localStorage.setItem("bcw_location_choice", "declined"); } catch {}
 }

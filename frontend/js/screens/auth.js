@@ -6,7 +6,7 @@ import { el, button, heading, field, textInput, announce } from "../ui.js";
 import { api } from "../api.js";
 import { errorMessage } from "../http.js";
 import { store } from "../store.js";
-import { deviceInfo } from "../device.js";
+import { deviceInfo, locationChoice, storedGps, requestGpsOnce, declineLocation } from "../device.js";
 import { t, getLanguage } from "../i18n.js";
 
 export function pickUser(data) { return (data && data.user) || data || {}; }
@@ -62,7 +62,7 @@ export function loginScreen(ctx) {
     if (!email.value.trim() || !password.value) { status.err(`${t("email")}. ${t("password")}.`); return; }
     store.pendingEmail = email.value.trim();
     const data = await api.login({
-      email: email.value.trim(), password: password.value,
+      email: email.value.trim(), password: password.value, ...(storedGps() || {}),
       device: deviceInfo(), language: getLanguage(),
     });
     routeAfterAuth(ctx, data);
@@ -84,6 +84,21 @@ export function registerScreen(ctx) {
   const name = textInput({ autocomplete: "name" });
   const email = textInput({ type: "email", autocomplete: "email", inputmode: "email" });
   const whatsapp = textInput({ type: "tel", autocomplete: "tel", inputmode: "tel" });
+  const city = textInput({ autocomplete: "address-level2" });
+  // Location asked once, optional, explained first. Decline = normal app.
+  const locNodes = [];
+  if (!locationChoice()) {
+    const shareBtn = button(t("shareLocation"), async () => {
+      try { await requestGpsOnce(); status.ok(t("locationShared")); }
+      catch { declineLocation(); status.info(t("locationDeclined")); }
+      locNodes.forEach((n) => n.remove());
+    });
+    const noBtn = button(t("noLocation"), () => {
+      declineLocation(); status.info(t("locationDeclined"));
+      locNodes.forEach((n) => n.remove());
+    });
+    locNodes.push(el("p", { class: "hint", text: t("locationWhy") }), shareBtn, noBtn);
+  }
   const password = textInput({ type: "password", autocomplete: "new-password" });
   const btn = button(t("createAccount"), () => run(btn, status, async () => {
     if (!name.value.trim() || !email.value.trim() || !whatsapp.value.trim() || !password.value) {
@@ -93,6 +108,7 @@ export function registerScreen(ctx) {
     const data = await api.register({
       name: name.value.trim(), email: email.value.trim(),
       whatsapp: whatsapp.value.trim(), password: password.value,
+      city: city.value.trim(), ...(storedGps() || {}),
       device: deviceInfo(), language: getLanguage(),
     });
     store.pendingEmail = email.value.trim();
@@ -109,6 +125,8 @@ export function registerScreen(ctx) {
     field(t("fullName"), name),
     field(t("email"), email),
     field(t("whatsapp"), whatsapp),
+    field(t("yourCity"), city),
+    ...locNodes,
     field(t("password"), password),
     el("p", { class: "hint", text: t("passwordHint") }),
     status.node, btn,

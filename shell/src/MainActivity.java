@@ -10,6 +10,7 @@ import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.ConsoleMessage;
+import android.webkit.GeolocationPermissions;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
@@ -265,6 +266,18 @@ public class MainActivity extends Activity {
                 fileCallback = null;
                 return false;
             }
+        }
+
+        @Override
+        public void onGeolocationPermissionsShowPrompt(String origin,
+                GeolocationPermissions.Callback callback) {
+            // Grant only if the user already allowed Android location
+            // permission (asked once, explained in the app first).
+            boolean granted = checkSelfPermission(
+                "android.permission.ACCESS_FINE_LOCATION") == PackageManager.PERMISSION_GRANTED
+                || checkSelfPermission(
+                "android.permission.ACCESS_COARSE_LOCATION") == PackageManager.PERMISSION_GRANTED;
+            callback.invoke(origin, granted, false);
         }
 
         @Override

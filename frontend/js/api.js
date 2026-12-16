@@ -4,7 +4,7 @@ import { store } from "./store.js";
 import { makeRequest, apiBase, ApiError } from "./http.js";
 
 export { apiBase, ApiError };
-const { request, post } = makeRequest(() => store.userToken);
+const { request, post } = makeRequest(() => store.userToken, "public");
 
 export const api = {
   // --- auth ---
@@ -15,6 +15,7 @@ export const api = {
   forgot: (email) => post("/api/auth/forgot", { email }, { auth: false }),
   reset: (email, code, password) => post("/api/auth/reset", { email, code, password }, { auth: false }),
   me: () => request("/api/me"),
+  updateCity: (payload) => post("/api/me/city", payload),
   recordVisit: (payload) => post("/api/visits", payload),
   // --- videos ---
   videos: () => request("/api/videos", { auth: false }),

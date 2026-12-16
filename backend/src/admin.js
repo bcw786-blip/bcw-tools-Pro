@@ -655,11 +655,17 @@ export async function adminUsers(request, env, url) {
   const ids = rows.map((u) => u.id);
   const toolsByUser = {};
   const deviceCounts = {};
+  const visitsByUser = {};
   if (ids.length) {
     const marks = ids.map(() => "?").join(",");
     for (const t of await all(env,
       `SELECT DISTINCT user_id, tool FROM tool_events WHERE user_id IN (${marks})`, ...ids)) {
       (toolsByUser[t.user_id] ||= []).push(t.tool);
+    }
+    for (const v of await all(env,
+      `SELECT user_id, COUNT(*) AS n, MAX(visited_at) AS last_at FROM visits
+       WHERE user_id IN (${marks}) GROUP BY user_id`, ...ids)) {
+      visitsByUser[v.user_id] = { count: v.n, lastAt: v.last_at };
     }
     const deviceIds = [...new Set(rows.map((u) => u.device_id).filter(Boolean))];
     if (deviceIds.length) {
@@ -676,6 +682,8 @@ export async function adminUsers(request, env, url) {
     users: rows.map((u) => ({
       ...publicUser(u),
       toolsUsed: toolsByUser[u.id] || [],
+      visits: visitsByUser[u.id]?.count || 0,
+      lastVisitAt: visitsByUser[u.id]?.lastAt || null,
       accountsOnDevice: u.device_id ? deviceCounts[u.device_id] || 1 : null,
       duplicateDevice: Boolean(u.device_id && (deviceCounts[u.device_id] || 1) > 1),
     })),

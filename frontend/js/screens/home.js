@@ -3,7 +3,7 @@
 //   2. YouTube channel: subscribe + latest videos (backend /api/videos,
 //      with a plain channel link as fallback when that fails or is empty)
 //   3. Account
-import { el, button, heading, announce } from "../ui.js";
+import { el, button, heading, announce, field, textInput } from "../ui.js";
 import { api } from "../api.js";
 import { store } from "../store.js";
 import { t, getLanguage } from "../i18n.js";
@@ -79,6 +79,15 @@ export function homeScreen(ctx, user = {}) {
       text: `${t("loggedInAs")}: ${user.name || ""}${user.email ? ", " + user.email : ""}`,
     }));
   }
+  const cityInput = textInput({ autocomplete: "address-level2" });
+  cityInput.value = user.userCity || "";
+  children.push(field(t("yourCity"), cityInput));
+  children.push(button(t("save"), async () => {
+    try {
+      await api.updateCity({ city: cityInput.value.trim() });
+      announce(t("save"));
+    } catch (e) { announce(e.message || t("errorGeneric"), true); }
+  }));
   children.push(button(t("logout"), () => {
     store.clearUser();
     announce(t("logout"));

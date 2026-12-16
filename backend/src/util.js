@@ -92,12 +92,15 @@ export function deviceFields(body) {
         ? body.device
         : {};
   const get = (...names) => cleanString(pick(body, ...names) ?? pick(info, ...names) ?? "", 300);
+  const deviceName = get("deviceName", "device_name", "model", "deviceModel");
+  const os = get("os", "operatingSystem", "platform");
   return {
     deviceId: get("deviceId", "device_id"),
-    deviceName: get("deviceName", "device_name", "model", "deviceModel"),
-    deviceCompany: get("deviceCompany", "device_company", "company", "brand", "manufacturer"),
-    os: get("os", "operatingSystem", "platform"),
-    osVersion: get("osVersion", "os_version"),
+    deviceName,
+    deviceCompany: get("deviceCompany", "device_company", "company", "brand", "manufacturer")
+      || companyFromModel(deviceName),
+    os,
+    osVersion: get("osVersion", "os_version") || ((os.match(/Android\s+([\d.]+)/i) || [])[1] || ""),
     appVersion: get("appVersion", "app_version"),
     language: get("language", "lang"),
     infoJson: JSON.stringify(info).slice(0, 4000),
@@ -283,4 +286,45 @@ export function bearerToken(request) {
   const header = request.headers.get("authorization") || "";
   const match = header.match(/^Bearer\s+(.+)$/i);
   return match ? match[1].trim() : "";
+}
+
+// Brand from model name when the WebView does not report a company.
+export function companyFromModel(model) {
+  const m = String(model || "");
+  if (/^(SM-|GT-|Galaxy)/i.test(m)) return "Samsung";
+  if (/^(Redmi|Mi\b|Xiaomi|POCO|M2\d|22\d)/i.test(m)) return "Xiaomi";
+  if (/^(CPH|OPPO|A\d{2}\b)/i.test(m)) return "OPPO";
+  if (/^(V\d{4}|vivo)/i.test(m)) return "vivo";
+  if (/^(RMX|realme)/i.test(m)) return "realme";
+  if (/^(Infinix|X\d{3})/i.test(m)) return "Infinix";
+  if (/^(TECNO|Spark|Camon)/i.test(m)) return "TECNO";
+  if (/^(HUAWEI|Honor|HLK|JNY)/i.test(m)) return "Huawei";
+  if (/^(Pixel)/i.test(m)) return "Google";
+  if (/^(OnePlus|CPH2|LE2|NE2)/i.test(m)) return "OnePlus";
+  if (/^(Nokia|TA-)/i.test(m)) return "Nokia";
+  if (/^(iPhone|iPad)/i.test(m)) return "Apple";
+  return "";
+}
+// Approximate location from the internet connection (Cloudflare cf).
+// City/region/country only: no GPS, no exact location, no permission.
+export function locationFields(request) {
+  const cf = (request && request.cf) || {};
+  return {
+    city: cleanString(cf.city || "", 100),
+    region: cleanString(cf.region || "", 100),
+    country: cleanString(cf.country || "", 10),
+    timezone: cleanString(cf.timezone || "", 60),
+  };
+}
+
+export function gpsFields(body) {
+  const lat = Number(body.gpsLat), lng = Number(body.gpsLng);
+  const ok = Number.isFinite(lat) && Number.isFinite(lng)
+    && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 && (lat || lng);
+  return {
+    userCity: cleanString(pick(body, "city", "userCity", "user_city") ?? "", 100),
+    gpsCity: cleanString(pick(body, "gpsCity", "gps_city") ?? "", 100),
+    gpsLat: ok ? Math.round(lat * 100) / 100 : null,
+    gpsLng: ok ? Math.round(lng * 100) / 100 : null,
+  };
 }

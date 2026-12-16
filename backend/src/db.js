@@ -1,5 +1,5 @@
 // D1 access helpers. The binding must be named DB (see wrangler.toml).
-import { ApiError, nowIso, randomToken, sha256Hex, buildSearchText } from "./util.js";
+import { ApiError, nowIso, randomToken, sha256Hex, buildSearchText, companyFromModel } from "./util.js";
 
 export const ADMIN_USER_ID = "__admin__";
 export const SESSION_DAYS = 90;
@@ -63,7 +63,7 @@ export function userSearchFields(u) {
   return [
     u.id, u.name, u.email, u.whatsapp, u.status,
     u.device_id, u.device_name, u.device_company, u.os, u.os_version,
-    u.app_version, u.language,
+    u.app_version, u.language, u.last_city, u.last_region, u.last_country,
   ];
 }
 
@@ -84,7 +84,7 @@ export function publicUser(u) {
     emailVerified: Boolean(u.email_verified_at),
     deviceId: u.device_id || "",
     deviceName: u.device_name || "",
-    deviceCompany: u.device_company || "",
+    deviceCompany: u.device_company || companyFromModel(u.device_name),
     os: u.os || "",
     osVersion: u.os_version || "",
     appVersion: u.app_version || "",
@@ -92,6 +92,18 @@ export function publicUser(u) {
     createdAt: u.created_at,
     updatedAt: u.updated_at,
     lastLoginAt: u.last_login_at || null,
+    userCity: u.user_city || "",
+    gpsCity: u.gps_city || "",
+    location: {
+      city: u.last_city || "", region: u.last_region || "",
+      country: u.last_country || "", timezone: u.location_timezone || "",
+      updatedAt: u.location_updated_at || null,
+    },
+    device: {
+      company: u.device_company || companyFromModel(u.device_name), model: u.device_name || "",
+      os: u.os || "", osVersion: u.os_version || "",
+      language: u.language || "",
+    },
     approvedAt: u.approved_at || null,
   };
 }

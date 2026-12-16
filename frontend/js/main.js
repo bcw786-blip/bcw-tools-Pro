@@ -6,7 +6,7 @@
 import { el, heading, announce } from "./ui.js";
 import { api } from "./api.js";
 import { store } from "./store.js";
-import { deviceInfo } from "./device.js";
+import { deviceInfo, storedGps } from "./device.js";
 import { t, getLanguage, setLanguage } from "./i18n.js";
 import { loginScreen, routeAfterAuth } from "./screens/auth.js";
 import { homeScreen } from "./screens/home.js";
@@ -72,7 +72,7 @@ async function boot() {
   if (!store.visitRecorded) {
     store.visitRecorded = true;
     api.recordVisit({
-      device: deviceInfo(), language: getLanguage(),
+      device: deviceInfo(), language: getLanguage(), ...(storedGps() || {}),
     }).catch(() => { /* visits must never block opening the app */ });
   }
   if (!store.userToken) { ctx.openLogin(); return; }

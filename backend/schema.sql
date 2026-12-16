@@ -30,7 +30,16 @@ CREATE TABLE IF NOT EXISTS users (
   search_text TEXT NOT NULL DEFAULT '',     -- lower-cased fields, newline-joined (exact substring search)
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
-  last_login_at TEXT
+  last_login_at TEXT,
+  last_city TEXT NOT NULL DEFAULT '',
+  last_region TEXT NOT NULL DEFAULT '',
+  last_country TEXT NOT NULL DEFAULT '',
+  location_timezone TEXT NOT NULL DEFAULT '',
+  location_updated_at TEXT,
+  user_city TEXT NOT NULL DEFAULT '',
+  gps_city TEXT NOT NULL DEFAULT '',
+  gps_lat REAL,
+  gps_lng REAL
 );
 CREATE INDEX IF NOT EXISTS idx_users_status ON users (status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_users_device ON users (device_id);
@@ -113,6 +122,8 @@ CREATE TABLE IF NOT EXISTS visits (
   language TEXT NOT NULL DEFAULT '',
   path TEXT NOT NULL DEFAULT '',
   country TEXT NOT NULL DEFAULT '',
+  city TEXT NOT NULL DEFAULT '',
+  region TEXT NOT NULL DEFAULT '',
   visit_date_pk TEXT NOT NULL,
   visited_at TEXT NOT NULL
 );
