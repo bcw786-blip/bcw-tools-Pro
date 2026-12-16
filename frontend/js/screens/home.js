@@ -8,6 +8,7 @@ import { api } from "../api.js";
 import { store } from "../store.js";
 import { t, getLanguage } from "../i18n.js";
 import { TOOLS, toolName, toolDescription } from "../tools/registry.js";
+import { chatHubScreen } from "./chat.js";
 
 export const CHANNEL_URL = "https://www.youtube.com/@blindcommunicationworld";
 
@@ -15,7 +16,18 @@ export function homeScreen(ctx, user = {}) {
   const lang = getLanguage();
   const children = [heading("BCW Tools Pro")];
 
-  // 1) Tools first.
+  // 0) Chat first (two buttons only, so members find it without swiping
+  //    through all 16 tools): public chat + message the admin team.
+  children.push(el("h3", { text: t("chat") }));
+  const chatBtn = button(t("chat"), () =>
+    ctx.nav.show((c) => chatHubScreen(c, user)), { id: "home-chat", primary: true });
+  children.push(chatBtn);
+  api.chatSummary().then((data) => {
+    const n = Number(data && data.unreadAdminReplies) || 0;
+    if (n > 0) chatBtn.textContent = `${t("chat")}, ${n} ${t("unread")}`;
+  }).catch(() => { /* plain label offline */ });
+
+  // 1) Tools.
   children.push(el("h3", { text: `${t("tools")}, ${TOOLS.length}` }));
   const toolList = el("ul", { class: "plain-list" });
   for (const tool of TOOLS) {

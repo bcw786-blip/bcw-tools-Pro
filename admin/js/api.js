@@ -48,5 +48,29 @@ export const api = {
     post(`/api/admin/admins/${encodeURIComponent(id)}/reset-password`, { temporaryPassword }),
   adminDisableAdmin: (id) => post(`/api/admin/admins/${encodeURIComponent(id)}/disable`, {}),
   adminEnableAdmin: (id) => post(`/api/admin/admins/${encodeURIComponent(id)}/enable`, {}),
+  // Chat (chatModeration right; backend enforces)
+  adminChatThreads: () => request("/api/admin/chat/threads"),
+  adminChatThread: (userId, q = {}) => {
+    const p = new URLSearchParams();
+    if (q.after) p.set("after", String(q.after));
+    if (q.before) p.set("before", String(q.before));
+    const qs = p.toString();
+    return request(`/api/admin/chat/threads/${encodeURIComponent(userId)}${qs ? "?" + qs : ""}`);
+  },
+  adminChatReply: (userId, body) =>
+    post(`/api/admin/chat/threads/${encodeURIComponent(userId)}/reply`, { body }),
+  adminPublicChat: (q = {}) => {
+    const p = new URLSearchParams();
+    if (q.after) p.set("after", String(q.after));
+    if (q.before) p.set("before", String(q.before));
+    const qs = p.toString();
+    return request(`/api/admin/chat/public${qs ? "?" + qs : ""}`);
+  },
+  adminChatDeletePublic: (messageId) =>
+    post(`/api/admin/chat/public/${encodeURIComponent(messageId)}/delete`, {}),
+  adminChatMute: (userId) =>
+    post(`/api/admin/chat/users/${encodeURIComponent(userId)}/mute`, {}),
+  adminChatUnmute: (userId) =>
+    post(`/api/admin/chat/users/${encodeURIComponent(userId)}/unmute`, {}),
   adminRemoveAdmin: (id) => post(`/api/admin/admins/${encodeURIComponent(id)}/remove`, {}),
 };

@@ -30,12 +30,13 @@ function adminEmail(env) {
 export const PERMISSION_KEYS = [
   "viewUsers", "approveUsers", "blockUsers", "copyUsers", "viewVisits",
   "markEmailVerified", "manageSettings", "emailSettings", "otaPublish",
-  "manageAdmins",
+  "manageAdmins", "chatModeration",
 ];
 export const DEFAULT_PERMISSIONS = Object.freeze({
   viewUsers: true, approveUsers: true, blockUsers: true, copyUsers: true,
   viewVisits: true, markEmailVerified: false, manageSettings: false,
   emailSettings: false, otaPublish: false, manageAdmins: false,
+  chatModeration: false,
 });
 export function effectivePermissions(admin) {
   if (!admin) return { ...DEFAULT_PERMISSIONS };
@@ -646,8 +647,19 @@ async function enrichUsers(env, rows) {
       }
     }
   }
+  const mutedIds = new Set();
+  if (ids.length) {
+    try {
+      const marks2 = ids.map(() => "?").join(",");
+      for (const m of await all(env,
+        `SELECT user_id FROM chat_mutes WHERE user_id IN (${marks2})`, ...ids)) {
+        mutedIds.add(m.user_id);
+      }
+    } catch { /* chat tables not created yet = nobody muted */ }
+  }
   return rows.map((u) => ({
     ...publicUser(u),
+    chatMuted: mutedIds.has(u.id),
     toolsUsed: toolsByUser[u.id] || [],
     visits: visitsByUser[u.id]?.count || 0,
     lastVisitAt: visitsByUser[u.id]?.lastAt || null,

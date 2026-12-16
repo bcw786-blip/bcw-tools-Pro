@@ -17,6 +17,24 @@ export const api = {
   me: () => request("/api/me"),
   updateCity: (payload) => post("/api/me/city", payload),
   recordVisit: (payload) => post("/api/visits", payload),
+  // --- text chat (approved users) ---
+  publicChat: (q = {}) => {
+    const p = new URLSearchParams();
+    if (q.after) p.set("after", String(q.after));
+    if (q.before) p.set("before", String(q.before));
+    const qs = p.toString();
+    return request(`/api/chat/public${qs ? "?" + qs : ""}`);
+  },
+  sendPublicChat: (body) => post("/api/chat/public", { body }),
+  adminThread: (q = {}) => {
+    const p = new URLSearchParams();
+    if (q.after) p.set("after", String(q.after));
+    if (q.before) p.set("before", String(q.before));
+    const qs = p.toString();
+    return request(`/api/chat/admin-thread${qs ? "?" + qs : ""}`);
+  },
+  sendAdminThread: (body) => post("/api/chat/admin-thread", { body }),
+  chatSummary: () => request("/api/chat/summary"),
   // --- videos ---
   videos: () => request("/api/videos", { auth: false }),
   // --- notes / files (signed-in user) ---

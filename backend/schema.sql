@@ -203,3 +203,36 @@ CREATE TABLE IF NOT EXISTS rate_limits (
 INSERT OR IGNORE INTO settings (key, value, updated_at) VALUES
   ('announcement', '', '1970-01-01T00:00:00.000Z'),
   ('tool_visibility', '{}', '1970-01-01T00:00:00.000Z');
+
+-- Text chat (2026-12-17): public chat for approved users + private
+-- admin-team thread per user. Also created additively by chat.js.
+CREATE TABLE IF NOT EXISTS chat_messages (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  user_id TEXT NOT NULL,
+  body TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  deleted_at TEXT,
+  deleted_by TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_chat_messages_user ON chat_messages (user_id, seq);
+
+CREATE TABLE IF NOT EXISTS chat_mutes (
+  user_id TEXT PRIMARY KEY,
+  muted_by TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS admin_thread_messages (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  user_id TEXT NOT NULL,
+  sender_type TEXT NOT NULL CHECK (sender_type IN ('user', 'admin')),
+  sender_admin_id TEXT,
+  sender_name TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  read_by_admin_at TEXT,
+  read_by_user_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_admin_thread_user ON admin_thread_messages (user_id, seq);

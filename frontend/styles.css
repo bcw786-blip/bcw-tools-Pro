@@ -64,3 +64,4 @@ a{color:var(--brand);font-weight:600}
 
 .email-events{list-style:none;padding:0;margin:.5rem 0}
 .email-events li{padding:.7rem .8rem;margin:.4rem 0;border:1px solid var(--border,#ccc);border-radius:.6rem;overflow-wrap:anywhere}
+.chat-message{overflow-wrap:anywhere;white-space:pre-wrap}

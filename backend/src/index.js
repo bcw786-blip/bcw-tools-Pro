@@ -10,6 +10,7 @@ import {
 } from "./db.js";
 import * as auth from "./auth.js";
 import * as admin from "./admin.js";
+import * as chat from "./chat.js";
 
 // ---------- CORS ----------
 // Bearer-token API (no cookies), so a permissive default is safe for the
@@ -357,6 +358,19 @@ const routes = [
   ["POST", /^\/api\/admin\/email-settings$/, admin.adminSaveEmailSettings],
   ["PUT", /^\/api\/admin\/email-settings$/, admin.adminSaveEmailSettings],
   ["POST", /^\/api\/admin\/app\/version$/, admin.adminSetAppVersion],
+
+  ["GET", /^\/api\/chat\/public$/, (req, env, url) => chat.publicChatList(req, env, url)],
+  ["POST", /^\/api\/chat\/public$/, chat.publicChatSend],
+  ["GET", /^\/api\/chat\/admin-thread$/, (req, env, url) => chat.adminThreadList(req, env, url)],
+  ["POST", /^\/api\/chat\/admin-thread$/, chat.adminThreadSend],
+  ["GET", /^\/api\/chat\/summary$/, chat.chatSummary],
+  ["GET", /^\/api\/admin\/chat\/threads$/, chat.adminChatThreads],
+  ["GET", /^\/api\/admin\/chat\/threads\/([^/]+)$/, (req, env, url, m) => chat.adminChatThread(req, env, url, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/admin\/chat\/threads\/([^/]+)\/reply$/, (req, env, url, m) => chat.adminChatReply(req, env, decodeURIComponent(m[1]))],
+  ["GET", /^\/api\/admin\/chat\/public$/, (req, env, url) => chat.adminPublicChatList(req, env, url)],
+  ["POST", /^\/api\/admin\/chat\/public\/([^/]+)\/delete$/, (req, env, url, m) => chat.adminDeletePublicMessage(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/admin\/chat\/users\/([^/]+)\/mute$/, (req, env, url, m) => chat.adminSetMute(req, env, decodeURIComponent(m[1]), true)],
+  ["POST", /^\/api\/admin\/chat\/users\/([^/]+)\/unmute$/, (req, env, url, m) => chat.adminSetMute(req, env, decodeURIComponent(m[1]), false)],
 
   ["GET", /^\/api\/videos$/, (req, env) => videos(env)],
   ["GET", /^\/api\/app\/version$/, (req, env) => appVersion(env, req)],

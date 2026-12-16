@@ -13,6 +13,7 @@ import { api } from "../api.js";
 import { store } from "../store.js";
 import { deviceSummary } from "../../../frontend/js/device.js";
 import { t } from "../../../frontend/js/i18n.js";
+import { chatAdminHubScreen } from "./chat-admin.js";
 
 const PAGE_SIZE = 20;
 // Per-admin rights the owner can turn on/off for each team admin.
@@ -28,6 +29,7 @@ export const PERMISSION_DEFS = [
   { key: "emailSettings", label: "Email settings and test email", def: false },
   { key: "otaPublish", label: "Publish app updates (OTA)", def: false },
   { key: "manageAdmins", label: "Manage admin team and rights", def: false },
+  { key: "chatModeration", label: "Chat: read admin team messages, reply, delete public messages, mute users", def: false },
 ];
 function permissionCheckboxes(current) {
   const boxes = {};
@@ -172,6 +174,16 @@ export function adminDashboardScreen(ctx) {
       children.push(el("p", { class: "detail-field",
         text: `Guest visits, no account: ${stats.guestVisitsTotal || 0}, `
           + `today ${stats.guestVisitsToday || 0}` }));
+    }
+    if (store.can("chatModeration")) {
+      children.push(el("h3", { text: t("chat") }));
+      const chatBtn = button(t("chat"), () =>
+        ctx.nav.show((c) => chatAdminHubScreen(c)), { id: "admin-chat" });
+      children.push(chatBtn);
+      api.adminChatThreads().then((data) => {
+        const n = Number(data && data.unreadTotal) || 0;
+        if (n > 0) chatBtn.textContent = `${t("chat")}, ${n} ${t("unread")}`;
+      }).catch(() => { /* plain label offline */ });
     }
     // Sections by rights; the backend enforces the same on every call.
     if (store.can("manageAdmins")) {
@@ -322,6 +334,28 @@ export function adminUserDetailScreen(ctx, user) {
       children.push(button(`${t("block")} ${user.name || ""}`.trim(),
         () => act(() => api.adminBlock(user.id, true), `${t("block")}. ${user.name || ""}`), { danger: true }));
     }
+  }
+  if (store.can("chatModeration")) {
+    let muted = Boolean(user.chatMuted);
+    const muteBtn = button("", async () => {
+      muteBtn.disabled = true;
+      try {
+        const data = muted ? await api.adminChatUnmute(user.id) : await api.adminChatMute(user.id);
+        muted = Boolean(data.muted);
+        user.chatMuted = muted;
+        paint();
+        announce(data.message || muteBtn.textContent);
+      } catch (e) {
+        announce(e.message || t("errorGeneric"), true);
+      } finally { muteBtn.disabled = false; }
+    }, { danger: true });
+    const paint = () => {
+      muteBtn.textContent = muted
+        ? `${t("unmuteInPublicChat")}, ${user.name || ""}`.trim()
+        : `${t("muteInPublicChat")}, ${user.name || ""}`.trim();
+    };
+    paint();
+    children.push(muteBtn);
   }
   children.push(button(t("back"), () => ctx.nav.back()));
   return el("section", {}, children);
