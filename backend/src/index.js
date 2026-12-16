@@ -1,0 +1,363 @@
+// BCW Tools Pro API — Cloudflare Worker router.
+// Auth handlers: auth.js · Admin handlers: admin.js · Email: email.js
+// This file also serves public settings, YouTube videos, notes/files
+// metadata CRUD, tool events and the OTA version/bundle manifest.
+import {
+  ApiError, ok, fail, readBody, cleanString, pick, nowIso,
+} from "./util.js";
+import {
+  all, first, run, getSetting, getJsonSetting, rateLimit,
+} from "./db.js";
+import * as auth from "./auth.js";
+import * as admin from "./admin.js";
+
+// ---------- CORS ----------
+// Bearer-token API (no cookies), so a permissive default is safe for the
+// app/WebView. Restrict with ALLOWED_ORIGINS="https://example.com,https://…".
+function corsHeaders(request, env) {
+  const allowed = String(env.ALLOWED_ORIGINS || "*").split(",").map((s) => s.trim()).filter(Boolean);
+  const origin = request.headers.get("origin") || "";
+  const allowOrigin = allowed.includes("*") ? "*" : allowed.includes(origin) ? origin : allowed[0] || "*";
+  return {
+    "access-control-allow-origin": allowOrigin,
+    "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+    "access-control-allow-headers": "authorization, content-type",
+    "access-control-max-age": "86400",
+    vary: "origin",
+  };
+}
+
+function withCors(response, request, env) {
+  const headers = new Headers(response.headers);
+  for (const [k, v] of Object.entries(corsHeaders(request, env))) headers.set(k, v);
+  return new Response(response.body, { status: response.status, headers });
+}
+
+// ---------- Public settings / health ----------
+
+async function publicSettings(env) {
+  return ok({
+    announcement: (await getSetting(env, "announcement", "")) || "",
+    toolVisibility: await getJsonSetting(env, "tool_visibility", {}),
+  });
+}
+
+// ---------- YouTube videos (RSS, no API key needed) ----------
+
+let videoCache = { at: 0, videos: [] };
+
+function decodeXml(text) {
+  return String(text || "")
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+    .replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'")
+    .trim();
+}
+
+function parseRss(xml) {
+  const videos = [];
+  for (const entry of xml.split("<entry>").slice(1)) {
+    const grab = (tag) => {
+      const m = entry.match(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)</${tag}>`));
+      return m ? decodeXml(m[1]) : "";
+    };
+    const videoId = grab("yt:videoId");
+    if (!videoId) continue;
+    videos.push({
+      id: videoId,
+      videoId,
+      title: grab("title"),
+      publishedAt: grab("published"),
+      description: grab("media:description").slice(0, 500),
+      url: `https://www.youtube.com/watch?v=${videoId}`,
+      thumbnail: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+    });
+  }
+  return videos;
+}
+
+async function videos(env) {
+  // Channel: @blindcommunicationworld. RSS needs the channel ID (UC…),
+  // configured as YOUTUBE_CHANNEL_ID, or a full YOUTUBE_RSS_URL override.
+  const feedUrl = env.YOUTUBE_RSS_URL ||
+    (env.YOUTUBE_CHANNEL_ID
+      ? `https://www.youtube.com/feeds/videos.xml?channel_id=${encodeURIComponent(env.YOUTUBE_CHANNEL_ID)}`
+      : "");
+  if (!feedUrl) return ok({ videos: [], source: "fallback" });
+  if (Date.now() - videoCache.at < 30 * 60_000 && videoCache.videos.length) {
+    return ok({ videos: videoCache.videos, source: "cache" });
+  }
+  try {
+    const res = await fetch(feedUrl, { headers: { accept: "application/atom+xml" } });
+    if (!res.ok) throw new Error(`rss ${res.status}`);
+    const list = parseRss(await res.text());
+    if (list.length) videoCache = { at: Date.now(), videos: list };
+    return ok({ videos: list, source: "rss" });
+  } catch {
+    // Spec: fall back to an empty list rather than erroring the home screen.
+    return ok({ videos: videoCache.videos || [], source: "fallback" });
+  }
+}
+
+// ---------- Notes (approved users; text synced in D1) ----------
+
+function noteOut(n) {
+  return {
+    id: n.id, title: n.title, body: n.body, content: n.body,
+    pinned: Boolean(n.pinned), createdAt: n.created_at, updatedAt: n.updated_at,
+  };
+}
+
+async function notes(request, env, id) {
+  const { user } = await auth.requireApprovedUser(request, env);
+  if (request.method === "GET" && !id) {
+    const rows = await all(env,
+      "SELECT * FROM notes WHERE user_id = ? ORDER BY pinned DESC, updated_at DESC LIMIT 500",
+      user.id);
+    return ok({ notes: rows.map(noteOut) });
+  }
+  if (request.method === "POST" && !id) {
+    const body = await readBody(request, 1_100_000);
+    const title = cleanString(pick(body, "title"), 300) || "Untitled note";
+    const text = String(pick(body, "body", "content", "text") ?? "");
+    if (text.length > 1_000_000) throw new ApiError(413, "note_too_large", "Note is too large.");
+    const now = nowIso();
+    const noteId = crypto.randomUUID();
+    await run(env,
+      "INSERT INTO notes (id, user_id, title, body, pinned, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      noteId, user.id, title, text, body.pinned ? 1 : 0, now, now);
+    return ok({ note: noteOut(await first(env, "SELECT * FROM notes WHERE id = ?", noteId)) }, 201);
+  }
+  const existing = id
+    ? await first(env, "SELECT * FROM notes WHERE id = ? AND user_id = ?", id, user.id)
+    : null;
+  if (!existing) throw new ApiError(404, "note_not_found", "Note not found.");
+  if (request.method === "GET") return ok({ note: noteOut(existing) });
+  if (request.method === "DELETE") {
+    await run(env, "DELETE FROM notes WHERE id = ?", id);
+    return ok({ deleted: true, message: "Note deleted." });
+  }
+  if (request.method === "PUT" || request.method === "PATCH") {
+    const body = await readBody(request, 1_100_000);
+    const title = body.title !== undefined ? cleanString(body.title, 300) || existing.title : existing.title;
+    const text = pick(body, "body", "content", "text");
+    if (text !== undefined && String(text).length > 1_000_000) {
+      throw new ApiError(413, "note_too_large", "Note is too large.");
+    }
+    await run(env,
+      "UPDATE notes SET title = ?, body = ?, pinned = ?, updated_at = ? WHERE id = ?",
+      title, text !== undefined ? String(text) : existing.body,
+      body.pinned !== undefined ? (body.pinned ? 1 : 0) : existing.pinned, nowIso(), id);
+    return ok({ note: noteOut(await first(env, "SELECT * FROM notes WHERE id = ?", id)) });
+  }
+  throw new ApiError(405, "method_not_allowed", "Method not allowed.");
+}
+
+// ---------- Files metadata (approved users) ----------
+// Metadata only: file bytes stay on the device (or a future R2 bucket);
+// D1 stores name/size/type/location so lists can sync across devices.
+
+function fileOut(f) {
+  let metadata = {};
+  try { metadata = JSON.parse(f.metadata || "{}"); } catch { /* keep {} */ }
+  return {
+    id: f.id, name: f.name, mimeType: f.mime_type || "", size: f.size,
+    storageKey: f.storage_key || "", url: f.url || "", tool: f.tool || "",
+    metadata, createdAt: f.created_at, updatedAt: f.updated_at,
+  };
+}
+
+async function files(request, env, id) {
+  const { user } = await auth.requireApprovedUser(request, env);
+  if (request.method === "GET" && !id) {
+    const rows = await all(env,
+      "SELECT * FROM files WHERE user_id = ? ORDER BY updated_at DESC LIMIT 1000", user.id);
+    return ok({ files: rows.map(fileOut) });
+  }
+  if (request.method === "POST" && !id) {
+    const body = await readBody(request);
+    const name = cleanString(pick(body, "name", "fileName", "file_name"), 500);
+    if (!name) throw new ApiError(400, "name_required", "Enter the file name.");
+    const size = Number(pick(body, "size")) || 0;
+    if (size < 0) throw new ApiError(400, "size_invalid", "File size cannot be negative.");
+    const now = nowIso();
+    const fileId = crypto.randomUUID();
+    await run(env,
+      `INSERT INTO files (id, user_id, name, mime_type, size, storage_key, url, tool, metadata, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      fileId, user.id, name,
+      cleanString(pick(body, "mimeType", "mime_type", "type"), 200), size,
+      cleanString(pick(body, "storageKey", "storage_key", "path"), 1000),
+      cleanString(pick(body, "url"), 1000),
+      cleanString(pick(body, "tool"), 100),
+      JSON.stringify(body.metadata && typeof body.metadata === "object" ? body.metadata : {}).slice(0, 10000),
+      now, now);
+    return ok({ file: fileOut(await first(env, "SELECT * FROM files WHERE id = ?", fileId)) }, 201);
+  }
+  const existing = id
+    ? await first(env, "SELECT * FROM files WHERE id = ? AND user_id = ?", id, user.id)
+    : null;
+  if (!existing) throw new ApiError(404, "file_not_found", "File not found.");
+  if (request.method === "GET") return ok({ file: fileOut(existing) });
+  if (request.method === "DELETE") {
+    await run(env, "DELETE FROM files WHERE id = ?", id);
+    return ok({ deleted: true, message: "File record deleted." });
+  }
+  if (request.method === "PUT" || request.method === "PATCH") {
+    const body = await readBody(request);
+    await run(env,
+      `UPDATE files SET name = ?, mime_type = ?, size = ?, storage_key = ?, url = ?,
+         tool = ?, metadata = ?, updated_at = ? WHERE id = ?`,
+      body.name !== undefined ? cleanString(body.name, 500) || existing.name : existing.name,
+      pick(body, "mimeType", "mime_type", "type") !== undefined
+        ? cleanString(pick(body, "mimeType", "mime_type", "type"), 200) : existing.mime_type,
+      body.size !== undefined ? Math.max(0, Number(body.size) || 0) : existing.size,
+      pick(body, "storageKey", "storage_key", "path") !== undefined
+        ? cleanString(pick(body, "storageKey", "storage_key", "path"), 1000) : existing.storage_key,
+      body.url !== undefined ? cleanString(body.url, 1000) : existing.url,
+      body.tool !== undefined ? cleanString(body.tool, 100) : existing.tool,
+      body.metadata !== undefined
+        ? JSON.stringify(body.metadata && typeof body.metadata === "object" ? body.metadata : {}).slice(0, 10000)
+        : existing.metadata,
+      nowIso(), id);
+    return ok({ file: fileOut(await first(env, "SELECT * FROM files WHERE id = ?", id)) });
+  }
+  throw new ApiError(405, "method_not_allowed", "Method not allowed.");
+}
+
+async function toolEvent(request, env) {
+  const { user } = await auth.requireApprovedUser(request, env);
+  await rateLimit(env, `tool-event:${user.id}`, 600, 3600);
+  const body = await readBody(request);
+  const tool = cleanString(pick(body, "tool"), 100);
+  if (!tool) throw new ApiError(400, "tool_required", "Enter the tool name.");
+  await run(env,
+    "INSERT INTO tool_events (id, user_id, tool, action, created_at) VALUES (?, ?, ?, ?, ?)",
+    crypto.randomUUID(), user.id, tool,
+    cleanString(pick(body, "action"), 100) || "open", nowIso());
+  return ok({ recorded: true }, 201);
+}
+
+// ---------- OTA version + bundle manifest ----------
+// Design: the native shell ships once (Play Store). Web-bundle updates are
+// published as a static bundle (R2 / Pages / GitHub release) plus this
+// manifest. The client compares versions, downloads to a temp folder,
+// verifies every file's SHA-256, then swaps atomically and keeps the
+// previous bundle for rollback. minNativeVersion gates bundles that need a
+// newer native shell. Only web assets are updated this way, never native code.
+
+async function appVersion(env) {
+  const stored = await getJsonSetting(env, "app_version", null);
+  const info = stored || {
+    version: env.APP_VERSION || "1.0.0",
+    build: Number(env.APP_BUILD) || null,
+    minSupportedVersion: env.APP_MIN_SUPPORTED_VERSION || null,
+    minNativeVersion: env.APP_MIN_NATIVE_VERSION || null,
+    bundleUrl: env.OTA_BUNDLE_URL || null,
+    bundleSha256: env.OTA_BUNDLE_SHA256 || null,
+    mandatory: false,
+    releaseNotes: "",
+    publishedAt: null,
+  };
+  return ok({ ...info, appVersion: info });
+}
+
+async function appBundle(env) {
+  const storedManifest = await getJsonSetting(env, "ota_manifest", null);
+  if (storedManifest) return ok({ manifest: storedManifest, ...storedManifest });
+  const info = (await getJsonSetting(env, "app_version", null)) || {};
+  const manifest = {
+    version: info.version || env.APP_VERSION || "1.0.0",
+    build: info.build || Number(env.APP_BUILD) || null,
+    minNativeVersion: info.minNativeVersion || env.APP_MIN_NATIVE_VERSION || null,
+    entry: "index.html",
+    bundleUrl: info.bundleUrl || env.OTA_BUNDLE_URL || null,
+    bundleSha256: info.bundleSha256 || env.OTA_BUNDLE_SHA256 || null,
+    // When a bundle is published per-file, list each file here with its
+    // sha256 and size; the client must verify before swapping.
+    files: [],
+    generatedAt: nowIso(),
+  };
+  return ok({ manifest, ...manifest });
+}
+
+// ---------- Router ----------
+
+const routes = [
+  ["GET", /^\/api\/health$/, () => ok({ service: "bcw-tools-pro-api", time: nowIso() })],
+  ["GET", /^\/api\/settings$/, (req, env) => publicSettings(env)],
+
+  ["POST", /^\/api\/auth\/register$/, auth.register],
+  ["POST", /^\/api\/auth\/verify$/, auth.verify],
+  ["POST", /^\/api\/auth\/resend$/, auth.resend],
+  ["POST", /^\/api\/auth\/login$/, auth.login],
+  ["POST", /^\/api\/auth\/forgot$/, auth.forgot],
+  ["POST", /^\/api\/auth\/reset$/, auth.reset],
+  ["POST", /^\/api\/auth\/logout$/, auth.logout],
+  ["GET", /^\/api\/me$/, auth.me],
+  ["POST", /^\/api\/visits$/, auth.recordVisit],
+
+  ["POST", /^\/api\/admin\/setup$/, admin.adminSetup],
+  ["POST", /^\/api\/admin\/login$/, admin.adminLogin],
+  ["POST", /^\/api\/admin\/recover$/, admin.adminRecover],
+  ["POST", /^\/api\/admin\/reset-password$/, admin.adminRecover],
+  ["POST", /^\/api\/admin\/recovery-key$/, admin.adminSetRecoveryKey],
+  ["POST", /^\/api\/admin\/change-password$/, admin.adminChangePassword],
+  ["GET", /^\/api\/admin\/stats$/, admin.adminStats],
+  ["GET", /^\/api\/admin\/users$/, (req, env, url) => admin.adminUsers(req, env, url)],
+  ["POST", /^\/api\/admin\/users\/([^/]+)\/approve$/, (req, env, url, m) => admin.adminApprove(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/admin\/users\/([^/]+)\/block$/, (req, env, url, m) => admin.adminBlock(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/admin\/users\/([^/]+)\/unblock$/, (req, env, url, m) => admin.adminUnblock(req, env, decodeURIComponent(m[1]))],
+  ["GET", /^\/api\/admin\/visits$/, (req, env, url) => admin.adminVisits(req, env, url)],
+  ["GET", /^\/api\/admin\/settings$/, admin.adminGetSettings],
+  ["POST", /^\/api\/admin\/settings$/, admin.adminSetSettings],
+  ["PUT", /^\/api\/admin\/settings$/, admin.adminSetSettings],
+  ["POST", /^\/api\/admin\/test-email$/, admin.adminTestEmail],
+  ["POST", /^\/api\/admin\/app\/version$/, admin.adminSetAppVersion],
+
+  ["GET", /^\/api\/videos$/, (req, env) => videos(env)],
+  ["GET", /^\/api\/app\/version$/, (req, env) => appVersion(env)],
+  ["GET", /^\/app\/bundle$/, (req, env) => appBundle(env)],
+  ["GET", /^\/api\/app\/bundle$/, (req, env) => appBundle(env)],
+
+  ["GET", /^\/api\/notes$/, (req, env) => notes(req, env, null)],
+  ["POST", /^\/api\/notes$/, (req, env) => notes(req, env, null)],
+  ["GET", /^\/api\/notes\/([^/]+)$/, (req, env, url, m) => notes(req, env, decodeURIComponent(m[1]))],
+  ["PUT", /^\/api\/notes\/([^/]+)$/, (req, env, url, m) => notes(req, env, decodeURIComponent(m[1]))],
+  ["PATCH", /^\/api\/notes\/([^/]+)$/, (req, env, url, m) => notes(req, env, decodeURIComponent(m[1]))],
+  ["DELETE", /^\/api\/notes\/([^/]+)$/, (req, env, url, m) => notes(req, env, decodeURIComponent(m[1]))],
+
+  ["GET", /^\/api\/files$/, (req, env) => files(req, env, null)],
+  ["POST", /^\/api\/files$/, (req, env) => files(req, env, null)],
+  ["GET", /^\/api\/files\/([^/]+)$/, (req, env, url, m) => files(req, env, decodeURIComponent(m[1]))],
+  ["PUT", /^\/api\/files\/([^/]+)$/, (req, env, url, m) => files(req, env, decodeURIComponent(m[1]))],
+  ["PATCH", /^\/api\/files\/([^/]+)$/, (req, env, url, m) => files(req, env, decodeURIComponent(m[1]))],
+  ["DELETE", /^\/api\/files\/([^/]+)$/, (req, env, url, m) => files(req, env, decodeURIComponent(m[1]))],
+
+  ["POST", /^\/api\/tool-events$/, toolEvent],
+];
+
+export default {
+  async fetch(request, env) {
+    if (request.method === "OPTIONS") {
+      return new Response(null, { status: 204, headers: corsHeaders(request, env) });
+    }
+    try {
+      const url = new URL(request.url);
+      const path = url.pathname.replace(/\/+$/, "") || "/";
+      for (const [method, pattern, handler] of routes) {
+        if (method !== request.method) continue;
+        const match = path.match(pattern);
+        if (match) return withCors(await handler(request, env, url, match), request, env);
+      }
+      const pathKnown = routes.some(([, pattern]) => pattern.test(path));
+      throw new ApiError(
+        pathKnown ? 405 : 404,
+        pathKnown ? "method_not_allowed" : "not_found",
+        pathKnown ? "Method not allowed." : "Not found.",
+      );
+    } catch (err) {
+      return withCors(fail(err), request, env);
+    }
+  },
+};

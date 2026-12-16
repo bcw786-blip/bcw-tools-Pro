@@ -1,0 +1,446 @@
+// User auth: register -> email code -> waiting for approval -> approved.
+// Also login, forgot/reset password, /api/me (waiting-state poll) and visits.
+import {
+  ApiError, ok, readBody, normalizeEmail, isValidEmail, normalizeWhatsapp,
+  isValidWhatsapp, cleanString, pick, deviceFields, nowIso, addMinutesIso,
+  pakistanDate, hashPassword, verifyPassword, validatePassword, randomCode,
+  hashCode, timingSafeEqual, clientIp, bearerToken, buildSearchText,
+} from "./util.js";
+import {
+  all, first, run, publicUser, getUserById, createSession, getSession,
+  deleteSession, deleteUserSessions, rateLimit, logSecurityEvent,
+  userSearchFields, getJsonSetting, getSetting, ADMIN_USER_ID,
+} from "./db.js";
+import { sendVerificationCode, sendPasswordResetCode } from "./email.js";
+
+export const CODE_TTL_MINUTES = 15;
+export const RESEND_COOLDOWN_SECONDS = 60;
+export const MAX_CODE_ATTEMPTS = 5;
+export const MAX_ACCOUNTS_PER_DEVICE = 2;
+
+// ---------- Session guards (shared with index.js / admin.js) ----------
+
+export async function requireUser(request, env) {
+  const session = await getSession(env, bearerToken(request));
+  if (!session || session.role !== "user") {
+    throw new ApiError(401, "not_logged_in", "Please log in again.");
+  }
+  const user = await getUserById(env, session.user_id);
+  if (!user) throw new ApiError(401, "not_logged_in", "Please log in again.");
+  return { session, user };
+}
+
+export async function requireApprovedUser(request, env) {
+  const { session, user } = await requireUser(request, env);
+  if (user.status === "blocked") {
+    throw new ApiError(403, "blocked", "This account is blocked.", { status: user.status });
+  }
+  if (user.status !== "approved") {
+    throw new ApiError(403, "not_approved",
+      "Your account is waiting for admin approval.", { status: user.status });
+  }
+  return { session, user };
+}
+
+async function publicSettings(env) {
+  return {
+    announcement: (await getSetting(env, "announcement", "")) || "",
+    toolVisibility: await getJsonSetting(env, "tool_visibility", {}),
+  };
+}
+
+function devCodeField(env, code) {
+  // Local development only. Never set DEV_RETURN_CODES in production:
+  // it returns the email code in the API response.
+  return env.DEV_RETURN_CODES === "true" ? { devCode: code } : {};
+}
+
+// ---------- Email codes ----------
+
+async function issueCode(env, table, user, sendFn) {
+  const code = randomCode();
+  const now = nowIso();
+  // Only one live code per user per table.
+  await run(env, `UPDATE ${table} SET consumed_at = ? WHERE user_id = ? AND consumed_at IS NULL`,
+    now, user.id);
+  await run(
+    env,
+    `INSERT INTO ${table} (id, user_id, code_hash, attempts, created_at, sent_at, expires_at)
+     VALUES (?, ?, ?, 0, ?, ?, ?)`,
+    crypto.randomUUID(), user.id, await hashCode(env, `${table}:${user.id}`, code),
+    now, now, addMinutesIso(CODE_TTL_MINUTES),
+  );
+  let emailSent = true;
+  let emailError = null;
+  try {
+    await sendFn(env, user.email, code);
+  } catch (err) {
+    emailSent = false;
+    emailError = err instanceof ApiError ? err.message : "Email could not be sent.";
+  }
+  return { code, emailSent, emailError };
+}
+
+async function checkCooldown(env, table, userId) {
+  const last = await first(
+    env, `SELECT sent_at FROM ${table} WHERE user_id = ? ORDER BY sent_at DESC LIMIT 1`, userId);
+  if (!last) return;
+  const wait = RESEND_COOLDOWN_SECONDS - Math.floor((Date.now() - Date.parse(last.sent_at)) / 1000);
+  if (wait > 0) {
+    throw new ApiError(429, "resend_cooldown",
+      `Please wait ${wait} seconds before asking for a new code.`,
+      { retryAfterSeconds: wait });
+  }
+}
+
+/** Verify a code row; increments attempts on a wrong code. Returns the row. */
+async function verifyCode(env, table, user, code) {
+  const clean = String(code ?? "").replace(/\D/g, "");
+  if (clean.length !== 6) {
+    throw new ApiError(400, "code_required", "Enter the 6-digit code from your email.");
+  }
+  const row = await first(
+    env,
+    `SELECT * FROM ${table} WHERE user_id = ? AND consumed_at IS NULL
+     ORDER BY created_at DESC LIMIT 1`,
+    user.id,
+  );
+  if (!row) {
+    throw new ApiError(400, "code_not_found",
+      "No active code. Tap “Send a new code” to get one.");
+  }
+  if (row.expires_at <= nowIso()) {
+    throw new ApiError(400, "code_expired",
+      "This code has expired. Tap “Send a new code” to get a new one.");
+  }
+  if (row.attempts >= MAX_CODE_ATTEMPTS) {
+    throw new ApiError(429, "too_many_attempts",
+      "Too many wrong codes. Tap “Send a new code” to get a new one.");
+  }
+  const expected = await hashCode(env, `${table}:${user.id}`, clean);
+  if (!timingSafeEqual(expected, row.code_hash)) {
+    const attempts = row.attempts + 1;
+    await run(env, `UPDATE ${table} SET attempts = ? WHERE id = ?`, attempts, row.id);
+    const left = Math.max(0, MAX_CODE_ATTEMPTS - attempts);
+    throw new ApiError(400, "code_wrong",
+      left > 0
+        ? `Wrong code. ${left} ${left === 1 ? "try" : "tries"} left.`
+        : "Wrong code. Tap “Send a new code” to get a new one.",
+      { attemptsLeft: left });
+  }
+  await run(env, `UPDATE ${table} SET consumed_at = ? WHERE id = ?`, nowIso(), row.id);
+  return row;
+}
+
+async function findUserByEmail(env, email) {
+  return first(env, "SELECT * FROM users WHERE email = ?", email);
+}
+
+// ---------- Endpoints ----------
+
+export async function register(request, env) {
+  const ip = clientIp(request);
+  await rateLimit(env, `register:${ip}`, 10, 3600);
+  const body = await readBody(request);
+  const name = cleanString(pick(body, "name", "fullName", "full_name"), 120);
+  const email = normalizeEmail(pick(body, "email"));
+  const whatsapp = normalizeWhatsapp(pick(body, "whatsapp", "whatsApp", "phone"));
+  const password = pick(body, "password");
+  const device = deviceFields(body);
+
+  if (name.length < 2) throw new ApiError(400, "name_required", "Enter your full name.");
+  if (!isValidEmail(email)) throw new ApiError(400, "email_invalid", "Enter a valid email address.");
+  if (!isValidWhatsapp(whatsapp)) {
+    throw new ApiError(400, "whatsapp_invalid", "Enter a valid WhatsApp number with country code.");
+  }
+  validatePassword(password);
+
+  const emailTaken = await findUserByEmail(env, email);
+  if (emailTaken) {
+    throw new ApiError(409, "email_taken",
+      emailTaken.status === "unverified"
+        ? "This email is already registered but not verified. Use “Send a new code” on the verification page, or log in."
+        : "This email is already registered. Please log in.",
+      { status: emailTaken.status });
+  }
+  const whatsappTaken = await first(env, "SELECT id, status FROM users WHERE whatsapp = ?", whatsapp);
+  if (whatsappTaken) {
+    throw new ApiError(409, "whatsapp_taken",
+      "This WhatsApp number is already registered. Please log in.",
+      { status: whatsappTaken.status });
+  }
+
+  // At most 2 accounts per device (when the client sends a device id).
+  if (device.deviceId) {
+    const rows = await all(env, "SELECT COUNT(*) AS n FROM users WHERE device_id = ?", device.deviceId);
+    if (rows[0] && rows[0].n >= MAX_ACCOUNTS_PER_DEVICE) {
+      await logSecurityEvent(env, "device_limit", device.deviceId, ip);
+      throw new ApiError(403, "device_limit",
+        "The maximum of 2 accounts on this device has been reached. Please log in with an existing account.");
+    }
+  }
+
+  const now = nowIso();
+  const user = {
+    id: crypto.randomUUID(),
+    name, email, whatsapp,
+    status: "unverified",
+    device_id: device.deviceId || null,
+    device_name: device.deviceName, device_company: device.deviceCompany,
+    os: device.os, os_version: device.osVersion,
+    app_version: device.appVersion, language: device.language,
+  };
+  await run(
+    env,
+    `INSERT INTO users (id, name, email, whatsapp, password_hash, status,
+       device_id, device_name, device_company, os, os_version, app_version,
+       language, device_info, search_text, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, 'unverified', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    user.id, name, email, whatsapp, await hashPassword(password),
+    user.device_id, device.deviceName, device.deviceCompany, device.os,
+    device.osVersion, device.appVersion, device.language, device.infoJson,
+    buildSearchText(userSearchFields(user)), now, now,
+  );
+
+  const { code, emailSent, emailError } = await issueCode(
+    env, "email_verifications", user, sendVerificationCode);
+  // A session now lets the app poll /api/me through verify + waiting states.
+  const token = await createSession(env, user.id, "user", request);
+  const fresh = await getUserById(env, user.id);
+  return ok({
+    token,
+    user: publicUser(fresh),
+    status: fresh.status,
+    emailSent,
+    ...(emailError ? { emailError } : {}),
+    message: emailSent
+      ? "We sent a 6-digit code to your email. Enter it to verify your account."
+      : "Account created, but the verification email could not be sent. Tap “Send a new code” to try again.",
+    ...devCodeField(env, code),
+  }, 201);
+}
+
+export async function verify(request, env) {
+  await rateLimit(env, `verify:${clientIp(request)}`, 30, 900);
+  const body = await readBody(request);
+  const email = normalizeEmail(pick(body, "email"));
+  let user = null;
+  const token = bearerToken(request);
+  if (token) {
+    const session = await getSession(env, token);
+    if (session && session.role === "user") user = await getUserById(env, session.user_id);
+  }
+  if (!user && email) user = await findUserByEmail(env, email);
+  if (!user) throw new ApiError(404, "user_not_found", "Account not found. Please register first.");
+  if (user.status === "blocked") {
+    throw new ApiError(403, "blocked", "This account is blocked.", { status: "blocked" });
+  }
+  if (user.email_verified_at && user.status !== "unverified") {
+    return ok({ user: publicUser(user), status: user.status,
+      message: "Your email is already verified." });
+  }
+  await verifyCode(env, "email_verifications", user, pick(body, "code"));
+  const now = nowIso();
+  await run(env,
+    "UPDATE users SET status = 'waiting', email_verified_at = ?, updated_at = ? WHERE id = ?",
+    now, now, user.id);
+  const fresh = await getUserById(env, user.id);
+  await run(env, "UPDATE users SET search_text = ? WHERE id = ?",
+    buildSearchText(userSearchFields(fresh)), user.id);
+  const sessionToken = token || (await createSession(env, user.id, "user", request));
+  return ok({
+    token: sessionToken,
+    user: publicUser(fresh),
+    status: fresh.status,
+    message: "Email verified. Your account is waiting for admin approval.",
+  });
+}
+
+export async function resend(request, env) {
+  await rateLimit(env, `resend:${clientIp(request)}`, 10, 3600);
+  const body = await readBody(request);
+  const email = normalizeEmail(pick(body, "email"));
+  let user = null;
+  const token = bearerToken(request);
+  if (token) {
+    const session = await getSession(env, token);
+    if (session && session.role === "user") user = await getUserById(env, session.user_id);
+  }
+  if (!user && email) user = await findUserByEmail(env, email);
+  if (!user) throw new ApiError(404, "user_not_found", "Account not found. Please register first.");
+  if (user.email_verified_at && user.status !== "unverified") {
+    return ok({ status: user.status, message: "Your email is already verified." });
+  }
+  await checkCooldown(env, "email_verifications", user.id);
+  const { code, emailSent, emailError } = await issueCode(
+    env, "email_verifications", user, sendVerificationCode);
+  if (!emailSent) {
+    throw new ApiError(502, "email_send_failed",
+      emailError || "The code email could not be sent. Please try again in a few minutes.");
+  }
+  return ok({
+    status: user.status,
+    emailSent: true,
+    message: "A new 6-digit code was sent to your email.",
+    ...devCodeField(env, code),
+  });
+}
+
+export async function login(request, env) {
+  const body = await readBody(request);
+  const identifier = cleanString(
+    pick(body, "identifier", "login", "email", "whatsapp", "phone"), 254);
+  const password = pick(body, "password");
+  await rateLimit(env, `login:${clientIp(request)}:${identifier.toLowerCase()}`, 20, 900);
+  if (!identifier || !password) {
+    throw new ApiError(400, "login_required", "Enter your email or WhatsApp number and your password.");
+  }
+  let user = null;
+  if (identifier.includes("@")) {
+    user = await findUserByEmail(env, normalizeEmail(identifier));
+  } else {
+    user = await first(env, "SELECT * FROM users WHERE whatsapp = ?", normalizeWhatsapp(identifier));
+  }
+  // Same message whether the account or the password is wrong.
+  if (!user || !(await verifyPassword(password, user.password_hash))) {
+    await logSecurityEvent(env, "login_failed", identifier, clientIp(request), user?.id || null);
+    throw new ApiError(401, "login_failed", "Email/WhatsApp number or password is wrong.");
+  }
+  if (user.status === "blocked") {
+    throw new ApiError(403, "blocked",
+      "This account is blocked. Please contact the admin.", { status: "blocked" });
+  }
+  if (user.status === "unverified") {
+    throw new ApiError(403, "email_not_verified",
+      "Your email is not verified yet. Enter the code sent to your email, or ask for a new code.",
+      { status: "unverified", email: user.email });
+  }
+
+  // Refresh device details so the admin sees the current device.
+  const device = deviceFields(body);
+  const now = nowIso();
+  await run(
+    env,
+    `UPDATE users SET last_login_at = ?, updated_at = ?,
+       device_id = COALESCE(NULLIF(?, ''), device_id),
+       device_name = COALESCE(NULLIF(?, ''), device_name),
+       device_company = COALESCE(NULLIF(?, ''), device_company),
+       os = COALESCE(NULLIF(?, ''), os),
+       os_version = COALESCE(NULLIF(?, ''), os_version),
+       app_version = COALESCE(NULLIF(?, ''), app_version),
+       language = COALESCE(NULLIF(?, ''), language)
+     WHERE id = ?`,
+    now, now, device.deviceId, device.deviceName, device.deviceCompany,
+    device.os, device.osVersion, device.appVersion, device.language, user.id,
+  );
+  const fresh = await getUserById(env, user.id);
+  await run(env, "UPDATE users SET search_text = ? WHERE id = ?",
+    buildSearchText(userSearchFields(fresh)), user.id);
+  const token = await createSession(env, user.id, "user", request);
+  return ok({
+    token,
+    user: publicUser(fresh),
+    status: fresh.status, // "waiting" -> waiting screen + poll /api/me; "approved" -> enter app
+    ...(await publicSettings(env)),
+    message: fresh.status === "approved"
+      ? "Welcome to BCW Tools Pro."
+      : "Your account is waiting for admin approval.",
+  });
+}
+
+export async function forgot(request, env) {
+  await rateLimit(env, `forgot:${clientIp(request)}`, 10, 3600);
+  const body = await readBody(request);
+  const email = normalizeEmail(pick(body, "email", "identifier"));
+  const generic = ok({
+    message: "If an account exists for this email, a 6-digit reset code has been sent to it.",
+  });
+  if (!isValidEmail(email)) return generic;
+  const user = await findUserByEmail(env, email);
+  if (!user || user.status === "blocked") return generic;
+  try {
+    await checkCooldown(env, "password_resets", user.id);
+  } catch {
+    return generic; // do not reveal account existence through cooldown errors
+  }
+  const { code } = await issueCode(env, "password_resets", user, sendPasswordResetCode);
+  if (env.DEV_RETURN_CODES === "true") {
+    return ok({
+      message: "If an account exists for this email, a 6-digit reset code has been sent to it.",
+      devCode: code,
+    });
+  }
+  return generic;
+}
+
+export async function reset(request, env) {
+  await rateLimit(env, `reset:${clientIp(request)}`, 20, 900);
+  const body = await readBody(request);
+  const email = normalizeEmail(pick(body, "email", "identifier"));
+  const newPassword = pick(body, "newPassword", "new_password", "password");
+  validatePassword(newPassword, "New password");
+  const user = email ? await findUserByEmail(env, email) : null;
+  if (!user) throw new ApiError(400, "code_wrong", "Wrong or expired code. Ask for a new code.");
+  if (user.status === "blocked") {
+    throw new ApiError(403, "blocked", "This account is blocked.", { status: "blocked" });
+  }
+  await verifyCode(env, "password_resets", user, pick(body, "code"));
+  await run(env, "UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?",
+    await hashPassword(newPassword), nowIso(), user.id);
+  await deleteUserSessions(env, user.id); // old logins no longer work
+  await logSecurityEvent(env, "password_reset", user.email, clientIp(request), user.id);
+  return ok({ status: user.status, message: "Password changed. Please log in with your new password." });
+}
+
+export async function me(request, env) {
+  const { user } = await requireUser(request, env);
+  return ok({
+    user: publicUser(user),
+    status: user.status, // waiting screen polls this until "approved"
+    ...(await publicSettings(env)),
+  });
+}
+
+export async function logout(request, env) {
+  await deleteSession(env, bearerToken(request));
+  return ok({ message: "Logged out." });
+}
+
+// ---------- Visits ----------
+
+export async function recordVisit(request, env) {
+  await rateLimit(env, `visit:${clientIp(request)}`, 120, 3600);
+  const body = await readBody(request).catch(() => ({}));
+  // Admin visits are excluded from audience counts.
+  const token = bearerToken(request);
+  if (token) {
+    const session = await getSession(env, token);
+    if (session && (session.role === "admin" || session.user_id === ADMIN_USER_ID)) {
+      return ok({ recorded: false, reason: "admin" });
+    }
+    if (session && session.role === "user") {
+      const user = await getUserById(env, session.user_id);
+      if (user && env.ADMIN_EMAIL && user.email === normalizeEmail(env.ADMIN_EMAIL)) {
+        return ok({ recorded: false, reason: "admin" });
+      }
+    }
+  }
+  const device = deviceFields(body);
+  let userId = null;
+  if (token) {
+    const session = await getSession(env, token);
+    if (session && session.role === "user") userId = session.user_id;
+  }
+  const cf = request.cf || {};
+  await run(
+    env,
+    `INSERT INTO visits (id, user_id, device_id, device_name, device_company, os,
+       os_version, app_version, language, path, country, visit_date_pk, visited_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    crypto.randomUUID(), userId, device.deviceId || null, device.deviceName,
+    device.deviceCompany, device.os, device.osVersion, device.appVersion,
+    device.language, cleanString(pick(body, "path", "screen", "tool"), 200),
+    cleanString(cf.country || "", 10), pakistanDate(), nowIso(),
+  );
+  return ok({ recorded: true, datePk: pakistanDate() }, 201);
+}

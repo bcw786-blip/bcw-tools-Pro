@@ -1,0 +1,11 @@
+# Copy to .dev.vars for LOCAL development only:  cp .dev.vars.example .dev.vars
+# .dev.vars must be git-ignored and must never be committed.
+# In production use `wrangler secret put <NAME>` instead.
+
+BREVO_API_KEY=replace-with-brevo-api-key
+ADMIN_SETUP_TOKEN=replace-with-a-long-random-setup-token
+CODE_PEPPER=replace-with-a-long-random-string
+
+# Local-only convenience: return email codes in API responses so flows can be
+# tested without real email. NEVER set this in production.
+# DEV_RETURN_CODES=true

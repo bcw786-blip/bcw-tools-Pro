@@ -1,0 +1,96 @@
+# BCW Tools Pro — OTA (over-the-air) web updates
+
+Goal: fix screens, labels and tools **without** making users install a
+new APK every time, while the app still works offline.
+
+Status: **designed, not implemented or tested yet.** The first APK
+simply uses the frontend bundled inside it. This document is the plan
+to implement after the basic APK + backend are tested.
+
+## The idea
+
+1. The APK ships with a bundled copy of `frontend/`. First launch and
+   offline use always work from this copy.
+2. When the phone is online, the app checks a small file on the
+   hosting, for example `https://<hosting>/app/version.json`.
+3. If a newer **web bundle** exists and it works with the installed
+   native version, the app downloads it in the background, checks it,
+   and caches it.
+4. The new bundle is used from the **next launch** (never swapped
+   mid-session, so a user is not interrupted, and TalkBack focus is
+   not lost).
+5. If anything fails (no internet, bad download, failed check), the
+   app quietly keeps using the last good cached bundle, or the bundled
+   copy. The user is never left with a broken or blank app.
+
+## What OTA can and cannot change
+
+| Change | OTA web bundle | New APK / Play update |
+| --- | --- | --- |
+| Screens, text, labels, translations | ✅ Yes | — |
+| Tool logic in HTML/CSS/JS (notepad, calculator, editors UI) | ✅ Yes | — |
+| Bug fixes in frontend code | ✅ Yes | — |
+| Backend API changes | Deployed on Cloudflare directly (no app update) | — |
+| App icon, app name | ❌ No | ✅ Required |
+| Android permissions | ❌ No | ✅ Required |
+| New native plugin / native feature | ❌ No | ✅ Required |
+| App ID (`com.blindcommunicationworld.bcwtoolspro`) | ❌ Never changeable after Play publish | ❌ |
+| Signing key | ❌ No | Play process only |
+
+## Version file (planned format)
+
+Hosted next to the web bundle, for example:
+
+```json
+{
+  "webVersion": "1.2.0",
+  "minNativeVersion": "1.0.0",
+  "bundleUrl": "https://<hosting>/app/bundle-1.2.0.zip",
+  "sha256": "<hex checksum of the zip file>",
+  "notes": "Fixed calculator labels"
+}
+```
+
+Rules:
+- `webVersion` only goes up. The app ignores equal or older versions.
+- If the installed APK's native version is below `minNativeVersion`,
+  the app does **not** apply the bundle; it shows a clear, labelled
+  message asking the user to update the app from the Play Store.
+- The app verifies the SHA-256 checksum before using a bundle, and
+  only downloads over HTTPS from the project's own hosting.
+- Keep the previous good bundle cached, so a bad release can be
+  rolled back by publishing the older bundle as a new higher
+  `webVersion`.
+
+## Publishing a web update (planned steps)
+
+1. Change `frontend/`, test locally and with TalkBack.
+2. Zip the frontend files as `bundle-<webVersion>.zip` and compute its
+   SHA-256 checksum.
+3. Upload the zip and an updated `version.json` to the hosting
+   (Cloudflare Pages) — manually at first, later via `deploy.yml`.
+4. Test on one phone: open the app online, close it, reopen, confirm
+   the new version is active and login/tools still work.
+5. Only then announce the update to users.
+
+## Play Store policy caution
+
+Google Play restricts downloading executable code that changes app
+behaviour in ways that bypass review. Updating the app's own web
+content (HTML/CSS/JS screens) is a common pattern, but before relying
+on OTA for a Play release:
+
+- Keep the bundled version fully functional on its own (it is: tools
+  work offline from the bundle).
+- Do not use OTA to add a completely different app or hidden features.
+- Re-check the current Play policy at submission time, and be ready to
+  ship important changes as a normal Play update as well.
+
+## Offline behaviour
+
+- No internet: app opens from the cached/bundled frontend; local tools
+  (notepad, calculator, file manager, editors) keep working.
+- Login, registration, approval status and admin actions need the
+  backend, so they show a clear "no internet" message instead of
+  failing silently.
+- The update check never blocks opening the app.

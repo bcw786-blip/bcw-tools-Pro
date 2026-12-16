@@ -1,0 +1,89 @@
+// home.js - after approval. Order is fixed and deliberate:
+//   1. Tools (16) first - each tool one swipe stop, name + description
+//   2. YouTube channel: subscribe + latest videos (backend /api/videos,
+//      with a plain channel link as fallback when that fails or is empty)
+//   3. Account
+import { el, button, heading, announce } from "../ui.js";
+import { api } from "../api.js";
+import { store } from "../store.js";
+import { t, getLanguage } from "../i18n.js";
+import { TOOLS, toolName, toolDescription } from "../tools/registry.js";
+
+export const CHANNEL_URL = "https://www.youtube.com/@blindcommunicationworld";
+
+export function homeScreen(ctx, user = {}) {
+  const lang = getLanguage();
+  const children = [heading("BCW Tools Pro")];
+
+  // 1) Tools first.
+  children.push(el("h3", { text: `${t("tools")}, ${TOOLS.length}` }));
+  const toolList = el("ul", { class: "plain-list" });
+  for (const tool of TOOLS) {
+    const name = toolName(tool, lang);
+    const desc = toolDescription(tool, lang);
+    const li = el("li");
+    // aria-label carries name + description so one swipe speaks both.
+    li.append(button(`${name}. ${desc}`,
+      () => ctx.nav.show((c) => tool.render(c)),
+      { id: `tool-${tool.id}`, visible: `${name} — ${desc}` }));
+    toolList.append(li);
+  }
+  children.push(toolList);
+
+  // 2) YouTube channel.
+  children.push(el("h3", { text: t("youtube") }));
+  children.push(el("p", {
+    class: "detail-field",
+    text: "Blind Communication World, @blindcommunicationworld",
+  }));
+  children.push(el("a", {
+    class: "btn btn-primary", href: `${CHANNEL_URL}?sub_confirmation=1`,
+    target: "_blank", rel: "noopener",
+    "aria-label": t("subscribe"), text: t("subscribe"),
+  }));
+  const videosBox = el("div", {}, el("p", { text: t("loading") }));
+  children.push(el("h3", { text: t("latestVideos") }), videosBox);
+  (async () => {
+    let videos = [];
+    try {
+      const data = await api.videos();
+      videos = (data && (data.videos || data.items)) || (Array.isArray(data) ? data : []);
+    } catch { videos = []; }
+    if (!videos.length) {
+      // Fallback: never a dead end, always the channel's videos page.
+      videosBox.replaceChildren(el("a", {
+        class: "btn", href: `${CHANNEL_URL}/videos`, target: "_blank", rel: "noopener",
+        "aria-label": t("watchOnYoutube"), text: t("watchOnYoutube"),
+      }));
+      return;
+    }
+    const ul = el("ul", { class: "plain-list" });
+    for (const v of videos.slice(0, 10)) {
+      const title = v.title || "Video";
+      const url = v.url || (v.id ? `https://www.youtube.com/watch?v=${v.id}` : `${CHANNEL_URL}/videos`);
+      const li = el("li");
+      li.append(el("a", {
+        class: "btn", href: url, target: "_blank", rel: "noopener",
+        "aria-label": `${title}${v.publishedAt ? ", " + new Date(v.publishedAt).toLocaleDateString() : ""}`,
+        text: title,
+      }));
+      ul.append(li);
+    }
+    videosBox.replaceChildren(ul);
+  })();
+
+  // 3) Account.
+  children.push(el("h3", { text: t("account") }));
+  if (user.name || user.email) {
+    children.push(el("p", {
+      class: "detail-field",
+      text: `${t("loggedInAs")}: ${user.name || ""}${user.email ? ", " + user.email : ""}`,
+    }));
+  }
+  children.push(button(t("logout"), () => {
+    store.clearUser();
+    announce(t("logout"));
+    ctx.openLogin();
+  }));
+  return el("section", {}, children);
+}
