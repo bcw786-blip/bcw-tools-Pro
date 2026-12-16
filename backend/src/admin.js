@@ -4,7 +4,7 @@
 import {
   ApiError, ok, readBody, normalizeEmail, isValidEmail, cleanString, pick,
   nowIso, pakistanDate, hashPassword, verifyPassword, validatePassword,
-  validateRecoveryKey, clientIp, bearerToken, normalizeSearch,
+  validateRecoveryKey, clientIp, bearerToken, normalizeSearch, timingSafeEqual, sha256Hex,
   exactSubstringMatch,
 } from "./util.js";
 import {
@@ -37,6 +37,24 @@ async function storedAdminHash(env) {
  * The admin chooses the password and recovery key here; neither is ever
  * returned by the API or stored anywhere except as a PBKDF2 hash in D1.
  */
+/** Public status for the BCW Admin first screen: setup section or login. */
+export async function adminSetupStatus(request, env) {
+  await rateLimit(env, `admin-setup-status:${clientIp(request)}`, 60, 3600);
+  const needsSetup = !(await storedAdminHash(env));
+  return ok({ needsSetup, adminEmail: needsSetup ? adminEmail(env) : "" });
+}
+
+function validateRecoveryKeyDistinct(recoveryKey, password, email) {
+  const key = String(recoveryKey ?? "");
+  const squashed = key.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const emailSquashed = String(email || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (key === password || key.toLowerCase() === String(email || "").toLowerCase() ||
+      (squashed && squashed === emailSquashed)) {
+    throw new ApiError(400, "weak_recovery_key",
+      "Recovery key must be different from your admin password and admin email.");
+  }
+}
+
 export async function adminSetup(request, env) {
   await rateLimit(env, `admin-setup:${clientIp(request)}`, 5, 3600);
   if (await storedAdminHash(env)) {
@@ -48,7 +66,10 @@ export async function adminSetup(request, env) {
       "Set the ADMIN_SETUP_TOKEN secret before first admin setup.");
   }
   const body = await readBody(request);
-  if (cleanString(pick(body, "setupToken", "setup_token"), 300) !== env.ADMIN_SETUP_TOKEN) {
+  const givenToken = cleanString(pick(body, "setupToken", "setup_token", "setupCode", "setup_code"), 300);
+  const tokenMatches = timingSafeEqual(
+    await sha256Hex(givenToken), await sha256Hex(String(env.ADMIN_SETUP_TOKEN)));
+  if (!tokenMatches) {
     await logSecurityEvent(env, "admin_setup_failed", "", clientIp(request));
     throw new ApiError(403, "setup_token_wrong", "Setup token is wrong.");
   }
@@ -60,6 +81,7 @@ export async function adminSetup(request, env) {
   const recoveryKey = pick(body, "recoveryKey", "recovery_key");
   validatePassword(password, "Admin password");
   validateRecoveryKey(recoveryKey);
+  validateRecoveryKeyDistinct(recoveryKey, password, email);
   await setSetting(env, "admin_password_hash", await hashPassword(password));
   await setSetting(env, "admin_recovery_key_hash", await hashPassword(String(recoveryKey)));
   await logSecurityEvent(env, "admin_setup", email, clientIp(request));

@@ -8,6 +8,8 @@ export { apiBase, ApiError };
 const { request, post } = makeRequest(() => store.adminToken);
 
 export const api = {
+  adminSetupStatus: () => request("/api/admin/setup-status", { auth: false }),
+  adminSetup: (payload) => post("/api/admin/setup", payload, { auth: false }),
   adminLogin: (email, password) => post("/api/admin/login", { email, password }, { auth: false }),
   adminRecover: (email, recoveryKey, newPassword) =>
     post("/api/admin/recover", { email, recoveryKey, newPassword }, { auth: false }),

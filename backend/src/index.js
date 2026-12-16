@@ -297,6 +297,8 @@ const routes = [
   ["GET", /^\/api\/me$/, auth.me],
   ["POST", /^\/api\/visits$/, auth.recordVisit],
 
+  ["GET", /^\/api\/admin\/setup-status$/, admin.adminSetupStatus],
+  ["GET", /^\/api\/admin\/setup$/, admin.adminSetupStatus],
   ["POST", /^\/api\/admin\/setup$/, admin.adminSetup],
   ["POST", /^\/api\/admin\/login$/, admin.adminLogin],
   ["POST", /^\/api\/admin\/recover$/, admin.adminRecover],

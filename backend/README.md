@@ -99,7 +99,8 @@ in `.dev.vars` returns email codes in API responses for local testing —
 
 | Method & path | Body / notes | Returns |
 | --- | --- | --- |
-| `POST /api/admin/setup` | one-time, see Setup | `{token, role:"admin"}` |
+| `GET /api/admin/setup-status` | — | `{needsSetup, adminEmail}` (email only while setup is open) |
+| `POST /api/admin/setup` | one-time, see Setup | `{token, role:"admin"}`; locked forever after first success |
 | `POST /api/admin/login` | `email` (= `ADMIN_EMAIL`) + `password` | `{token, role:"admin"}`; `503 {needsSetup:true}` before setup |
 | `POST /api/admin/recover` (alias `/reset-password`) | `email, recoveryKey, newPassword` | resets admin password, kills admin sessions |
 | `POST /api/admin/recovery-key` | `currentPassword, recoveryKey` — admin's own long memorable key, hashed; weak/app-name-based keys rejected | `{message}` (key never echoed) |

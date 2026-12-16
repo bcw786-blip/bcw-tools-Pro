@@ -59,10 +59,17 @@ Values go only into GitHub's secret box:
 
 ## 5. Admin account (private BCW Admin app only)
 
-- ☐ Admin account created with the owner's email on the new backend
-- ☐ Separate strong admin password set by the owner himself
+- ☐ One-time setup code given to the owner once (it is a Worker
+  secret, never in GitHub/chat history/docs; useless after setup)
+- ☐ Owner opens BCW Admin, sees **First-time admin setup**, enters
+  the one-time setup code, his admin email, his own admin password
+  (twice) and his own long recovery key (twice), taps
+  **Save admin setup**, then logs in normally. After that the setup
+  form never appears again and setup is permanently locked.
 - ☐ Recovery key saved by the owner in his own safe place
   (no copy in GitHub, chat, or with any assistant)
+- ☐ Next after first login: save the Brevo API key inside
+  **BCW Admin → Email Settings** and send the test email (section 3)
 - ☐ Public app checked: no admin button, screens, strings or routes
 - ☐ BCW Admin APK built, installed only on the owner's phone, and a
   backup copy of the APK kept in a safe place for reinstall

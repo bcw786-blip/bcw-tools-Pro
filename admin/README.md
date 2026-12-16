@@ -9,7 +9,9 @@ only. It is a completely separate app from the public BCW Tools Pro:
 - This folder (`admin/`) holds the full admin interface: admin login
   (email + password), recovery with the owner's own recovery key, user
   categories and lists, approve/block, recent visits, announcements,
-  **Email Settings** (one large Brevo API key field, Save, Send test
+  **First-time admin setup** (shown only until the owner sets his
+  admin password + recovery key with the one-time setup code, then
+  permanently locked), **Email Settings** (one large Brevo API key field, Save, Send test
   email — so the owner never needs the Cloudflare dashboard to paste
   the key), and setting a custom recovery key.
 - Both apps talk to the **same backend and database** (Cloudflare Worker
