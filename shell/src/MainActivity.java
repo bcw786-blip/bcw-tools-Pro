@@ -46,10 +46,14 @@ public class MainActivity extends Activity {
     private static final int REQ_FILE = 1001;
     private static final int REQ_PERM = 1002;
     private static final int REQ_BRIDGE_PERM = 1003;
+    private static final int REQ_GEO_PERM = 1004;
 
     private WebView webView;
     private ValueCallback<Uri[]> fileCallback;
     private PermissionRequest pendingPermission;
+    private String pendingGeoOrigin;
+    private GeolocationPermissions.Callback pendingGeoCallback;
+    private boolean bridgeLocationInFlight;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -75,6 +79,7 @@ public class MainActivity extends Activity {
         WebSettings s = webView.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
+        s.setGeolocationEnabled(true);
         s.setDatabaseEnabled(true);
         s.setMediaPlaybackRequiresUserGesture(false);
         s.setAllowFileAccess(false);
@@ -158,6 +163,17 @@ public class MainActivity extends Activity {
             else pendingPermission.deny();
             pendingPermission = null;
         }
+        if (requestCode == REQ_BRIDGE_PERM) bridgeLocationInFlight = false;
+        if ((requestCode == REQ_GEO_PERM || requestCode == REQ_BRIDGE_PERM)
+                && pendingGeoCallback != null) {
+            boolean granted = checkSelfPermission(
+                "android.permission.ACCESS_FINE_LOCATION") == PackageManager.PERMISSION_GRANTED
+                || checkSelfPermission(
+                "android.permission.ACCESS_COARSE_LOCATION") == PackageManager.PERMISSION_GRANTED;
+            pendingGeoCallback.invoke(pendingGeoOrigin, granted, false);
+            pendingGeoCallback = null;
+            pendingGeoOrigin = null;
+        }
     }
 
     /** JS bridge: OTA tools can check/request pre-declared permissions. */
@@ -172,6 +188,7 @@ public class MainActivity extends Activity {
         public void requestPermission(final String permission) {
             runOnUiThread(new Runnable() {
                 public void run() {
+                    if (permission.contains("LOCATION")) bridgeLocationInFlight = true;
                     requestPermissions(new String[]{permission}, REQ_BRIDGE_PERM);
                 }
             });
@@ -179,7 +196,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String shellInfo() {
-            return "{\"shell\":\"native-webview\",\"versionCode\":4}";
+            return "{\"shell\":\"native-webview\",\"versionCode\":5}";
         }
     }
 
@@ -271,13 +288,28 @@ public class MainActivity extends Activity {
         @Override
         public void onGeolocationPermissionsShowPrompt(String origin,
                 GeolocationPermissions.Callback callback) {
-            // Grant only if the user already allowed Android location
-            // permission (asked once, explained in the app first).
+            // The app explains first and asks once. If Android permission
+            // is not granted yet, ask now and hold the WebView callback
+            // until the user answers, instead of denying immediately
+            // (which made GPS fail even when the user tapped Allow).
             boolean granted = checkSelfPermission(
                 "android.permission.ACCESS_FINE_LOCATION") == PackageManager.PERMISSION_GRANTED
                 || checkSelfPermission(
                 "android.permission.ACCESS_COARSE_LOCATION") == PackageManager.PERMISSION_GRANTED;
-            callback.invoke(origin, granted, false);
+            if (granted) {
+                callback.invoke(origin, true, false);
+            } else {
+                pendingGeoOrigin = origin;
+                pendingGeoCallback = callback;
+                if (!bridgeLocationInFlight) {
+                    requestPermissions(new String[]{
+                        "android.permission.ACCESS_FINE_LOCATION",
+                        "android.permission.ACCESS_COARSE_LOCATION"}, REQ_GEO_PERM);
+                }
+                // else: the bridge permission dialog is already showing;
+                // its result resolves this callback in
+                // onRequestPermissionsResult.
+            }
         }
 
         @Override

@@ -25,6 +25,7 @@ export const api = {
   adminMarkEmailVerified: (id) =>
     post(`/api/admin/users/${encodeURIComponent(id)}/mark-email-verified`, {}),
   adminVisits: (page = 1) => request(`/api/admin/visits?page=${page}`),
+  adminUser: (id) => request(`/api/admin/users/${encodeURIComponent(id)}`),
   adminGetSettings: () => request("/api/admin/settings"),
   adminSaveSettings: (payload) =>
     request("/api/admin/settings", { method: "PUT", body: payload }),

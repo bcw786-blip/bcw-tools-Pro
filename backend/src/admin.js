@@ -617,6 +617,56 @@ const CATEGORIES = {
   today: "today", // registered today (Pakistan date)
 };
 
+
+// Full user objects for lists and single-user detail: public fields plus
+// tools used, visit count/last visit and duplicate-device flag.
+async function enrichUsers(env, rows) {
+  const ids = rows.map((u) => u.id);
+  const toolsByUser = {};
+  const deviceCounts = {};
+  const visitsByUser = {};
+  if (ids.length) {
+    const marks = ids.map(() => "?").join(",");
+    for (const t of await all(env,
+      `SELECT DISTINCT user_id, tool FROM tool_events WHERE user_id IN (${marks})`, ...ids)) {
+      (toolsByUser[t.user_id] ||= []).push(t.tool);
+    }
+    for (const v of await all(env,
+      `SELECT user_id, COUNT(*) AS n, MAX(visited_at) AS last_at FROM visits
+       WHERE user_id IN (${marks}) GROUP BY user_id`, ...ids)) {
+      visitsByUser[v.user_id] = { count: v.n, lastAt: v.last_at };
+    }
+    const deviceIds = [...new Set(rows.map((u) => u.device_id).filter(Boolean))];
+    if (deviceIds.length) {
+      const dMarks = deviceIds.map(() => "?").join(",");
+      for (const d of await all(env,
+        `SELECT device_id, COUNT(*) AS n FROM users WHERE device_id IN (${dMarks}) GROUP BY device_id`,
+        ...deviceIds)) {
+        deviceCounts[d.device_id] = d.n;
+      }
+    }
+  }
+  return rows.map((u) => ({
+    ...publicUser(u),
+    toolsUsed: toolsByUser[u.id] || [],
+    visits: visitsByUser[u.id]?.count || 0,
+    lastVisitAt: visitsByUser[u.id]?.lastAt || null,
+    accountsOnDevice: u.device_id ? deviceCounts[u.device_id] || 1 : null,
+    duplicateDevice: Boolean(u.device_id && (deviceCounts[u.device_id] || 1) > 1),
+  }));
+}
+
+// One user's full detail, same shape as the user lists. Used when the
+// owner taps an account-holder visitor in Recent visits. Either the
+// viewUsers or the viewVisits right is enough to open it.
+export async function adminUserDetail(request, env, userId) {
+  await requirePermission(request, env, "viewUsers", "viewVisits");
+  const user = await getUserById(env, userId);
+  if (!user) throw new ApiError(404, "user_not_found", "User not found.");
+  const [full] = await enrichUsers(env, [user]);
+  return ok({ user: full });
+}
+
 export async function adminUsers(request, env, url) {
   await requirePermission(request, env, "viewUsers");
   const category = (url.searchParams.get("category") || "all").toLowerCase();
@@ -652,41 +702,8 @@ export async function adminUsers(request, env, url) {
   // even if search_text is stale for a row.
   if (search) rows = rows.filter((u) => exactSubstringMatch(userSearchFields(u), search));
 
-  const ids = rows.map((u) => u.id);
-  const toolsByUser = {};
-  const deviceCounts = {};
-  const visitsByUser = {};
-  if (ids.length) {
-    const marks = ids.map(() => "?").join(",");
-    for (const t of await all(env,
-      `SELECT DISTINCT user_id, tool FROM tool_events WHERE user_id IN (${marks})`, ...ids)) {
-      (toolsByUser[t.user_id] ||= []).push(t.tool);
-    }
-    for (const v of await all(env,
-      `SELECT user_id, COUNT(*) AS n, MAX(visited_at) AS last_at FROM visits
-       WHERE user_id IN (${marks}) GROUP BY user_id`, ...ids)) {
-      visitsByUser[v.user_id] = { count: v.n, lastAt: v.last_at };
-    }
-    const deviceIds = [...new Set(rows.map((u) => u.device_id).filter(Boolean))];
-    if (deviceIds.length) {
-      const dMarks = deviceIds.map(() => "?").join(",");
-      for (const d of await all(env,
-        `SELECT device_id, COUNT(*) AS n FROM users WHERE device_id IN (${dMarks}) GROUP BY device_id`,
-        ...deviceIds)) {
-        deviceCounts[d.device_id] = d.n;
-      }
-    }
-  }
-
   return ok({
-    users: rows.map((u) => ({
-      ...publicUser(u),
-      toolsUsed: toolsByUser[u.id] || [],
-      visits: visitsByUser[u.id]?.count || 0,
-      lastVisitAt: visitsByUser[u.id]?.lastAt || null,
-      accountsOnDevice: u.device_id ? deviceCounts[u.device_id] || 1 : null,
-      duplicateDevice: Boolean(u.device_id && (deviceCounts[u.device_id] || 1) > 1),
-    })),
+    users: await enrichUsers(env, rows),
     category, search, page, pageSize, total,
     totalPages: Math.max(1, Math.ceil(total / pageSize)),
   });
@@ -779,7 +796,7 @@ export async function adminVisits(request, env, url) {
   const params = date ? [date] : [];
   const totalRow = await first(env, `SELECT COUNT(*) AS n FROM visits ${where}`, ...params);
   const rows = await all(env,
-    `SELECT v.*, u.name AS user_name, u.email AS user_email, u.status AS user_status
+    `SELECT v.*, u.name AS user_name, u.email AS user_email, u.status AS user_status, u.created_at AS user_created_at
      FROM visits v LEFT JOIN users u ON u.id = v.user_id
      ${where ? where.replace("visit_date_pk", "v.visit_date_pk") : ""}
      ORDER BY v.visited_at DESC LIMIT ? OFFSET ?`,
@@ -797,8 +814,9 @@ export async function adminVisits(request, env, url) {
       deviceName: v.device_name || "", deviceCompany: v.device_company || "",
       os: v.os || "", osVersion: v.os_version || "", appVersion: v.app_version || "",
       language: v.language || "", country: v.country || "",
+      city: v.city || "", region: v.region || "",
       name: v.user_name || "", email: v.user_email || "",
-      userStatus: v.user_status || "",
+      userStatus: v.user_status || "", registeredAt: v.user_created_at || "",
       datePk: v.visit_date_pk, visitedAt: v.visited_at,
     })),
     page, pageSize, total: totalRow?.n || 0,

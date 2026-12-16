@@ -342,20 +342,18 @@ export function adminVisitsScreen(ctx) {
         const ul = el("ul", { class: "plain-list" });
         for (const v of visits) {
           // Human words only: never a filename, path or raw user-agent.
-          const who = v.name || v.email
-            || (v.userId ? "Account holder" : "Guest visitor");
-          const deviceParts = [v.deviceCompany, v.deviceName,
-            [v.os, v.osVersion].filter(Boolean).join(" ")]
-            .filter((x, i, a) => x && a.indexOf(x) === i);
-          const device = deviceParts.join(", ");
-          const langNames = { en: "English", ur: "Urdu", ar: "Arabic", hi: "Hindi" };
-          const lang = langNames[String(v.language || "").slice(0, 2).toLowerCase()] || "";
           const li = el("li");
-          li.append(el("p", {
-            class: "detail-field",
-            text: `${who}, ${formatDate(v.visitedAt || v.createdAt || v.at)}`
-              + `${device ? ", " + device : ""}${lang ? ", " + lang : ""}`,
-          }));
+          // One swipe stop per visit (owner's order): registered user =
+          // name, visit time, registration time, status; guest = Guest,
+          // visit time. Tapping opens the detail list.
+          const visitTime = formatDate(v.visitedAt || v.createdAt || v.at);
+          const rowLabel = v.userId
+            ? `${v.name || v.email || "Account holder"}, visited ${visitTime}, `
+              + `registered ${formatDate(v.registeredAt)}, ${v.userStatus || ""}`
+            : `Guest, visited ${visitTime}`;
+          li.append(button(rowLabel,
+            () => ctx.nav.show((c) => adminVisitDetailScreen(c, v)),
+            { id: `visit-row-${v.id}` }));
           ul.append(li);
         }
         listBox.replaceChildren(ul);
@@ -372,6 +370,56 @@ export function adminVisitsScreen(ctx) {
     button(t("back"), () => ctx.nav.back()),
   ]);
   load();
+  return node;
+}
+
+
+// Detail for one tapped visit. Account holder: the same full user detail
+// as the user sections (fetched fresh). Guest: what is known about the
+// visit only, clearly labelled as no account.
+export function adminVisitDetailScreen(ctx, visit) {
+  const body = el("div", {}, el("p", { text: t("loading") }));
+  const who = visit.name || visit.email
+    || (visit.userId ? "Account holder" : "Guest visitor");
+  const backBtn = button(t("back"), () => ctx.nav.back());
+  const node = el("section", {}, [heading(who), body, backBtn]);
+  (async () => {
+    if (visit.userId) {
+      try {
+        const data = await api.adminUser(visit.userId);
+        const user = (data && data.user) || null;
+        if (!user) throw new Error("User not found.");
+        backBtn.remove(); // user detail brings its own heading and Back
+        node.querySelector("h2")?.remove();
+        body.replaceChildren(adminUserDetailScreen(ctx, user));
+        return;
+      } catch (e) { body.replaceChildren(errorBox(ctx, e)); return; }
+    }
+    const langNames = { en: "English", ur: "Urdu", ar: "Arabic", hi: "Hindi" };
+    const lang = langNames[String(visit.language || "").slice(0, 2).toLowerCase()]
+      || visit.language || "";
+    const osText = [visit.os, visit.osVersion].filter(Boolean)
+      .filter((x, i, a) => a.indexOf(x) === i).join(" ");
+    const locText = [visit.city, visit.region, visit.country]
+      .filter(Boolean).join(", ");
+    const rows = [
+      ["Visitor", "Guest, no account"],
+      ["Visited", formatDate(visit.visitedAt || visit.createdAt || visit.at)],
+      ["Device company", visit.deviceCompany || "Not known"],
+      ["Device model", visit.deviceName || "Not known"],
+      ["Operating system", osText || "Not known"],
+      ["App language", lang || "Not known"],
+      ["Approximate location (from internet connection, may show internet company city)",
+        locText || "Not known"],
+      ["App version", visit.appVersion || ""],
+    ].filter(([, v]) => v !== undefined && v !== null && String(v) !== "");
+    const box = el("div");
+    for (const [k, v] of rows) {
+      box.append(el("p", { class: "detail-field", text: `${k}: ${v}` }));
+    }
+    body.replaceChildren(box);
+    announce(`Guest, no account. ${formatDate(visit.visitedAt)}`);
+  })();
   return node;
 }
 

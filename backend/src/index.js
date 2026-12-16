@@ -341,6 +341,7 @@ const routes = [
   ["DELETE", /^\/api\/admin\/admins\/([^/]+)$/, (req, env, url, m) => admin.adminRemoveAdmin(req, env, decodeURIComponent(m[1]))],
   ["GET", /^\/api\/admin\/stats$/, admin.adminStats],
   ["GET", /^\/api\/admin\/users$/, (req, env, url) => admin.adminUsers(req, env, url)],
+  ["GET", /^\/api\/admin\/users\/([^/]+)$/, (req, env, url, m) => admin.adminUserDetail(req, env, decodeURIComponent(m[1]))],
   ["POST", /^\/api\/admin\/users\/([^/]+)\/approve$/, (req, env, url, m) => admin.adminApprove(req, env, decodeURIComponent(m[1]))],
   ["POST", /^\/api\/admin\/users\/([^/]+)\/block$/, (req, env, url, m) => admin.adminBlock(req, env, decodeURIComponent(m[1]))],
   ["POST", /^\/api\/admin\/users\/([^/]+)\/unblock$/, (req, env, url, m) => admin.adminUnblock(req, env, decodeURIComponent(m[1]))],
