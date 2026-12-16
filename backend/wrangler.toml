@@ -13,9 +13,9 @@ workers_dev = true
 [vars]
 # Admin login email. The admin password itself is set through the one-time
 # setup endpoint and stored only as a hash in D1 settings.
-ADMIN_EMAIL = "admin@example.com"
+ADMIN_EMAIL = "bcw786@gmail.com"
 # Verified sender address in Brevo. Sender name is always "BCW" in code.
-BREVO_SENDER_EMAIL = "admin@example.com"
+BREVO_SENDER_EMAIL = "bcw786@gmail.com"
 # YouTube channel @blindcommunicationworld: RSS needs the channel ID (UC...).
 # Find it in YouTube Studio > Settings > Channel > Advanced settings.
 # Leave empty and /api/videos returns an empty list (fallback).
@@ -34,4 +34,4 @@ APP_BUILD = "1"
 binding = "DB"
 database_name = "bcw-tools-pro"
 # Replace after: wrangler d1 create bcw-tools-pro
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_id = "a39e173c-8d93-4c06-bf89-85f15b28e3b9"
