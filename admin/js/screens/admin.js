@@ -150,10 +150,10 @@ export function adminDashboardScreen(ctx) {
       children.push(button(`Recent visits${count("visitsTotal", "visits")}`, () =>
         ctx.nav.show((c) => adminVisitsScreen(c))));
     }
-    if (stats.visitsToday !== undefined) {
+    if (store.can("viewVisits") && stats.visitsToday !== undefined) {
       children.push(el("p", { class: "detail-field", text: `Visits today: ${stats.visitsToday}` }));
     }
-    if (stats.accountHolderVisitsTotal !== undefined) {
+    if (store.can("viewVisits") && stats.accountHolderVisitsTotal !== undefined) {
       children.push(el("p", { class: "detail-field",
         text: `Account holder visits: ${stats.accountHolderVisitsTotal}, `
           + `today ${stats.accountHolderVisitsToday || 0}` }));
