@@ -248,9 +248,9 @@ export async function emailDiagnostics(env) {
     brevoRequest(key, "/account"),
     brevoRequest(key, "/senders"),
     brevoRequest(key,
-      `/smtp/statistics/events?limit=20&days=7&email=${encodeURIComponent(adminEmail)}`),
+      `/smtp/statistics/events?limit=50&days=7`),
     brevoRequest(key,
-      `/smtp/emails?limit=10&days=7&email=${encodeURIComponent(adminEmail)}`),
+      `/smtp/emails?limit=50&days=7`),
   ]);
 
   result.brevoReachable = [account, senders, events, emails].some((r) => r.status !== 0);
@@ -266,10 +266,7 @@ export async function emailDiagnostics(env) {
     lines.push(`Brevo account is reachable and the key works${planText ? ` (${planText})` : ""}.`);
   } else if (isRestricted(account)) {
     result.keyRestricted = true;
-    lines.push(
-      "Your Brevo key is restricted to sending email only. That is correct " +
-      "and safe, exactly as it was set up. The key is not wrong or expired, " +
-      "and you do not need a new key.");
+    lines.push("Key is saved and restricted to sending only. That is correct and safe; you do not need a new key.");
   } else if (account.status === 401) {
     const detail = brevoErrorDetail(account.data);
     lines.push(`Brevo did not accept the saved API key (HTTP 401)${detail ? `: ${detail}` : ""}.`);
@@ -290,10 +287,7 @@ export async function emailDiagnostics(env) {
   result.senderCheckable = senders.ok;
   if (!senders.ok && isRestricted(senders)) {
     result.keyRestricted = true;
-    lines.push(
-      `Sender verification for ${status.senderEmail} cannot be checked with ` +
-      "this restricted key. That is expected. To see it, open " +
-      "https://app.brevo.com/settings/senders in Brevo.");
+    lines.push(`Sender: ${status.senderEmail}. Its verification cannot be checked with this restricted key; that is expected.`);
   } else if (!senders.ok) {
     lines.push(`Could not read the sender list from Brevo (HTTP ${senders.status}).`);
   } else if (!mine) {
@@ -304,54 +298,88 @@ export async function emailDiagnostics(env) {
     lines.push(`Sender ${status.senderEmail} is verified and active in Brevo.`);
   }
 
-  const eventList = events.ok && Array.isArray(events.data.events) ? events.data.events : [];
-  result.recentEvents = eventList.slice(0, 10).map((e) => ({
-    date: String(e.date || ""), event: String(e.event || ""),
-    subject: String(e.subject || ""), reason: String(e.reason || "").slice(0, 200),
-    from: String(e.from || ""),
-  }));
-  // Fallback: transactional email list, which a sending-only key may allow
-  // even when statistics events are forbidden.
-  if (!result.recentEvents.length && emails.ok && Array.isArray(emails.data.transactionalEmails)) {
-    result.recentEvents = emails.data.transactionalEmails.slice(0, 10).map((e) => ({
-      date: String(e.date || ""), event: "accepted",
-      subject: String(e.subject || ""), reason: "", from: String(e.from || ""),
-    }));
+  const STATUS_LABELS = {
+    delivered: "Delivered", opened: "Opened", clicks: "Opened",
+    requests: "Accepted by Brevo, not delivered yet",
+    accepted: "Accepted by Brevo, not delivered yet",
+    blocked: "Blocked", hardBounces: "Bounced (address refused)",
+    softBounces: "Bounced (temporary)", spam: "Marked as spam",
+    invalid: "Invalid address", error: "Error", deferred: "Delayed",
+    unsubscribed: "Unsubscribed",
+  };
+  const STATUS_RANK = { spam: 9, blocked: 8, hardBounces: 8, invalid: 8,
+    error: 7, softBounces: 6, opened: 5, clicks: 5, delivered: 4,
+    deferred: 3, requests: 2, accepted: 2, unsubscribed: 1 };
+  const pktTime = (iso) => {
+    const d = new Date(iso);
+    if (isNaN(d)) return String(iso || "");
+    return new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Karachi",
+      day: "numeric", month: "short", year: "numeric",
+      hour: "numeric", minute: "2-digit", hour12: true }).format(d) + " PKT";
+  };
+  const rawEvents = [];
+  if (events.ok && Array.isArray(events.data.events)) {
+    for (const e of events.data.events) rawEvents.push({
+      recipient: String(e.email || ""), date: String(e.date || ""),
+      event: String(e.event || ""), subject: String(e.subject || ""),
+      reason: String(e.reason || "").slice(0, 200),
+      messageId: String(e.messageId || e["message-id"] || ""),
+    });
   }
-  if (!events.ok && !result.recentEvents.length) {
+  if (!rawEvents.length && emails.ok && Array.isArray(emails.data.transactionalEmails)) {
+    for (const e of emails.data.transactionalEmails) rawEvents.push({
+      recipient: String(e.email || ""), date: String(e.date || ""),
+      event: "accepted", subject: String(e.subject || ""), reason: "",
+      messageId: String(e.messageId || ""),
+    });
+  }
+  // One entry per email: group its events (accepted -> delivered -> opened),
+  // keep the most final status and the latest time.
+  const grouped = new Map();
+  for (const e of rawEvents) {
+    const hour = e.date.slice(0, 13);
+    const key = e.messageId || `${e.recipient}|${e.subject}|${hour}`;
+    const prev = grouped.get(key);
+    if (!prev) { grouped.set(key, { ...e }); continue; }
+    if ((STATUS_RANK[e.event] || 0) >= (STATUS_RANK[prev.event] || 0)) {
+      prev.event = e.event; if (e.reason) prev.reason = e.reason;
+    }
+    if (e.date > prev.date) prev.date = e.date;
+  }
+  result.recentEmails = [...grouped.values()]
+    .sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 20)
+    .map((e) => ({ recipient: e.recipient, subject: e.subject,
+      status: e.event, statusLabel: STATUS_LABELS[e.event] || e.event || "Unknown",
+      date: e.date, timePkt: pktTime(e.date), reason: e.reason }));
+  result.recentEvents = result.recentEmails;
+  if (!events.ok && !result.recentEmails.length) {
     if (isRestricted(events)) {
       result.keyRestricted = true;
-      lines.push(
-        "Recent delivery results cannot be read with this restricted key. " +
-        "That is expected; the key can send email but cannot read reports.");
+      lines.push("Recent delivery results cannot be read with this restricted key.");
     } else {
       lines.push(`Could not read recent email events from Brevo (HTTP ${events.status}).`);
     }
-  } else if (!result.recentEvents.length) {
-    lines.push(`Brevo has no email events for ${adminEmail} in the last 7 days. If a test email was accepted but no event exists, Brevo did not actually send it.`);
-  } else {
-    for (const e of result.recentEvents.slice(0, 5)) {
-      lines.push(`Recent email: ${e.event || "unknown"}${e.subject ? `, subject "${e.subject}"` : ""}${e.date ? `, ${e.date}` : ""}${e.reason ? `, reason: ${e.reason}` : ""}.`);
-    }
+  } else if (!result.recentEmails.length) {
+    lines.push("Brevo has no email events in the last 7 days.");
   }
 
-  const latest = result.recentEvents[0];
+  const latest = result.recentEmails[0];
   if (result.senderCheckable && (!result.senderFound || !result.senderActive)) {
     result.nextStep =
       `Sender verification is one-time only, not every time. Verify the sender once in Brevo: open https://app.brevo.com/settings/senders , ` +
       `add ${status.senderEmail} as a sender if it is not there, then open the ` +
       `verification email Brevo sends to that Gmail inbox (check Spam too) and ` +
       `tap its confirmation link. Then come back here and tap Check email delivery again.`;
-  } else if (latest && ["blocked", "hardBounces", "softBounces", "spam", "invalid", "error"].includes(latest.event)) {
+  } else if (latest && ["blocked", "hardBounces", "softBounces", "spam", "invalid", "error"].includes(latest.status)) {
     result.nextStep =
-      `Brevo reports the last email as ${latest.event}${latest.reason ? ` (${latest.reason})` : ""}. ` +
-      "Check the Spam folder in Gmail and mark BCW mail as not spam, then send a test email again.";
-  } else if (latest && latest.event === "delivered") {
+      `Latest email to ${latest.recipient}: ${latest.statusLabel}${latest.reason ? ` (${latest.reason})` : ""}. ` +
+      "Ask that person to check Spam and mark BCW mail as not spam, then send a new code.";
+  } else if (latest && ["delivered", "opened", "clicks"].includes(latest.status)) {
     result.nextStep =
-      "Brevo says the email was delivered. Check Gmail Inbox, Spam, Promotions and All Mail, and search for BCW test email.";
-  } else if (latest && latest.event === "requests") {
+      "Latest email was delivered. If the person cannot see it, ask them to check Spam, Promotions and All Mail, and search for BCW.";
+  } else if (latest && ["requests", "accepted"].includes(latest.status)) {
     result.nextStep =
-      "Brevo accepted the email but has not delivered it yet. Wait a few minutes, check Spam, then tap Check email delivery again. If it stays like this, the Brevo account may still need activation for sending.";
+      "Brevo accepted the latest email but has not delivered it yet. Wait a few minutes, then check again. If it stays like this, the Brevo account may still need activation for sending.";
   } else if (!result.senderCheckable) {
     result.nextStep =
       `Do not make a new key. First check Gmail Spam, Promotions and All Mail for BCW test email. ` +
@@ -401,6 +429,45 @@ export function sendPasswordResetCode(env, to, code) {
       intro: "Enter this code in BCW Tools Pro to set a new password.",
       code,
     }),
+  });
+}
+
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  }[c]));
+}
+
+/**
+ * Alert the owner (ADMIN_EMAIL) that a verified user is now waiting for
+ * approval. Sent only on the unverified -> waiting transition, never on
+ * registration start, so unverified/spam sign-ups do not mail the owner.
+ */
+export function sendOwnerApprovalAlert(env, user) {
+  const to = String(env.ADMIN_EMAIL || "").trim().toLowerCase();
+  if (!to) return Promise.resolve({ ok: false, skipped: true });
+  const when = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Karachi", dateStyle: "medium", timeStyle: "short",
+  }).format(new Date()) + " PKT";
+  const device = [user.device_company, user.device_name,
+    [user.os, user.os_version].filter(Boolean).join(" ")]
+    .filter((x, i, a) => x && a.indexOf(x) === i).join(", ") || "Unknown device";
+  const rows = [
+    ["Name", user.name || ""], ["Email", user.email || ""],
+    ["WhatsApp", user.whatsapp || ""], ["Device", device], ["Time", when],
+  ];
+  const instruction =
+    "Open BCW Admin, then Waiting for approval, to approve or block this user.";
+  const text = "A new user has verified their email and is waiting for approval.\n\n"
+    + rows.map(([k, v]) => `${k}: ${v}`).join("\n")
+    + `\n\n${instruction}\n\nBCW`;
+  const html = `<div style="font-family:Arial,sans-serif;font-size:18px;line-height:1.5">`
+    + `<h1 style="font-size:22px">New approval request</h1>`
+    + `<p>A new user has verified their email and is waiting for approval.</p>`
+    + rows.map(([k, v]) => `<p><strong>${k}:</strong> ${escapeHtml(v)}</p>`).join("")
+    + `<p>${instruction}</p><p>BCW</p></div>`;
+  return sendEmail(env, {
+    to, subject: "BCW Tools Pro: new approval request", text, html,
   });
 }
 

@@ -785,6 +785,20 @@ export async function adminEmailDiagnostics(request, env) {
   await requireOwner(request, env);
   await rateLimit(env, `admin-email-diagnostics:${clientIp(request)}`, 20, 3600);
   const diagnostics = await emailDiagnostics(env);
+  // Store ONLY the latest report, overwriting the same settings key every
+  // time (no history rows, capped at 20 emails, no key/code), so the
+  // assistant can read it from D1 without the owner sending a screenshot.
+  try {
+    await setSetting(env, "email_diagnostics_latest", JSON.stringify({
+      checkedAt: nowIso(),
+      senderEmail: diagnostics.senderEmail,
+      keySaved: diagnostics.keySaved,
+      keyRestricted: diagnostics.keyRestricted,
+      lines: diagnostics.lines,
+      nextStep: diagnostics.nextStep,
+      recentEmails: (diagnostics.recentEmails || []).slice(0, 20),
+    }));
+  } catch { /* diagnostics still return even if storing fails */ }
   return ok({ diagnostics,
     message: [...diagnostics.lines, diagnostics.nextStep].filter(Boolean).join(" ") });
 }

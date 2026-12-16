@@ -41,6 +41,7 @@ textarea{min-height:9rem}
 .large-field{min-height:4.5rem;font-size:1.15rem}
 textarea.large{min-height:55vh}
 .hint{color:var(--muted);margin:.3rem 0}
+.waiting-banner{display:block;width:100%;min-height:3.4rem;margin:.55rem 0;padding:.8rem 1rem;font:inherit;font-weight:700;text-align:start;background:var(--danger);color:#fff;border:2px solid var(--danger);border-radius:.7rem;cursor:pointer}
 .error{color:var(--danger);font-weight:700}
 .success{color:var(--accent);font-weight:700}
 .card{background:var(--card);border:1px solid var(--border);border-radius:.8rem;
@@ -60,3 +61,6 @@ video,audio,canvas{max-width:100%;width:100%;margin:.6rem 0}
 a{color:var(--brand);font-weight:600}
 .link-btn{display:block;padding:.9rem 0}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+
+.email-events{list-style:none;padding:0;margin:.5rem 0}
+.email-events li{padding:.7rem .8rem;margin:.4rem 0;border:1px solid var(--border,#ccc);border-radius:.6rem;overflow-wrap:anywhere}

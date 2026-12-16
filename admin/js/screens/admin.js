@@ -420,12 +420,26 @@ export function adminEmailSettingsScreen(ctx) {
     try {
       const data = await api.adminEmailDiagnostics();
       const d = (data && data.diagnostics) || {};
-      const lines = [...(d.lines || []), d.nextStep].filter(Boolean);
-      diagBox.replaceChildren(
+      const summary = (d.lines || []).filter(Boolean);
+      const emails = d.recentEmails || [];
+      const children = [
         el("h3", { text: "Email delivery check" }),
-        ...lines.map((line) => el("p", { text: line })),
-      );
-      show(lines.join(" ") || "Email delivery check finished.");
+        ...summary.map((line) => el("p", { text: line })),
+      ];
+      if (emails.length) {
+        children.push(el("h3", { text: `Recent emails (${emails.length})` }));
+        children.push(el("ul", { class: "email-events" }, emails.map((e) =>
+          el("li", { text:
+            `${e.recipient || "Unknown recipient"}, ${e.subject || "No subject"}, ` +
+            `${e.statusLabel || e.status || "Unknown"}, ${e.timePkt || e.date || ""}` +
+            (e.reason ? `. Reason: ${e.reason}` : "") }))));
+      } else {
+        children.push(el("p", { text: "No recent emails found in the last 7 days." }));
+      }
+      if (d.nextStep) children.push(el("p", { text: d.nextStep }));
+      diagBox.replaceChildren(...children);
+      show(`Email delivery check finished. ${emails.length} recent emails listed below. ` +
+        (summary[0] || ""));
     } catch (e) {
       show(e.message || t("errorGeneric"), true);
     } finally { checkBtn.disabled = false; }
