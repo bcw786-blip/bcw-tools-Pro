@@ -1,7 +1,10 @@
 # BCW Tools Pro — OTA (over-the-air) web updates
 
 Goal: fix screens, labels and tools **without** making users install a
-new APK every time, while the app still works offline.
+new APK every time, while the app still works offline. This applies to
+both apps: the public BCW Tools Pro APK and the private BCW Admin APK
+(each with its own web bundle; the admin bundle is never served as part
+of the public app or website).
 
 Status: **designed, not implemented or tested yet.** The first APK
 simply uses the frontend bundled inside it. This document is the plan
@@ -9,8 +12,11 @@ to implement after the basic APK + backend are tested.
 
 ## The idea
 
-1. The APK ships with a bundled copy of `frontend/`. First launch and
-   offline use always work from this copy.
+1. Each APK ships with a bundled copy of its own frontend
+   (`frontend/` for BCW Tools Pro; `admin/` + shared assets for
+   BCW Admin). First launch and offline use always work from this copy.
+   The public bundle must never contain admin screens, strings or
+   routes.
 2. When the phone is online, the app checks a small file on the
    hosting, for example `https://<hosting>/app/version.json`.
 3. If a newer **web bundle** exists and it works with the installed
@@ -35,6 +41,7 @@ to implement after the basic APK + backend are tested.
 | Android permissions | ❌ No | ✅ Required |
 | New native plugin / native feature | ❌ No | ✅ Required |
 | App ID (`com.blindcommunicationworld.bcwtoolspro`) | ❌ Never changeable after Play publish | ❌ |
+| Admin app screens/labels (BCW Admin bundle) | ✅ Yes, admin bundle only | Manual admin APK reinstall for native changes |
 | Signing key | ❌ No | Play process only |
 
 ## Version file (planned format)
@@ -64,9 +71,11 @@ Rules:
 
 ## Publishing a web update (planned steps)
 
-1. Change `frontend/`, test locally and with TalkBack.
-2. Zip the frontend files as `bundle-<webVersion>.zip` and compute its
-   SHA-256 checksum.
+1. Change `frontend/` (public) or `admin/` (private), test locally and
+   with TalkBack. Keep the two bundles separate: never put admin files
+   in the public bundle.
+2. Zip that app's frontend files as `bundle-<webVersion>.zip` and
+   compute its SHA-256 checksum.
 3. Upload the zip and an updated `version.json` to the hosting
    (Cloudflare Pages) — manually at first, later via `deploy.yml`.
 4. Test on one phone: open the app online, close it, reopen, confirm
@@ -90,7 +99,7 @@ on OTA for a Play release:
 
 - No internet: app opens from the cached/bundled frontend; local tools
   (notepad, calculator, file manager, editors) keep working.
-- Login, registration, approval status and admin actions need the
-  backend, so they show a clear "no internet" message instead of
-  failing silently.
+- Login, registration, approval status and (in BCW Admin) admin actions
+  need the backend, so they show a clear "no internet" message instead
+  of failing silently.
 - The update check never blocks opening the app.

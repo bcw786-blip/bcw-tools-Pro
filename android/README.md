@@ -11,10 +11,12 @@ The app is **BCW Tools Pro**, by Muhammad Arslan, for the
 
 - The frontend files are **bundled inside the APK**, so the app opens and
   its tools work even with no internet.
-- Login, registration, approval and the admin panel talk to the backend
+- Login, registration and approval status talk to the backend
   (`../backend/`, hosted on Cloudflare) when the phone is online.
-- The **Admin Panel button is inside the APK** and uses the same admin
-  login as the web version, so the admin can sign in from any mobile.
+- This public APK contains **no admin button, screens or routes**.
+  Administration lives in the separate private **BCW Admin** APK
+  (`../android-admin/`), installed only on the owner's phone and never
+  published to the Play Store.
 - Small web updates (screens, labels, tools) can later arrive over the
   air (OTA) from the hosting — see `../docs/OTA-UPDATE.md`.
 - Native changes (app icon, app name, permissions, new native plugins)
@@ -110,7 +112,7 @@ Only add a permission when the feature that needs it is actually built.
 
 | Permission | Needed? | Reason |
 | --- | --- | --- |
-| `INTERNET` | Yes | Login, registration, admin panel, OTA update check, Brevo email flows go through the backend |
+| `INTERNET` | Yes | Login, registration, OTA update check, Brevo email flows go through the backend |
 | `ACCESS_NETWORK_STATE` | Yes | Detect offline/online so the app can show a clear "no internet" message and use the cached bundle |
 | `POST_NOTIFICATIONS` | Only if notifications are added | e.g. "your account is approved". Ask at the moment it is useful, not on first open |
 | `RECORD_AUDIO` | Only if the audio editor records from the microphone | Recording voice in the audio editor. Not needed for playing/editing existing files |
@@ -128,8 +130,9 @@ by default. Review that file before every release.
 
 - Test with TalkBack on a real phone: every button and field must have a
   clear spoken label.
-- Check the login, register, waiting-for-approval, admin panel, notepad,
-  calculator, file manager, and audio/video editor screens.
+- Check the login, register, waiting-for-approval, notepad, calculator,
+  file manager, and audio/video editor screens. (Admin screens are
+  checked in the private BCW Admin APK — see `../android-admin/README.md`.)
 - Check large text / font scaling does not hide buttons.
 
 ## Honest status

@@ -19,7 +19,7 @@ const PERMISSIONS = [
       const r = await Notification.requestPermission();
       if (r !== "granted") throw new Error("Notification permission was not granted.");
     } },
-  { key: "clipboard-write", name: "Clipboard", why: "Copy buttons in admin and tools",
+  { key: "clipboard-write", name: "Clipboard", why: "Copy buttons in tools",
     request: async () => { await navigator.clipboard.writeText("BCW Tools Pro"); } },
 ];
 

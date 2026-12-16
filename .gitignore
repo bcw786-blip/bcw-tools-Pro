@@ -31,8 +31,17 @@ pnpm-debug.log*
 .mf/
 
 # ---- Capacitor / Android ----
-# www/ is a copy of ../frontend made by `npm run copy:web`; do not commit it.
+# www/ bundles are assembled by `npm run copy:web`; do not commit them.
 android/www/
+android-admin/www/
+android-admin/android/app/build/
+android-admin/android/build/
+android-admin/android/.gradle/
+android-admin/android/local.properties
+android-admin/android/capacitor-cordova-android-plugins/build/
+android-admin/android/app/src/main/assets/public/
+android-admin/android/app/src/main/assets/capacitor.config.json
+android-admin/android/app/src/main/assets/capacitor.plugins.json
 android/android/app/build/
 android/android/build/
 android/android/.gradle/

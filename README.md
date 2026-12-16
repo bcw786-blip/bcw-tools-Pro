@@ -6,9 +6,25 @@ featuring his YouTube channel **Blind Communication World**
 
 Tools include a notepad, a file manager, a calculator, and separate
 audio and video editors. Users register with full name, WhatsApp number
-and email, verify their email with a code, and wait for admin approval
-before entering. The admin panel (approve, block, view users and their
-devices) is inside the app and uses the same admin login on any mobile.
+and email, verify their email with a code, and wait for approval before
+entering.
+
+**Two separate apps, one system** (owner's decision, 2026-12-16):
+
+- **BCW Tools Pro** — the public app, later for the Play Store. It
+  contains **no admin button, no admin screens and no admin routes**;
+  public users cannot tell an admin panel exists.
+- **BCW Admin** — a separate private APK for Muhammad Arslan only,
+  never published to the Play Store. The full admin interface (approve,
+  block, view users and their devices, visits, settings, recovery key)
+  lives there, and future admin features are added there. Keep a backup
+  copy of the admin APK so it can be reinstalled if the phone changes.
+
+Both apps talk to the same backend and database, so approve/block and
+settings changes in BCW Admin reflect in the public app immediately.
+Admin endpoints are still protected by the admin login (email +
+separate password + recovery key); hiding the panel is an extra layer,
+not the protection itself.
 
 This repository is the GitHub home of the app:
 `bcw786-blip/bcw-tools-Pro`. Hosting will be on Cloudflare, in
@@ -19,14 +35,22 @@ the same frontend, so one codebase serves web and APK.
 
 ```text
 .
-├── frontend/     The app screens (HTML/CSS/JS): login, register,
-│                 waiting for approval, tools, admin panel.
-│                 Runs in a browser and inside the Android APK.
+├── frontend/     Public BCW Tools Pro screens (HTML/CSS/JS): login,
+│                 register, waiting for approval, tools. No admin code.
+│                 Runs in a browser and inside the public Android APK.
+│                 Also holds shared helpers (styles, config, ui/i18n/
+│                 http/device) imported by both apps.
+├── admin/        Private BCW Admin app screens: admin login/recovery,
+│                 user categories/lists/detail, approve/block, visits,
+│                 settings, recovery key. Owner only, never public.
 ├── backend/      Cloudflare Worker API + D1 database:
 │                 registration, email codes (Brevo), login,
 │                 approval/blocking, device info, admin actions.
-├── android/      Capacitor shell that wraps frontend/ into an APK/AAB.
-│                 See android/README.md.
+├── android/      Capacitor shell that wraps frontend/ into the public
+│                 APK/AAB. See android/README.md.
+├── android-admin/ Capacitor shell that wraps admin/ (+ shared assets)
+│                 into the private BCW Admin APK. See
+│                 android-admin/README.md.
 ├── docs/         Architecture, OTA updates, and the setup checklist.
 └── .github/      GitHub Actions: build the APK, deploy to Cloudflare.
 ```
@@ -35,15 +59,19 @@ the same frontend, so one codebase serves web and APK.
 
 You need Node.js 20 or newer.
 
-**Frontend only** (screens, no real login): serve the folder with any
-static server, for example:
+**Frontend only** (screens, no real login): serve the **repository
+root** with any static server (the admin app imports shared helpers from
+`frontend/`), for example:
 
 ```bash
-cd frontend
-npx serve .
+python3 -m http.server 8000
+# public app:  http://localhost:8000/frontend/
+# admin app:   http://localhost:8000/admin/
 ```
 
-Then open the local address it prints in your browser.
+Never deploy the whole repository root to public hosting — that would
+expose `admin/`. The public website bundle must contain only
+`frontend/` (plus its shared assets, which already live inside it).
 
 **Backend locally** (Cloudflare Worker + local D1):
 
@@ -59,23 +87,21 @@ It is in `.gitignore` and must never be committed. If
 `.dev.vars.example` does not exist yet, create `.dev.vars` yourself
 with the variable names listed in `docs/SETUP-CHECKLIST.md`.
 
-**Android APK**: see `android/README.md`. Easiest way: GitHub repo →
-**Actions** → **Build Android APK (debug)** → **Run workflow**, then
-download the APK artifact and install it on a phone for testing.
+**Android APKs**: public app — see `android/README.md`; private admin
+app — see `android-admin/README.md`. GitHub Actions APK building is not
+enabled yet (the workflow files could not be pushed; the GitHub App
+lacks the Workflows permission), so no APK has been built from this
+repo yet.
 
 ## How to deploy (Cloudflare)
 
-Deployment is **not live yet**. The full step-by-step list is in
-`docs/SETUP-CHECKLIST.md`. In short:
-
-1. Create the Cloudflare account and D1 database in Muhammad Arslan's name.
-2. Set backend secrets in Cloudflare (for example `BREVO_API_KEY` with
-   `npx wrangler secret put BREVO_API_KEY` inside `backend/`).
-3. Add `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` as GitHub
-   Actions secrets.
-4. Test everything locally first, then enable the deploy steps in
-   `.github/workflows/deploy.yml` (they are commented out on purpose)
-   and run that workflow manually.
+The backend is deployed on Cloudflare in Muhammad Arslan's name
+(Worker `bcw-tools-pro-api`, D1 database `bcw-tools-pro`, API at
+`https://bcw-tools-pro-api.bcw786.workers.dev`), and both apps' shared
+config points at it. Still pending: setting the `BREVO_API_KEY` Worker
+secret (by the owner himself), setting the admin password on the new
+backend, hosting the public frontend, and live end-to-end testing. The
+full step-by-step list is in `docs/SETUP-CHECKLIST.md`.
 
 ## Updates after release (OTA)
 
@@ -89,10 +115,12 @@ a new APK / Play Store update. Details: `docs/OTA-UPDATE.md`.
 
 | Part | Status |
 | --- | --- |
-| Frontend screens and tools | Newly written for this repo; not yet tested with real users |
-| Backend API + D1 schema | Newly written; not yet live-tested against a real D1 database |
-| Brevo email codes (register / password reset) | Designed and wired in code; not yet tested with a real Brevo account and sender |
-| Android shell config + APK workflow | Written; no APK has been built or installed from this repo yet |
+| Public frontend screens and tools | Written; admin code removed 2026-12-16; not yet tested with real users |
+| Private BCW Admin app (`admin/`) | Split out 2026-12-16; not yet live-tested against the deployed backend |
+| Backend API + D1 schema | Deployed on Cloudflare (Worker + D1); live health/flows not yet verified end to end |
+| Brevo email codes (register / password reset) | Wired in code; `BREVO_API_KEY` secret not yet set on Cloudflare, so codes not yet proven |
+| Admin password on new backend | Not yet set by the owner |
+| Android shells (public + admin) | Config written; no APK has been built or installed from this repo yet (Actions workflows blocked) |
 | OTA web-bundle update | Designed in `docs/OTA-UPDATE.md`; not implemented/tested yet |
 | Cloudflare deploy workflow | Placeholder only; needs the owner's Cloudflare secrets |
 | Play Store release | Later; needs a signed AAB, store listing, privacy policy |
@@ -100,7 +128,7 @@ a new APK / Play Store update. Details: `docs/OTA-UPDATE.md`.
 **The existing Muse artifact version of BCW Tools Pro remains the
 working version** until this GitHub + Cloudflare + APK version is
 tested end to end (register → email code → approval → login → tools →
-admin panel) and Muhammad Arslan accepts it.
+BCW Admin) and Muhammad Arslan accepts it.
 
 ## Security rules
 
@@ -122,4 +150,6 @@ admin panel) and Muhammad Arslan accepts it.
 - `docs/ARCHITECTURE.md` — how the parts fit together
 - `docs/OTA-UPDATE.md` — over-the-air web updates vs new APK
 - `docs/SETUP-CHECKLIST.md` — owner setup steps, in order
-- `android/README.md` — APK build steps and permissions
+- `admin/README.md` — private BCW Admin app and admin API contract
+- `android/README.md` — public APK build steps and permissions
+- `android-admin/README.md` — private admin APK build steps

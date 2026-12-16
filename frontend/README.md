@@ -1,8 +1,12 @@
 # BCW Tools Pro — Frontend
 
 Plain HTML/CSS + modular ES modules. **No build step, no dependencies.**
-Serve this folder with any static host (GitHub Pages, Netlify, the backend
-itself) and open `index.html`.
+This is the **public** BCW Tools Pro app. It contains **no admin button,
+no admin screens, no admin strings and no admin routes** — account
+approval is handled in the separate private BCW Admin app (`../admin/`),
+which public users never see. Serve the repository root locally and open
+`frontend/`; deploy only this folder (it already contains the shared
+assets) to public hosting, never the whole repository.
 
 ## Configure the backend
 
@@ -12,19 +16,26 @@ Edit one line in `config.js`:
 window.BCW_API_BASE = "https://your-backend.example.com"; // "" = same origin
 ```
 
-No secrets belong in the frontend. Passwords, verification codes and the
-admin recovery key are typed by the user, sent once to the backend, and
-never stored in the browser. Only session tokens are kept in
-`localStorage` (remembered login on the same phone).
+No secrets belong in the frontend. Passwords and verification codes are
+typed by the user, sent once to the backend, and never stored in the
+browser. Only the user session token is kept in `localStorage`
+(remembered login on the same phone).
+
+Shared, non-private helpers in this folder (`styles.css`, `config.js`,
+`js/ui.js`, `js/i18n.js`, `js/http.js`, `js/device.js`) are also imported
+by the private admin app. Admin-only strings live in
+`../admin/js/admin-i18n.js` and are registered at admin-app startup, so
+they never ship in this public bundle.
 
 ## Structure (one file per feature/tool)
 
 ```
-index.html            shell: header, language selector, Admin Panel button
+index.html            shell: header, language selector (no admin UI)
 styles.css            large targets, visible focus, RTL-safe logical CSS
 config.js             window.BCW_API_BASE
 js/main.js            router, remembered login, visit recording, focus return
-js/api.js             the ONLY backend client; every endpoint lives here
+js/api.js             public backend client; user endpoints only
+js/http.js            shared HTTP helper (no endpoint list)
 js/i18n.js            en / ur / ar / hi strings; ur+ar switch page to RTL
 js/ui.js              DOM helpers, aria-live announcer, copy/download helpers
 js/store.js           tokens + pending email (no passwords, ever)
@@ -32,8 +43,6 @@ js/device.js          automatic device/OS/model info for register/login/visits
 js/screens/auth.js    login, register, code-only verify, waiting (auto-poll),
                       forgot password by email code, reset
 js/screens/home.js    Tools (16) first, then YouTube channel, then Account
-js/screens/admin-login.js  admin email+password, recovery-key recovery
-js/screens/admin.js   categories, user list/detail, visits, settings, recovery key
 js/tools/registry.js  the 16 tools in Home order (+ translated names/descriptions)
 js/tools/*.js         one file per tool (see below)
 ```
@@ -47,14 +56,11 @@ password-generator, stopwatch.
 
 - Clean heading clusters; logical swipe order matches visual order.
 - One control = one swipe stop. Labels carry name + count/state, e.g.
-  `Waiting for approval users, 5`, `Notepad. Write and save very large notes`,
+  `Notepad. Write and save very large notes`,
   `Count. Current 12 of 33. Tap to add one.`
 - `aria-live` polite announcer for progress, assertive for errors.
 - Screen change focuses the heading; **Back returns focus** to the control
   that opened the screen.
-- Admin user detail: each field is its own plain swipe stop, **no per-field
-  copy buttons**; one `Copy full details` button. Lists also have
-  `Copy this page` and `Copy all users in this category`.
 - Verification screen has only: instruction, code field, Verify,
   Send a new code. Email/password are never asked again there.
 - Languages: English (default), Urdu, Arabic, Hindi. Urdu/Arabic set
@@ -66,9 +72,9 @@ password-generator, stopwatch.
 
 Base = `window.BCW_API_BASE`. JSON in/out. Errors: non-2xx with
 `{ "error": "human readable message" }` (message is announced as-is).
-Auth: `Authorization: Bearer <token>` — user token for user endpoints,
-admin token for `/api/admin/*`. User object shape (extra fields ignored,
-shown in admin detail when present):
+Auth: `Authorization: Bearer <token>` — the user token. (The private
+admin app has its own client and contract; see `../admin/README.md`.)
+User object shape (extra fields ignored):
 
 ```json
 { "id": "...", "name": "...", "email": "...", "whatsapp": "...",
@@ -110,22 +116,6 @@ automatically on approval.
 | `GET /api/files/:id/download` | file download (linked directly) |
 | `DELETE /api/files/:id` | any 2xx |
 
-### Admin
-
-| Endpoint | Notes |
-|---|---|
-| `POST /api/admin/login` | `{email,password}` → `{token}` |
-| `POST /api/admin/recover` | `{email,recoveryKey,newPassword}` → `{token}` or `{message}`. *(Needed by the recovery form; in addition to the core list.)* |
-| `GET /api/admin/stats` | `{waiting,registered,approved,blocked,today,visits,visitsToday?}` counts shown in category button labels |
-| `GET /api/admin/users?category&search&page` | `category` ∈ `waiting,registered,approved,blocked,today`; 20 per page; → `{users:[...],total,totalPages}`. **`search` must be exact contiguous substring across all fields** (typing `534` matches only fields containing `534` together). The frontend also re-filters the returned page the same way, so fuzzy backend matches never leak through |
-| `POST /api/admin/users/:id/approve` | `{}` → any 2xx |
-| `POST /api/admin/users/:id/block` | `{blocked:true|false}` (false = unblock) |
-| `GET /api/admin/visits?page` | `{visits:[{createdAt,name?,email?,device,language,path}],totalPages}` |
-| `GET /api/admin/settings` | `{settings:{announcementTitle,announcementBody,emailVerificationEnabled}}` — never return a saved Brevo key |
-| `PUT /api/admin/settings` | `{announcementTitle,announcementBody,emailVerificationEnabled,brevoApiKey?}` — key sent only when newly typed |
-| `POST /api/admin/settings/test-email` | `{}` → `{message}`. *(Settings screen's Send test email button.)* |
-| `POST /api/admin/recovery-key` | `{currentPassword,recoveryKey}` — admin sets their own long memorable key inside the panel; frontend enforces ≥12 chars + confirmation, clears fields, stores nothing |
-
 ## Honest stubs / browser limits (not faked)
 
 - **Audio editor:** load, trim, volume, speed, play selection and WAV export
@@ -141,8 +131,9 @@ automatically on approval.
   on screen.
 - **Currency converter:** rate is entered by the user; **no live rates**
   are fetched or pretended. Zakat nisab is likewise user-entered.
-- **Announcements:** admin can save title/body via settings; showing the
-  announcement to users on Home is **not wired yet** (placeholder).
+- **Announcements:** title/body can be saved via the private admin app's
+  settings; showing the announcement to users on Home is **not wired
+  yet** (placeholder).
 - **Voice recorder / reader / tasbih / stopwatch / calculator / text tools /
   password generator / age / WhatsApp link / notepad:** fully working
   client-side (notepad also syncs to `/api/notes` when the backend is up,
@@ -156,5 +147,7 @@ python3 -m http.server 8000   # then open http://localhost:8000
 ```
 
 All JS files pass `node --check`. Backend-dependent flows (register →
-code → waiting → approve → auto-enter, admin lists, videos, notes/files)
-need the backend implementing the contract above to test end to end.
+code → waiting → approval in BCW Admin → auto-enter, videos,
+notes/files) need the backend implementing the contract above to test
+end to end. A grep for `admin` over this folder's code
+(`*.html`/`*.js`/`*.css`) returns nothing.

@@ -1,4 +1,4 @@
-/* BCW Tools Pro - plain CSS, no build step. Large targets, visible focus,
+/* BCW shared styles - plain CSS, no build step. Large targets, visible focus,
    logical properties so RTL (Urdu/Arabic) mirrors correctly. */
 :root{
   --bg:#ffffff; --ink:#14202b; --muted:#44586a; --brand:#0b3d66;
@@ -31,8 +31,6 @@ h1,h2{line-height:1.25} h2{font-size:1.6rem} h3{font-size:1.2rem;margin-top:1.6r
 .btn-primary{background:var(--brand);color:var(--brand-ink);border-color:var(--brand)}
 .btn-good{background:var(--accent);color:#fff;border-color:var(--accent)}
 .btn-danger{background:var(--danger);color:#fff;border-color:var(--danger)}
-.btn-admin{width:auto;min-height:3rem;margin:0;background:#fff;color:var(--brand);
-  border-color:#fff;text-align:center}
 .btn-inline{display:inline-block;width:auto;text-align:center;margin-inline-end:.5rem}
 .btn[disabled]{opacity:.55;cursor:not-allowed}
 label{display:block;font-weight:600;margin-top:1rem}

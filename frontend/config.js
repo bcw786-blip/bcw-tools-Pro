@@ -1,4 +1,4 @@
-// BCW Tools Pro frontend configuration.
+// Shared app configuration.
 // Set this to the backend origin, for example "https://bcw-api.example.com".
 // Leave it empty ("") when the frontend and backend are served from the same origin.
 // No secrets belong in this file: it is sent to every visitor's browser.

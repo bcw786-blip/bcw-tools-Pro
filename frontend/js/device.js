@@ -1,5 +1,5 @@
 // device.js - automatic device information sent with register/login/visits,
-// so the admin can see device/company/OS and spot duplicate registrations.
+// so device/company/OS are known and duplicate registrations can be spotted.
 // Only what the browser itself reports; nothing is guessed beyond parsing.
 export function deviceInfo() {
   const ua = navigator.userAgent || "";

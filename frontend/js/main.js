@@ -10,8 +10,6 @@ import { deviceInfo } from "./device.js";
 import { t, getLanguage, setLanguage } from "./i18n.js";
 import { loginScreen, routeAfterAuth } from "./screens/auth.js";
 import { homeScreen } from "./screens/home.js";
-import { adminLoginScreen } from "./screens/admin-login.js";
-import { adminDashboardScreen } from "./screens/admin.js";
 
 const appRoot = document.getElementById("app");
 let currentRender = null;
@@ -58,7 +56,6 @@ const ctx = {
   nav,
   openHome(user) { return nav.reset((c) => homeScreen(c, user || {})); },
   openLogin() { return nav.reset((c) => loginScreen(c)); },
-  openAdminLogin() { return nav.reset((c) => adminLoginScreen(c)); },
 };
 
 // Language selector: switches the whole app, including RTL for Urdu/Arabic.
@@ -69,15 +66,9 @@ languageSelect.addEventListener("change", () => {
   nav.rerender();
 });
 
-// Admin Panel button: always visible in the header, from any screen/phone.
-document.getElementById("admin-panel-button").addEventListener("click", () => {
-  if (store.adminToken) nav.show((c) => adminDashboardScreen(c));
-  else nav.show((c) => adminLoginScreen(c));
-});
-
 async function boot() {
   setLanguage(getLanguage());
-  // One visit record per browser session (admin "recent visits" / counts).
+  // One visit record per browser session (visit counts).
   if (!store.visitRecorded) {
     store.visitRecorded = true;
     api.recordVisit({

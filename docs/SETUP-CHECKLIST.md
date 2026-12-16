@@ -10,8 +10,10 @@ Status key: ☐ = not done yet. Tick items only after testing them.
 ## 1. GitHub (code)
 
 - ☐ Repository exists: `bcw786-blip/bcw-tools-Pro`
-- ☐ This code (`frontend/`, `backend/`, `android/`, `docs/`,
-  `.github/`) is pushed to the `main` branch
+- ☐ This code (`frontend/`, `admin/`, `backend/`, `android/`,
+  `android-admin/`, `docs/`) is pushed to the `main` branch
+  (`.github/` workflows still blocked: GitHub App lacks the Workflows
+  permission)
 - ☐ Checked `git status` before pushing: no `.dev.vars`, `.env`,
   keystore, or password files included
 - ☐ Two-factor authentication (2FA) is on for the GitHub account
@@ -23,7 +25,9 @@ Status key: ☐ = not done yet. Tick items only after testing them.
 - ☐ Database name/ID filled into `backend/wrangler.toml`
   (check with a helper before committing this file)
 - ☐ Backend deployed once by hand and its health/login endpoint tested
-- ☐ Frontend deployed to Cloudflare Pages and opened in a browser
+- ☐ Public frontend (`frontend/` bundle only — never the repo root,
+  which would expose `admin/`) deployed to Cloudflare Pages and opened
+  in a browser; confirmed no admin UI/routes in the public bundle
 
 ## 3. Brevo (email codes)
 
@@ -51,34 +55,45 @@ Values go only into GitHub's secret box:
 - ☐ After a successful manual deploy, decide whether pushes to `main`
   should deploy automatically
 
-## 5. Admin account
+## 5. Admin account (private BCW Admin app only)
 
-- ☐ Admin account created with the owner's email
+- ☐ Admin account created with the owner's email on the new backend
 - ☐ Separate strong admin password set by the owner himself
-- ☐ Recovery code saved by the owner in his own safe place
+- ☐ Recovery key saved by the owner in his own safe place
   (no copy in GitHub, chat, or with any assistant)
-- ☐ Admin Panel button visible in web and APK; admin login tested
-  from a second mobile
-- ☐ Approve, block, and unblock tested with a test user
+- ☐ Public app checked: no admin button, screens, strings or routes
+- ☐ BCW Admin APK built, installed only on the owner's phone, and a
+  backup copy of the APK kept in a safe place for reinstall
+- ☐ Admin login + recovery tested in BCW Admin
+- ☐ Approve, block, and unblock tested with a test user; change
+  reflected immediately in the public app
 - ☐ User list shows device/company/OS for the test user
 
-## 6. Android APK (testing)
+## 6. Android APKs (testing)
 
-- ☐ App ID confirmed before any Play upload:
-  `com.blindcommunicationworld.bcwtoolspro` (cannot change later)
-- ☐ Debug APK built via GitHub Actions
-  (**Actions → Build Android APK (debug) → Run workflow**)
-- ☐ APK installed on a real phone; app opens offline (bundled frontend)
-- ☐ TalkBack test: login, register, waiting, tools, admin panel —
-  every control has a clear spoken label
-- ☐ Generated native project (`android/android/`) committed after
-  setting the real app icon and reviewing permissions in
-  `AndroidManifest.xml` (see `android/README.md`)
+- ☐ Public app ID confirmed before any Play upload:
+  `com.blindcommunicationworld.bcwtoolspro` (cannot change later);
+  admin app ID `com.blindcommunicationworld.bcwadmin` (private, never
+  Play Store)
+- ☐ Debug APKs built (GitHub Actions once Workflows permission is
+  granted, otherwise Android Studio — see `android/README.md` and
+  `android-admin/README.md`)
+- ☐ Public APK installed on a real phone; app opens offline (bundled
+  frontend); no admin UI anywhere in it
+- ☐ BCW Admin APK installed only on the owner's phone; backup copy kept
+- ☐ TalkBack test public app: login, register, waiting, tools — every
+  control has a clear spoken label
+- ☐ TalkBack test BCW Admin: login, categories (name + count, one
+  swipe), user list/detail (plain stops, no per-field copy buttons),
+  search, jump-to-page, approve/block, visits, settings, recovery key
+- ☐ Generated native projects (`android/android/`,
+  `android-admin/android/`) committed after setting the real app icons
+  and reviewing permissions in each `AndroidManifest.xml`
 
 ## 7. End-to-end acceptance (before switching users over)
 
-- ☐ Register → email code → waiting screen → admin approves →
-  user enters automatically, same mobile remembered
+- ☐ Register → email code → waiting screen → owner approves in
+  BCW Admin → user enters automatically, same mobile remembered
 - ☐ Blocked user cannot enter; unblocked user can
 - ☐ Notepad, file manager, calculator, audio editor, video editor
   each tested with TalkBack
