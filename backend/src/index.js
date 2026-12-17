@@ -11,6 +11,7 @@ import {
 import * as auth from "./auth.js";
 import * as admin from "./admin.js";
 import * as chat from "./chat.js";
+import * as namechange from "./namechange.js";
 
 // ---------- CORS ----------
 // Bearer-token API (no cookies), so a permissive default is safe for the
@@ -419,6 +420,11 @@ const routes = [
   ["GET", /^\/api\/chat\/admin-thread$/, (req, env, url) => chat.adminThreadList(req, env, url)],
   ["POST", /^\/api\/chat\/admin-thread$/, chat.adminThreadSend],
   ["GET", /^\/api\/chat\/summary$/, chat.chatSummary],
+  ["GET", /^\/api\/me\/name-change$/, namechange.myNameChange],
+  ["POST", /^\/api\/me\/name-change$/, namechange.requestNameChange],
+  ["GET", /^\/api\/admin\/name-changes$/, namechange.adminNameChanges],
+  ["POST", /^\/api\/admin\/name-changes\/([^/]+)\/approve$/, (req, env, url, m) => namechange.adminApproveNameChange(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/admin\/name-changes\/([^/]+)\/reject$/, (req, env, url, m) => namechange.adminRejectNameChange(req, env, decodeURIComponent(m[1]))],
   ["GET", /^\/api\/admin\/chat\/threads$/, chat.adminChatThreads],
   ["GET", /^\/api\/admin\/chat\/threads\/([^/]+)$/, (req, env, url, m) => chat.adminChatThread(req, env, url, decodeURIComponent(m[1]))],
   ["POST", /^\/api\/admin\/chat\/threads\/([^/]+)\/reply$/, (req, env, url, m) => chat.adminChatReply(req, env, decodeURIComponent(m[1]))],

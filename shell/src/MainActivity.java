@@ -54,6 +54,8 @@ public class MainActivity extends Activity {
     private static final int REQ_BRIDGE_PERM = 1003;
     private static final int REQ_GEO_PERM = 1004;
     static final int REQ_LOCATION = 1005;
+    static final int REQ_DOC = 1006;
+    private Uri pendingDocUri;
 
     // ---------- navigation ----------
     private static final class Entry {
@@ -90,6 +92,8 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         try {
+            pendingDocUri = ApiClient.isAdmin() ? null
+                : DocReader.intentUri(getIntent());
             start();
             if (getIntent() != null) handleInstallIntent(getIntent());
         } catch (Throwable t) {
@@ -103,6 +107,12 @@ public class MainActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         handleInstallIntent(intent);
+        Uri docUri = ApiClient.isAdmin() ? null : DocReader.intentUri(intent);
+        if (docUri != null) {
+            pendingDocUri = docUri;
+            bootContinued = true;
+            DocReader.open(this, docUri);
+        }
     }
 
     private void start() {
@@ -113,6 +123,15 @@ public class MainActivity extends Activity {
         splash.line("Updating, please wait");
         current = new Entry(null, splash);
         display(splash);
+        if (pendingDocUri != null) {
+            // Opened from Files/Share: go straight to the document,
+            // no update prompt or login gate in the way.
+            bootContinued = true;
+            Uri uri = pendingDocUri;
+            pendingDocUri = null;
+            DocReader.open(this, uri);
+            return;
+        }
         // OTA web bundle + APK self-update check in parallel, short
         // timeouts: offline/slow opens the current version without hanging.
         final JSONObject[] update = new JSONObject[1];
@@ -300,6 +319,34 @@ public class MainActivity extends Activity {
         current = new Entry(null, screen);
         display(screen);
     }
+    void navShowScreen(Ui.Screen screen) {
+        hideCurrent();
+        if (current != null) stack.add(current);
+        current = new Entry(null, screen);
+        display(screen);
+    }
+    /** Back from Document Reader: if it was opened from Files/Share
+     *  there is no home screen under it, so boot normally. */
+    void docBack() {
+        if (stack.isEmpty() || stack.get(stack.size() - 1).factory == null) {
+            bootContinued = false;
+            continueBoot();
+        } else {
+            navBack();
+        }
+    }
+    /** Document Reader file picker (supported document types only). */
+    void pickDocument() {
+        try {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("*/*");
+            intent.putExtra(Intent.EXTRA_MIME_TYPES, DocReader.MIME_TYPES);
+            startActivityForResult(intent, REQ_DOC);
+        } catch (Exception e) {
+            announceCurrent("No file picker found on this phone.");
+        }
+    }
     /** Swap the current screen in place (loaded data), stack unchanged. */
     void replaceCurrent(Ui.Screen screen) {
         hideCurrent();
@@ -477,6 +524,16 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_DOC) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                try {
+                    getContentResolver().takePersistableUriPermission(
+                        data.getData(), Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                } catch (Exception ignored) {}
+                DocReader.open(this, data.getData());
+            }
+            return;
+        }
         if (requestCode == REQ_FILE && fileCallback != null) {
             Uri[] result = null;
             if (resultCode == RESULT_OK && data != null) {

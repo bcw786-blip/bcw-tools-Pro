@@ -607,6 +607,8 @@ export async function adminStats(request, env) {
     guestVisitsToday: guestVisits?.today || 0,
     todayPk: today,
     toolUsage: tools.map((t) => ({ tool: t.tool, count: t.n })),
+    pendingNameChanges: await (await import("./namechange.js"))
+      .pendingNameChangeCount(env),
     email: hasPermission(me, "emailSettings") ? await emailStatus(env) : null,
   });
 }

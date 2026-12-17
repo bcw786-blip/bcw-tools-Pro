@@ -189,6 +189,67 @@ public final class PublicScreens {
         final EditText whatsapp = screen.field(
             "WhatsApp number", Ui.INPUT_PHONE,
             "With country code, for example +92 then your number.");
+        // Full-name change request: admin must approve before it changes.
+        final android.widget.TextView nameStatus =
+            Ui.lineText(act, "Name change: checking, please wait");
+        screen.add(nameStatus);
+        final EditText newName = screen.field("New full name", Ui.INPUT_TEXT,
+            "Your name changes only after the admin approves your request.");
+        screen.placeStatus();
+        final Button[] nameBtn = new Button[1];
+        nameBtn[0] = screen.button("Send name change request", new Ui.Action() {
+            public void run() {
+                final String value = newName.getText().toString().trim();
+                if (value.length() < 2) {
+                    screen.err("Write your new full name first.");
+                    return;
+                }
+                screen.busy(nameBtn[0], true);
+                ApiClient.post(act, "/api/me/name-change",
+                    ApiClient.body("newName", value), new ApiClient.Callback() {
+                        public void onOk(JSONObject data) {
+                            screen.busy(nameBtn[0], false);
+                            nameStatus.setText("Name change request: pending. "
+                                + "Waiting for admin approval to become "
+                                + value + ".");
+                            screen.ok(ApiClient.s(data, "message"));
+                        }
+                        public void onError(ApiClient.ApiException e) {
+                            screen.busy(nameBtn[0], false);
+                            screen.err(e.getMessage());
+                        }
+                    });
+            }
+        });
+        ApiClient.get(act, "/api/me/name-change", true, new ApiClient.Callback() {
+            public void onOk(JSONObject data) {
+                if (!act.isCurrent(screen)) return;
+                JSONObject req = ApiClient.obj(data, "request");
+                String status = ApiClient.s(req, "status");
+                if (status.isEmpty()) {
+                    nameStatus.setText("Name change: no request sent.");
+                } else if (status.equals("pending")) {
+                    nameStatus.setText("Name change request: pending. "
+                        + "Waiting for admin approval to become "
+                        + ApiClient.s(req, "newName") + ".");
+                } else if (status.equals("approved")) {
+                    nameStatus.setText("Name change request: approved. "
+                        + "Your name is now " + ApiClient.s(data, "currentName")
+                        + ".");
+                    ApiClient.putPref(act, "bcw_user_name",
+                        ApiClient.s(data, "currentName"));
+                } else {
+                    nameStatus.setText("Name change request: rejected. "
+                        + "Your name stays " + ApiClient.s(data, "currentName")
+                        + ". You can send a new request.");
+                }
+            }
+            public void onError(ApiClient.ApiException e) {
+                if (act.isCurrent(screen)) {
+                    nameStatus.setText("Name change: could not check now.");
+                }
+            }
+        });
         final EditText city = screen.field("Your city (optional)", Ui.INPUT_TEXT);
         final EditText password = screen.field("Password", Ui.INPUT_PASSWORD,
             "Password must be at least 8 characters long.");
@@ -534,7 +595,15 @@ public final class PublicScreens {
             public void run() { refreshChat.run(); }
         };
 
-        screen.subheading("Tools, 16 tools");
+        screen.subheading("Tools, 17 tools");
+        screen.button("Document Reader. Read PDF, Word, Excel and text "
+            + "documents page by page.", new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() { return DocReader.intro(act); }
+                });
+            }
+        });
         screen.button("Tools, 16 tools. Opens the tools screen.", new Ui.Action() {
             public void run() { act.openWebTools(); }
         });
@@ -616,6 +685,67 @@ public final class PublicScreens {
             screen.line("Logged in as: " + name
                 + (email.isEmpty() ? "" : ", " + email));
         }
+        // Full-name change request: admin must approve before it changes.
+        final android.widget.TextView nameStatus =
+            Ui.lineText(act, "Name change: checking, please wait");
+        screen.add(nameStatus);
+        final EditText newName = screen.field("New full name", Ui.INPUT_TEXT,
+            "Your name changes only after the admin approves your request.");
+        screen.placeStatus();
+        final Button[] nameBtn = new Button[1];
+        nameBtn[0] = screen.button("Send name change request", new Ui.Action() {
+            public void run() {
+                final String value = newName.getText().toString().trim();
+                if (value.length() < 2) {
+                    screen.err("Write your new full name first.");
+                    return;
+                }
+                screen.busy(nameBtn[0], true);
+                ApiClient.post(act, "/api/me/name-change",
+                    ApiClient.body("newName", value), new ApiClient.Callback() {
+                        public void onOk(JSONObject data) {
+                            screen.busy(nameBtn[0], false);
+                            nameStatus.setText("Name change request: pending. "
+                                + "Waiting for admin approval to become "
+                                + value + ".");
+                            screen.ok(ApiClient.s(data, "message"));
+                        }
+                        public void onError(ApiClient.ApiException e) {
+                            screen.busy(nameBtn[0], false);
+                            screen.err(e.getMessage());
+                        }
+                    });
+            }
+        });
+        ApiClient.get(act, "/api/me/name-change", true, new ApiClient.Callback() {
+            public void onOk(JSONObject data) {
+                if (!act.isCurrent(screen)) return;
+                JSONObject req = ApiClient.obj(data, "request");
+                String status = ApiClient.s(req, "status");
+                if (status.isEmpty()) {
+                    nameStatus.setText("Name change: no request sent.");
+                } else if (status.equals("pending")) {
+                    nameStatus.setText("Name change request: pending. "
+                        + "Waiting for admin approval to become "
+                        + ApiClient.s(req, "newName") + ".");
+                } else if (status.equals("approved")) {
+                    nameStatus.setText("Name change request: approved. "
+                        + "Your name is now " + ApiClient.s(data, "currentName")
+                        + ".");
+                    ApiClient.putPref(act, "bcw_user_name",
+                        ApiClient.s(data, "currentName"));
+                } else {
+                    nameStatus.setText("Name change request: rejected. "
+                        + "Your name stays " + ApiClient.s(data, "currentName")
+                        + ". You can send a new request.");
+                }
+            }
+            public void onError(ApiClient.ApiException e) {
+                if (act.isCurrent(screen)) {
+                    nameStatus.setText("Name change: could not check now.");
+                }
+            }
+        });
         final EditText city = screen.field("Your city (optional)", Ui.INPUT_TEXT);
         city.setText(ApiClient.pref(act, "bcw_user_city"));
         screen.placeStatus();

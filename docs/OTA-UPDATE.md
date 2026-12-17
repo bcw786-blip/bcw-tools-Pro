@@ -116,3 +116,18 @@ on OTA for a Play release:
   need the backend, so they show a clear "no internet" message instead
   of failing silently.
 - The update check never blocks opening the app.
+
+## Document Reader + name change (v2.1.1, 2026-12-17)
+Native Document Reader (shell/src/DocReader.java + DocParse.java): PDF,
+Word docx/doc, Excel xlsx/xls, PowerPoint pptx/ppt, OpenDocument
+odt/ods/odp, EPUB, RTF and every text file (txt, csv, html, xml, json,
+markdown, log, srt/vtt, ini, code...) with encoding detection
+(UTF-8/16, Windows-1252). Public manifest declares VIEW/SEND
+intent-filters ONLY for those document/text mime types (text/* plus the
+document types), never image/audio/video. Pages in text form,
+Previous/Next, Jump to page, Choose pages (e.g. 4, 6, 15 or 4-6)
+reading list, copy page, last page remembered. Scanned/image PDFs and
+legacy doc/xls are best-effort with plain messages; OCR is a later phase.
+Full-name change requests: POST/GET /api/me/name-change,
+GET /api/admin/name-changes, approve/reject (approveUsers right, owner
+always); approve updates users.name so chat shows the new name at once.

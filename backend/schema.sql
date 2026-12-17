@@ -236,3 +236,18 @@ CREATE TABLE IF NOT EXISTS admin_thread_messages (
   read_by_user_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_admin_thread_user ON admin_thread_messages (user_id, seq);
+
+-- Full-name change requests: user asks, admin approves/rejects.
+CREATE TABLE IF NOT EXISTS name_change_requests (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  old_name TEXT NOT NULL,
+  new_name TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending', 'approved', 'rejected')),
+  created_at TEXT NOT NULL,
+  decided_at TEXT,
+  decided_by TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_name_change_status
+  ON name_change_requests (status, created_at);

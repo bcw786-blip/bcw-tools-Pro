@@ -405,6 +405,21 @@ public final class AdminScreens {
                     + stats.optInt("guestVisitsToday", 0) + " visits");
             }
         }
+        if (ApiClient.can(act, "approveUsers")) {
+            addSub(act, body, "Name change requests");
+            int pendingNames = stats.optInt("pendingNameChanges", 0);
+            addButton(act, body,
+                "Name change requests, " + pendingNames + " waiting",
+                new Ui.Action() {
+                    public void run() {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return nameChanges(act);
+                            }
+                        });
+                    }
+                });
+        }
         if (ApiClient.can(act, "chatModeration")) {
             addSub(act, body, "Chat");
             final Button chatBtn = addButton(act, body, "Chat", new Ui.Action() {
@@ -479,6 +494,76 @@ public final class AdminScreens {
             }
         });
         screen.placeStatus();
+    }
+
+    // ---------- name change requests ----------
+    public static Ui.Screen nameChanges(final MainActivity act) {
+        final Ui.Screen screen = new Ui.Screen(act, "Name change requests");
+        final android.widget.LinearLayout body = new android.widget.LinearLayout(act);
+        body.setOrientation(android.widget.LinearLayout.VERTICAL);
+        screen.add(body);
+        body.addView(Ui.lineText(act, "Loading, please wait"));
+        screen.placeStatus();
+        screen.button("Back", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        ApiClient.get(act, "/api/admin/name-changes", true, new ApiClient.Callback() {
+            public void onOk(JSONObject data) {
+                if (!act.isCurrent(screen)) return;
+                body.removeAllViews();
+                org.json.JSONArray reqs = ApiClient.arr(data, "requests");
+                if (reqs.length() == 0) {
+                    addLine(act, body, "No name change requests waiting.");
+                    return;
+                }
+                addLine(act, body, "Total " + reqs.length()
+                    + " requests waiting.");
+                for (int i = 0; i < reqs.length(); i++) {
+                    JSONObject r = reqs.optJSONObject(i);
+                    if (r == null) continue;
+                    final String id = ApiClient.s(r, "id");
+                    final String oldName = ApiClient.s(r, "oldName");
+                    final String newName = ApiClient.s(r, "newName");
+                    addLine(act, body, oldName + " wants to become " + newName
+                        + ". Email: " + ApiClient.s(r, "email")
+                        + ". Requested: "
+                        + ApiClient.fmtDate(ApiClient.s(r, "createdAt")));
+                    addButton(act, body,
+                        "Approve name change, " + oldName + " to " + newName,
+                        new Ui.Action() {
+                            public void run() {
+                                decideNameChange(act, screen, id, true);
+                            }
+                        });
+                    addButton(act, body,
+                        "Reject name change, " + oldName + " to " + newName,
+                        new Ui.Action() {
+                            public void run() {
+                                decideNameChange(act, screen, id, false);
+                            }
+                        });
+                }
+            }
+            public void onError(ApiClient.ApiException e) {
+                if (act.isCurrent(screen)) screen.err(e.getMessage());
+            }
+        });
+        return screen;
+    }
+    private static void decideNameChange(final MainActivity act,
+                                         final Ui.Screen screen,
+                                         String id, boolean approve) {
+        ApiClient.post(act, "/api/admin/name-changes/" + id
+                + (approve ? "/approve" : "/reject"),
+            new JSONObject(), new ApiClient.Callback() {
+                public void onOk(JSONObject data) {
+                    act.replaceCurrent(nameChanges(act));
+                    act.announceCurrent(ApiClient.s(data, "message"));
+                }
+                public void onError(ApiClient.ApiException e) {
+                    if (act.isCurrent(screen)) screen.err(e.getMessage());
+                }
+            });
     }
     // Dashboard body helpers (same look as Ui.Screen controls).
     private static void addLine(MainActivity act, android.widget.LinearLayout body,
