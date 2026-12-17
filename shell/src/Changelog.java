@@ -99,16 +99,24 @@ public final class Changelog {
     static JSONArray bundled() {
         JSONArray a = new JSONArray();
         try {
+            a.put(entry("2.2.2", "17 Dec 2026",
+                "Update is now required when you are online: "
+                + "please update now to keep using the app, there "
+                + "is no Later option. Without internet the app "
+                + "still opens and offline tools work. Bug fixes "
+                + "and small improvements.",
+                "اب اپڈیٹ لازمی ہے: انٹرنیٹ ہو تو ابھی اپڈیٹ کریں، "
+                + "Later کا اختیار نہیں ہے۔ انٹرنیٹ نہ ہو تو ایپ "
+                + "کھلے گی اور آف لائن ٹولز چلیں گے۔"));
             a.put(entry("2.2.1", "17 Dec 2026",
                 "New Home sections: Public WhatsApp Groups and "
                 + "YouTube Channels. Coming soon: very soon these "
                 + "will open for you to add your own group or channel "
-                + "after admin approval. Submissions are not open yet. "
-                + "WhatsApp Link Maker explained clearly.",
+                + "after admin approval. Submissions are not open yet.",
                 "Home پر نئے حصے: Public WhatsApp Groups اور YouTube "
                 + "Channels۔ جلد آ رہا ہے، ابھی درخواستیں کھلی نہیں۔"));
             a.put(entry("2.2.0", "17 Dec 2026",
-                "All 17 tools are now proper Android tools in "
+                "All 16 tools are now proper Android tools in "
                 + "categories with icons and search, and work offline "
                 + "after login. Registration needs a Gmail address "
                 + "and gender; existing users are asked once. Storage "
@@ -118,7 +126,7 @@ public final class Changelog {
                 + "WhatsApp Channel and WhatsApp Community. "
                 + "Update notifications added. Bug fixes and app "
                 + "protection improved.",
-                "اب تمام 17 ٹولز باقاعدہ Android ٹولز ہیں، زمروں اور "
+                "اب تمام 16 ٹولز باقاعدہ Android ٹولز ہیں، زمروں اور "
                 + "تلاش کے ساتھ، اور لاگ اِن کے بعد انٹرنیٹ کے بغیر "
                 + "چلتے ہیں۔ رجسٹریشن کے لیے Gmail اور جنس لازم ہے۔ "
                 + "اسٹوریج اجازت لازم ہے۔ VPN آن ہو تو ایپ نہیں چلے گی۔ "

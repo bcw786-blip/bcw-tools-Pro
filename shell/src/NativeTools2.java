@@ -54,9 +54,9 @@ import org.json.JSONObject;
 
 /**
  * BCW native tools, phase 1 part 2: Notepad, Voice Recorder,
- * Permission Centre, Reader (text to speech) and WhatsApp Link Maker.
+ * Permission Centre and Reader (text to speech).
  * Labels and behaviour mirror frontend/js/tools/{notepad,
- * voice-recorder,reader,whatsapp-link,permission-centre}.js, adapted
+ * voice-recorder,reader,permission-centre}.js, adapted
  * honestly to native Android (real files on this device, real runtime
  * permissions, recordings kept in the app and savable to Downloads).
  * Every result is announced on the same screen in plain words.
@@ -1630,125 +1630,6 @@ public final class NativeTools2 {
         }
         if (announceResult) {
             st.screen.announce(wasActive ? "Stopped." : "Not reading.");
-        }
-    }
-
-    // ================= WhatsApp Link Maker =================
-
-    public static Ui.Screen whatsappLink(final MainActivity act) {
-        final Ui.Screen screen = new Ui.Screen(act, "WhatsApp Link Maker");
-        screen.line("What this does: type someone's WhatsApp number "
-            + "with country code, and a message if you want. This tool "
-            + "makes a link. Anyone who taps the link opens a WhatsApp "
-            + "chat with that number, without saving the number as a "
-            + "contact first. Then copy the link or share it.");
-        screen.line("\u06cc\u06c1 \u0679\u0648\u0644 \u06a9\u06cc\u0627 "
-            + "\u06a9\u0631\u062a\u0627 \u06c1\u06d2: \u06a9\u0633\u06cc "
-            + "\u06a9\u0627 \u0648\u0627\u0679\u0633 \u0627\u06cc\u067e "
-            + "\u0646\u0645\u0628\u0631 \u0645\u0644\u06a9 \u06a9\u06d2 "
-            + "\u06a9\u0648\u0688 \u06a9\u06d2 \u0633\u0627\u062a\u06be "
-            + "\u0644\u06a9\u06be\u06cc\u06ba\u060c \u0627\u0648\u0631 "
-            + "\u0686\u0627\u06c1\u06cc\u06ba \u062a\u0648 "
-            + "\u067e\u06cc\u063a\u0627\u0645 \u0628\u06be\u06cc "
-            + "\u0644\u06a9\u06be\u06cc\u06ba\u06d4 \u06cc\u06c1 "
-            + "\u0679\u0648\u0644 \u0627\u06cc\u06a9 \u0644\u0646\u06a9 "
-            + "\u0628\u0646\u0627\u0626\u06d2 \u06af\u0627\u06d4 "
-            + "\u062c\u0648 \u0628\u06be\u06cc \u0627\u0633 "
-            + "\u0644\u0646\u06a9 \u067e\u0631 \u0679\u06cc\u067e "
-            + "\u06a9\u0631\u06d2 \u06af\u0627\u060c \u0627\u0633 "
-            + "\u0646\u0645\u0628\u0631 \u06a9\u06d2 \u0633\u0627\u062a\u06be "
-            + "\u0648\u0627\u0679\u0633 \u0627\u06cc\u067e "
-            + "\u0686\u06cc\u0679 \u06a9\u06be\u0644 \u062c\u0627\u0626\u06d2 "
-            + "\u06af\u06cc\u060c \u0646\u0645\u0628\u0631 \u06a9\u0648 "
-            + "\u0631\u0627\u0628\u0637\u06d2 \u0645\u06cc\u06ba "
-            + "\u0645\u062d\u0641\u0648\u0638 \u06a9\u06cc\u06d2 "
-            + "\u0628\u063a\u06cc\u0631\u06d4 \u067e\u06be\u0631 "
-            + "\u0644\u0646\u06a9 \u06a9\u0627\u067e\u06cc "
-            + "\u06a9\u0631\u06cc\u06ba \u06cc\u0627 \u0634\u06cc\u0626\u0631 "
-            + "\u06a9\u0631\u06cc\u06ba\u06d4");
-        screen.line("Example: number 923001234567 and message Hello "
-            + "makes the link https://wa.me/923001234567?text=Hello");
-        final EditText number = screen.field(
-            "Other person's WhatsApp number, with country code",
-            Ui.INPUT_PHONE,
-            "Country code first. For Pakistan, type 92, then the number "
-                + "without the first zero. Example: 923001234567. "
-                + "Do not type only 03001234567.");
-        final EditText message = screen.field(
-            "Message to show ready in WhatsApp, optional",
-            Ui.INPUT_MULTILINE,
-            "When someone taps your link, this message will already be "
-                + "written in the WhatsApp chat. They still tap Send "
-                + "in WhatsApp. Leave empty for no message.");
-        screen.placeStatus();
-        final String[] link = new String[]{""};
-        final TextView[] resultBox = new TextView[1];
-        screen.button("Make WhatsApp link", new Ui.Action() {
-            public void run() { makeWhatsappLink(screen, number, message,
-                resultBox[0], link); }
-        });
-        resultBox[0] = screen.line(
-            "Your WhatsApp link will appear here.");
-        final TextView result = resultBox[0];
-        screen.button("Copy WhatsApp link", new Ui.Action() {
-            public void run() {
-                if (makeWhatsappLink(screen, number, message, result, link)) {
-                    NativeTools.copyText(act, link[0], "Link copied.", screen);
-                }
-            }
-        });
-        screen.button("Test link, open in WhatsApp", new Ui.Action() {
-            public void run() {
-                if (!makeWhatsappLink(screen, number, message, result, link)) {
-                    return;
-                }
-                try {
-                    act.startActivity(new Intent(Intent.ACTION_VIEW,
-                        Uri.parse(link[0])));
-                } catch (Exception e) {
-                    screen.err("WhatsApp could not be opened. "
-                        + "Copy the link and paste it in your browser.");
-                }
-            }
-        });
-        screen.button("Share WhatsApp link", new Ui.Action() {
-            public void run() {
-                if (makeWhatsappLink(screen, number, message, result, link)) {
-                    NativeTools.shareText(act, link[0], "WhatsApp link");
-                }
-            }
-        });
-        NativeTools.backButton(screen);
-        return screen;
-    }
-
-    private static boolean makeWhatsappLink(Ui.Screen screen,
-                                            EditText number,
-                                            EditText message,
-                                            TextView result,
-                                            String[] linkOut) {
-        try {
-            String link = ToolLogic.whatsappLink(
-                trimmed(number),
-                message.getText().toString());
-            linkOut[0] = link;
-            result.setText(link);
-            screen.ok("WhatsApp link ready. Copy it or share it. "
-                + "Anyone tapping it opens a WhatsApp chat with "
-                + "that number.");
-            screen.announce("WhatsApp link ready.");
-            return true;
-        } catch (IllegalArgumentException e) {
-            String msg = e.getMessage();
-            if (msg == null || msg.isEmpty()) {
-                msg = "Enter the full number with country code, "
-                    + "for example 923001234567.";
-            }
-            screen.err(msg + " \u0628\u0631\u0627\u06c1 \u06a9\u0631\u0645 "
-                + "\u0645\u0644\u06a9 \u06a9\u06d2 \u06a9\u0648\u0688 "
-                + "\u06a9\u06d2 \u0633\u0627\u062a\u06be \u0645\u06a9\u0645\u0644 "
-                + "\u0646\u0645\u0628\u0631 \u0644\u06a9\u06be\u06cc\u06ba\u06d4");
-            return false;
         }
     }
 }

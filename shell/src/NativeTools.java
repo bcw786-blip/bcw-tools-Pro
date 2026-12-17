@@ -43,9 +43,9 @@ import java.util.Locale;
  * also left on a status/result line, and state the web tools saved
  * (tasbih count/target) is saved in the same preference keys.
  * Pure calculations live in ToolLogic; Notepad, Voice Recorder,
- * Permission Centre, Reader and WhatsApp Link Maker live in
+ * Permission Centre and Reader live in
  * NativeTools2, File Manager in FileManager, audio/video editors
- * in MediaEditors. All 17 tools are native; no tool opens WebView.
+ * in MediaEditors. All 16 tools are native; no tool opens WebView.
  */
 public final class NativeTools {
     private NativeTools() {}
@@ -264,9 +264,6 @@ public final class NativeTools {
         new Category("Daily and Islamic",
             "Tasbih counter, stopwatch and age calculator",
             android.R.drawable.ic_menu_today),
-        new Category("Communication",
-            "WhatsApp links and tools to reach people",
-            android.R.drawable.ic_menu_send),
         new Category("Device, security and permissions",
             "App permissions and strong passwords",
             android.R.drawable.ic_menu_preferences),
@@ -338,14 +335,6 @@ public final class NativeTools {
                 nativeTool(new Ui.Factory() {
                     public Ui.Screen create() {
                         return NativeTools2.reader(act);
-                    }
-                })),
-            new ToolEntry("WhatsApp Link Maker",
-                "Make a wa.me chat link",
-                "Communication", android.R.drawable.ic_menu_send,
-                nativeTool(new Ui.Factory() {
-                    public Ui.Screen create() {
-                        return NativeTools2.whatsappLink(act);
                     }
                 })),
             new ToolEntry("Tasbih Counter",

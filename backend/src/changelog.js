@@ -12,6 +12,24 @@
 
 export const CHANGELOG = [
   {
+    version: "2.2.2",
+    versionCode: 17,
+    seq: 14,
+    date: "17 Dec 2026",
+    changes:
+      "Update is now required: when you are online and an update " +
+      "is available, please update now to keep using the app; " +
+      "there is no Later option. Without internet the app still " +
+      "opens and offline tools work. Bug fixes and small " +
+      "improvements: tools list cleaned up and the register " +
+      "screen made simpler.",
+    changesUr:
+      "اب اپڈیٹ لازمی ہے: انٹرنیٹ ہو اور اپڈیٹ موجود ہو تو ایپ " +
+      "استعمال کرنے کے لیے ابھی اپڈیٹ کریں، Later کا اختیار نہیں " +
+      "ہے۔ انٹرنیٹ نہ ہو تو ایپ پھر بھی کھلے گی اور آف لائن ٹولز " +
+      "چلیں گے۔ خرابیاں ٹھیک کی گئیں اور چھوٹی بہتریاں بھی کی گئیں۔",
+  },
+  {
     version: "2.2.1",
     versionCode: 16,
     seq: 13,
@@ -21,15 +39,13 @@ export const CHANGELOG = [
       "Channels. Coming soon: very soon these will open for you, " +
       "and you will be able to add your own WhatsApp group or " +
       "YouTube channel after admin approval. Submissions are not " +
-      "open yet. WhatsApp Link Maker now explains clearly how it " +
-      "works. Bug fixes and small improvements.",
+      "open yet. Bug fixes and small improvements.",
     changesUr:
       "Home پر نئے حصے: Public WhatsApp Groups اور YouTube " +
       "Channels۔ جلد آ رہا ہے: بہت جلد یہ آپ کے لیے کھلیں گے اور " +
       "آپ ایڈمن منظوری کے بعد اپنا WhatsApp گروپ یا YouTube چینل " +
-      "شامل کر سکیں گے۔ ابھی درخواستیں کھلی نہیں ہیں۔ WhatsApp " +
-      "Link Maker کی وضاحت اب صاف کر دی گئی ہے۔ خرابیاں اور چھوٹی " +
-      "بہتریاں بھی کی گئیں۔",
+      "شامل کر سکیں گے۔ ابھی درخواستیں کھلی نہیں ہیں۔ خرابیاں " +
+      "اور چھوٹی بہتریاں بھی کی گئیں۔",
   },
   {
     version: "2.2.0",
@@ -37,10 +53,10 @@ export const CHANGELOG = [
     seq: 12,
     date: "17 Dec 2026",
     changes:
-      "All 17 tools are now proper Android tools in categories " +
+      "All 16 tools are now proper Android tools in categories " +
       "with icons and search: Document Reader, Notepad, File " +
       "Manager, Calculator, Audio Editor, Video Editor, Voice " +
-      "Recorder, Permission Centre, Reader, WhatsApp Link Maker, " +
+      "Recorder, Permission Centre, Reader, " +
       "Tasbih, Converter, Zakat, Age, Text Tools, Password " +
       "Generator and Stopwatch. Tools work offline after login. " +
       "Registration now needs a Gmail address and gender " +
@@ -55,10 +71,10 @@ export const CHANGELOG = [
       "Bug fixes and protection: click sound, update message and " +
       "app code protection improved.",
     changesUr:
-      "اب تمام 17 ٹولز باقاعدہ Android ٹولز ہیں، زمروں، آئیکنز اور " +
+      "اب تمام 16 ٹولز باقاعدہ Android ٹولز ہیں، زمروں، آئیکنز اور " +
       "تلاش کے ساتھ: Document Reader، Notepad، File Manager، " +
       "Calculator، Audio Editor، Video Editor، Voice Recorder، " +
-      "Permission Centre، Reader، WhatsApp Link Maker، Tasbih، " +
+      "Permission Centre، Reader، Tasbih، " +
       "Converter، Zakat، Age، Text Tools، Password Generator اور " +
       "Stopwatch۔ لاگ اِن کے بعد ٹولز انٹرنیٹ کے بغیر بھی چلتے ہیں۔ " +
       "رجسٹریشن کے لیے اب Gmail ایڈریس اور جنس (مرد، عورت یا دیگر) " +
@@ -240,7 +256,7 @@ export const CHANGELOG = [
 // build. OTA-era entries (1.4.0 chat, 1.4.1 visitors) shipped between
 // shell vc6 and vc7, so a vc6 user updating straight to latest must
 // still see them: vc6 maps to seq 1 (only 1.3 included).
-const INSTALLED_SEQ = { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13 };
+const INSTALLED_SEQ = { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14 };
 
 /** Entries newer than an installed versionCode, newest first. */
 export function changesSince(installedVersionCode) {

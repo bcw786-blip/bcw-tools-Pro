@@ -71,15 +71,8 @@ public final class SelfUpdater {
             // actually installed on this phone. Equal/older = silence,
             // so a successful update never re-prompts.
             if (remoteCode <= ApiClient.installedVersionCode(ctx)) return null;
-            // "Later" snoozes this exact version for a day.
-            long snoozedCode = ApiClient.prefs(ctx)
-                .getLong("bcw_update_snooze_code", 0);
-            long snoozedAt = ApiClient.prefs(ctx)
-                .getLong("bcw_update_snooze_at", 0);
-            if (snoozedCode == remoteCode
-                    && System.currentTimeMillis() - snoozedAt < 86400000L) {
-                return null;
-            }
+            // Forced update (owner rule): online + newer version =
+            // must update to proceed; no Later/snooze bypass.
             if (ApiClient.s(data, "downloadUrl").isEmpty()) {
                 data.put("downloadUrl",
                     ApiClient.BASE + "/api/app/apk-file?app=" + ApiClient.APP_KIND);
@@ -91,14 +84,6 @@ public final class SelfUpdater {
         } finally {
             if (c != null) c.disconnect();
         }
-    }
-
-    /** Remember "Later" for this version (re-ask after a day). */
-    public static void snooze(android.content.Context ctx, JSONObject update) {
-        ApiClient.prefs(ctx).edit()
-            .putLong("bcw_update_snooze_code", update.optLong("versionCode", 0))
-            .putLong("bcw_update_snooze_at", System.currentTimeMillis())
-            .apply();
     }
 
     /** Android 8+: user must allow "install unknown apps" for this app. */

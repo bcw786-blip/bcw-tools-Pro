@@ -362,6 +362,7 @@ public final class AdminScreens {
             addLine(act, body, "Signed in as: " + email + ", "
                 + (owner ? "owner" : "team admin"));
         }
+        act.maybeAskNotifications();
         addSub(act, body, "Notifications");
         addLine(act, body, "BCW Admin checks about every 15 minutes "
             + "for new users waiting for approval, name change "

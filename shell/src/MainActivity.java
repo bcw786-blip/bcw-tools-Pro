@@ -227,6 +227,32 @@ public class MainActivity extends Activity {
             }
         });
         if (!ApiClient.isAdmin() && !visitWaitingForLocation) recordVisitOnce();
+        maybeAskNotifications();
+    }
+
+    private boolean notificationAsked;
+    /** Ask POST_NOTIFICATIONS automatically on open (both apps:
+     *  Admin alerts, public update notifications). System dialog
+     *  once per launch if not granted; dashboard/Permission Centre
+     *  buttons remain as fallback. Android <13 needs no ask. */
+    void maybeAskNotifications() {
+        if (notificationAsked) return;
+        notificationAsked = true;
+        if (android.os.Build.VERSION.SDK_INT < 33) return;
+        if (hasPermission("android.permission.POST_NOTIFICATIONS")) return;
+        handler.postDelayed(new Runnable() {
+            public void run() {
+                if (isFinishing()) return;
+                requestNativePermission(
+                    "android.permission.POST_NOTIFICATIONS",
+                    new Runnable() {
+                        public void run() {
+                            if (ApiClient.isAdmin()) AdminNotify.schedule(MainActivity.this);
+                            else UpdateNotify.schedule(MainActivity.this);
+                        }
+                    });
+            }
+        }, 800);
     }
 
     /** One visit record per launch (public app only; never blocks). */
@@ -259,8 +285,21 @@ public class MainActivity extends Activity {
         String versionName = ApiClient.s(update, "versionName");
         if (versionName.isEmpty()) versionName = "new version";
         final Ui.Screen screen = new Ui.Screen(this,
-            "New update available, version " + versionName);
+            "Update required, version " + versionName);
         updateScreen = screen;
+        screen.line("This update is required. Please update now to "
+            + "keep using the app. Without internet the app still "
+            + "opens and offline tools work. "
+            + "\u06cc\u06c1 \u0627\u067e\u0688\u06cc\u0679 "
+            + "\u0644\u0627\u0632\u0645\u06cc \u06c1\u06d2\u06d4 "
+            + "\u0627\u06cc\u067e \u0627\u0633\u062a\u0639\u0645\u0627\u0644 "
+            + "\u06a9\u0631\u0646\u06d2 \u06a9\u06d2 \u0644\u06cc\u06d2 "
+            + "\u0627\u0628\u06be\u06cc \u0627\u067e\u0688\u06cc\u0679 "
+            + "\u06a9\u0631\u06cc\u06ba\u06d4 \u0627\u0646\u0679\u0631\u0646\u06cc\u0679 "
+            + "\u0646\u06c1 \u06c1\u0648 \u062a\u0648 \u0627\u06cc\u067e "
+            + "\u067e\u06be\u0631 \u0628\u06be\u06cc \u06a9\u06be\u0644\u06d2 "
+            + "\u06af\u06cc \u0627\u0648\u0631 \u0622\u0641 \u0644\u0627\u0626\u0646 "
+            + "\u0679\u0648\u0644\u0632 \u0686\u0644\u06cc\u06ba \u06af\u06d2\u06d4");
         String notes = ApiClient.s(update, "releaseNotes");
         if (!notes.isEmpty()) screen.line(notes);
         // Cumulative: every change since the installed version, so a
@@ -293,18 +332,16 @@ public class MainActivity extends Activity {
         screen.button(Changelog.BUTTON_LABEL, new Ui.Action() {
             public void run() { Changelog.open(MainActivity.this); }
         });
-        screen.button("Later", new Ui.Action() {
-            public void run() {
-                SelfUpdater.snooze(MainActivity.this, update);
-                updateScreen = null;
-                continueBoot();
-            }
+        screen.button("Check connection and try again", new Ui.Action() {
+            public void run() { startUpdate(screen, updateBtn[0]); }
         });
+        // Forced update: Back does not bypass while online. Offline
+        // never reaches this screen (check fails, app opens normally);
+        // Document Reader file intents are exempt in start().
         screen.onBack = new Runnable() {
             public void run() {
-                SelfUpdater.snooze(MainActivity.this, update);
-                updateScreen = null;
-                continueBoot();
+                screen.err("This update is required. Please tap Update "
+                    + "now to keep using the app.");
             }
         };
         navResetScreen(screen);
@@ -332,7 +369,9 @@ public class MainActivity extends Activity {
                 public void onStatus(String message) { screen.info(message); }
                 public void onError(String message) {
                     updateBtn.setEnabled(true);
-                    screen.err(message);
+                    screen.err(message + " Check your internet "
+                        + "connection, then tap Update now or Check "
+                        + "connection and try again.");
                 }
             });
     }

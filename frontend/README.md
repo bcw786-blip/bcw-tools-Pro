@@ -42,13 +42,13 @@ js/store.js           tokens + pending email (no passwords, ever)
 js/device.js          automatic device/OS/model info for register/login/visits
 js/screens/auth.js    login, register, code-only verify, waiting (auto-poll),
                       forgot password by email code, reset
-js/screens/home.js    Tools (16) first, then YouTube channel, then Account
-js/tools/registry.js  the 16 tools in Home order (+ translated names/descriptions)
+js/screens/home.js    Tools (15) first, then YouTube channel, then Account
+js/tools/registry.js  the 15 tools in Home order (+ translated names/descriptions)
 js/tools/*.js         one file per tool (see below)
 ```
 
-Tools (16): notepad, file-manager, calculator, audio-editor, video-editor,
-voice-recorder, permission-centre, reader (TTS), whatsapp-link, tasbih,
+Tools (15): notepad, file-manager, calculator, audio-editor, video-editor,
+voice-recorder, permission-centre, reader (TTS), tasbih,
 converter (unit/currency), zakat (zakat/percent), age, text-tools,
 password-generator, stopwatch.
 

@@ -11,7 +11,7 @@ import java.util.Locale;
 
 /**
  * Pure logic for the built-in tools (calculator, converter, zakat/percent,
- * age, password generator, text tools, WhatsApp link, stopwatch).
+ * age, password generator, text tools, stopwatch).
  * No platform imports and no libraries, so it can be unit-tested on a JVM.
  * Behaviour and error messages mirror the web tools.
  */
@@ -645,43 +645,6 @@ public final class ToolLogic {
             out.appendCodePoint(codePoints[i]);
         }
         return out.toString();
-    }
-
-    // ------------------------------------------------------------------
-    // WhatsApp link
-    // ------------------------------------------------------------------
-
-    /**
-     * Builds a https://wa.me/ link. The number may contain +, spaces and
-     * dashes; only its 7..15 digits are kept. The optional message is
-     * trimmed and URL-encoded (UTF-8, spaces as %20).
-     */
-    public static String whatsappLink(String number, String message)
-            throws IllegalArgumentException {
-        StringBuilder digits = new StringBuilder();
-        if (number != null) {
-            for (int i = 0; i < number.length(); i++) {
-                char c = number.charAt(i);
-                if (c >= '0' && c <= '9') {
-                    digits.append(c);
-                }
-            }
-        }
-        if (digits.length() < 7 || digits.length() > 15) {
-            throw new IllegalArgumentException(
-                    "Enter the full number with country code, for example 923001234567.");
-        }
-        String link = "https://wa.me/" + digits.toString();
-        String msg = message == null ? "" : message.trim();
-        if (msg.length() > 0) {
-            try {
-                link += "?text=" + URLEncoder.encode(msg, "UTF-8").replace("+", "%20");
-            } catch (UnsupportedEncodingException e) {
-                // UTF-8 is always available.
-                throw new IllegalArgumentException("Invalid message");
-            }
-        }
-        return link;
     }
 
     // ------------------------------------------------------------------

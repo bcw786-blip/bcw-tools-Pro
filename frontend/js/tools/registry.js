@@ -9,7 +9,6 @@ import { videoEditorTool } from "./video-editor.js";
 import { voiceRecorderTool } from "./voice-recorder.js";
 import { permissionCentreTool } from "./permission-centre.js";
 import { readerTool } from "./reader.js";
-import { whatsappLinkTool } from "./whatsapp-link.js";
 import { tasbihTool } from "./tasbih.js";
 import { converterTool } from "./converter.js";
 import { zakatTool } from "./zakat.js";
@@ -51,10 +50,6 @@ export const TOOLS = [
     name: { en: "Reader", ur: "ریڈر", ar: "القارئ", hi: "रीडर" },
     desc: { en: "Read text aloud with voices", ur: "متن آواز میں پڑھیں",
             ar: "اقرأ النص بصوت عالٍ", hi: "पाठ आवाज़ में पढ़ें" } },
-  { id: "whatsapp-link", render: whatsappLinkTool,
-    name: { en: "WhatsApp Link Maker", ur: "واٹس ایپ لنک میکر", ar: "صانع رابط واتساب", hi: "WhatsApp लिंक मेकर" },
-    desc: { en: "Make a wa.me chat link", ur: "wa.me چیٹ لنک بنائیں",
-            ar: "اصنع رابط محادثة wa.me", hi: "wa.me चैट लिंक बनाएँ" } },
   { id: "tasbih", render: tasbihTool,
     name: { en: "Tasbih Counter", ur: "تسبیح کاؤنٹر", ar: "عداد التسبيح", hi: "तसबीह काउंटर" },
     desc: { en: "Count with target and vibration", ur: "ہدف اور وائبریشن کے ساتھ گنتی",
