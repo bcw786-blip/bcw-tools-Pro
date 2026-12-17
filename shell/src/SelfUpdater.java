@@ -47,7 +47,7 @@ public final class SelfUpdater {
      * newer versionCode exists, otherwise null (no update / offline /
      * backend not ready). Never throws, never hangs the launch.
      */
-    public static JSONObject checkForUpdate() {
+    public static JSONObject checkForUpdate(android.content.Context ctx) {
         HttpURLConnection c = null;
         try {
             String url = ApiClient.BASE + "/api/app/apk?app=" + ApiClient.APP_KIND;
@@ -65,8 +65,20 @@ public final class SelfUpdater {
             while ((n = in.read(buf)) > 0) sb.append(new String(buf, 0, n, "UTF-8"));
             in.close();
             JSONObject data = new JSONObject(sb.toString());
-            int remoteCode = data.optInt("versionCode", 0);
-            if (remoteCode <= ApiClient.VERSION_CODE) return null;
+            long remoteCode = data.optLong("versionCode", 0);
+            // Prompt ONLY when the server build is newer than the build
+            // actually installed on this phone. Equal/older = silence,
+            // so a successful update never re-prompts.
+            if (remoteCode <= ApiClient.installedVersionCode(ctx)) return null;
+            // "Later" snoozes this exact version for a day.
+            long snoozedCode = ApiClient.prefs(ctx)
+                .getLong("bcw_update_snooze_code", 0);
+            long snoozedAt = ApiClient.prefs(ctx)
+                .getLong("bcw_update_snooze_at", 0);
+            if (snoozedCode == remoteCode
+                    && System.currentTimeMillis() - snoozedAt < 86400000L) {
+                return null;
+            }
             if (ApiClient.s(data, "downloadUrl").isEmpty()) {
                 data.put("downloadUrl",
                     ApiClient.BASE + "/api/app/apk-file?app=" + ApiClient.APP_KIND);
@@ -78,6 +90,14 @@ public final class SelfUpdater {
         } finally {
             if (c != null) c.disconnect();
         }
+    }
+
+    /** Remember "Later" for this version (re-ask after a day). */
+    public static void snooze(android.content.Context ctx, JSONObject update) {
+        ApiClient.prefs(ctx).edit()
+            .putLong("bcw_update_snooze_code", update.optLong("versionCode", 0))
+            .putLong("bcw_update_snooze_at", System.currentTimeMillis())
+            .apply();
     }
 
     /** Android 8+: user must allow "install unknown apps" for this app. */

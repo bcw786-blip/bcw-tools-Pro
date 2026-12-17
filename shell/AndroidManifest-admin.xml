@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.blindcommunicationworld.bcwadmin" android:versionCode="8" android:versionName="2.0.1">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.blindcommunicationworld.bcwadmin" android:versionCode="__VERSION_CODE__" android:versionName="__VERSION_NAME__">
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="35" />
 
     <application

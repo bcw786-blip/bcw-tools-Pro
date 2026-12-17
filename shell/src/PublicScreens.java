@@ -609,6 +609,7 @@ public final class PublicScreens {
         });
 
         screen.subheading("Account");
+        screen.line("Version " + ApiClient.installedVersionName(act));
         String name = ApiClient.pref(act, "bcw_user_name");
         String email = ApiClient.pref(act, "bcw_user_email");
         if (!name.isEmpty() || !email.isEmpty()) {

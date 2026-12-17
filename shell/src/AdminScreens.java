@@ -468,6 +468,7 @@ public final class AdminScreens {
             public void run() { act.openWebAdmin(); }
         });
         addSub(act, body, "Account");
+        addLine(act, body, "Version " + ApiClient.installedVersionName(act));
         addButton(act, body, "Admin log out", new Ui.Action() {
             public void run() {
                 clearAdmin(act);

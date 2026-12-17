@@ -117,7 +117,7 @@ public class MainActivity extends Activity {
         // timeouts: offline/slow opens the current version without hanging.
         final JSONObject[] update = new JSONObject[1];
         Thread apkCheck = new Thread(new Runnable() {
-            public void run() { update[0] = SelfUpdater.checkForUpdate(); }
+            public void run() { update[0] = SelfUpdater.checkForUpdate(MainActivity.this); }
         }, "bcw-apk-check");
         apkCheck.start();
         new Thread(new Runnable() {
@@ -197,6 +197,8 @@ public class MainActivity extends Activity {
             screen.hint("Download size: about "
                 + Math.max(1, Math.round(size / 1024.0 / 1024.0)) + " MB.");
         }
+        screen.hint("You have version "
+            + ApiClient.installedVersionName(this) + " now.");
         screen.hint("Your login and data stay saved. Android will ask you "
             + "to tap Install to finish.");
         screen.placeStatus();
@@ -206,12 +208,14 @@ public class MainActivity extends Activity {
         });
         screen.button("Later", new Ui.Action() {
             public void run() {
+                SelfUpdater.snooze(MainActivity.this, update);
                 updateScreen = null;
                 continueBoot();
             }
         });
         screen.onBack = new Runnable() {
             public void run() {
+                SelfUpdater.snooze(MainActivity.this, update);
                 updateScreen = null;
                 continueBoot();
             }

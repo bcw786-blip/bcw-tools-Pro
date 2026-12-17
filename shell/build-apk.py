@@ -22,6 +22,8 @@ KEYSTORE = Path(os.environ.get("BCW_KEYSTORE", HOME / "workspace/android-toolcha
 BT = SDK / "build-tools/35.0.0"
 ANDROID_JAR = SDK / "platforms/android-35/android.jar"
 OUT_DIR = HOME / "workspace/your_files"
+VERSION_CODE = 9
+VERSION_NAME = "2.0.2"
 
 APPS = {
     "public": dict(package="com.blindcommunicationworld.bcwtoolspro",
@@ -72,11 +74,16 @@ def build(kind):
     # 2. assets + link
     assets = work / "assets"
     assemble_assets(kind, assets)
+    # Manifest version attrs come from the same VERSION_* constants.
+    manifest = work / cfg["manifest"]
+    manifest.write_text((SHELL / cfg["manifest"]).read_text()
+        .replace("__VERSION_CODE__", str(VERSION_CODE))
+        .replace("__VERSION_NAME__", VERSION_NAME))
     unsigned = work / "unsigned.apk"
     run([BT / "aapt2", "link", "-o", unsigned, "-I", ANDROID_JAR,
-         "--manifest", SHELL / cfg["manifest"], "-A", assets,
+         "--manifest", manifest, "-A", assets,
          "--min-sdk-version", "24", "--target-sdk-version", "35",
-         "--version-code", "8", "--version-name", "2.0.1", res_zip])
+         "--version-code", str(VERSION_CODE), "--version-name", VERSION_NAME, res_zip])
 
     # 3. java sources: every shell/src/*.java (native screens + shell),
     #    with package / app-kind / OTA manifest URL substituted.
@@ -88,6 +95,8 @@ def build(kind):
         text = text.replace("__PACKAGE__", cfg["package"])
         text = text.replace("__APP_KIND__", kind)
         text = text.replace("__MANIFEST_URL__", cfg["manifest_url"])
+        text = text.replace("__VERSION_CODE__", str(VERSION_CODE))
+        text = text.replace("__VERSION_NAME__", VERSION_NAME)
         f = src_dir / src.name
         f.write_text(text)
         java_files.append(f)

@@ -32,7 +32,7 @@ public final class OtaUpdater {
     private static final String BUNDLED_VERSION = "1.4.1";
     // Native shell version (manifest minNativeVersion compares against this;
     // keep in step with ApiClient.VERSION_NAME / build-apk.py).
-    private static final String NATIVE_VERSION = "2.0";
+    private static final String NATIVE_VERSION = "__VERSION_NAME__";
     private static final String PREFS = "bcw_ota";
 
     private OtaUpdater() {}

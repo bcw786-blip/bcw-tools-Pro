@@ -31,8 +31,29 @@ public final class ApiClient {
     private static final String TAG = "BCW-API";
     public static final String BASE = "https://bcw-tools-pro-api.bcw786.workers.dev";
     public static final String APP_KIND = "__APP_KIND__"; // "public" or "admin"
-    public static final String VERSION_NAME = "2.0";
-    public static final int VERSION_CODE = 7;
+    // Substituted by build-apk.py from its single VERSION_NAME/VERSION_CODE
+    // so the manifest and this code can never drift apart again.
+    public static final String VERSION_NAME = "__VERSION_NAME__";
+    public static final int VERSION_CODE = __VERSION_CODE__;
+
+    /** Actual installed versionCode from Android (source of truth). */
+    public static long installedVersionCode(Context ctx) {
+        try {
+            android.content.pm.PackageInfo info = ctx.getPackageManager()
+                .getPackageInfo(ctx.getPackageName(), 0);
+            if (Build.VERSION.SDK_INT >= 28) return info.getLongVersionCode();
+            return info.versionCode;
+        } catch (Exception e) { return VERSION_CODE; }
+    }
+    /** Actual installed version name from Android, e.g. "2.0.2". */
+    public static String installedVersionName(Context ctx) {
+        try {
+            String name = ctx.getPackageManager()
+                .getPackageInfo(ctx.getPackageName(), 0).versionName;
+            if (name != null && !name.isEmpty()) return name;
+        } catch (Exception ignored) {}
+        return VERSION_NAME;
+    }
     public static final String PREFS = "bcw_native";
 
     private ApiClient() {}
