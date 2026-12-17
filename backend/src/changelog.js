@@ -49,7 +49,7 @@ export const CHANGELOG = [
       "choose Report message to send a private report to the admin " +
       "team, with a written reason, a voice note, or both. The " +
       "report appears in your Message Admin team thread, not in " +
-      "public chat. Important screens now also explain things in " +
+      "public chat. Choose your language from the Language button with search: English, Urdu, Arabic, Hindi, Pashto, Sindhi, Punjabi, Gujarati, Marathi, Bengali, Tamil, Telugu, Malayalam, Kannada, Persian and Turkish. Main screens change language; inside tools stays English for now. Important screens now also explain things in " +
       "Urdu: registration, login, verification code, waiting for " +
       "approval, profile, permissions, update and voice notes.",
     changesUr:

@@ -1075,8 +1075,9 @@ public final class PublicScreens {
                 JSONArray videos = ApiClient.arr(data, "videos");
                 if (videos.length() == 0) videos = ApiClient.arr(data, "items");
                 if (videos.length() == 0) {
-                    videosBox.addView(Ui.lineText(act,
-                        Lang.t(act, "noVideos")));
+                    // YouTube blocks the server fetch; the phone can
+                    // read the public RSS feed directly.
+                    fetchVideosDirect(act, screen, videosBox);
                     return;
                 }
                 for (int idx = 0; idx < Math.min(10, videos.length()); idx++) {
@@ -3366,4 +3367,95 @@ public final class PublicScreens {
         for (String v : values) if (v != null && !v.isEmpty()) return v;
         return "";
     }
+    private static void fetchVideosDirect(final MainActivity act,
+            final Ui.Screen screen,
+            final android.widget.LinearLayout videosBox) {
+        new Thread(new Runnable() { public void run() {
+            final java.util.List<String[]> rows =
+                new java.util.ArrayList<String[]>();
+            try {
+                java.net.HttpURLConnection c = (java.net.HttpURLConnection)
+                    new java.net.URL("https://www.youtube.com/feeds/videos.xml"
+                        + "?channel_id=UCn70z4sRIpJiGURwGftUzyA")
+                        .openConnection();
+                c.setConnectTimeout(10000); c.setReadTimeout(10000);
+                c.setRequestProperty("User-Agent",
+                    "Mozilla/5.0 (Linux; Android 13)");
+                java.io.BufferedReader r = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(c.getInputStream(),
+                        "UTF-8"));
+                StringBuilder sb = new StringBuilder(); String ln;
+                while ((ln = r.readLine()) != null) sb.append(ln);
+                r.close();
+                java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("<entry>(.*?)</entry>",
+                        java.util.regex.Pattern.DOTALL)
+                    .matcher(sb.toString());
+                while (m.find() && rows.size() < 10) {
+                    String e = m.group(1);
+                    String title = tag(e, "title");
+                    String id = tag(e, "yt:videoId");
+                    String pub = tag(e, "published");
+                    if (!title.isEmpty() && !id.isEmpty()) {
+                        rows.add(new String[] { unesc(title), id,
+                            pub.length() >= 10 ? pub.substring(0, 10) : "" });
+                    }
+                }
+            } catch (Exception ignored) { }
+            act.runOnUiThread(new Runnable() { public void run() {
+                if (!act.isCurrent(screen)) return;
+                videosBox.removeAllViews();
+                if (rows.isEmpty()) {
+                    videosBox.addView(Ui.lineText(act,
+                        Lang.t(act, "noVideos")));
+                    return;
+                }
+                for (String[] row : rows) {
+                    final String videoUrl =
+                        "https://www.youtube.com/watch?v=" + row[1];
+                    String label = row[2].isEmpty() ? row[0]
+                        : row[0] + ", " + ApiClient.fmtDate(row[2]);
+                    Button btn = new Button(act);
+                    btn.setText(label);
+                    btn.setAllCaps(false);
+                    btn.setTextSize(17);
+                    btn.setGravity(android.view.Gravity.START
+                        | android.view.Gravity.CENTER_VERTICAL);
+                    btn.setMinHeight(Math.round(56
+                        * act.getResources().getDisplayMetrics().density));
+                    btn.setSoundEffectsEnabled(true);
+                    btn.setOnClickListener(new View.OnClickListener() {
+                        public void onClick(final View view) {
+                            Ui.activate(view, new Ui.Action() {
+                                public void run() {
+                                    openExternal(act, videoUrl);
+                                }
+                            });
+                        }
+                    });
+                    android.widget.LinearLayout.LayoutParams p =
+                        new android.widget.LinearLayout.LayoutParams(
+                            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                            android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+                    p.topMargin = Math.round(10
+                        * act.getResources().getDisplayMetrics().density);
+                    videosBox.addView(btn, p);
+                }
+            }});
+        }}).start();
+    }
+
+    private static String tag(String xml, String name) {
+        java.util.regex.Matcher m = java.util.regex.Pattern
+            .compile("<" + name + ">(.*?)</" + name + ">",
+                java.util.regex.Pattern.DOTALL).matcher(xml);
+        return m.find() ? m.group(1).trim() : "";
+    }
+
+    private static String unesc(String s) {
+        return s.replace("&amp;", "&").replace("&lt;", "<")
+            .replace("&gt;", ">").replace("&quot;", "\"")
+            .replace("&#39;", "'");
+    }
+
 }

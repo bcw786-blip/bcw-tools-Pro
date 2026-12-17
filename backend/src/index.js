@@ -111,7 +111,7 @@ async function videos(env) {
     return ok({ videos: videoCache.videos, source: "cache" });
   }
   try {
-    const res = await fetch(feedUrl, { headers: { accept: "application/atom+xml" } });
+    const res = await fetch(feedUrl, { headers: { accept: "application/atom+xml", "user-agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36" } });
     if (!res.ok) throw new Error(`rss ${res.status}`);
     const list = parseRss(await res.text());
     if (list.length) videoCache = { at: Date.now(), videos: list };
