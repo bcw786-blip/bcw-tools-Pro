@@ -10,6 +10,7 @@ import { deviceInfo, storedGps } from "./device.js";
 import { t, getLanguage, setLanguage } from "./i18n.js";
 import { loginScreen, routeAfterAuth } from "./screens/auth.js";
 import { homeScreen } from "./screens/home.js";
+import { TOOLS } from "./tools/registry.js";
 
 const appRoot = document.getElementById("app");
 let currentRender = null;
@@ -54,7 +55,17 @@ const nav = {
 
 const ctx = {
   nav,
-  openHome(user) { return nav.reset((c) => homeScreen(c, user || {})); },
+  openHome(user) {
+    const done = nav.reset((c) => homeScreen(c, user || {}));
+    // Native shell deep link: #tool=<id> opens that tool directly
+    // (File Manager / Audio Editor / Video Editor until native phase 2).
+    const m = /#tool=([a-z-]+)/.exec(window.location.hash || "");
+    if (m) {
+      const tool = TOOLS.find((t) => t.id === m[1]);
+      if (tool) done.then(() => nav.show((c) => tool.render(c)));
+    }
+    return done;
+  },
   openLogin() { return nav.reset((c) => loginScreen(c)); },
 };
 

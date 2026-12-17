@@ -6,12 +6,15 @@ import {
   ApiError, ok, fail, readBody, cleanString, pick, nowIso, clientIp,
 } from "./util.js";
 import {
-  all, first, run, getSetting, getJsonSetting, rateLimit, logSecurityEvent,
+  all, first, run, getSetting, getJsonSetting, getBoolSetting,
+  getCommunityModes,
+  rateLimit, logSecurityEvent,
 } from "./db.js";
 import * as auth from "./auth.js";
 import * as admin from "./admin.js";
 import * as chat from "./chat.js";
 import * as namechange from "./namechange.js";
+import * as community from "./community.js";
 import { CHANGELOG, changesSince } from "./changelog.js";
 
 // ---------- CORS ----------
@@ -39,9 +42,18 @@ function withCors(response, request, env) {
 // ---------- Public settings / health ----------
 
 async function publicSettings(env) {
+  const communityModes = await getCommunityModes(env);
   return ok({
     announcement: (await getSetting(env, "announcement", "")) || "",
     toolVisibility: await getJsonSetting(env, "tool_visibility", {}),
+    // Owner toggle (Admin settings), default false. Client-facing flag
+    // only; the server does not detect VPN use.
+    allowVpn: await getBoolSetting(env, "allow_vpn", false),
+    // Community section modes: off (visible coming soon, default) /
+    // on (submissions open) / hidden (section not shown).
+    communityWhatsappMode: communityModes.whatsapp_group,
+    communityYoutubeMode: communityModes.youtube_channel,
+    communityModes,
   });
 }
 
@@ -394,6 +406,7 @@ const routes = [
   ["POST", /^\/api\/auth\/logout$/, auth.logout],
   ["GET", /^\/api\/me$/, auth.me],
   ["POST", /^\/api\/me\/city$/, auth.updateCity],
+  ["POST", /^\/api\/me\/gender$/, auth.updateGender],
   ["POST", /^\/api\/visits$/, auth.recordVisit],
 
   ["GET", /^\/api\/admin\/setup-status$/, admin.adminSetupStatus],
@@ -421,6 +434,7 @@ const routes = [
   ["POST", /^\/api\/admin\/users\/([^/]+)\/block$/, (req, env, url, m) => admin.adminBlock(req, env, decodeURIComponent(m[1]))],
   ["POST", /^\/api\/admin\/users\/([^/]+)\/unblock$/, (req, env, url, m) => admin.adminUnblock(req, env, decodeURIComponent(m[1]))],
   ["POST", /^\/api\/admin\/users\/([^/]+)\/mark-email-verified$/, (req, env, url, m) => admin.adminMarkEmailVerified(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/admin\/users\/([^/]+)\/approval-block$/, (req, env, url, m) => admin.adminSetApprovalBlock(req, env, decodeURIComponent(m[1]))],
   ["GET", /^\/api\/admin\/visits$/, (req, env, url) => admin.adminVisits(req, env, url)],
   ["GET", /^\/api\/admin\/settings$/, admin.adminGetSettings],
   ["POST", /^\/api\/admin\/settings$/, admin.adminSetSettings],
@@ -450,6 +464,17 @@ const routes = [
   ["POST", /^\/api\/admin\/chat\/public\/([^/]+)\/delete$/, (req, env, url, m) => chat.adminDeletePublicMessage(req, env, decodeURIComponent(m[1]))],
   ["POST", /^\/api\/admin\/chat\/users\/([^/]+)\/mute$/, (req, env, url, m) => chat.adminSetMute(req, env, decodeURIComponent(m[1]), true)],
   ["POST", /^\/api\/admin\/chat\/users\/([^/]+)\/unmute$/, (req, env, url, m) => chat.adminSetMute(req, env, decodeURIComponent(m[1]), false)],
+
+  ["GET", /^\/api\/community$/, (req, env, url) => community.listCommunity(req, env, url)],
+  ["POST", /^\/api\/community$/, community.submitCommunity],
+  ["GET", /^\/api\/me\/community$/, community.myCommunity],
+  ["GET", /^\/api\/admin\/community$/, (req, env, url) => community.adminListCommunity(req, env, url)],
+  ["POST", /^\/api\/admin\/community\/([^/]+)\/approve$/, (req, env, url, m) => community.adminApproveCommunity(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/admin\/community\/([^/]+)\/reject$/, (req, env, url, m) => community.adminRejectCommunity(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/admin\/community\/([^/]+)\/remove$/, (req, env, url, m) => community.adminRemoveCommunity(req, env, decodeURIComponent(m[1]))],
+  ["PATCH", /^\/api\/admin\/community\/([^/]+)\/members$/, (req, env, url, m) => community.adminSetCommunityMembers(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/admin\/community\/([^/]+)\/members$/, (req, env, url, m) => community.adminSetCommunityMembers(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/admin\/community\/([^/]+)\/recheck$/, (req, env, url, m) => community.adminRecheckCommunity(req, env, decodeURIComponent(m[1]))],
 
   ["GET", /^\/api\/videos$/, (req, env) => videos(env)],
   ["GET", /^\/api\/app\/version$/, (req, env) => appVersion(env, req)],

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">BCW Tools Pro</string>
+    <string name="title_activity_main">BCW Tools Pro</string>
+    <string name="package_name">com.blindcommunicationworld.bcwtoolspro</string>
+    <string name="custom_url_scheme">com.blindcommunicationworld.bcwtoolspro</string>
+</resources>

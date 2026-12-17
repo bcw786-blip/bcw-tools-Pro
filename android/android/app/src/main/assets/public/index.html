@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0b3d66">
+<meta name="description" content="BCW Tools Pro - accessible tools by Blind Communication World">
+<title>BCW Tools Pro</title>
+<link rel="stylesheet" href="styles.css">
+<!-- config.js sets window.BCW_API_BASE. Edit that one line when the backend moves. -->
+<script src="config.js"></script>
+</head>
+<body>
+<a class="skip" href="#app">Skip to main content</a>
+<header class="topbar">
+  <p class="brand">BCW Tools Pro</p>
+  <div class="topbar-actions">
+    <label class="lang-label" for="language-select">Language</label>
+    <select id="language-select" aria-label="Language">
+      <option value="en">English</option>
+      <option value="ur">اردو (Urdu)</option>
+      <option value="ar">العربية (Arabic)</option>
+      <option value="hi">हिन्दी (Hindi)</option>
+    </select>
+  </div>
+</header>
+
+<!-- Screen-reader announcements. Polite for progress, assertive for errors. -->
+<div id="announcer" class="visually-hidden" aria-live="polite" role="status"></div>
+<div id="announcer-assertive" class="visually-hidden" aria-live="assertive" role="alert"></div>
+
+<main id="app" tabindex="-1" aria-label="BCW Tools Pro"></main>
+
+<footer class="footer">
+  <p>Blind Communication World</p>
+</footer>
+
+<script type="module" src="js/main.js"></script>
+</body>
+</html>

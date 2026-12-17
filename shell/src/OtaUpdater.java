@@ -26,8 +26,10 @@ import org.json.JSONObject;
  */
 public final class OtaUpdater {
     private static final String TAG = "BCW-OTA";
-    private static final String MANIFEST_URL =
-        "__MANIFEST_URL__";
+    private static String manifestUrl() {
+        return ApiClient.BASE + "/api/app/bundle?app="
+            + (ApiClient.isAdmin() ? "admin" : "public");
+    }
     // Web bundle version bundled in assets (OTA compares against this).
     private static final String BUNDLED_VERSION = "1.4.1";
     // Native shell version (manifest minNativeVersion compares against this;
@@ -74,7 +76,7 @@ public final class OtaUpdater {
     private static boolean check(Context ctx) throws Exception {
         SharedPreferences prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         String currentVersion = prefs.getString("version", BUNDLED_VERSION);
-        JSONObject manifest = new JSONObject(httpGetString(MANIFEST_URL));
+        JSONObject manifest = new JSONObject(httpGetString(manifestUrl()));
         String version = manifest.optString("version", "");
         String bundleUrl = manifest.optString("bundleUrl", "");
         String sha = manifest.optString("bundleSha256", "");

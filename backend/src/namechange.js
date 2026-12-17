@@ -4,9 +4,12 @@
 // everywhere at once); reject keeps the old name. Gated by the existing
 // approveUsers right; owner always passes. Table created additively.
 import { ApiError, ok, readBody, cleanString, pick, nowIso } from "./util.js";
-import { all, first, run, logSecurityEvent } from "./db.js";
+import {
+  all, first, run, logSecurityEvent,
+  approvalBlockedFor, assertApprovalRequestsAllowed,
+} from "./db.js";
 import { requireApprovedUser } from "./auth.js";
-import { requirePermission } from "./admin.js";
+import { requirePermission, maskUserContact } from "./admin.js";
 
 let tableReady = false;
 export async function ensureNameChangeTable(env) {
@@ -43,11 +46,18 @@ export async function myNameChange(request, env) {
   const row = await first(env,
     "SELECT * FROM name_change_requests WHERE user_id = ? "
     + "ORDER BY created_at DESC LIMIT 1", user.id);
-  return ok({ currentName: user.name, request: row ? out(row) : null });
+  return ok({
+    currentName: user.name,
+    request: row ? out(row) : null,
+    // Account screen shows the notice + disables sending when true.
+    approvalBlocked: await approvalBlockedFor(env, user.id),
+  });
 }
 
 export async function requestNameChange(request, env) {
   const { user } = await requireApprovedUser(request, env);
+  // Approval-request block: plain English + Urdu rejection.
+  await assertApprovalRequestsAllowed(env, user);
   await ensureNameChangeTable(env);
   const body = await readBody(request);
   const newName = cleanString(pick(body, "newName", "name"), 80);
@@ -80,17 +90,18 @@ export async function requestNameChange(request, env) {
 
 // ---------- Admin side ----------
 export async function adminNameChanges(request, env) {
-  await requirePermission(request, env, "approveUsers");
+  const admin = await requirePermission(request, env, "approveUsers");
   await ensureNameChangeTable(env);
   const rows = await all(env,
     `SELECT r.*, u.email AS email, u.whatsapp AS whatsapp, u.name AS current_name
      FROM name_change_requests r JOIN users u ON u.id = r.user_id
      WHERE r.status = 'pending' ORDER BY r.created_at ASC LIMIT 200`);
   return ok({
-    requests: rows.map((r) => ({
+    // Email/WhatsApp masked unless the admin holds viewEmail/viewPhone.
+    requests: rows.map((r) => maskUserContact({
       ...out(r), email: r.email, whatsapp: r.whatsapp,
       currentName: r.current_name,
-    })),
+    }, admin)),
     pendingCount: rows.length,
   });
 }

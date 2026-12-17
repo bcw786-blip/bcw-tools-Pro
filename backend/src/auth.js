@@ -9,9 +9,21 @@ import {
 import {
   all, first, run, publicUser, getUserById, createSession, getSession,
   deleteSession, deleteUserSessions, rateLimit, logSecurityEvent,
-  userSearchFields, getJsonSetting, getSetting, ADMIN_USER_ID,
+  userSearchFields, getJsonSetting, getSetting, getBoolSetting,
+  ensureUsersGenderColumn, normalizeGender, ADMIN_USER_ID,
 } from "./db.js";
-import { sendVerificationCode, sendPasswordResetCode, sendOwnerApprovalAlert } from "./email.js";
+// Brevo mail is ONLY for verification codes and password-reset codes
+// (plus the admin test email). No email is sent to the owner for new
+// registrations: the owner declined approval-notification email
+// (2026-12-17), so sendOwnerApprovalAlert is deliberately not called.
+import { sendVerificationCode, sendPasswordResetCode } from "./email.js";
+
+export const GMAIL_ONLY_MESSAGE =
+  "Please use a Gmail address ending in @gmail.com. " +
+  "براہ کرم @gmail.com پر ختم ہونے والا Gmail ایڈریس استعمال کریں۔";
+export const GENDER_REQUIRED_MESSAGE =
+  "Please select your gender: Male, Female or Other. " +
+  "براہ کرم اپنی جنس منتخب کریں: مرد، عورت یا دیگر۔";
 
 export const CODE_TTL_MINUTES = 15;
 export const RESEND_COOLDOWN_SECONDS = 60;
@@ -46,6 +58,9 @@ async function publicSettings(env) {
   return {
     announcement: (await getSetting(env, "announcement", "")) || "",
     toolVisibility: await getJsonSetting(env, "tool_visibility", {}),
+    // Owner toggle (Admin settings), default false. This only tells the
+    // client whether VPN use is allowed; the server does not detect VPNs.
+    allowVpn: await getBoolSetting(env, "allow_vpn", false),
   };
 }
 
@@ -145,11 +160,20 @@ export async function register(request, env) {
   const name = cleanString(pick(body, "name", "fullName", "full_name"), 120);
   const email = normalizeEmail(pick(body, "email"));
   const whatsapp = normalizeWhatsapp(pick(body, "whatsapp", "whatsApp", "phone"));
+  const gender = normalizeGender(pick(body, "gender"));
   const password = pick(body, "password");
   const device = deviceFields(body);
 
   if (name.length < 2) throw new ApiError(400, "name_required", "Enter your full name.");
   if (!isValidEmail(email)) throw new ApiError(400, "email_invalid", "Enter a valid email address.");
+  // Registration is Gmail-only (owner rule, 2026-12-17). Existing
+  // accounts and login are unaffected; this check is register-only.
+  if (!email.endsWith("@gmail.com")) {
+    throw new ApiError(400, "gmail_only", GMAIL_ONLY_MESSAGE);
+  }
+  if (!gender) {
+    throw new ApiError(400, "gender_required", GENDER_REQUIRED_MESSAGE);
+  }
   if (!isValidWhatsapp(whatsapp)) {
     throw new ApiError(400, "whatsapp_invalid", "Enter a valid WhatsApp number with country code.");
   }
@@ -180,12 +204,15 @@ export async function register(request, env) {
     }
   }
 
+  // The INSERT below names users.gender; add the column first on
+  // live databases created before it existed.
+  await ensureUsersGenderColumn(env);
   const now = nowIso();
   const loc = locationFields(request);
   const gps = gpsFields(body);
   const user = {
     id: crypto.randomUUID(),
-    name, email, whatsapp,
+    name, email, whatsapp, gender,
     status: "unverified",
     device_id: device.deviceId || null,
     device_name: device.deviceName, device_company: device.deviceCompany,
@@ -194,13 +221,13 @@ export async function register(request, env) {
   };
   await run(
     env,
-    `INSERT INTO users (id, name, email, whatsapp, password_hash, status,
+    `INSERT INTO users (id, name, email, whatsapp, gender, password_hash, status,
        device_id, device_name, device_company, os, os_version, app_version,
        language, device_info, search_text, created_at, updated_at,
        last_city, last_region, last_country, location_timezone, location_updated_at,
        user_city, gps_city, gps_lat, gps_lng)
-     VALUES (?, ?, ?, ?, ?, 'unverified', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    user.id, name, email, whatsapp, await hashPassword(password),
+     VALUES (?, ?, ?, ?, ?, ?, 'unverified', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    user.id, name, email, whatsapp, gender, await hashPassword(password),
     user.device_id, device.deviceName, device.deviceCompany, device.os,
     device.osVersion, device.appVersion, device.language, device.infoJson,
     buildSearchText(userSearchFields(user)), now, now,
@@ -253,21 +280,8 @@ export async function verify(request, env) {
   const fresh = await getUserById(env, user.id);
   await run(env, "UPDATE users SET search_text = ? WHERE id = ?",
     buildSearchText(userSearchFields(fresh)), user.id);
-  // Owner alert, once per user, on becoming pending approval. A mail
-  // failure must never break verification: log it and carry on. The
-  // security-event row is the dedupe marker (checked before sending).
-  try {
-    const already = await first(env,
-      "SELECT id FROM security_events WHERE type = 'owner_approval_alert' AND user_id = ? LIMIT 1",
-      user.id);
-    if (!already) {
-      await logSecurityEvent(env, "owner_approval_alert", fresh.email, clientIp(request), user.id);
-      await sendOwnerApprovalAlert(env, fresh);
-    }
-  } catch (err) {
-    await logSecurityEvent(env, "owner_approval_alert_failed",
-      err instanceof ApiError ? err.message : "alert failed", clientIp(request), user.id);
-  }
+  // No owner notification email here (owner declined it, 2026-12-17):
+  // new waiting users are seen in BCW Admin, not by Brevo mail.
   const sessionToken = token || (await createSession(env, user.id, "user", request));
   return ok({
     token: sessionToken,
@@ -431,6 +445,31 @@ export async function me(request, env) {
     user: publicUser(user),
     status: user.status, // waiting screen polls this until "approved"
     ...(await publicSettings(env)),
+  });
+}
+
+/** Existing users (registered before gender was required) set their own. */
+export async function updateGender(request, env) {
+  const { user } = await requireUser(request, env);
+  if (user.status === "blocked") {
+    throw new ApiError(403, "blocked", "This account is blocked.", { status: "blocked" });
+  }
+  await rateLimit(env, `gender:${user.id}`, 30, 3600);
+  const body = await readBody(request);
+  const gender = normalizeGender(pick(body, "gender"));
+  if (!gender) {
+    throw new ApiError(400, "gender_required", GENDER_REQUIRED_MESSAGE);
+  }
+  await ensureUsersGenderColumn(env);
+  await run(env, "UPDATE users SET gender = ?, updated_at = ? WHERE id = ?",
+    gender, nowIso(), user.id);
+  const fresh = await getUserById(env, user.id);
+  await run(env, "UPDATE users SET search_text = ? WHERE id = ?",
+    buildSearchText(userSearchFields(fresh)), user.id);
+  return ok({
+    user: publicUser(fresh),
+    status: fresh.status,
+    message: "Gender saved. جنس محفوظ ہو گئی۔",
   });
 }
 

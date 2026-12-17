@@ -16,6 +16,8 @@ export const api = {
   reset: (email, code, password) => post("/api/auth/reset", { email, code, password }, { auth: false }),
   me: () => request("/api/me"),
   updateCity: (payload) => post("/api/me/city", payload),
+  // Existing users (registered before gender was required) set their own.
+  updateGender: (gender) => post("/api/me/gender", { gender }),
   recordVisit: (payload) => post("/api/visits", payload),
   // --- text chat (approved users) ---
   publicChat: (q = {}) => {

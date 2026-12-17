@@ -55,7 +55,16 @@ public class MainActivity extends Activity {
     private static final int REQ_GEO_PERM = 1004;
     static final int REQ_LOCATION = 1005;
     static final int REQ_DOC = 1006;
+    static final int REQ_NATIVE_PERM = 1007;
+    static final int REQ_PICK = 1008;
+    static final int REQ_STORAGE = 1009;
+    static final int REQ_TREE = 1010;
     private Uri pendingDocUri;
+    private Runnable pendingPermAction;
+    private UriCallback pendingPick;
+
+    /** Native tools file picker callback (Notepad / Reader open file). */
+    public interface UriCallback { void run(Uri uri); }
 
     // ---------- navigation ----------
     private static final class Entry {
@@ -91,7 +100,21 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (!TamperCheck.isOriginal(this)) {
+            // Modified / re-signed copy: refuse with a plain message.
+            Ui.Screen blocked = new Ui.Screen(this, "BCW Tools Pro");
+            blocked.line("This copy of the app has been changed and "
+                + "cannot run. Please install the original BCW app. "
+                + "ایپ کی یہ کاپی تبدیل کی گئی ہے اور نہیں چل سکتی۔ "
+                + "براہ کرم اصل BCW ایپ install کریں۔");
+            scrollView = new ScrollView(this);
+            scrollView.setFillViewport(true);
+            current = new Entry(null, blocked);
+            display(blocked);
+            return;
+        }
         try {
+            UpdateNotify.schedule(this);
             pendingDocUri = ApiClient.isAdmin() ? null
                 : DocReader.intentUri(getIntent());
             start();
@@ -155,8 +178,36 @@ public class MainActivity extends Activity {
         }, "bcw-ota-preload").start();
     }
 
-    /** After update check (and location ask): the real first screen. */
+    /** After update check (and location ask): the real first screen.
+     *  Public app first passes the VPN gate (VpnCheck), then the
+     *  mandatory storage gate (StorageGate) before location ask /
+     *  log in / home; the Admin app is exempt from both, and a
+     *  Document Reader intent never reaches here (a document opened
+     *  from Files/Share still opens straight away; the storage
+     *  gate then applies on the next normal app open). */
     void continueBoot() {
+        if (bootContinued) return;
+        if (!ApiClient.isAdmin()) {
+            VpnCheck.gate(this, new Runnable() {
+                public void run() {
+                    StorageGate.gate(MainActivity.this, new Runnable() {
+                        public void run() { continueBootAfterVpn(); }
+                    });
+                }
+            });
+            return;
+        }
+        continueBootAfterVpn();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // Returning from Settings / a permission dialog: if storage
+        // was just allowed, the blocking gate lets boot proceed.
+        if (!ApiClient.isAdmin()) StorageGate.onActivityResume(this);
+    }
+    private void continueBootAfterVpn() {
         if (bootContinued) return;
         if (!ApiClient.isAdmin()
                 && !ApiClient.prefBool(this, "bcw_location_asked")) {
@@ -371,6 +422,18 @@ public class MainActivity extends Activity {
         else current.screen = screen;
         display(screen);
     }
+    /** Pop one screen without running its onBack (File Manager
+     *  folder Back manages its own folder stack, then pops). */
+    void navPop() {
+        if (webOpen) { closeWeb(); return; }
+        if (stack.isEmpty()) { finish(); return; }
+        hideCurrent();
+        current = stack.remove(stack.size() - 1);
+        display(current.screen);
+        if (current.screen.onResume != null) {
+            try { current.screen.onResume.run(); } catch (Exception ignored) {}
+        }
+    }
     void navBack() {
         if (webOpen) { closeWeb(); return; }
         if (current != null && current.screen != null
@@ -413,13 +476,76 @@ public class MainActivity extends Activity {
     }
 
     // ---------- WebView tools / full admin fallback ----------
-    void openWebTools() {
-        openWeb("Tools opened. Use Back to return to the home screen.");
+    void openWebTools() { openWebTool(null); }
+    /** Open one not-yet-native tool directly (Audio / Video
+     *  editors) in the bundle, seamless: the web router reads
+     *  the #tool=<id> hash and opens that tool, Back returns here. */
+    void openWebTool(String toolId) {
+        openWeb("Opened. Use Back to return to the tools list.", toolId);
+    }
+    /** Request a runtime permission for a native tool, then run the
+     *  action either way (the tool checks the grant and explains). */
+    void requestNativePermission(String permission, Runnable after) {
+        if (checkSelfPermission(permission)
+                == PackageManager.PERMISSION_GRANTED) {
+            if (after != null) after.run();
+            return;
+        }
+        pendingPermAction = after;
+        try {
+            requestPermissions(new String[]{permission}, REQ_NATIVE_PERM);
+        } catch (Exception e) {
+            pendingPermAction = null;
+            if (after != null) after.run();
+        }
+    }
+    boolean hasPermission(String permission) {
+        return checkSelfPermission(permission)
+            == PackageManager.PERMISSION_GRANTED;
+    }
+    /** System file picker for native tools (open text file etc.). */
+    void pickFile(String[] mimeTypes, UriCallback cb) {
+        pendingPick = cb;
+        try {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("*/*");
+            if (mimeTypes != null && mimeTypes.length > 0) {
+                intent.putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes);
+            }
+            startActivityForResult(intent, REQ_PICK);
+        } catch (Exception e) {
+            pendingPick = null;
+            announceCurrent("No file picker found on this phone.");
+        }
+    }
+    /** SAF folder picker for the native File Manager. initialUri
+     *  (quick locations) is honoured on Android 8+; the user still
+     *  confirms the folder in Android's own picker. Result goes to
+     *  FileManager.handleTreeResult. */
+    void pickFolderTree(Uri initialUri) {
+        try {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+            if (initialUri != null
+                    && android.os.Build.VERSION.SDK_INT >= 26) {
+                intent.putExtra(
+                    android.provider.DocumentsContract.EXTRA_INITIAL_URI,
+                    initialUri);
+            }
+            startActivityForResult(intent, REQ_TREE);
+        } catch (Exception e) {
+            announceCurrent("No folder picker found on this phone.");
+        }
     }
     void openWebAdmin() {
         openWeb("Full admin opened. Use Back to return.");
     }
-    private void openWeb(String readyMessage) {
+    private void openWeb(String readyMessage) { openWeb(readyMessage, null); }
+    private void openWeb(String readyMessage, String toolId) {
         try {
             ensureWebView();
             webOpen = true;
@@ -427,7 +553,8 @@ public class MainActivity extends Activity {
             webReadyMessage = readyMessage;
             announceCurrent("Opening, please wait");
             setContentView(webView);
-            webView.loadUrl("https://" + HOST + "/index.html");
+            webView.loadUrl("https://" + HOST + "/index.html"
+                + (toolId == null ? "" : "#tool=" + toolId));
         } catch (Throwable t) {
             Log.e(TAG, "web open failed", t);
             announceCurrent("The tools screen could not open. Please try again.");
@@ -552,6 +679,26 @@ public class MainActivity extends Activity {
             }
             return;
         }
+        if (requestCode == REQ_TREE) {
+            FileManager.handleTreeResult(this, resultCode, data);
+            return;
+        }
+        if (requestCode == REQ_PICK) {
+            UriCallback cb = pendingPick;
+            pendingPick = null;
+            if (cb != null) {
+                Uri uri = (resultCode == RESULT_OK && data != null)
+                    ? data.getData() : null;
+                if (uri != null) {
+                    try {
+                        getContentResolver().takePersistableUriPermission(
+                            uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    } catch (Exception ignored) {}
+                }
+                cb.run(uri);
+            }
+            return;
+        }
         if (requestCode == REQ_FILE && fileCallback != null) {
             Uri[] result = null;
             if (resultCode == RESULT_OK && data != null) {
@@ -582,6 +729,16 @@ public class MainActivity extends Activity {
                     "android.permission.ACCESS_COARSE_LOCATION")
                     == PackageManager.PERMISSION_GRANTED;
             PublicScreens.onLocationPermission(this, granted);
+            return;
+        }
+        if (requestCode == REQ_STORAGE) {
+            StorageGate.onPermissionResult(this);
+            return;
+        }
+        if (requestCode == REQ_NATIVE_PERM) {
+            Runnable after = pendingPermAction;
+            pendingPermAction = null;
+            if (after != null) after.run();
             return;
         }
         if (requestCode == REQ_PERM && pendingPermission != null) {

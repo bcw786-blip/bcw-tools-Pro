@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">BCW Admin</string>
+    <string name="title_activity_main">BCW Admin</string>
+    <string name="package_name">com.blindcommunicationworld.bcwadmin</string>
+    <string name="custom_url_scheme">com.blindcommunicationworld.bcwadmin</string>
+</resources>

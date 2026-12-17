@@ -440,8 +440,10 @@ function escapeHtml(value) {
 
 /**
  * Alert the owner (ADMIN_EMAIL) that a verified user is now waiting for
- * approval. Sent only on the unverified -> waiting transition, never on
- * registration start, so unverified/spam sign-ups do not mail the owner.
+ * approval. NOT CALLED anywhere: the owner declined approval-
+ * notification email (2026-12-17) to save Brevo quota, so new
+ * registrations send the owner no mail. Kept unused in case he asks
+ * for it back; do not re-wire it without his explicit OK.
  */
 export function sendOwnerApprovalAlert(env, user) {
   const to = String(env.ADMIN_EMAIL || "").trim().toLowerCase();

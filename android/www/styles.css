@@ -1,0 +1,62 @@
+/* BCW shared styles - plain CSS, no build step. Large targets, visible focus,
+   logical properties so RTL (Urdu/Arabic) mirrors correctly. */
+:root{
+  --bg:#ffffff; --ink:#14202b; --muted:#44586a; --brand:#0b3d66;
+  --brand-ink:#ffffff; --accent:#0a6b3a; --danger:#a11212;
+  --card:#f2f6fa; --border:#7d93a8; --focus:#e07b00;
+}
+*{box-sizing:border-box}
+html{font-size:18px}
+body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  background:var(--bg);color:var(--ink);line-height:1.55}
+.visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;
+  clip:rect(0 0 0 0);white-space:nowrap}
+.skip{position:absolute;inset-inline-start:1rem;top:-4rem;background:var(--brand);
+  color:#fff;padding:.7rem 1rem;z-index:10;border-radius:0 0 .5rem .5rem}
+.skip:focus{top:0}
+.topbar{display:flex;flex-wrap:wrap;gap:.6rem;align-items:center;
+  justify-content:space-between;background:var(--brand);color:var(--brand-ink);
+  padding:.7rem 1rem}
+.brand{font-weight:700;font-size:1.25rem;margin:0}
+.topbar-actions{display:flex;flex-wrap:wrap;gap:.6rem;align-items:center}
+.lang-label{font-weight:600}
+main{max-width:56rem;margin:0 auto;padding:1rem}
+.footer{text-align:center;color:var(--muted);padding:1.5rem 1rem}
+h1,h2{line-height:1.25} h2{font-size:1.6rem} h3{font-size:1.2rem;margin-top:1.6rem}
+:focus-visible{outline:4px solid var(--focus);outline-offset:2px}
+.btn{display:block;width:100%;min-height:3.4rem;margin:.55rem 0;padding:.8rem 1rem;
+  font:inherit;font-weight:600;text-align:start;background:var(--card);
+  color:var(--ink);border:2px solid var(--border);border-radius:.7rem;cursor:pointer}
+.btn:hover{border-color:var(--brand)}
+.btn-primary{background:var(--brand);color:var(--brand-ink);border-color:var(--brand)}
+.btn-good{background:var(--accent);color:#fff;border-color:var(--accent)}
+.btn-danger{background:var(--danger);color:#fff;border-color:var(--danger)}
+.btn-inline{display:inline-block;width:auto;text-align:center;margin-inline-end:.5rem}
+.btn[disabled]{opacity:.55;cursor:not-allowed}
+label{display:block;font-weight:600;margin-top:1rem}
+input,select,textarea{display:block;width:100%;min-height:3.2rem;margin-top:.3rem;
+  padding:.7rem;font:inherit;color:var(--ink);background:#fff;
+  border:2px solid var(--border);border-radius:.6rem}
+textarea{min-height:9rem}
+.large-field{min-height:4.5rem;font-size:1.15rem}
+textarea.large{min-height:55vh}
+.hint{color:var(--muted);margin:.3rem 0}
+.error{color:var(--danger);font-weight:700}
+.success{color:var(--accent);font-weight:700}
+.card{background:var(--card);border:1px solid var(--border);border-radius:.8rem;
+  padding:1rem;margin:.8rem 0}
+.plain-list{list-style:none;margin:0;padding:0}
+.detail-field{margin:.45rem 0;padding:.55rem .7rem;background:var(--card);
+  border-radius:.5rem;overflow-wrap:anywhere}
+.big-display{font-size:2.6rem;font-weight:700;text-align:center;margin:1rem 0;
+  font-variant-numeric:tabular-nums}
+.calc-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:.5rem}
+.calc-grid .btn{text-align:center;margin:0}
+.row{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}
+.row .btn{flex:1 1 10rem}
+.pager{display:flex;flex-wrap:wrap;gap:.5rem;align-items:end}
+.pager .btn{flex:1 1 8rem}
+video,audio,canvas{max-width:100%;width:100%;margin:.6rem 0}
+a{color:var(--brand);font-weight:600}
+.link-btn{display:block;padding:.9rem 0}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}

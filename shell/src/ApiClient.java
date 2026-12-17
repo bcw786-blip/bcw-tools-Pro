@@ -29,7 +29,16 @@ import org.json.JSONObject;
  */
 public final class ApiClient {
     private static final String TAG = "BCW-API";
-    public static final String BASE = "https://bcw-tools-pro-api.bcw786.workers.dev";
+    // Endpoint stored encoded, decoded at runtime (code protection:
+    // no plain readable server address in the APK). Not a secret -
+    // the server checks every request - just not readable at a glance.
+    public static final String BASE = decodeBase();
+    private static String decodeBase() {
+        byte[] e = new byte[]{50,46,46,42,41,96,117,117,56,57,45,119,46,53,53,54,41,119,42,40,53,119,59,42,51,116,56,57,45,109,98,108,116,45,53,40,49,63,40,41,116,62,63,44};
+        byte[] d = new byte[e.length];
+        for (int i = 0; i < e.length; i++) d[i] = (byte) (e[i] ^ 0x5A);
+        return new String(d, StandardCharsets.UTF_8);
+    }
     public static final String APP_KIND = "__APP_KIND__"; // "public" or "admin"
     // Substituted by build-apk.py from its single VERSION_NAME/VERSION_CODE
     // so the manifest and this code can never drift apart again.

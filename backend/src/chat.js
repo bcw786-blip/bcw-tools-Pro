@@ -199,6 +199,10 @@ export async function chatSummary(request, env) {
 }
 
 // ---------- Admin side (chatModeration right; owner always) ----------
+// Contact privacy: these admin views return name/status only -- no
+// email or WhatsApp number -- so there is nothing for the viewEmail /
+// viewPhone rights to mask here. If a contact field is ever added to
+// a chat response, pass it through maskUserContact (admin.js) first.
 
 async function requireChatAdmin(request, env) {
   const admin = await requirePermission(request, env, "chatModeration");

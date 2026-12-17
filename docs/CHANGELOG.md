@@ -44,3 +44,15 @@ vc6 user must still see them when updating straight to latest.
 
 Never edit or delete old entries — users on old versions rely on them
 for the cumulative list.
+
+
+## Transparency policy (owner, 2026-12-17)
+
+Tell users everything fair: new features AND bugs fixed are listed
+plainly in the public changelog / What's new, as done so far; this
+builds trust. Exception: very minor changes, or owner-only /
+admin-only internal changes that are not relevant or appropriate for
+public users, need not be announced publicly - use judgement. Such
+owner items can be noted in admin-facing notes instead. Public
+release notes list public-facing changes plainly, including bug
+fixes; owner-only items stay out of public notes.

@@ -20,6 +20,8 @@ const PAGE_SIZE = 20;
 // Defaults: everyday rights ON, sensitive rights OFF.
 export const PERMISSION_DEFS = [
   { key: "viewUsers", label: "View users and statistics", def: true },
+  { key: "viewPhone", label: "See phone number of users", def: false },
+  { key: "viewEmail", label: "See email of users", def: false },
   { key: "approveUsers", label: "Approve users", def: true },
   { key: "blockUsers", label: "Block and unblock users", def: true },
   { key: "copyUsers", label: "Copy user details", def: true },

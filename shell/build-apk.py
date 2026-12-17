@@ -20,10 +20,11 @@ SDK = Path(os.environ.get("ANDROID_SDK", HOME / "workspace/android-toolchain/sdk
 JAVA = Path(os.environ.get("JAVA_HOME", HOME / "workspace/android-toolchain/jdk")) / "bin"
 KEYSTORE = Path(os.environ.get("BCW_KEYSTORE", HOME / "workspace/android-toolchain/debug.keystore"))
 BT = SDK / "build-tools/35.0.0"
+R8_JAR = SDK / "cmdline-tools/latest/lib/r8.jar"
 ANDROID_JAR = SDK / "platforms/android-35/android.jar"
 OUT_DIR = HOME / "workspace/your_files"
-VERSION_CODE = 14
-VERSION_NAME = "2.1.4"
+VERSION_CODE = 16
+VERSION_NAME = "2.2.1"
 
 APPS = {
     "public": dict(package="com.blindcommunicationworld.bcwtoolspro",
@@ -48,8 +49,16 @@ def assemble_assets(kind, dest):
     """dest = assets dir; web bundle goes under dest/public/."""
     public = dest / "public"
     if kind == "public":
-        shutil.copytree(ROOT / "frontend", public,
-                        ignore=shutil.ignore_patterns("README.md"))
+        # All 17 tools are native now: ship NO readable web bundle in
+        # the public APK (code protection). A tiny placeholder page
+        # keeps the WebView fallback from crashing if ever opened;
+        # the OTA bundle can still deliver web code if ever needed.
+        public.mkdir(parents=True)
+        (public / "index.html").write_text(
+            "<!doctype html><html><head><meta charset=utf-8>"
+            "<title>BCW Tools Pro</title></head><body>"
+            "<h1>BCW Tools Pro</h1><p>Tools are in the app. "
+            "Use Back to return.</p></body></html>")
     else:
         shutil.copytree(ROOT / "admin", public,
                         ignore=shutil.ignore_patterns("README.md"))
@@ -101,13 +110,28 @@ def build(kind):
         f.write_text(text)
         java_files.append(f)
     classes = work / "classes"; classes.mkdir()
-    run([JAVA / "javac", "-source", "8", "-target", "8",
+    run([JAVA / "javac", "-source", "8", "-target", "8", "-g:none",
          "-bootclasspath", ANDROID_JAR, "-d", classes, *java_files])
 
-    # 4. dex
+    # 4. R8 shrink + obfuscate (code protection): class/method/field
+    # names become meaningless, debug info stripped. Keep only the
+    # manifest entry points and the JS bridge surface. Runtime label
+    # strings (accessibility) are data, unaffected.
     dexdir = work / "dex"; dexdir.mkdir()
     class_files = list(classes.rglob("*.class"))
-    run([BT / "d8", "--min-api", "24", "--lib", ANDROID_JAR,
+    rules = work / "r8-rules.pro"
+    pkg = cfg["package"]
+    rules.write_text(f"""
+-keep class {pkg}.MainActivity {{ *; }}
+-keep class {pkg}.AdminNotify {{ *; }}
+-keep class {pkg}.AdminNotify$BootReceiver {{ *; }}
+-keep class {pkg}.UpdateNotify {{ *; }}
+-keepclassmembers class {pkg}.MainActivity$NativeBridge {{ public *; }}
+-keepattributes Signature
+-dontwarn **
+""")
+    run([JAVA / "java", "-cp", R8_JAR, "com.android.tools.r8.R8", "--release", "--min-api", "24",
+         "--lib", ANDROID_JAR, "--pg-conf", rules,
          "--output", dexdir, *class_files])
 
     # 5. package dex, align, sign (same debug keystore as v1/v2)

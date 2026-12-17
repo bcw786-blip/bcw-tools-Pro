@@ -75,3 +75,36 @@ export async function requestGpsOnce() {
 export function declineLocation() {
   try { localStorage.setItem("bcw_location_choice", "declined"); } catch {}
 }
+
+// WhatsApp dial-code hint for the register screen: guess the country
+// from the device timezone first, then the language region, so the
+// example number starts with the right code. It is only an example —
+// the user always types their full number with country code.
+// Default +92 (Pakistan, most members).
+const DIAL_BY_COUNTRY = {
+  PK: "+92", IN: "+91", BD: "+880", AE: "+971", SA: "+966",
+  GB: "+44", US: "+1",
+};
+const COUNTRY_BY_TIMEZONE = {
+  "Asia/Karachi": "PK",
+  "Asia/Kolkata": "IN", "Asia/Calcutta": "IN",
+  "Asia/Dhaka": "BD",
+  "Asia/Dubai": "AE",
+  "Asia/Riyadh": "SA",
+  "Europe/London": "GB",
+  "America/New_York": "US", "America/Chicago": "US",
+  "America/Denver": "US", "America/Phoenix": "US",
+  "America/Los_Angeles": "US", "America/Anchorage": "US",
+  "Pacific/Honolulu": "US", "America/Detroit": "US",
+};
+export function detectDialCode(timeZone, language) {
+  const tz = timeZone !== undefined ? timeZone
+    : (typeof Intl !== "undefined"
+      ? Intl.DateTimeFormat().resolvedOptions().timeZone : "");
+  const lang = language !== undefined ? language
+    : (typeof navigator !== "undefined" ? navigator.language : "");
+  const byTz = COUNTRY_BY_TIMEZONE[String(tz || "")];
+  if (byTz) return DIAL_BY_COUNTRY[byTz];
+  const region = String(lang || "").split(/[-_]/)[1]?.toUpperCase() || "";
+  return DIAL_BY_COUNTRY[region] || "+92";
+}

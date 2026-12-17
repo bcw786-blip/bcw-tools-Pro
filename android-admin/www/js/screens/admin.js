@@ -1,0 +1,622 @@
+// admin.js - BCW Admin dashboard (private owner app only), user categories/lists/detail, visits,
+// announcements/settings, and setting a custom recovery key.
+//
+// TalkBack rules followed here (from the admin's own specification):
+//  - each category is ONE swipe stop: "Waiting for approval users, 5"
+//  - each user row is ONE stop: "Name, date, status", 20 per page
+//  - user detail: every field is its own plain swipe stop,
+//    NO per-field copy buttons; one "Copy full details" button only
+//  - search is exact-substring only: typing 534 matches only a field that
+//    contains 534 together, never 5...3...4 spread out. All fields searched.
+import { el, button, heading, field, textInput, announce, copyText, formatDate } from "../../frontend/js/ui.js";
+import { api } from "../api.js";
+import { store } from "../store.js";
+import { deviceSummary } from "../../frontend/js/device.js";
+import { t } from "../../frontend/js/i18n.js";
+
+const PAGE_SIZE = 20;
+const CATEGORIES = [
+  { key: "waiting", label: "Waiting for approval users" },
+  { key: "registered", label: "Registered users" },
+  { key: "approved", label: "Approved users" },
+  { key: "blocked", label: "Blocked users" },
+  { key: "today", label: "Registered today users" },
+];
+
+function statusOf(user) {
+  return String(user.status || user.state || "waiting").toLowerCase();
+}
+function userFields(user) {
+  const d = user.device || {};
+  const rows = [
+    ["Name", user.name], ["Email", user.email], ["WhatsApp", user.whatsapp || user.phone],
+    ["Status", statusOf(user)],
+    ["Registered", formatDate(user.createdAt || user.registeredAt)],
+    ["Email verified", user.emailVerified === undefined ? "" : (user.emailVerified ? "Yes" : "No")],
+    ["Last login", formatDate(user.lastLoginAt)],
+    ["Language", user.language],
+    ["Device", deviceSummary(d)],
+    ["Device model", typeof d === "object" ? d.model : ""],
+    ["Operating system", typeof d === "object" ? d.os : ""],
+    ["Platform", typeof d === "object" ? d.platform : ""],
+    ["Browser", typeof d === "object" ? d.userAgent : ""],
+    ["IP address", user.ip],
+    ["Tools used", Array.isArray(user.toolsUsed) ? user.toolsUsed.join(", ") : user.toolsUsed],
+    ["Duplicate or fake flag", user.duplicateFlag || user.fakeFlag || ""],
+    ["User ID", user.id],
+  ];
+  return rows.filter(([, v]) => v !== undefined && v !== null && String(v) !== "");
+}
+export function userToText(user) {
+  return userFields(user).map(([k, v]) => `${k}: ${v}`).join("\n");
+}
+// Exact contiguous substring across every field (case-insensitive).
+function matchesExact(user, search) {
+  if (!search) return true;
+  const needle = search.toLowerCase();
+  const values = userFields(user).map(([, v]) => String(v).toLowerCase());
+  values.push(JSON.stringify(user).toLowerCase());
+  return values.some((v) => v.includes(needle));
+}
+function errorBox(ctx, e) {
+  if (e.status === 401) { store.clearAdmin(); ctx.openLogin(); return el("p", { text: t("adminLogin") }); }
+  const p = el("p", { class: "error", role: "alert", text: e.message || t("errorGeneric") });
+  announce(p.textContent, true);
+  return p;
+}
+
+export function adminDashboardScreen(ctx) {
+  const body = el("div", {}, el("p", { text: t("loading") }));
+  const node = el("section", {}, [heading(t("adminPanel")), body]);
+  (async () => {
+    let stats = {};
+    let me = { role: store.adminRole, email: store.adminEmail };
+    try {
+      const meData = await api.adminMe();
+      if (meData && meData.admin) me = meData.admin;
+      store.adminRole = me.role || ""; store.adminEmail = me.email || "";
+      if (me.mustChangePassword) {
+        const { adminForcedPasswordScreen } = await import("./admin-login.js");
+        ctx.nav.reset((c) => adminForcedPasswordScreen(c));
+        return;
+      }
+    } catch (e) {
+      if (e && e.data && e.data.mustChangePassword) {
+        const { adminForcedPasswordScreen } = await import("./admin-login.js");
+        ctx.nav.reset((c) => adminForcedPasswordScreen(c));
+        return;
+      }
+      if (e.status === 401) { body.replaceChildren(errorBox(ctx, e)); return; }
+    }
+    const isOwner = me.role === "owner";
+    try {
+      const data = await api.adminStats();
+      stats = (data && (data.stats || data.counts)) || data || {};
+    } catch (e) { body.replaceChildren(errorBox(ctx, e)); return; }
+    const count = (key, alt) => {
+      const cats = stats.categories || {};
+      const v = cats[key] ?? stats[key] ?? stats[`${key}Users`]
+        ?? (alt ? (cats[alt] ?? stats[alt]) : undefined);
+      return v === undefined || v === null ? "" : `, ${v}`;
+    };
+    const children = [];
+    if (me.email) {
+      children.push(el("p", { class: "detail-field",
+        text: `${t("signedInAs")}: ${me.email}, ${isOwner ? t("ownerRole") : t("teamAdminRole")}` }));
+    }
+    children.push(el("h3", { text: "Users" }));
+    for (const cat of CATEGORIES) {
+      const label = `${cat.label}${count(cat.key, cat.key === "today" ? "registeredToday" : "")}`;
+      children.push(button(label, () =>
+        ctx.nav.show((c) => adminUserListScreen(c, cat.key, cat.label))));
+    }
+    children.push(el("h3", { text: "Visits" }));
+    children.push(button(`Recent visits${count("visitsTotal", "visits")}`, () =>
+      ctx.nav.show((c) => adminVisitsScreen(c))));
+    if (stats.visitsToday !== undefined) {
+      children.push(el("p", { class: "detail-field", text: `Visits today: ${stats.visitsToday}` }));
+    }
+    if (isOwner) {
+      // Owner-only sections. The backend also refuses team admins here.
+      children.push(el("h3", { text: t("adminTeam") }));
+      children.push(button(t("adminTeam"), () =>
+        ctx.nav.show((c) => adminTeamScreen(c))));
+      children.push(el("h3", { text: "Email settings" }));
+      children.push(button("Email settings", () =>
+        ctx.nav.show((c) => adminEmailSettingsScreen(c))));
+      children.push(el("h3", { text: "Announcements and settings" }));
+      children.push(button("Announcements and settings", () =>
+        ctx.nav.show((c) => adminSettingsScreen(c))));
+    }
+    children.push(el("h3", { text: "Recovery key" }));
+    children.push(button("Set my recovery key", () =>
+      ctx.nav.show((c) => adminRecoveryKeyScreen(c))));
+    children.push(el("h3", { text: t("account") }));
+    children.push(button("Admin log out", () => { store.clearAdmin(); ctx.openLogin(); }));
+    body.replaceChildren(...children);
+  })();
+  return node;
+}
+
+export function adminUserListScreen(ctx, category, label) {
+  let page = 1, search = "", totalPages = 1, users = [];
+  const listBox = el("div", {}, el("p", { text: t("loading") }));
+  const pageInfo = el("p", { class: "detail-field", role: "status" });
+  const searchInput = textInput({ type: "search", autocomplete: "off" });
+  const jumpInput = textInput({ type: "number", min: 1, inputmode: "numeric" });
+
+  async function load() {
+    listBox.replaceChildren(el("p", { text: t("loading") }));
+    try {
+      const data = await api.adminUsers({ category, search, page });
+      const all = (data && (data.users || data.items)) || [];
+      users = all.filter((u) => matchesExact(u, search)).slice(0, PAGE_SIZE);
+      totalPages = Math.max(1, Number(data && (data.totalPages || data.pages)) || 1);
+      const total = data && (data.total ?? data.count);
+      pageInfo.textContent = `${t("page")} ${page} ${t("of")} ${totalPages}`
+        + (total !== undefined ? `, ${total} users` : `, ${users.length} users`);
+      if (!users.length) {
+        listBox.replaceChildren(el("p", { text: search ? "No user matches that exact search." : "No users in this category." }));
+      } else {
+        const ul = el("ul", { class: "plain-list" });
+        for (const user of users) {
+          const rowLabel = `${user.name || user.email || "User"}, `
+            + `${formatDate(user.createdAt || user.registeredAt)}, ${statusOf(user)}`;
+          const li = el("li");
+          li.append(button(rowLabel, () =>
+            ctx.nav.show((c) => adminUserDetailScreen(c, user)),
+            { id: `user-row-${user.id}` }));
+          ul.append(li);
+        }
+        listBox.replaceChildren(ul);
+      }
+      announce(`${label}. ${pageInfo.textContent}.`);
+    } catch (e) { listBox.replaceChildren(errorBox(ctx, e)); }
+  }
+
+  const copyPageBtn = button("Copy this page, 20 users", async () => {
+    await copyText(users.map(userToText).join("\n\n---\n\n"), `${t("copied")}. ${users.length} users.`);
+  });
+  const copyAllBtn = button("Copy all users in this category", async () => {
+    copyAllBtn.disabled = true;
+    try {
+      const collected = [];
+      for (let p = 1; p <= totalPages; p += 1) {
+        announce(`Copying page ${p} ${t("of")} ${totalPages}`);
+        const data = await api.adminUsers({ category, search, page: p });
+        const rows = ((data && (data.users || data.items)) || [])
+          .filter((u) => matchesExact(u, search));
+        collected.push(...rows);
+      }
+      await copyText(collected.map(userToText).join("\n\n---\n\n"),
+        `${t("copied")}. ${collected.length} users.`);
+    } catch (e) { announce(e.message || t("errorGeneric"), true); }
+    finally { copyAllBtn.disabled = false; }
+  });
+
+  const node = el("section", {}, [
+    heading(label),
+    field(t("search"), searchInput,
+      "Exact search only, in all fields. For example, 534 finds only 534 together."),
+    button(t("search"), () => { search = searchInput.value.trim(); page = 1; load(); }, { primary: true }),
+    button("Clear search", () => { searchInput.value = ""; search = ""; page = 1; load(); }),
+    el("h3", { text: "Users" }),
+    listBox, pageInfo,
+    el("div", { class: "pager" }, [
+      button(t("previousPage"), () => { if (page > 1) { page -= 1; load(); } }),
+      button(t("nextPage"), () => { if (page < totalPages) { page += 1; load(); } }),
+    ]),
+    field("Jump to page number", jumpInput),
+    button(t("goToPage"), () => {
+      const target = parseInt(jumpInput.value, 10);
+      if (!target || target < 1 || target > totalPages) {
+        announce(`${t("page")} 1 ${t("of")} ${totalPages}`, true); return;
+      }
+      page = target; load();
+    }),
+    el("h3", { text: t("copy") }),
+    copyPageBtn, copyAllBtn,
+    button(t("back"), () => ctx.nav.back()),
+  ]);
+  load();
+  return node;
+}
+
+export function adminUserDetailScreen(ctx, user) {
+  const status = el("p", { class: "hint", role: "status" });
+  const fieldsBox = el("div");
+  // Plain swipe stops only - deliberately no copy button on any field.
+  for (const [k, v] of userFields(user)) {
+    fieldsBox.append(el("p", { class: "detail-field", text: `${k}: ${v}` }));
+  }
+  async function act(fn, doneMsg) {
+    try { await fn(); announce(doneMsg); ctx.nav.back(); }
+    catch (e) {
+      status.className = "error"; status.textContent = e.message || t("errorGeneric");
+      announce(status.textContent, true);
+    }
+  }
+  const children = [
+    heading(user.name || user.email || "User"),
+    fieldsBox, status,
+    button("Copy full details", () =>
+      copyText(userToText(user), `${t("copied")}. ${user.name || ""}`), { primary: true }),
+  ];
+  if (statusOf(user) !== "approved") {
+    children.push(button(`${t("approve")} ${user.name || ""}`.trim(),
+      () => act(() => api.adminApprove(user.id), `${t("approve")}. ${user.name || ""}`), { good: true }));
+  }
+  if (statusOf(user) === "blocked") {
+    children.push(button(`${t("unblock")} ${user.name || ""}`.trim(),
+      () => act(() => api.adminBlock(user.id, false), `${t("unblock")}. ${user.name || ""}`)));
+  } else {
+    children.push(button(`${t("block")} ${user.name || ""}`.trim(),
+      () => act(() => api.adminBlock(user.id, true), `${t("block")}. ${user.name || ""}`), { danger: true }));
+  }
+  children.push(button(t("back"), () => ctx.nav.back()));
+  return el("section", {}, children);
+}
+
+export function adminVisitsScreen(ctx) {
+  let page = 1, totalPages = 1;
+  const listBox = el("div", {}, el("p", { text: t("loading") }));
+  const pageInfo = el("p", { class: "detail-field", role: "status" });
+  async function load() {
+    try {
+      const data = await api.adminVisits(page);
+      const visits = (data && (data.visits || data.items)) || [];
+      totalPages = Math.max(1, Number(data && (data.totalPages || data.pages)) || 1);
+      pageInfo.textContent = `${t("page")} ${page} ${t("of")} ${totalPages}, ${visits.length} visits`;
+      if (!visits.length) listBox.replaceChildren(el("p", { text: "No visits yet." }));
+      else {
+        const box = el("div");
+        for (const v of visits) {
+          const who = v.name || v.email || "Guest";
+          const device = deviceSummary(v.device) || v.userAgent || "";
+          box.append(el("p", {
+            class: "detail-field",
+            text: `${formatDate(v.createdAt || v.at)}, ${who}${device ? ", " + device : ""}`
+              + `${v.language ? ", " + v.language : ""}${v.path ? ", " + v.path : ""}`,
+          }));
+        }
+        listBox.replaceChildren(box);
+      }
+      announce(pageInfo.textContent);
+    } catch (e) { listBox.replaceChildren(errorBox(ctx, e)); }
+  }
+  const node = el("section", {}, [
+    heading("Recent visits"), listBox, pageInfo,
+    el("div", { class: "pager" }, [
+      button(t("previousPage"), () => { if (page > 1) { page -= 1; load(); } }),
+      button(t("nextPage"), () => { if (page < totalPages) { page += 1; load(); } }),
+    ]),
+    button(t("back"), () => ctx.nav.back()),
+  ]);
+  load();
+  return node;
+}
+
+export function adminSettingsScreen(ctx) {
+  const status = el("p", { class: "hint", role: "status" });
+  const annTitle = textInput({});
+  const annBody = el("textarea", {});
+  const verifyOn = el("input", { type: "checkbox", id: "email-verification-on" });
+  const body = el("div", {}, el("p", { text: t("loading") }));
+  const node = el("section", {}, [heading("Announcements and settings"), body]);
+
+  const saveBtn = button("Save settings", async () => {
+    const payload = {
+      announcementTitle: annTitle.value.trim(),
+      announcementBody: annBody.value.trim(),
+      emailVerificationEnabled: verifyOn.checked,
+    };
+    saveBtn.disabled = true;
+    try {
+      await api.adminSaveSettings(payload);
+      status.className = "success"; status.textContent = "Settings saved.";
+      announce(status.textContent);
+    } catch (e) { body.prepend(errorBox(ctx, e)); }
+    finally { saveBtn.disabled = false; }
+  }, { primary: true });
+
+  (async () => {
+    let s = {};
+    try {
+      const data = await api.adminGetSettings();
+      s = (data && (data.settings || data)) || {};
+    } catch (e) { body.replaceChildren(errorBox(ctx, e)); return; }
+    annTitle.value = s.announcementTitle || "";
+    annBody.value = s.announcementBody || "";
+    verifyOn.checked = s.emailVerificationEnabled !== false;
+    const verifyLabel = el("label", { for: "email-verification-on" });
+    verifyLabel.append(verifyOn, document.createTextNode(
+      ` Email verification is ${verifyOn.checked ? "on" : "off"}`));
+    verifyOn.addEventListener("change", () => {
+      verifyLabel.lastChild.textContent =
+        ` Email verification is ${verifyOn.checked ? "on" : "off"}`;
+      announce(verifyLabel.textContent.trim());
+    });
+    body.replaceChildren(
+      el("h3", { text: "Announcement for users" }),
+      field("Announcement title", annTitle),
+      field("Announcement message", annBody),
+      el("h3", { text: "Email verification" }),
+      verifyLabel,
+      el("p", { class: "hint",
+        text: "The Brevo API key is set in Email settings, from the main admin screen." }),
+      status, saveBtn,
+      button(t("back"), () => ctx.nav.back()),
+    );
+  })();
+  return node;
+}
+
+// Email Settings: the owner pastes the Brevo API key here once, inside
+// BCW Admin — no Cloudflare dashboard needed. One large field, Save, and
+// Send test email; the result is announced beside the buttons. The saved
+// key is never displayed, and an empty field never erases it (the backend
+// enforces the same rule).
+export function adminEmailSettingsScreen(ctx) {
+  const status = el("p", { class: "hint", role: "status" });
+  const keyInput = textInput({ type: "password", autocomplete: "off" });
+  keyInput.className = "large-field";
+  const show = (message, isError = false) => {
+    status.className = isError ? "error" : "success";
+    status.textContent = message;
+    announce(message, isError);
+  };
+  const describe = (data) => {
+    const email = (data && data.email) || {};
+    if (data && data.message) return data.message;
+    return email.configured
+      ? "Email verification is on. The key is saved. Now send a test email; it will go to your admin email."
+      : "Email is not set up yet. Paste your Brevo API key and tap Save.";
+  };
+
+  const saveBtn = button("Save", async () => {
+    const key = keyInput.value.trim();
+    if (!key) {
+      show("No new key was entered, so the saved key was kept.", false);
+      return;
+    }
+    saveBtn.disabled = true;
+    try {
+      const data = await api.adminSaveEmailSettings(key);
+      keyInput.value = "";
+      show(describe(data));
+    } catch (e) {
+      show(e.message || t("errorGeneric"), true);
+    } finally { saveBtn.disabled = false; }
+  }, { primary: true });
+
+  const testBtn = button("Send test email", async () => {
+    testBtn.disabled = true;
+    try {
+      const data = await api.adminTestEmail();
+      show((data && data.message) || "Test email sent to your admin email.");
+    } catch (e) {
+      show(e.message || t("errorGeneric"), true);
+    } finally { testBtn.disabled = false; }
+  });
+
+  (async () => {
+    try {
+      const data = await api.adminGetEmailSettings();
+      status.className = "hint";
+      status.textContent = describe(data);
+    } catch (e) {
+      if (e.status === 401) { store.clearAdmin(); ctx.openLogin(); return; }
+      status.className = "error";
+      status.textContent = e.message || t("errorGeneric");
+    }
+  })();
+
+  return el("section", {}, [
+    heading("Email settings"),
+    el("p", { text: "Paste your Brevo API key here once and tap Save. "
+      + "Registration and password-reset codes will then be sent by the "
+      + "server, even when your phone is off. The saved key is never "
+      + "shown here, and leaving the field empty never erases it." }),
+    field("Brevo API key (paste the key here)", keyInput,
+      "Sender name is BCW. The test email goes to your admin email."),
+    saveBtn, testBtn, status,
+    button(t("back"), () => ctx.nav.back()),
+  ]);
+}
+
+export function adminRecoveryKeyScreen(ctx) {
+  const status = el("p", { class: "hint", role: "status" });
+  const current = textInput({ type: "password", autocomplete: "current-password" });
+  const key = textInput({ type: "password", autocomplete: "off" });
+  const confirm = textInput({ type: "password", autocomplete: "off" });
+  const btn = button("Set my recovery key", async () => {
+    const fail = (msg) => {
+      status.className = "error"; status.textContent = msg; announce(msg, true);
+    };
+    if (!current.value) { fail("Enter your current admin password."); return; }
+    if (key.value.length < 12) {
+      fail("Recovery key is too short. Use a long phrase only you know, at least 12 characters.");
+      return;
+    }
+    if (key.value !== confirm.value) { fail("Recovery key and confirmation do not match."); return; }
+    btn.disabled = true;
+    try {
+      await api.adminSetRecoveryKey(current.value, key.value);
+      current.value = ""; key.value = ""; confirm.value = "";
+      status.className = "success";
+      status.textContent = "Recovery key saved. Keep it safe; it is not stored in this app.";
+      announce(status.textContent);
+    } catch (e) { fail(e.message || t("errorGeneric")); }
+    finally { btn.disabled = false; }
+  }, { primary: true });
+  return el("section", {}, [
+    heading("Set my recovery key"),
+    el("p", { text: "Choose a long, memorable phrase that only you know. "
+      + "Do not use the app name or anything another person could guess. "
+      + "Type it here only; never send it to anyone." }),
+    field("Current admin password", current),
+    field("New recovery key", key),
+    field("Type the new recovery key again", confirm),
+    status, btn,
+    button(t("back"), () => ctx.nav.back()),
+  ]);
+}
+
+// ---------- Admin team (OWNER ONLY) ----------
+// The owner adds team admins here — no setup code ever again. Give the
+// new admin the BCW Admin app + the temporary password typed here; on
+// first log in they must set their own password. The backend enforces
+// owner-only on every one of these calls, not just this screen.
+function roleLabel(a) { return a.role === "owner" ? t("ownerRole") : t("teamAdminRole"); }
+function adminRowLabel(a) {
+  return `${a.email}, ${roleLabel(a)}, `
+    + `${a.status === "disabled" ? t("disabledStatus") : t("activeStatus")}`;
+}
+function passwordField(labelText, input) {
+  const toggle = button(t("showPassword"), () => {
+    const showing = input.type === "text";
+    input.type = showing ? "password" : "text";
+    toggle.textContent = showing ? t("showPassword") : t("hidePassword");
+    toggle.setAttribute("aria-label", toggle.textContent);
+    announce(toggle.textContent);
+    input.focus();
+  });
+  return el("div", {}, [field(labelText, input), toggle]);
+}
+
+export function adminTeamScreen(ctx) {
+  const status = el("p", { class: "hint", role: "status" });
+  const listBox = el("div", {}, el("p", { text: t("loading") }));
+  const show = (message, isError = false) => {
+    status.className = isError ? "error" : "success";
+    status.textContent = message;
+    announce(message, isError);
+  };
+  async function load() {
+    try {
+      const data = await api.adminListAdmins();
+      const admins = (data && data.admins) || [];
+      const ul = el("ul", { class: "plain-list" });
+      for (const a of admins) {
+        const li = el("li");
+        li.append(button(adminRowLabel(a), () =>
+          ctx.nav.show((c) => adminTeamDetailScreen(c, a)),
+          { id: `admin-row-${a.id}` }));
+        ul.append(li);
+      }
+      listBox.replaceChildren(ul);
+      announce(`${t("adminTeam")}, ${admins.length}`);
+    } catch (e) { listBox.replaceChildren(errorBox(ctx, e)); }
+  }
+
+  // Add-admin form: email + temporary password (typed twice).
+  const email = textInput({ type: "email", autocomplete: "email", inputmode: "email" });
+  const temp = textInput({ type: "password", autocomplete: "new-password" });
+  const temp2 = textInput({ type: "password", autocomplete: "new-password" });
+  const addBtn = button(t("addAdmin"), async () => {
+    if (!email.value.trim() || !temp.value) {
+      show(`${t("teamEmail")}. ${t("temporaryPassword")}.`, true); return;
+    }
+    if (temp.value !== temp2.value) { show(t("passwordMismatch"), true); return; }
+    addBtn.disabled = true;
+    try {
+      const data = await api.adminAddAdmin(email.value.trim(), temp.value);
+      email.value = ""; temp.value = ""; temp2.value = "";
+      show((data && data.message) || t("addAdmin"));
+      await load();
+    } catch (e) { show(e.message || t("errorGeneric"), true); }
+    finally { addBtn.disabled = false; }
+  }, { primary: true });
+
+  const node = el("section", {}, [
+    heading(t("adminTeam")),
+    el("p", { class: "hint", text: t("addAdminHint") }),
+    listBox,
+    el("h3", { text: t("addAdmin") }),
+    field(t("teamEmail"), email),
+    passwordField(t("temporaryPassword"), temp),
+    field(t("repeatTemporaryPassword"), temp2),
+    status, addBtn,
+    button(t("back"), () => ctx.nav.back()),
+  ]);
+  load();
+  return node;
+}
+
+export function adminTeamDetailScreen(ctx, admin) {
+  const status = el("p", { class: "hint", role: "status" });
+  const show = (message, isError = false) => {
+    status.className = isError ? "error" : "success";
+    status.textContent = message;
+    announce(message, isError);
+  };
+  const fieldsBox = el("div");
+  // Plain swipe stops only - no per-field copy buttons.
+  const rows = [
+    ["Email", admin.email], ["Role", roleLabel(admin)],
+    ["Status", admin.status === "disabled" ? t("disabledStatus") : t("activeStatus")],
+    ["Created", formatDate(admin.createdAt)],
+    ["Last login", formatDate(admin.lastLoginAt)],
+  ];
+  for (const [k, v] of rows) {
+    if (v) fieldsBox.append(el("p", { class: "detail-field", text: `${k}: ${v}` }));
+  }
+  const children = [heading(admin.email), fieldsBox, status];
+  if (admin.role === "owner") {
+    children.push(el("p", { class: "hint",
+      text: "The owner admin cannot be removed, disabled or demoted." }));
+    children.push(button(t("back"), () => ctx.nav.back()));
+    return el("section", {}, children);
+  }
+
+  // Reset temporary password.
+  const temp = textInput({ type: "password", autocomplete: "new-password" });
+  const temp2 = textInput({ type: "password", autocomplete: "new-password" });
+  const resetBtn = button(t("resetAdminPassword"), async () => {
+    if (!temp.value) { show(t("temporaryPassword"), true); return; }
+    if (temp.value !== temp2.value) { show(t("passwordMismatch"), true); return; }
+    resetBtn.disabled = true;
+    try {
+      const data = await api.adminResetAdminPassword(admin.id, temp.value);
+      temp.value = ""; temp2.value = "";
+      show((data && data.message) || t("resetAdminPassword"));
+    } catch (e) { show(e.message || t("errorGeneric"), true); }
+    finally { resetBtn.disabled = false; }
+  }, { primary: true });
+  children.push(el("h3", { text: t("resetAdminPassword") }));
+  children.push(passwordField(t("temporaryPassword"), temp));
+  children.push(field(t("repeatTemporaryPassword"), temp2));
+  children.push(resetBtn);
+
+  async function act(fn) {
+    try {
+      const data = await fn();
+      show((data && data.message) || "");
+      ctx.nav.back();
+    } catch (e) { show(e.message || t("errorGeneric"), true); }
+  }
+  if (admin.status === "disabled") {
+    children.push(button(`${t("enableAdmin")}, ${admin.email}`,
+      () => act(() => api.adminEnableAdmin(admin.id)), { good: true }));
+  } else {
+    children.push(button(`${t("disableAdmin")}, ${admin.email}`,
+      () => act(() => api.adminDisableAdmin(admin.id)), { danger: true }));
+  }
+  // Remove needs a second tap to confirm (no accidental removal).
+  let confirmRemove = false;
+  const removeBtn = button(`${t("removeAdmin")}, ${admin.email}`, async () => {
+    if (!confirmRemove) {
+      confirmRemove = true;
+      removeBtn.textContent = t("confirmRemoveAdmin");
+      removeBtn.setAttribute("aria-label", t("confirmRemoveAdmin"));
+      announce(t("confirmRemoveAdmin"), true);
+      return;
+    }
+    removeBtn.disabled = true;
+    await act(() => api.adminRemoveAdmin(admin.id));
+    removeBtn.disabled = false;
+  }, { danger: true });
+  children.push(removeBtn);
+  children.push(button(t("back"), () => ctx.nav.back()));
+  return el("section", {}, children);
+}

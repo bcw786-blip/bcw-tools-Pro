@@ -10,12 +10,22 @@ PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
-  email TEXT NOT NULL UNIQUE,               -- stored lower-cased
+  email TEXT NOT NULL UNIQUE,               -- stored lower-cased; new registrations Gmail-only
   whatsapp TEXT NOT NULL UNIQUE,            -- stored normalised, e.g. +923001234567
+  gender TEXT CHECK (gender IN ('male', 'female', 'other')),
+  -- required at registration since 2026-12-17; NULL for older users
+  -- until they set it via POST /api/me/gender. On live databases the
+  -- column is added additively by ensureUsersGenderColumn (db.js),
+  -- since CREATE TABLE IF NOT EXISTS does not alter existing tables.
   password_hash TEXT NOT NULL,              -- pbkdf2-sha256$iterations$salt$hash
   status TEXT NOT NULL DEFAULT 'unverified'
     CHECK (status IN ('unverified', 'waiting', 'approved', 'blocked')),
   status_before_block TEXT,
+  approval_requests_blocked INTEGER NOT NULL DEFAULT 0,
+  -- 1 = admin team blocked this user from sending approval requests
+  -- (name-change + community submissions); account still works.
+  -- On live databases added additively by
+  -- ensureUsersApprovalBlockedColumn (db.js).
   email_verified_at TEXT,
   approved_at TEXT,
   blocked_at TEXT,
@@ -130,7 +140,8 @@ CREATE TABLE IF NOT EXISTS visits (
 CREATE INDEX IF NOT EXISTS idx_visits_date ON visits (visit_date_pk, visited_at DESC);
 CREATE INDEX IF NOT EXISTS idx_visits_device ON visits (device_id);
 
--- Key/value settings: announcement, tool_visibility (JSON), app_version (JSON),
+-- Key/value settings: announcement, tool_visibility (JSON), allow_vpn
+-- ("1"/"0", default off), app_version (JSON),
 -- ota_manifest (JSON), admin_password_hash, admin_recovery_key_hash.
 -- Hashes in here must never be returned by any endpoint.
 CREATE TABLE IF NOT EXISTS settings (
@@ -202,7 +213,8 @@ CREATE TABLE IF NOT EXISTS rate_limits (
 -- Non-secret defaults.
 INSERT OR IGNORE INTO settings (key, value, updated_at) VALUES
   ('announcement', '', '1970-01-01T00:00:00.000Z'),
-  ('tool_visibility', '{}', '1970-01-01T00:00:00.000Z');
+  ('tool_visibility', '{}', '1970-01-01T00:00:00.000Z'),
+  ('allow_vpn', '0', '1970-01-01T00:00:00.000Z');
 
 -- Text chat (2026-12-17): public chat for approved users + private
 -- admin-team thread per user. Also created additively by chat.js.
@@ -251,3 +263,38 @@ CREATE TABLE IF NOT EXISTS name_change_requests (
 );
 CREATE INDEX IF NOT EXISTS idx_name_change_status
   ON name_change_requests (status, created_at);
+
+-- Community submissions: WhatsApp groups / YouTube channels submitted
+-- by approved users, shown publicly only after admin approval
+-- (communityModeration right). Also created additively by
+-- ensureCommunityTable in db.js. Section modes live in settings as
+-- community_whatsapp_mode / community_youtube_mode
+-- (off = visible coming soon, the default; on; hidden).
+CREATE TABLE IF NOT EXISTS community_submissions (
+  id TEXT PRIMARY KEY,
+  type TEXT NOT NULL CHECK (type IN ('whatsapp_group', 'youtube_channel')),
+  submitted_name TEXT NOT NULL DEFAULT '',
+  verified_name TEXT NOT NULL DEFAULT '',
+  link TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  approx_members INTEGER,
+  members_as_of TEXT,
+  status TEXT NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending', 'approved', 'rejected', 'removed')),
+  user_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  reviewed_by TEXT,
+  reviewed_at TEXT,
+  fail_count INTEGER NOT NULL DEFAULT 0,
+  last_checked_at TEXT,
+  last_check_ok INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_community_status_type
+  ON community_submissions (status, type, created_at);
+CREATE INDEX IF NOT EXISTS idx_community_user_status
+  ON community_submissions (user_id, status);
+CREATE INDEX IF NOT EXISTS idx_community_link
+  ON community_submissions (link);
+INSERT OR IGNORE INTO settings (key, value, updated_at) VALUES
+  ('community_whatsapp_mode', 'off', '1970-01-01T00:00:00.000Z'),
+  ('community_youtube_mode', 'off', '1970-01-01T00:00:00.000Z');

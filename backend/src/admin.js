@@ -15,7 +15,10 @@ import {
 import {
   all, first, run, publicUser, getUserById, createSession, getSession,
   deleteUserSessions, rateLimit, logSecurityEvent, getSetting, setSetting,
-  getJsonSetting, ADMIN_USER_ID, ADMIN_SESSION_DAYS, userSearchFields,
+  getJsonSetting, getBoolSetting, ensureUsersGenderColumn,
+  ensureUsersApprovalBlockedColumn,
+  getCommunityModes, normalizeCommunityMode, COMMUNITY_MODES,
+  ADMIN_USER_ID, ADMIN_SESSION_DAYS, userSearchFields,
 } from "./db.js";
 import { buildSearchText } from "./util.js";
 import { emailStatus, emailDiagnostics, saveBrevoApiKey, saveSenderEmail, sendTestEmail } from "./email.js";
@@ -28,15 +31,27 @@ function adminEmail(env) {
 // Stored as JSON in admins.permissions. Owner: always all true.
 // Existing team admins with no stored value migrate to the defaults.
 export const PERMISSION_KEYS = [
-  "viewUsers", "approveUsers", "blockUsers", "copyUsers", "viewVisits",
+  "viewUsers", "viewPhone", "viewEmail", "approveUsers", "blockUsers",
+  "copyUsers", "viewVisits",
   "markEmailVerified", "manageSettings", "emailSettings", "otaPublish",
-  "manageAdmins", "chatModeration",
+  "manageAdmins", "chatModeration", "communityModeration",
 ];
 export const DEFAULT_PERMISSIONS = Object.freeze({
   viewUsers: true, approveUsers: true, blockUsers: true, copyUsers: true,
   viewVisits: true, markEmailVerified: false, manageSettings: false,
   emailSettings: false, otaPublish: false, manageAdmins: false,
   chatModeration: false,
+  // Community: approve WhatsApp groups and YouTube channels.
+  // Default OFF for team admins; owner always has it. A stored
+  // permissions JSON from before this key existed lacks it, and a
+  // missing key means OFF, so existing team admins stay off.
+  communityModeration: false,
+  // Contact privacy: team admins see NO phone/email unless the owner
+  // turns each right on separately. Owner always has both (see
+  // effectivePermissions). A stored permissions JSON written before
+  // these keys existed lacks them, and a missing key means OFF there
+  // too, so existing team admins default to hidden.
+  viewPhone: false, viewEmail: false,
 });
 export function effectivePermissions(admin) {
   if (!admin) return { ...DEFAULT_PERMISSIONS };
@@ -58,6 +73,31 @@ export function effectivePermissions(admin) {
 }
 export function hasPermission(admin, key) {
   return Boolean(effectivePermissions(admin)[key]);
+}
+
+// ---------- User contact privacy (viewPhone / viewEmail) ----------
+// Masking happens HERE, in the server response, so every client (native
+// Admin, web admin, copy-to-clipboard built from the response) only ever
+// receives the masked value without the right. The two rights are
+// independent: viewPhone covers the WhatsApp/phone number only,
+// viewEmail covers the email only.
+export const HIDDEN_CONTACT = "Hidden (no permission)";
+export function maskContact(value, allowed) {
+  return allowed ? (value || "") : HIDDEN_CONTACT;
+}
+/**
+ * Copy of a user-shaped object ({email, whatsapp, ...}) with each
+ * contact field masked unless the admin holds that field's right.
+ * Only fields already present are touched; nothing is added.
+ */
+export function maskUserContact(obj, admin) {
+  if (!obj) return obj;
+  const perms = effectivePermissions(admin);
+  const out = { ...obj };
+  if ("email" in out) out.email = maskContact(out.email, perms.viewEmail);
+  if ("whatsapp" in out) out.whatsapp = maskContact(out.whatsapp, perms.viewPhone);
+  if ("phone" in out) out.phone = maskContact(out.phone, perms.viewPhone);
+  return out;
 }
 /**
  * Clean a permissions object from the owner. Unknown keys dropped.
@@ -583,6 +623,12 @@ export async function adminStats(request, env) {
   const registeredToday = (await first(env,
     "SELECT COUNT(*) AS n FROM users WHERE date(created_at, '+5 hours') = ?",
     today))?.n || 0;
+  // Approvals hub: everything waiting for an admin decision in one
+  // total (waiting users + name changes + community submissions).
+  const pendingNameChanges = await (await import("./namechange.js"))
+    .pendingNameChangeCount(env);
+  const pendingCommunity = await (await import("./community.js"))
+    .pendingCommunityCounts(env);
   return ok({
     totalUsers: total,
     registeredUsers: total,
@@ -607,8 +653,12 @@ export async function adminStats(request, env) {
     guestVisitsToday: guestVisits?.today || 0,
     todayPk: today,
     toolUsage: tools.map((t) => ({ tool: t.tool, count: t.n })),
-    pendingNameChanges: await (await import("./namechange.js"))
-      .pendingNameChangeCount(env),
+    pendingNameChanges,
+    pendingCommunityWhatsapp: pendingCommunity.whatsapp_group,
+    pendingCommunityYoutube: pendingCommunity.youtube_channel,
+    pendingCommunity: pendingCommunity.total,
+    pendingApprovalsTotal: waiting + pendingNameChanges
+      + pendingCommunity.total,
     email: hasPermission(me, "emailSettings") ? await emailStatus(env) : null,
   });
 }
@@ -623,7 +673,7 @@ const CATEGORIES = {
 
 // Full user objects for lists and single-user detail: public fields plus
 // tools used, visit count/last visit and duplicate-device flag.
-async function enrichUsers(env, rows) {
+async function enrichUsers(env, rows, admin) {
   const ids = rows.map((u) => u.id);
   const toolsByUser = {};
   const deviceCounts = {};
@@ -660,7 +710,9 @@ async function enrichUsers(env, rows) {
     } catch { /* chat tables not created yet = nobody muted */ }
   }
   return rows.map((u) => ({
-    ...publicUser(u),
+    // Contact fields masked per the requesting admin's rights; copy
+    // actions are built from this response, so they copy the mask too.
+    ...maskUserContact(publicUser(u), admin),
     chatMuted: mutedIds.has(u.id),
     toolsUsed: toolsByUser[u.id] || [],
     visits: visitsByUser[u.id]?.count || 0,
@@ -674,15 +726,25 @@ async function enrichUsers(env, rows) {
 // owner taps an account-holder visitor in Recent visits. Either the
 // viewUsers or the viewVisits right is enough to open it.
 export async function adminUserDetail(request, env, userId) {
-  await requirePermission(request, env, "viewUsers", "viewVisits");
+  const admin = await requirePermission(request, env, "viewUsers", "viewVisits");
+  await ensureUsersGenderColumn(env);
+  // Detail carries approvalBlocked (via publicUser); make sure the
+  // column exists so the value is the real stored state.
+  await ensureUsersApprovalBlockedColumn(env);
   const user = await getUserById(env, userId);
   if (!user) throw new ApiError(404, "user_not_found", "User not found.");
-  const [full] = await enrichUsers(env, [user]);
+  const [full] = await enrichUsers(env, [user], admin);
   return ok({ user: full });
 }
 
 export async function adminUsers(request, env, url) {
-  await requirePermission(request, env, "viewUsers");
+  const admin = await requirePermission(request, env, "viewUsers");
+  const perms = effectivePermissions(admin);
+  // The search below names users.gender; add the column first on
+  // live databases created before it existed.
+  await ensureUsersGenderColumn(env);
+  // List rows feed the user-detail screen, including approvalBlocked.
+  await ensureUsersApprovalBlockedColumn(env);
   const category = (url.searchParams.get("category") || "all").toLowerCase();
   if (!(category in CATEGORIES)) {
     throw new ApiError(400, "category_invalid",
@@ -702,7 +764,36 @@ export async function adminUsers(request, env, url) {
   // Exact contiguous substring: instr() finds the whole query inside the
   // lower-cased search_text; fields are newline-joined so matches cannot
   // span fields. No tokenising, no fuzzy matching.
-  if (search) { where.push("instr(search_text, ?) > 0"); params.push(search); }
+  if (search && perms.viewPhone && perms.viewEmail) {
+    // search_text already carries gender + مرد/عورت/دیگر for rows written
+    // since 2026-12-17; the gender clauses also find older rows whose
+    // search_text predates the column.
+    where.push(`(instr(search_text, ?) > 0
+      OR instr(lower(coalesce(gender, '')), ?) > 0
+      OR instr(CASE gender WHEN 'male' THEN 'مرد' WHEN 'female' THEN 'عورت'
+             WHEN 'other' THEN 'دیگر' ELSE '' END, ?) > 0)`);
+    params.push(search, search, search);
+  } else if (search) {
+    // Contact privacy: search_text contains email + WhatsApp, so it
+    // must NOT be searched when either right is off -- a match (or the
+    // result count) would leak the hidden value. Search the allowed
+    // fields explicitly instead, newline-joined like search_text so a
+    // match still cannot span fields. Same field list as
+    // userSearchFields in db.js, minus the hidden contact field(s).
+    const cols = [
+      "id", "name",
+      ...(perms.viewEmail ? ["email"] : []),
+      ...(perms.viewPhone ? ["whatsapp"] : []),
+      "status", "gender",
+      `CASE gender WHEN 'male' THEN 'مرد' WHEN 'female' THEN 'عورت'
+         WHEN 'other' THEN 'دیگر' ELSE '' END`,
+      "device_id", "device_name", "device_company", "os", "os_version",
+      "app_version", "language", "last_city", "last_region", "last_country",
+    ];
+    where.push(`instr(lower(${cols
+      .map((c) => `coalesce(${c}, '')`).join(" || char(10) || ")}), ?) > 0`);
+    params.push(search);
+  }
   const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
 
   const totalRow = await first(env, `SELECT COUNT(*) AS n FROM users ${whereSql}`, ...params);
@@ -714,10 +805,15 @@ export async function adminUsers(request, env, url) {
   );
   // Belt-and-braces: re-check with the JS helper so semantics stay exact
   // even if search_text is stale for a row.
-  if (search) rows = rows.filter((u) => exactSubstringMatch(userSearchFields(u), search));
+  if (search) {
+    rows = rows.filter((u) => exactSubstringMatch(
+      userSearchFields(u, {
+        includeEmail: perms.viewEmail, includeWhatsapp: perms.viewPhone,
+      }), search));
+  }
 
   return ok({
-    users: await enrichUsers(env, rows),
+    users: await enrichUsers(env, rows, admin),
     category, search, page, pageSize, total,
     totalPages: Math.max(1, Math.ceil(total / pageSize)),
   });
@@ -759,7 +855,8 @@ async function setUserStatus(request, env, userId, action) {
     block: "User blocked.",
     unblock: "User unblocked.",
   };
-  return ok({ user: publicUser(fresh), status: fresh.status, message: messages[action] });
+  return ok({ user: maskUserContact(publicUser(fresh), actor),
+    status: fresh.status, message: messages[action] });
 }
 
 export function adminApprove(request, env, userId) { return setUserStatus(request, env, userId, "approve"); }
@@ -793,16 +890,58 @@ export async function adminMarkEmailVerified(request, env, userId) {
     buildSearchText(userSearchFields(fresh)), userId);
   await logSecurityEvent(env, "email_marked_verified",
     `${user.email} by ${actor.email}`, clientIp(request), userId);
-  return ok({ user: publicUser(fresh), status: fresh.status,
+  return ok({ user: maskUserContact(publicUser(fresh), actor), status: fresh.status,
     message: nextStatus === "approved"
       ? "Email marked verified. This user is already approved."
       : "Email marked verified. This user is now waiting for approval." });
 }
 
+/**
+ * Approval-request block: stop (or re-allow) one user sending
+ * approval requests -- name-change requests and community
+ * group/channel submissions. The account itself keeps working.
+ * POST /api/admin/users/:id/approval-block { blocked: true|false }
+ * Either the approveUsers OR the communityModeration right is
+ * enough (requirePermission takes any-of keys); owner always passes.
+ */
+export async function adminSetApprovalBlock(request, env, userId) {
+  const actor = await requirePermission(request, env,
+    "approveUsers", "communityModeration");
+  const body = await readBody(request);
+  const raw = pick(body, "blocked", "approvalBlocked");
+  if (raw === undefined || raw === null || raw === "") {
+    throw new ApiError(400, "blocked_required",
+      "Send blocked true to block approval requests, or blocked false to unblock.");
+  }
+  const blocked = raw === true || raw === 1
+    || ["true", "1", "yes"].includes(String(raw).trim().toLowerCase());
+  await ensureUsersApprovalBlockedColumn(env);
+  const user = await getUserById(env, userId);
+  if (!user) throw new ApiError(404, "user_not_found", "User not found.");
+  await run(env,
+    "UPDATE users SET approval_requests_blocked = ?, updated_at = ? WHERE id = ?",
+    blocked ? 1 : 0, nowIso(), userId);
+  const fresh = await getUserById(env, userId);
+  await logSecurityEvent(env,
+    blocked ? "approval_requests_blocked" : "approval_requests_unblocked",
+    `${user.email} by ${actor.email}`, clientIp(request), userId);
+  return ok({
+    user: maskUserContact(publicUser(fresh), actor),
+    approvalBlocked: blocked,
+    blocked,
+    message: blocked
+      ? `Approval requests blocked for ${user.name}. They cannot send `
+        + "name change or community approval requests."
+      : `Approval requests unblocked for ${user.name}. They can send `
+        + "approval requests again.",
+  });
+}
+
 // ---------- Visits ----------
 
 export async function adminVisits(request, env, url) {
-  await requirePermission(request, env, "viewVisits");
+  const admin = await requirePermission(request, env, "viewVisits");
+  const perms = effectivePermissions(admin);
   const page = Math.max(1, Number.parseInt(url.searchParams.get("page") || "1", 10) || 1);
   const pageSize = 20;
   const date = cleanString(url.searchParams.get("date") || "", 10);
@@ -814,8 +953,14 @@ export async function adminVisits(request, env, url) {
   const params = [];
   if (date) { conditions.push("v.visit_date_pk = ?"); params.push(date); }
   if (search) {
+    // Without viewEmail the email column is left out of the search
+    // text entirely, so searching an email cannot match (or count)
+    // a visitor. Visits carry no WhatsApp number, so viewPhone has
+    // nothing to hide here; the phone is masked in user detail.
+    const emailPart = perms.viewEmail
+      ? "coalesce(u.email,'') || char(10) || " : "";
     conditions.push(`instr(lower(
-      coalesce(u.name,'') || char(10) || coalesce(u.email,'') || char(10) ||
+      coalesce(u.name,'') || char(10) || ${emailPart}
       coalesce(u.status,'') || char(10) ||
       CASE WHEN v.user_id IS NULL THEN 'guest no account' ELSE 'account holder' END || char(10) ||
       coalesce(v.device_company,'') || char(10) || coalesce(v.device_name,'') || char(10) ||
@@ -850,7 +995,10 @@ export async function adminVisits(request, env, url) {
       os: v.os || "", osVersion: v.os_version || "", appVersion: v.app_version || "",
       language: v.language || "", country: v.country || "",
       city: v.city || "", region: v.region || "",
-      name: v.user_name || "", email: v.user_email || "",
+      name: v.user_name || "",
+      // Guests have no email (stays ""); account holders' email is
+      // masked without viewEmail, so copy built from this is masked.
+      email: v.user_id ? maskContact(v.user_email || "", perms.viewEmail) : "",
       userStatus: v.user_status || "", registeredAt: v.user_created_at || "",
       datePk: v.visit_date_pk, visitedAt: v.visited_at,
     })),
@@ -871,9 +1019,22 @@ export async function adminGetSettings(request, env) {
   const announcementBody = (await getSetting(env, "announcement_body", "")) || "";
   const emailVerificationEnabled =
     (await getSetting(env, "email_verification_enabled", "1")) !== "0";
+  // VPN allow toggle, default false. Flag for the client only; the
+  // server does not detect VPN use.
+  const allowVpn = await getBoolSetting(env, "allow_vpn", false);
+  // Community section modes: off (visible coming soon, default) /
+  // on / hidden. Changed under the manageSettings right below.
+  const communityModes = await getCommunityModes(env);
+  const communityWhatsappMode = communityModes.whatsapp_group;
+  const communityYoutubeMode = communityModes.youtube_channel;
   return ok({
     announcement: (await getSetting(env, "announcement", "")) || "",
-    settings: { announcementTitle, announcementBody, emailVerificationEnabled },
+    allowVpn,
+    communityWhatsappMode,
+    communityYoutubeMode,
+    communityModes,
+    settings: { announcementTitle, announcementBody, emailVerificationEnabled, allowVpn,
+      communityWhatsappMode, communityYoutubeMode },
     toolVisibility: await getJsonSetting(env, "tool_visibility", {}),
     email: hasPermission(actor, "emailSettings") ? email : null, // status only; key never returned
     recoveryKeySet: Boolean((await getOwner(env))?.recovery_key_hash),
@@ -885,7 +1046,10 @@ export async function adminSetSettings(request, env) {
   const actor = await requirePermission(request, env, "manageSettings", "emailSettings");
   const body = await readBody(request);
   const wantsSettings = ["announcement", "announcementTitle", "announcementBody",
-    "emailVerificationEnabled", "toolVisibility", "tool_visibility", "tools"]
+    "emailVerificationEnabled", "allowVpn", "allow_vpn",
+    "communityWhatsappMode", "community_whatsapp_mode",
+    "communityYoutubeMode", "community_youtube_mode",
+    "toolVisibility", "tool_visibility", "tools"]
     .some((k) => body[k] !== undefined);
   if (wantsSettings && !hasPermission(actor, "manageSettings")) {
     throw new ApiError(403, "permission_denied",
@@ -914,6 +1078,33 @@ export async function adminSetSettings(request, env) {
   if (body.emailVerificationEnabled !== undefined) {
     await setSetting(env, "email_verification_enabled",
       body.emailVerificationEnabled ? "1" : "0");
+  }
+  const allowVpnInput = body.allowVpn !== undefined ? body.allowVpn : body.allow_vpn;
+  if (allowVpnInput !== undefined) {
+    const on = allowVpnInput === true || allowVpnInput === 1 ||
+      ["1", "true", "yes", "on"].includes(String(allowVpnInput).trim().toLowerCase());
+    await setSetting(env, "allow_vpn", on ? "1" : "0");
+    await logSecurityEvent(env, "allow_vpn_changed",
+      `${on ? "on" : "off"} by ${actor.email}`, clientIp(request));
+  }
+  // Community modes need the manageSettings right (checked above via
+  // wantsSettings); owner always passes.
+  for (const [field, snake, key] of [
+    ["communityWhatsappMode", "community_whatsapp_mode", "community_whatsapp_mode"],
+    ["communityYoutubeMode", "community_youtube_mode", "community_youtube_mode"],
+  ]) {
+    const value = body[field] !== undefined ? body[field] : body[snake];
+    if (value !== undefined) {
+      const mode = String(value).trim().toLowerCase();
+      if (!COMMUNITY_MODES.includes(mode)) {
+        throw new ApiError(400, "community_mode_invalid",
+          "Community mode must be off, on or hidden. "
+          + "Off shows coming soon, on opens submissions, hidden hides the section.");
+      }
+      await setSetting(env, key, normalizeCommunityMode(mode));
+      await logSecurityEvent(env, "community_mode_changed",
+        `${key}=${mode} by ${actor.email}`, clientIp(request));
+    }
   }
   // A Brevo key typed in settings is stored encrypted (see email.js).
   // An empty field must never erase the saved key.

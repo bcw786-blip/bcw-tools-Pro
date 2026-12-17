@@ -6,7 +6,18 @@ import { el, button, heading, field, textInput, announce } from "../ui.js";
 import { api } from "../api.js";
 import { errorMessage } from "../http.js";
 import { store } from "../store.js";
-import { deviceInfo, locationChoice, storedGps, requestGpsOnce, declineLocation } from "../device.js";
+import { deviceInfo, locationChoice, storedGps, requestGpsOnce, declineLocation, detectDialCode } from "../device.js";
+
+// Registration rules (owner, 2026-12-17), same wording as the backend.
+const GMAIL_ONLY_MESSAGE =
+  "Please use a Gmail address ending in @gmail.com. " +
+  "براہ کرم @gmail.com پر ختم ہونے والا Gmail ایڈریس استعمال کریں۔";
+const GENDER_REQUIRED_MESSAGE =
+  "Please select your gender: Male, Female or Other. " +
+  "براہ کرم اپنی جنس منتخب کریں: مرد، عورت یا دیگر۔";
+const GENDER_OPTIONS = [
+  ["male", "Male مرد"], ["female", "Female عورت"], ["other", "Other دیگر"],
+];
 import { t, getLanguage } from "../i18n.js";
 
 export function pickUser(data) { return (data && data.user) || data || {}; }
@@ -84,6 +95,25 @@ export function registerScreen(ctx) {
   const name = textInput({ autocomplete: "name" });
   const email = textInput({ type: "email", autocomplete: "email", inputmode: "email" });
   const whatsapp = textInput({ type: "tel", autocomplete: "tel", inputmode: "tel" });
+  // Example starts with the detected country's dial code (default +92);
+  // the user types their own full number with country code.
+  const dialCode = detectDialCode();
+  const whatsappHint =
+    `Write your full WhatsApp number with country code. Example: ${dialCode}3001234567. ` +
+    `مکمل واٹس ایپ نمبر ملکی کوڈ کے ساتھ لکھیں۔ مثال: ${dialCode}3001234567۔`;
+  // Gender: one fieldset, three real radio buttons, each label is one
+  // swipe stop read as "Male مرد, radio button" etc.
+  const genderGroupName = "bcw-gender";
+  const genderRadios = GENDER_OPTIONS.map(([value, label]) => {
+    const radio = el("input", { type: "radio", name: genderGroupName, value });
+    return { value, radio, node: el("label", { class: "radio-option" }, [radio, label]) };
+  });
+  const genderFieldset = el("fieldset", { class: "radio-group" }, [
+    el("legend", { text: "Gender جنس" }),
+    ...genderRadios.map((g) => g.node),
+  ]);
+  const selectedGender = () =>
+    (genderRadios.find((g) => g.radio.checked) || {}).value || "";
   const city = textInput({ autocomplete: "address-level2" });
   // Location asked once, optional, explained first. Decline = normal app.
   const locNodes = [];
@@ -104,10 +134,18 @@ export function registerScreen(ctx) {
     if (!name.value.trim() || !email.value.trim() || !whatsapp.value.trim() || !password.value) {
       status.err(`${t("fullName")}. ${t("email")}. ${t("whatsapp")}. ${t("password")}.`); return;
     }
+    if (!email.value.trim().toLowerCase().endsWith("@gmail.com")) {
+      status.err(GMAIL_ONLY_MESSAGE); email.focus(); return;
+    }
+    const gender = selectedGender();
+    if (!gender) {
+      status.err(GENDER_REQUIRED_MESSAGE);
+      genderRadios[0].radio.focus(); return;
+    }
     if (password.value.length < 8) { status.err(t("passwordTooShort")); password.focus(); return; }
     const data = await api.register({
       name: name.value.trim(), email: email.value.trim(),
-      whatsapp: whatsapp.value.trim(), password: password.value,
+      whatsapp: whatsapp.value.trim(), gender, password: password.value,
       city: city.value.trim(), ...(storedGps() || {}),
       device: deviceInfo(), language: getLanguage(),
     });
@@ -123,8 +161,9 @@ export function registerScreen(ctx) {
   return el("section", {}, [
     heading(t("register")),
     field(t("fullName"), name),
-    field(t("email"), email),
-    field(t("whatsapp"), whatsapp),
+    field(t("email"), email, GMAIL_ONLY_MESSAGE),
+    genderFieldset,
+    field(t("whatsapp"), whatsapp, whatsappHint),
     field(t("yourCity"), city),
     ...locNodes,
     field(t("password"), password),

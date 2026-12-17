@@ -1,0 +1,708 @@
+package __PACKAGE__;
+
+import java.io.UnsupportedEncodingException;
+import java.math.BigDecimal;
+import java.net.URLEncoder;
+import java.security.SecureRandom;
+import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * Pure logic for the built-in tools (calculator, converter, zakat/percent,
+ * age, password generator, text tools, WhatsApp link, stopwatch).
+ * No platform imports and no libraries, so it can be unit-tested on a JVM.
+ * Behaviour and error messages mirror the web tools.
+ */
+public final class ToolLogic {
+
+    private ToolLogic() {
+    }
+
+    // ------------------------------------------------------------------
+    // Calculator
+    // ------------------------------------------------------------------
+
+    /**
+     * Safe expression parser: numbers, + - * / %, parentheses and unary
+     * plus/minus. Never evaluates code. Throws IllegalArgumentException with
+     * one of: "Cannot divide by zero", "Incomplete expression",
+     * "Missing closing bracket", "Invalid expression", "Invalid number".
+     */
+    public static double evaluate(String expr) throws IllegalArgumentException {
+        if (expr == null) {
+            throw new IllegalArgumentException("Invalid expression");
+        }
+        List<String> tokens = tokenize(expr);
+        Parser parser = new Parser(tokens);
+        double result = parser.parseExpr();
+        if (parser.pos != tokens.size()) {
+            throw new IllegalArgumentException("Invalid expression");
+        }
+        return result;
+    }
+
+    // Tokenizes exactly like the web regex /\d*\.?\d+|[+\-*/%()]/g, and
+    // rejects up front if any character is left over (so "1/0a" is an
+    // invalid expression, not a divide by zero).
+    private static List<String> tokenize(String expr) {
+        List<String> tokens = new ArrayList<String>();
+        int i = 0;
+        int n = expr.length();
+        while (i < n) {
+            char c = expr.charAt(i);
+            if (isSpace(c)) {
+                i++;
+            } else if (c >= '0' && c <= '9') {
+                int start = i;
+                while (i < n && expr.charAt(i) >= '0' && expr.charAt(i) <= '9') {
+                    i++;
+                }
+                // A decimal point only joins the number when a digit
+                // follows it, so "1." leaves a stray "." and is invalid.
+                if (i + 1 < n && expr.charAt(i) == '.'
+                        && expr.charAt(i + 1) >= '0' && expr.charAt(i + 1) <= '9') {
+                    i++;
+                    while (i < n && expr.charAt(i) >= '0' && expr.charAt(i) <= '9') {
+                        i++;
+                    }
+                }
+                tokens.add(expr.substring(start, i));
+            } else if (c == '.') {
+                if (i + 1 < n && expr.charAt(i + 1) >= '0' && expr.charAt(i + 1) <= '9') {
+                    int start = i;
+                    i++;
+                    while (i < n && expr.charAt(i) >= '0' && expr.charAt(i) <= '9') {
+                        i++;
+                    }
+                    tokens.add(expr.substring(start, i));
+                } else {
+                    throw new IllegalArgumentException("Invalid expression");
+                }
+            } else if (c == '+' || c == '-' || c == '*' || c == '/' || c == '%'
+                    || c == '(' || c == ')') {
+                tokens.add(String.valueOf(c));
+                i++;
+            } else {
+                throw new IllegalArgumentException("Invalid expression");
+            }
+        }
+        return tokens;
+    }
+
+    private static boolean isSpace(char c) {
+        return c <= ' ' || Character.isWhitespace(c) || c == '\u00A0' || c == '\uFEFF';
+    }
+
+    private static final class Parser {
+        private final List<String> tokens;
+        private int pos;
+
+        Parser(List<String> tokens) {
+            this.tokens = tokens;
+        }
+
+        private String peek() {
+            return pos < tokens.size() ? tokens.get(pos) : null;
+        }
+
+        double parseExpr() {
+            double v = parseTerm();
+            while ("+".equals(peek()) || "-".equals(peek())) {
+                String op = tokens.get(pos++);
+                double r = parseTerm();
+                v = "+".equals(op) ? v + r : v - r;
+            }
+            return v;
+        }
+
+        private double parseTerm() {
+            double v = parseFactor();
+            while ("*".equals(peek()) || "/".equals(peek()) || "%".equals(peek())) {
+                String op = tokens.get(pos++);
+                double r = parseFactor();
+                if (("/".equals(op) || "%".equals(op)) && r == 0) {
+                    throw new IllegalArgumentException("Cannot divide by zero");
+                }
+                v = "*".equals(op) ? v * r : "/".equals(op) ? v / r : v % r;
+            }
+            return v;
+        }
+
+        private double parseFactor() {
+            if (pos >= tokens.size()) {
+                throw new IllegalArgumentException("Incomplete expression");
+            }
+            String tok = tokens.get(pos++);
+            if ("-".equals(tok)) {
+                return -parseFactor();
+            }
+            if ("+".equals(tok)) {
+                return parseFactor();
+            }
+            if ("(".equals(tok)) {
+                double v = parseExpr();
+                if (pos >= tokens.size() || !")".equals(tokens.get(pos++))) {
+                    throw new IllegalArgumentException("Missing closing bracket");
+                }
+                return v;
+            }
+            try {
+                return Double.parseDouble(tok);
+            } catch (NumberFormatException e) {
+                throw new IllegalArgumentException("Invalid number");
+            }
+        }
+    }
+
+    /**
+     * Formats a number for display/speech: rounded to 10 decimal places,
+     * trailing zeros trimmed, integers without ".0", and -0 shown as 0.
+     */
+    public static String fmt(double v) {
+        if (Double.isNaN(v) || Double.isInfinite(v)) {
+            return String.valueOf(v);
+        }
+        double r = v;
+        if (Math.abs(v) < 9.0e8) {
+            r = Math.round(v * 1e10) / 1e10;
+        }
+        if (r == 0) {
+            return "0";
+        }
+        return BigDecimal.valueOf(r).stripTrailingZeros().toPlainString();
+    }
+
+    // ------------------------------------------------------------------
+    // Unit converter
+    // ------------------------------------------------------------------
+
+    public static final String[] CONV_CATEGORIES = {
+            "Length", "Weight", "Volume", "Temperature"
+    };
+
+    private static final String[] LENGTH_UNITS = {
+            "metre", "kilometre", "centimetre", "millimetre",
+            "mile", "yard", "foot", "inch"
+    };
+    private static final double[] LENGTH_FACTORS = {
+            1, 1000, 0.01, 0.001, 1609.344, 0.9144, 0.3048, 0.0254
+    };
+
+    private static final String[] WEIGHT_UNITS = {
+            "kilogram", "gram", "milligram", "pound", "ounce", "tonne"
+    };
+    private static final double[] WEIGHT_FACTORS = {
+            1, 0.001, 0.000001, 0.45359237, 0.028349523125, 1000
+    };
+
+    private static final String[] VOLUME_UNITS = {
+            "litre", "millilitre", "gallon", "cup"
+    };
+    private static final double[] VOLUME_FACTORS = {
+            1, 0.001, 3.785411784, 0.2365882365
+    };
+
+    private static final String[] TEMPERATURE_UNITS = {
+            "celsius", "fahrenheit", "kelvin"
+    };
+
+    /** Unit names for a category ("Length", "Weight", "Volume", "Temperature"). */
+    public static String[] unitsFor(String category) {
+        String[] units = unitsArray(category);
+        String[] copy = new String[units.length];
+        System.arraycopy(units, 0, copy, 0, units.length);
+        return copy;
+    }
+
+    private static String[] unitsArray(String category) {
+        String c = normalize(category);
+        if ("length".equals(c)) {
+            return LENGTH_UNITS;
+        }
+        if ("weight".equals(c)) {
+            return WEIGHT_UNITS;
+        }
+        if ("volume".equals(c)) {
+            return VOLUME_UNITS;
+        }
+        if ("temperature".equals(c)) {
+            return TEMPERATURE_UNITS;
+        }
+        throw new IllegalArgumentException("Unknown category: " + category);
+    }
+
+    private static double[] factorsArray(String category) {
+        String c = normalize(category);
+        if ("length".equals(c)) {
+            return LENGTH_FACTORS;
+        }
+        if ("weight".equals(c)) {
+            return WEIGHT_FACTORS;
+        }
+        if ("volume".equals(c)) {
+            return VOLUME_FACTORS;
+        }
+        return null; // temperature uses a formula, not factors
+    }
+
+    private static String normalize(String s) {
+        return s == null ? "" : s.trim().toLowerCase(Locale.ROOT);
+    }
+
+    private static int unitIndex(String category, String unit) {
+        String[] units = unitsArray(category);
+        String u = normalize(unit);
+        for (int i = 0; i < units.length; i++) {
+            if (units[i].equals(u)) {
+                return i;
+            }
+        }
+        throw new IllegalArgumentException("Unknown unit: " + unit);
+    }
+
+    /** Converts value between two units of the same category. */
+    public static double convert(String category, double value, String from, String to) {
+        int fromIdx = unitIndex(category, from);
+        int toIdx = unitIndex(category, to);
+        if ("temperature".equals(normalize(category))) {
+            return convertTemp(value, TEMPERATURE_UNITS[fromIdx], TEMPERATURE_UNITS[toIdx]);
+        }
+        double[] factors = factorsArray(category);
+        return value * factors[fromIdx] / factors[toIdx];
+    }
+
+    private static double convertTemp(double value, String from, String to) {
+        double c = "celsius".equals(from) ? value
+                : "fahrenheit".equals(from) ? (value - 32) * 5 / 9
+                : value - 273.15;
+        return "celsius".equals(to) ? c
+                : "fahrenheit".equals(to) ? c * 9 / 5 + 32
+                : c + 273.15;
+    }
+
+    // ------------------------------------------------------------------
+    // Zakat and percent
+    // ------------------------------------------------------------------
+
+    /** Rounds to 2 decimal places (money). */
+    public static double money(double v) {
+        if (Double.isNaN(v) || Double.isInfinite(v) || Math.abs(v) >= 9.0e16) {
+            return v;
+        }
+        double r = Math.round(v * 100) / 100.0;
+        return r == 0 ? 0 : r;
+    }
+
+    /**
+     * Zakat due: 0 when a nisab is given and wealth is below it,
+     * otherwise 2.5% of wealth rounded to 2 decimal places.
+     */
+    public static double zakat(double wealth, double nisab, boolean hasNisab) {
+        if (hasNisab && wealth < nisab) {
+            return 0;
+        }
+        return money(wealth * 0.025);
+    }
+
+    /** p percent of amount, rounded to 2 decimal places. */
+    public static double percentOf(double p, double amount) {
+        return money(amount * p / 100);
+    }
+
+    // ------------------------------------------------------------------
+    // Age calculator
+    // ------------------------------------------------------------------
+
+    private static final String[] MONTHS = {
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+            "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+    };
+
+    private static boolean isLeap(int year) {
+        return (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    }
+
+    private static int daysInMonth(int year, int month) {
+        switch (month) {
+            case 2:
+                return isLeap(year) ? 29 : 28;
+            case 4:
+            case 6:
+            case 9:
+            case 11:
+                return 30;
+            default:
+                return 31;
+        }
+    }
+
+    // Days since 1970-01-01 for a civil date (Howard Hinnant's algorithm);
+    // avoids time-zone and daylight-saving effects entirely.
+    private static long daysFromCivil(int y, int m, int d) {
+        int yy = m <= 2 ? y - 1 : y;
+        int era = (yy >= 0 ? yy : yy - 399) / 400;
+        int yoe = yy - era * 400;
+        int mp = m > 2 ? m - 3 : m + 9;
+        int doy = (153 * mp + 2) / 5 + d - 1;
+        int doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        return era * 146097L + doe - 719468L;
+    }
+
+    /**
+     * Three lines: age in years/months/days, total days lived, and the next
+     * birthday with days until it and the age turned. A 29 February birthday
+     * falls on 1 March in non-leap years. bm is 1-12.
+     */
+    public static String[] ageLines(int by, int bm, int bd, Calendar now)
+            throws IllegalArgumentException {
+        if (bm < 1 || bm > 12 || bd < 1 || bd > daysInMonth(by, bm)) {
+            throw new IllegalArgumentException("Invalid date of birth.");
+        }
+        Calendar cal = now == null ? Calendar.getInstance() : now;
+        int ty = cal.get(Calendar.YEAR);
+        int tm = cal.get(Calendar.MONTH) + 1;
+        int td = cal.get(Calendar.DAY_OF_MONTH);
+
+        long birthDays = daysFromCivil(by, bm, bd);
+        long todayDays = daysFromCivil(ty, tm, td);
+        if (birthDays > todayDays) {
+            throw new IllegalArgumentException("Date of birth is in the future.");
+        }
+
+        int years = ty - by;
+        int months = tm - bm;
+        int days = td - bd;
+        // Borrow whole months when the day count goes negative; the cursor
+        // walks backwards from the month before today. Looping (rather than
+        // borrowing once, as the web version does) keeps month-end birthdays
+        // such as 31 January correct in short months.
+        int borrowYear = ty;
+        int borrowMonth = tm;
+        while (days < 0) {
+            months -= 1;
+            borrowMonth -= 1;
+            if (borrowMonth < 1) {
+                borrowMonth = 12;
+                borrowYear -= 1;
+            }
+            days += daysInMonth(borrowYear, borrowMonth);
+        }
+        while (months < 0) {
+            years -= 1;
+            months += 12;
+        }
+
+        long totalDays = todayDays - birthDays;
+
+        // Next birthday strictly after today (on the birthday itself the
+        // next one is next year's, as on the web). 29 Feb -> 1 Mar when
+        // the year has no 29 Feb.
+        int nextYear = ty;
+        int nextMonth = bm;
+        int nextDay = bd;
+        if (bm == 2 && bd == 29 && !isLeap(nextYear)) {
+            nextMonth = 3;
+            nextDay = 1;
+        }
+        if (daysFromCivil(nextYear, nextMonth, nextDay) <= todayDays) {
+            nextYear += 1;
+            nextMonth = bm;
+            nextDay = bd;
+            if (bm == 2 && bd == 29 && !isLeap(nextYear)) {
+                nextMonth = 3;
+                nextDay = 1;
+            }
+        }
+        long untilNext = daysFromCivil(nextYear, nextMonth, nextDay) - todayDays;
+        int turning = nextYear - by;
+
+        return new String[]{
+                "Age: " + years + " years, " + months + " months, " + days + " days",
+                "Total days lived: " + totalDays,
+                "Next birthday: " + nextDay + " " + MONTHS[nextMonth - 1] + " " + nextYear
+                        + ", in " + untilNext + " days, turning " + turning
+        };
+    }
+
+    // ------------------------------------------------------------------
+    // Password generator
+    // ------------------------------------------------------------------
+
+    private static final String PW_LOWER = "abcdefghijkmnopqrstuvwxyz";
+    private static final String PW_UPPER = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+    private static final String PW_DIGITS = "23456789";
+    private static final String PW_SYMBOLS = "!@#$%^&*()-_=+[]{}<>?";
+    private static final SecureRandom RANDOM = new SecureRandom();
+
+    /** Number of characters in the pool for the chosen kinds. */
+    public static int poolSize(boolean lower, boolean upper, boolean digits, boolean symbols) {
+        int size = 0;
+        if (lower) {
+            size += PW_LOWER.length();
+        }
+        if (upper) {
+            size += PW_UPPER.length();
+        }
+        if (digits) {
+            size += PW_DIGITS.length();
+        }
+        if (symbols) {
+            size += PW_SYMBOLS.length();
+        }
+        return size;
+    }
+
+    /** Approximate strength in bits: length * log2(pool size), rounded. */
+    public static int passwordBits(int len, int poolSize) {
+        if (len <= 0 || poolSize <= 1) {
+            return 0;
+        }
+        return (int) Math.round(len * (Math.log(poolSize) / Math.log(2)));
+    }
+
+    /**
+     * Generates a password with SecureRandom. Length is clamped to 8..64,
+     * at least one character of each chosen kind is guaranteed, and the
+     * result is shuffled. Throws if no kind is chosen.
+     */
+    public static String generatePassword(int len, boolean lower, boolean upper,
+                                          boolean digits, boolean symbols) {
+        List<String> chosen = new ArrayList<String>();
+        if (lower) {
+            chosen.add(PW_LOWER);
+        }
+        if (upper) {
+            chosen.add(PW_UPPER);
+        }
+        if (digits) {
+            chosen.add(PW_DIGITS);
+        }
+        if (symbols) {
+            chosen.add(PW_SYMBOLS);
+        }
+        if (chosen.isEmpty()) {
+            throw new IllegalArgumentException("Turn on at least one kind of character.");
+        }
+        int length = Math.min(64, Math.max(8, len));
+        StringBuilder pool = new StringBuilder();
+        for (String set : chosen) {
+            pool.append(set);
+        }
+        char[] chars = new char[length];
+        int i = 0;
+        for (String set : chosen) {
+            chars[i++] = set.charAt(RANDOM.nextInt(set.length()));
+        }
+        while (i < length) {
+            chars[i++] = pool.charAt(RANDOM.nextInt(pool.length()));
+        }
+        for (int j = length - 1; j > 0; j--) {
+            int k = RANDOM.nextInt(j + 1);
+            char tmp = chars[j];
+            chars[j] = chars[k];
+            chars[k] = tmp;
+        }
+        return new String(chars);
+    }
+
+    // ------------------------------------------------------------------
+    // Text tools
+    // ------------------------------------------------------------------
+
+    private static String safe(String s) {
+        return s == null ? "" : s;
+    }
+
+    /** Returns {characters, words, lines}. Empty text gives {0, 0, 0}. */
+    public static int[] counts(String s) {
+        String v = safe(s);
+        int words = 0;
+        boolean inWord = false;
+        for (int i = 0; i < v.length(); i++) {
+            if (isSpace(v.charAt(i))) {
+                inWord = false;
+            } else if (!inWord) {
+                inWord = true;
+                words++;
+            }
+        }
+        int lines = 0;
+        if (v.length() > 0) {
+            lines = 1;
+            for (int i = 0; i < v.length(); i++) {
+                if (v.charAt(i) == '\n') {
+                    lines++;
+                }
+            }
+        }
+        return new int[]{v.length(), words, lines};
+    }
+
+    public static String upper(String s) {
+        return safe(s).toUpperCase(Locale.ROOT);
+    }
+
+    public static String lower(String s) {
+        return safe(s).toLowerCase(Locale.ROOT);
+    }
+
+    /** Title Case Every Word (first character after whitespace is raised). */
+    public static String titleCase(String s) {
+        String v = lower(s);
+        StringBuilder out = new StringBuilder(v.length());
+        boolean raiseNext = true;
+        for (int i = 0; i < v.length();) {
+            int cp = v.codePointAt(i);
+            int count = Character.charCount(cp);
+            if (raiseNext && !isSpaceCodePoint(cp)) {
+                out.append(new String(Character.toChars(cp)).toUpperCase(Locale.ROOT));
+                raiseNext = false;
+            } else {
+                out.appendCodePoint(cp);
+                raiseNext = isSpaceCodePoint(cp);
+            }
+            i += count;
+        }
+        return out.toString();
+    }
+
+    /** Sentence case. Only the first letter of each sentence is raised. */
+    public static String sentenceCase(String s) {
+        String v = lower(s);
+        StringBuilder out = new StringBuilder(v.length());
+        boolean raiseNext = true;
+        boolean afterPunct = false;
+        for (int i = 0; i < v.length();) {
+            int cp = v.codePointAt(i);
+            int count = Character.charCount(cp);
+            if (raiseNext && !isSpaceCodePoint(cp)) {
+                out.append(new String(Character.toChars(cp)).toUpperCase(Locale.ROOT));
+                raiseNext = false;
+                afterPunct = isSentencePunct(cp);
+            } else {
+                out.appendCodePoint(cp);
+                if (isSentencePunct(cp)) {
+                    afterPunct = true;
+                } else if (isSpaceCodePoint(cp)) {
+                    if (afterPunct) {
+                        raiseNext = true;
+                        afterPunct = false;
+                    }
+                } else {
+                    afterPunct = false;
+                }
+            }
+            i += count;
+        }
+        return out.toString();
+    }
+
+    private static boolean isSentencePunct(int cp) {
+        return cp == '.' || cp == '!' || cp == '?';
+    }
+
+    private static boolean isSpaceCodePoint(int cp) {
+        return cp <= ' ' || Character.isWhitespace(cp) || cp == 0x00A0 || cp == 0xFEFF;
+    }
+
+    /** Collapses runs of spaces/tabs to one space; spaces before a newline go. */
+    public static String removeExtraSpaces(String s) {
+        return safe(s).replaceAll("[ \\t]+", " ").replaceAll(" +\\n", "\n");
+    }
+
+    /** Drops lines that are empty or only whitespace. */
+    public static String removeEmptyLines(String s) {
+        String[] lines = safe(s).split("\n", -1);
+        StringBuilder out = new StringBuilder();
+        boolean first = true;
+        for (String line : lines) {
+            if (line.trim().length() == 0) {
+                continue;
+            }
+            if (!first) {
+                out.append('\n');
+            }
+            out.append(line);
+            first = false;
+        }
+        return out.toString();
+    }
+
+    /** Reverses by code point, so emoji and other astral characters stay whole. */
+    public static String reverse(String s) {
+        String v = safe(s);
+        int[] codePoints = new int[v.length()];
+        int count = 0;
+        for (int i = 0; i < v.length();) {
+            int cp = v.codePointAt(i);
+            codePoints[count++] = cp;
+            i += Character.charCount(cp);
+        }
+        StringBuilder out = new StringBuilder(v.length());
+        for (int i = count - 1; i >= 0; i--) {
+            out.appendCodePoint(codePoints[i]);
+        }
+        return out.toString();
+    }
+
+    // ------------------------------------------------------------------
+    // WhatsApp link
+    // ------------------------------------------------------------------
+
+    /**
+     * Builds a https://wa.me/ link. The number may contain +, spaces and
+     * dashes; only its 7..15 digits are kept. The optional message is
+     * trimmed and URL-encoded (UTF-8, spaces as %20).
+     */
+    public static String whatsappLink(String number, String message)
+            throws IllegalArgumentException {
+        StringBuilder digits = new StringBuilder();
+        if (number != null) {
+            for (int i = 0; i < number.length(); i++) {
+                char c = number.charAt(i);
+                if (c >= '0' && c <= '9') {
+                    digits.append(c);
+                }
+            }
+        }
+        if (digits.length() < 7 || digits.length() > 15) {
+            throw new IllegalArgumentException(
+                    "Enter the full number with country code, for example 923001234567.");
+        }
+        String link = "https://wa.me/" + digits.toString();
+        String msg = message == null ? "" : message.trim();
+        if (msg.length() > 0) {
+            try {
+                link += "?text=" + URLEncoder.encode(msg, "UTF-8").replace("+", "%20");
+            } catch (UnsupportedEncodingException e) {
+                // UTF-8 is always available.
+                throw new IllegalArgumentException("Invalid message");
+            }
+        }
+        return link;
+    }
+
+    // ------------------------------------------------------------------
+    // Stopwatch formatting
+    // ------------------------------------------------------------------
+
+    /** Spoken form, e.g. "2 minutes 5 seconds" (rounded to whole seconds). */
+    public static String spokenTime(long ms) {
+        long clamped = Math.max(0, ms);
+        long sec = Math.round(clamped / 1000.0);
+        return (sec / 60) + " minutes " + (sec % 60) + " seconds";
+    }
+
+    /** Clock form "M:SS.d", e.g. "2:05.3". */
+    public static String clockTime(long ms) {
+        long clamped = Math.max(0, ms);
+        long tenths = Math.round(clamped / 100.0);
+        long minutes = tenths / 600;
+        long rem = tenths % 600;
+        long seconds = rem / 10;
+        long tenth = rem % 10;
+        return minutes + ":" + (seconds < 10 ? "0" : "") + seconds + "." + tenth;
+    }
+}

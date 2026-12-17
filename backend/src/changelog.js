@@ -12,6 +12,65 @@
 
 export const CHANGELOG = [
   {
+    version: "2.2.1",
+    versionCode: 16,
+    seq: 13,
+    date: "17 Dec 2026",
+    changes:
+      "New sections on Home: Public WhatsApp Groups and YouTube " +
+      "Channels. Coming soon: very soon these will open for you, " +
+      "and you will be able to add your own WhatsApp group or " +
+      "YouTube channel after admin approval. Submissions are not " +
+      "open yet. WhatsApp Link Maker now explains clearly how it " +
+      "works. Bug fixes and small improvements.",
+    changesUr:
+      "Home پر نئے حصے: Public WhatsApp Groups اور YouTube " +
+      "Channels۔ جلد آ رہا ہے: بہت جلد یہ آپ کے لیے کھلیں گے اور " +
+      "آپ ایڈمن منظوری کے بعد اپنا WhatsApp گروپ یا YouTube چینل " +
+      "شامل کر سکیں گے۔ ابھی درخواستیں کھلی نہیں ہیں۔ WhatsApp " +
+      "Link Maker کی وضاحت اب صاف کر دی گئی ہے۔ خرابیاں اور چھوٹی " +
+      "بہتریاں بھی کی گئیں۔",
+  },
+  {
+    version: "2.2.0",
+    versionCode: 15,
+    seq: 12,
+    date: "17 Dec 2026",
+    changes:
+      "All 17 tools are now proper Android tools in categories " +
+      "with icons and search: Document Reader, Notepad, File " +
+      "Manager, Calculator, Audio Editor, Video Editor, Voice " +
+      "Recorder, Permission Centre, Reader, WhatsApp Link Maker, " +
+      "Tasbih, Converter, Zakat, Age, Text Tools, Password " +
+      "Generator and Stopwatch. Tools work offline after login. " +
+      "Registration now needs a Gmail address and gender " +
+      "(Male, Female or Other); existing users are asked once. " +
+      "WhatsApp number example shows your country code. Storage " +
+      "permission is now required so File Manager and the editors " +
+      "can use your files. The app does not run while a VPN is on, " +
+      "so real country is known and fake accounts are prevented. " +
+      "Home now has Join Blind Communication World with YouTube, " +
+      "WhatsApp Channel and WhatsApp Community. " +
+      "You will get a notification when an update is available. " +
+      "Bug fixes and protection: click sound, update message and " +
+      "app code protection improved.",
+    changesUr:
+      "اب تمام 17 ٹولز باقاعدہ Android ٹولز ہیں، زمروں، آئیکنز اور " +
+      "تلاش کے ساتھ: Document Reader، Notepad، File Manager، " +
+      "Calculator، Audio Editor، Video Editor، Voice Recorder، " +
+      "Permission Centre، Reader، WhatsApp Link Maker، Tasbih، " +
+      "Converter، Zakat، Age، Text Tools، Password Generator اور " +
+      "Stopwatch۔ لاگ اِن کے بعد ٹولز انٹرنیٹ کے بغیر بھی چلتے ہیں۔ " +
+      "رجسٹریشن کے لیے اب Gmail ایڈریس اور جنس (مرد، عورت یا دیگر) " +
+      "لازم ہے؛ پرانے صارفین سے ایک بار پوچھا جائے گا۔ WhatsApp نمبر " +
+      "کی مثال میں آپ کے ملک کا کوڈ آئے گا۔ File Manager اور ایڈیٹرز " +
+      "کے لیے اسٹوریج اجازت اب لازم ہے۔ VPN آن ہو تو ایپ نہیں چلے گی " +
+      "تاکہ اصل ملک معلوم ہو اور جعلی اکاؤنٹ روکے جائیں۔ اپڈیٹ آنے " +
+      "پر اطلاع ملے گی۔ Home پر Join Blind Communication World میں " +
+      "YouTube، WhatsApp Channel اور WhatsApp Community شامل ہیں۔ " +
+      "خرابیاں اور حفاظت بھی بہتر کی گئی۔",
+  },
+  {
     version: "2.1.4",
     versionCode: 14,
     seq: 11,
@@ -181,7 +240,7 @@ export const CHANGELOG = [
 // build. OTA-era entries (1.4.0 chat, 1.4.1 visitors) shipped between
 // shell vc6 and vc7, so a vc6 user updating straight to latest must
 // still see them: vc6 maps to seq 1 (only 1.3 included).
-const INSTALLED_SEQ = { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11 };
+const INSTALLED_SEQ = { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13 };
 
 /** Entries newer than an installed versionCode, newest first. */
 export function changesSince(installedVersionCode) {

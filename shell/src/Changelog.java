@@ -99,6 +99,30 @@ public final class Changelog {
     static JSONArray bundled() {
         JSONArray a = new JSONArray();
         try {
+            a.put(entry("2.2.1", "17 Dec 2026",
+                "New Home sections: Public WhatsApp Groups and "
+                + "YouTube Channels. Coming soon: very soon these "
+                + "will open for you to add your own group or channel "
+                + "after admin approval. Submissions are not open yet. "
+                + "WhatsApp Link Maker explained clearly.",
+                "Home پر نئے حصے: Public WhatsApp Groups اور YouTube "
+                + "Channels۔ جلد آ رہا ہے، ابھی درخواستیں کھلی نہیں۔"));
+            a.put(entry("2.2.0", "17 Dec 2026",
+                "All 17 tools are now proper Android tools in "
+                + "categories with icons and search, and work offline "
+                + "after login. Registration needs a Gmail address "
+                + "and gender; existing users are asked once. Storage "
+                + "permission is required for File Manager and the "
+                + "editors. The app does not run while a VPN is on. "
+                + "Home has Join Blind Communication World: YouTube, "
+                + "WhatsApp Channel and WhatsApp Community. "
+                + "Update notifications added. Bug fixes and app "
+                + "protection improved.",
+                "اب تمام 17 ٹولز باقاعدہ Android ٹولز ہیں، زمروں اور "
+                + "تلاش کے ساتھ، اور لاگ اِن کے بعد انٹرنیٹ کے بغیر "
+                + "چلتے ہیں۔ رجسٹریشن کے لیے Gmail اور جنس لازم ہے۔ "
+                + "اسٹوریج اجازت لازم ہے۔ VPN آن ہو تو ایپ نہیں چلے گی۔ "
+                + "اپڈیٹ کی اطلاع شامل کی گئی۔"));
             a.put(entry("2.1.4", "17 Dec 2026",
                 "Click sound fixed: every button and clickable thing "
                 + "in both apps now gives the standard Android click "

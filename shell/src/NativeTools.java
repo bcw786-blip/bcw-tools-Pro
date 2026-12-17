@@ -1,0 +1,1441 @@
+package __PACKAGE__;
+
+import android.app.DatePickerDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.Typeface;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.TextWatcher;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.DatePicker;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.Spinner;
+import android.widget.TextView;
+import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * BCW Tools Pro native tools, phase 1 (simple tools): the tools list
+ * plus Calculator, Tasbih Counter, Stopwatch, Password Generator, Age
+ * Calculator, Zakat and Percent Calculator, Unit and Currency
+ * Converter and Text Tools.
+ *
+ * Labels and behaviour match the web tools in frontend/js/tools/*.js
+ * exactly, so users hear the same words as before: every control is
+ * one swipe stop with its full label, every result is announced and
+ * also left on a status/result line, and state the web tools saved
+ * (tasbih count/target) is saved in the same preference keys.
+ * Pure calculations live in ToolLogic; Notepad, Voice Recorder,
+ * Permission Centre, Reader and WhatsApp Link Maker live in
+ * NativeTools2, File Manager in FileManager, audio/video editors
+ * in MediaEditors. All 17 tools are native; no tool opens WebView.
+ */
+public final class NativeTools {
+    private NativeTools() {}
+
+    /** Decimal number field (amounts, temperature, percent...). */
+    static final int INPUT_DECIMAL = InputType.TYPE_CLASS_NUMBER
+        | InputType.TYPE_NUMBER_FLAG_DECIMAL
+        | InputType.TYPE_NUMBER_FLAG_SIGNED;
+
+    private static int dp(MainActivity act, int value) {
+        return Math.round(value
+            * act.getResources().getDisplayMetrics().density);
+    }
+
+    // ---------- shared helpers (also used by NativeTools2) ----------
+
+    /** Back button: returns to the previous screen. */
+    public static void backButton(final Ui.Screen screen) {
+        screen.button("Back", new Ui.Action() {
+            public void run() { screen.act.navBack(); }
+        });
+    }
+
+    /** Copy text to the clipboard and announce it on this screen. */
+    public static void copyText(MainActivity act, String text,
+            String announceMsg, Ui.Screen screen) {
+        if (text == null || text.isEmpty()) {
+            if (screen != null) screen.err("Nothing to copy.");
+            else act.announceCurrent("Nothing to copy.");
+            return;
+        }
+        ClipboardManager cm = (ClipboardManager)
+            act.getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("BCW", text));
+        if (screen != null) screen.ok(announceMsg);
+        else act.announceCurrent(announceMsg);
+    }
+
+    /** Share text through the Android share sheet. */
+    public static void shareText(MainActivity act, String text, String title) {
+        try {
+            Intent intent = new Intent(Intent.ACTION_SEND);
+            intent.setType("text/plain");
+            if (title != null && !title.isEmpty()) {
+                intent.putExtra(Intent.EXTRA_SUBJECT, title);
+            }
+            intent.putExtra(Intent.EXTRA_TEXT, text == null ? "" : text);
+            act.startActivity(Intent.createChooser(intent,
+                title == null || title.isEmpty() ? "Share" : title));
+        } catch (Exception e) {
+            act.announceCurrent("No app found to share with.");
+        }
+    }
+
+    /**
+     * Labelled spinner, one swipe stop: a bold label line, then the
+     * spinner whose content description always speaks
+     * "Label, selected value" together. The optional extra listener
+     * is called after the label is updated (it also fires once for
+     * the initial selection, so callers should ignore a selection
+     * equal to their current value).
+     */
+    public static Spinner spinner(Ui.Screen screen, String label,
+            String[] options) {
+        return spinner(screen, label, options, null);
+    }
+
+    public static Spinner spinner(final Ui.Screen screen, final String label,
+            String[] options,
+            final AdapterView.OnItemSelectedListener extra) {
+        MainActivity act = screen.act;
+        TextView labelView = Ui.lineText(act, label);
+        labelView.setTypeface(Typeface.DEFAULT_BOLD);
+        labelView.setTextSize(16);
+        screen.add(labelView, 18);
+        final Spinner spinner = new Spinner(act);
+        ArrayAdapter<String> adapter = new ArrayAdapter<String>(act,
+            android.R.layout.simple_spinner_item, options);
+        adapter.setDropDownViewResource(
+            android.R.layout.simple_spinner_dropdown_item);
+        spinner.setAdapter(adapter);
+        spinner.setPrompt(label);
+        spinner.setMinimumHeight(dp(act, 56));
+        spinner.setSoundEffectsEnabled(true);
+        spinner.setContentDescription(label + (options.length > 0
+            ? ", " + options[0] : ""));
+        spinner.setOnItemSelectedListener(
+            new AdapterView.OnItemSelectedListener() {
+                public void onItemSelected(AdapterView<?> parent, View view,
+                        int position, long id) {
+                    Object item = parent.getItemAtPosition(position);
+                    spinner.setContentDescription(
+                        label + ", " + (item == null ? "" : item.toString()));
+                    if (extra != null) {
+                        extra.onItemSelected(parent, view, position, id);
+                    }
+                }
+                public void onNothingSelected(AdapterView<?> parent) {
+                    spinner.setContentDescription(label);
+                    if (extra != null) extra.onNothingSelected(parent);
+                }
+            });
+        screen.add(spinner, 4);
+        return spinner;
+    }
+
+    /** Field text, never null (not trimmed). */
+    public static String textOf(EditText field) {
+        if (field == null || field.getText() == null) return "";
+        return field.getText().toString();
+    }
+
+    /**
+     * Parse a number field. Commas and spaces are ignored so
+     * "1,000" works. Throws IllegalArgumentException with a plain
+     * message when the field is empty or not a number.
+     */
+    public static double parseNum(EditText field)
+            throws IllegalArgumentException {
+        String raw = textOf(field).trim()
+            .replace(",", "").replace(" ", "");
+        if (raw.isEmpty()) {
+            throw new IllegalArgumentException("Enter a number.");
+        }
+        double value;
+        try {
+            value = Double.parseDouble(raw);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("Enter a number.");
+        }
+        if (Double.isNaN(value) || Double.isInfinite(value)) {
+            throw new IllegalArgumentException("Enter a number.");
+        }
+        return value;
+    }
+
+    /** Add one plain line to a dynamic box (history, laps, results). */
+    private static void boxLine(MainActivity act, LinearLayout box,
+            String text) {
+        TextView tv = Ui.lineText(act, text);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT);
+        p.topMargin = dp(act, 6);
+        box.addView(tv, p);
+    }
+
+    private static LinearLayout box(Ui.Screen screen) {
+        LinearLayout box = new LinearLayout(screen.act);
+        box.setOrientation(LinearLayout.VERTICAL);
+        screen.add(box, 4);
+        return box;
+    }
+
+    private static int prefInt(MainActivity act, String key, int fallback) {
+        try {
+            return Integer.parseInt(ApiClient.pref(act, key).trim());
+        } catch (Exception e) {
+            return fallback;
+        }
+    }
+
+    // ---------- tools list: categories, search, icons ----------
+
+    /**
+     * Tool registry, built for growth (50-70 tools): add one row to
+     * TOOLS with its category name and it appears in that category,
+     * in All tools and in search automatically. Category counts are
+     * counted from the rows, never written by hand. Icons are Android
+     * system drawables, decorative only (Ui.button with icon): the
+     * spoken label stays "Name. Description" in one swipe.
+     */
+    private interface Opener { void open(MainActivity act); }
+
+    private static final class Category {
+        final String name; final String description; final int icon;
+        Category(String name, String description, int icon) {
+            this.name = name; this.description = description;
+            this.icon = icon;
+        }
+    }
+
+    private static final class ToolEntry {
+        final String name; final String description;
+        final String category; final int icon; final Opener opener;
+        ToolEntry(String name, String description, String category,
+                int icon, Opener opener) {
+            this.name = name; this.description = description;
+            this.category = category; this.icon = icon;
+            this.opener = opener;
+        }
+        String label() { return name + ". " + description; }
+    }
+
+    private static Opener nativeTool(final Ui.Factory factory) {
+        return new Opener() {
+            public void open(MainActivity act) { act.navShow(factory); }
+        };
+    }
+    private static Opener webTool(final String toolId) {
+        return new Opener() {
+            public void open(MainActivity act) { act.openWebTool(toolId); }
+        };
+    }
+
+    private static final Category[] CATEGORIES = {
+        new Category("Text and documents",
+            "Read documents, write notes and work with text",
+            android.R.drawable.ic_menu_edit),
+        new Category("Files and media",
+            "File manager, audio, video and voice recording",
+            android.R.drawable.ic_menu_gallery),
+        new Category("Calculator and converters",
+            "Calculator, unit, currency, zakat and percent sums",
+            android.R.drawable.ic_menu_sort_by_size),
+        new Category("Daily and Islamic",
+            "Tasbih counter, stopwatch and age calculator",
+            android.R.drawable.ic_menu_today),
+        new Category("Communication",
+            "WhatsApp links and tools to reach people",
+            android.R.drawable.ic_menu_send),
+        new Category("Device, security and permissions",
+            "App permissions and strong passwords",
+            android.R.drawable.ic_menu_preferences),
+    };
+
+    /** All tools, in the original Home order. */
+    private static ToolEntry[] tools(final MainActivity act) {
+        return new ToolEntry[] {
+            new ToolEntry("Document Reader",
+                "Read PDF, Word, Excel and text files page by page",
+                "Text and documents", android.R.drawable.ic_menu_view,
+                nativeTool(new Ui.Factory() {
+                    public Ui.Screen create() { return DocReader.intro(act); }
+                })),
+            new ToolEntry("Notepad", "Write and save very large notes",
+                "Text and documents", android.R.drawable.ic_menu_edit,
+                nativeTool(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return NativeTools2.notepad(act);
+                    }
+                })),
+            new ToolEntry("File Manager",
+                "Browse this phone, open files and account files",
+                "Files and media", android.R.drawable.ic_menu_myplaces,
+                new Opener() {
+                    public void open(MainActivity a) { FileManager.open(a); }
+                }),
+            new ToolEntry("Calculator",
+                "Labelled calculator with history",
+                "Calculator and converters",
+                android.R.drawable.ic_menu_sort_by_size,
+                nativeTool(new Ui.Factory() {
+                    public Ui.Screen create() { return calculator(act); }
+                })),
+            new ToolEntry("Audio Editor", "Trim audio and export WAV",
+                "Files and media", android.R.drawable.ic_media_play,
+                nativeTool(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return MediaEditors.audioEditor(act);
+                    }
+                })),
+            new ToolEntry("Video Editor",
+                "Trim video, clips and frames",
+                "Files and media", android.R.drawable.ic_menu_slideshow,
+                nativeTool(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return MediaEditors.videoEditor(act);
+                    }
+                })),
+            new ToolEntry("Voice Recorder",
+                "Record, play and download voice",
+                "Files and media", android.R.drawable.ic_btn_speak_now,
+                nativeTool(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return NativeTools2.voiceRecorder(act);
+                    }
+                })),
+            new ToolEntry("Permission Centre",
+                "See and allow app permissions",
+                "Device, security and permissions",
+                android.R.drawable.ic_menu_preferences,
+                nativeTool(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return NativeTools2.permissionCentre(act);
+                    }
+                })),
+            new ToolEntry("Reader", "Read text aloud with voices",
+                "Text and documents", android.R.drawable.ic_btn_speak_now,
+                nativeTool(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return NativeTools2.reader(act);
+                    }
+                })),
+            new ToolEntry("WhatsApp Link Maker",
+                "Make a wa.me chat link",
+                "Communication", android.R.drawable.ic_menu_send,
+                nativeTool(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return NativeTools2.whatsappLink(act);
+                    }
+                })),
+            new ToolEntry("Tasbih Counter",
+                "Count with target and vibration",
+                "Daily and Islamic", android.R.drawable.ic_menu_today,
+                nativeTool(new Ui.Factory() {
+                    public Ui.Screen create() { return tasbih(act); }
+                })),
+            new ToolEntry("Unit and Currency Converter",
+                "Length, weight, temperature, currency",
+                "Calculator and converters",
+                android.R.drawable.ic_menu_directions,
+                nativeTool(new Ui.Factory() {
+                    public Ui.Screen create() { return converter(act); }
+                })),
+            new ToolEntry("Zakat and Percent Calculator",
+                "Zakat 2.5 percent and percent sums",
+                "Calculator and converters",
+                android.R.drawable.ic_menu_agenda,
+                nativeTool(new Ui.Factory() {
+                    public Ui.Screen create() { return zakat(act); }
+                })),
+            new ToolEntry("Age Calculator", "Age and next birthday",
+                "Daily and Islamic", android.R.drawable.ic_menu_my_calendar,
+                nativeTool(new Ui.Factory() {
+                    public Ui.Screen create() { return age(act); }
+                })),
+            new ToolEntry("Text Tools", "Count, case and clean text",
+                "Text and documents",
+                android.R.drawable.ic_menu_sort_alphabetically,
+                nativeTool(new Ui.Factory() {
+                    public Ui.Screen create() { return textTools(act); }
+                })),
+            new ToolEntry("Password Generator",
+                "Strong passwords on this device",
+                "Device, security and permissions",
+                android.R.drawable.ic_lock_idle_lock,
+                nativeTool(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return passwordGenerator(act);
+                    }
+                })),
+            new ToolEntry("Stopwatch", "Timer with laps",
+                "Daily and Islamic", android.R.drawable.ic_lock_idle_alarm,
+                nativeTool(new Ui.Factory() {
+                    public Ui.Screen create() { return stopwatch(act); }
+                })),
+        };
+    }
+
+    /** Total registered tools (Home label stays correct as tools grow). */
+    public static int toolCount(MainActivity act) { return tools(act).length; }
+
+    private static int countIn(ToolEntry[] tools, String category) {
+        int n = 0;
+        for (ToolEntry t : tools) if (t.category.equals(category)) n++;
+        return n;
+    }
+
+    private static void addToolButton(final Ui.Screen screen,
+            LinearLayout box, final ToolEntry tool) {
+        Ui.Action action = new Ui.Action() {
+            public void run() { tool.opener.open(screen.act); }
+        };
+        if (box == null) screen.button(tool.label(), tool.icon, action);
+        else screen.buttonIn(box, tool.label(), tool.icon, action);
+    }
+
+    /**
+     * Tools home: search field first (type to filter every tool by
+     * name, description or category), then All tools, then the
+     * categories. Each category button is one swipe:
+     * "Name, N tools. Description". Tapping opens that category's
+     * tools, one swipe each; Back returns here.
+     */
+    public static Ui.Screen list(final MainActivity act) {
+        final ToolEntry[] all = tools(act);
+        final Ui.Screen screen = new Ui.Screen(act, "Tools");
+        screen.hint("Total " + all.length + " tools in "
+            + CATEGORIES.length + " categories. Search, or swipe to a "
+            + "category and double tap to open it. "
+            + "\u0679\u0648\u0644 \u062a\u0644\u0627\u0634 \u06a9\u0631\u06cc\u06ba "
+            + "\u06cc\u0627 \u0632\u0645\u0631\u06c1 \u0686\u0646\u06cc\u06ba\u06d4");
+        backButton(screen);
+
+        final EditText search = screen.field("Search tools",
+            Ui.INPUT_TEXT,
+            "Type part of a tool name, for example calculator.");
+        final LinearLayout results = new LinearLayout(act);
+        results.setOrientation(LinearLayout.VERTICAL);
+        screen.add(results, 4);
+        search.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int a, int b,
+                    int c) {}
+            public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            public void afterTextChanged(Editable s) {
+                String query = s == null ? ""
+                    : s.toString().trim().toLowerCase(Locale.ENGLISH);
+                results.removeAllViews();
+                if (query.isEmpty()) return;
+                int found = 0;
+                for (ToolEntry t : all) {
+                    String hay = (t.name + " " + t.description + " "
+                        + t.category).toLowerCase(Locale.ENGLISH);
+                    if (hay.contains(query)) found++;
+                }
+                TextView countLine = Ui.lineText(act, found == 0
+                    ? "No tool matches " + query + "."
+                    : "Search results, total " + found
+                        + (found == 1 ? " tool" : " tools"));
+                LinearLayout.LayoutParams p =
+                    new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+                p.topMargin = dp(act, 10);
+                results.addView(countLine, p);
+                for (final ToolEntry t : all) {
+                    String hay = (t.name + " " + t.description + " "
+                        + t.category).toLowerCase(Locale.ENGLISH);
+                    if (hay.contains(query)) {
+                        addToolButton(screen, results, t);
+                    }
+                }
+            }
+        });
+
+        screen.subheading("Categories, total " + CATEGORIES.length
+            + " categories");
+        screen.button("All tools, " + all.length
+                + " tools. Every tool in one list",
+            android.R.drawable.ic_menu_search, new Ui.Action() {
+                public void run() {
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return categoryScreen(act, null);
+                        }
+                    });
+                }
+            });
+        for (final Category cat : CATEGORIES) {
+            int n = countIn(all, cat.name);
+            screen.button(cat.name + ", " + n
+                    + (n == 1 ? " tool. " : " tools. ") + cat.description,
+                cat.icon, new Ui.Action() {
+                    public void run() {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return categoryScreen(act, cat);
+                            }
+                        });
+                    }
+                });
+        }
+        backButton(screen);
+        return screen;
+    }
+
+    /** One category's tools (cat == null means All tools). */
+    private static Ui.Screen categoryScreen(final MainActivity act,
+            Category cat) {
+        ToolEntry[] all = tools(act);
+        String title = cat == null ? "All tools" : cat.name;
+        int n = cat == null ? all.length : countIn(all, cat.name);
+        final Ui.Screen screen = new Ui.Screen(act, title);
+        screen.hint("Total " + n + (n == 1 ? " tool" : " tools")
+            + ". Swipe to a tool and double tap to open it.");
+        backButton(screen);
+        for (ToolEntry t : all) {
+            if (cat == null || t.category.equals(cat.name)) {
+                addToolButton(screen, null, t);
+            }
+        }
+        backButton(screen);
+        return screen;
+    }
+
+    // ---------- Calculator ----------
+
+    /**
+     * Fully labelled calculator, keys in the web order. The display
+     * line speaks the current expression, history lines stay below,
+     * and the last expression + history are remembered in prefs.
+     */
+    public static Ui.Screen calculator(final MainActivity act) {
+        final Ui.Screen screen = new Ui.Screen(act, "Calculator");
+        backButton(screen);
+
+        final String[] expr = { ApiClient.pref(act, "bcw_calc_expr") };
+        final List<String> history = new ArrayList<String>();
+        String savedHistory = ApiClient.pref(act, "bcw_calc_history");
+        if (!savedHistory.isEmpty()) {
+            for (String entry : savedHistory.split("\n")) {
+                if (!entry.trim().isEmpty()) history.add(entry);
+            }
+        }
+
+        final TextView display = screen.line(
+            expr[0].isEmpty() ? "0" : expr[0]);
+        display.setTextSize(28);
+        display.setTypeface(Typeface.DEFAULT_BOLD);
+        screen.placeStatus();
+
+        final LinearLayout historyBox = new LinearLayout(act);
+        historyBox.setOrientation(LinearLayout.VERTICAL);
+
+        final Runnable show = new Runnable() {
+            public void run() {
+                display.setText(expr[0].isEmpty() ? "0" : expr[0]);
+                ApiClient.putPref(act, "bcw_calc_expr", expr[0]);
+            }
+        };
+        final Runnable showHistory = new Runnable() {
+            public void run() {
+                historyBox.removeAllViews();
+                if (history.isEmpty()) {
+                    boxLine(act, historyBox, "No calculations yet.");
+                } else {
+                    boxLine(act, historyBox, "History, " + history.size());
+                    for (int i = 0; i < history.size() && i < 20; i++) {
+                        boxLine(act, historyBox, history.get(i));
+                    }
+                }
+                StringBuilder sb = new StringBuilder();
+                for (String entry : history) {
+                    if (sb.length() > 0) sb.append('\n');
+                    sb.append(entry);
+                }
+                ApiClient.putPref(act, "bcw_calc_history", sb.toString());
+            }
+        };
+
+        // Keys: label, what it types (null = special), spoken name.
+        final String[][] keys = {
+            { "Clear all", null, "Cleared" },
+            { "Backspace", null, null },
+            { "Open bracket", "(", "Open bracket" },
+            { "Close bracket", ")", "Close bracket" },
+            { "7", "7", "7" }, { "8", "8", "8" }, { "9", "9", "9" },
+            { "Divide", "/", "Divide" },
+            { "4", "4", "4" }, { "5", "5", "5" }, { "6", "6", "6" },
+            { "Multiply", "*", "Multiply" },
+            { "1", "1", "1" }, { "2", "2", "2" }, { "3", "3", "3" },
+            { "Minus", "-", "Minus" },
+            { "0", "0", "0" },
+            { "Decimal point", ".", "Decimal point" },
+            { "Percent, remainder", "%", "Percent" },
+            { "Plus", "+", "Plus" },
+            { "Square root", null, "Square root" },
+            { "Square", null, "Square" },
+            { "Plus or minus, change sign", null, "Change sign" },
+            { "Equals", null, null },
+        };
+        for (final String[] key : keys) {
+            screen.button(key[0], new Ui.Action() {
+                public void run() {
+                    String label = key[0];
+                    if (key[1] != null) {
+                        expr[0] += key[1];
+                        show.run();
+                        screen.announce(key[2]);
+                    } else if (label.equals("Clear all")) {
+                        expr[0] = "";
+                        show.run();
+                        screen.announce("Cleared");
+                    } else if (label.equals("Backspace")) {
+                        if (!expr[0].isEmpty()) {
+                            expr[0] = expr[0].substring(0,
+                                expr[0].length() - 1);
+                        }
+                        show.run();
+                        screen.announce(expr[0].isEmpty() ? "0" : expr[0]);
+                    } else if (label.equals("Equals")) {
+                        if (expr[0].isEmpty()) {
+                            screen.err("Enter a calculation first.");
+                            return;
+                        }
+                        try {
+                            double result = ToolLogic.evaluate(expr[0]);
+                            String resultText = ToolLogic.fmt(result);
+                            history.add(0, expr[0] + " = " + resultText);
+                            while (history.size() > 20) {
+                                history.remove(history.size() - 1);
+                            }
+                            showHistory.run();
+                            screen.ok(expr[0] + " equals " + resultText);
+                            expr[0] = resultText;
+                            show.run();
+                        } catch (IllegalArgumentException e) {
+                            screen.err(e.getMessage());
+                        }
+                    } else {
+                        // Square root / Square / Change sign.
+                        try {
+                            double value = ToolLogic.evaluate(
+                                expr[0].isEmpty() ? "0" : expr[0]);
+                            double result;
+                            if (label.equals("Square root")) {
+                                result = Math.sqrt(value);
+                            } else if (label.equals("Square")) {
+                                result = value * value;
+                            } else {
+                                result = -value;
+                            }
+                            if (Double.isNaN(result)
+                                    || Double.isInfinite(result)) {
+                                throw new IllegalArgumentException(
+                                    "Result is not a number");
+                            }
+                            screen.ok(key[2] + " of " + ToolLogic.fmt(value)
+                                + " equals " + ToolLogic.fmt(result));
+                            expr[0] = ToolLogic.fmt(result);
+                            show.run();
+                        } catch (IllegalArgumentException e) {
+                            screen.err(e.getMessage());
+                        }
+                    }
+                }
+            });
+        }
+
+        screen.subheading("History");
+        screen.add(historyBox, 4);
+        showHistory.run();
+        screen.button("Clear history", new Ui.Action() {
+            public void run() {
+                history.clear();
+                showHistory.run();
+                screen.ok("History cleared");
+            }
+        });
+        return screen;
+    }
+
+    // ---------- Tasbih Counter ----------
+
+    private static void vibrate(MainActivity act, long[] pattern) {
+        try {
+            Vibrator vibrator = (Vibrator)
+                act.getSystemService(Context.VIBRATOR_SERVICE);
+            if (vibrator == null || !vibrator.hasVibrator()) return;
+            if (Build.VERSION.SDK_INT >= 26) {
+                vibrator.vibrate(VibrationEffect.createWaveform(pattern, -1));
+            } else {
+                vibrator.vibrate(pattern, -1);
+            }
+        } catch (Exception ignored) {
+            // Vibration is a bonus; never break counting for it.
+        }
+    }
+
+    /**
+     * Counter with target and vibration, saved count/target in the
+     * same prefs the web tool used. The big count button's label
+     * always speaks the current count and target.
+     */
+    public static Ui.Screen tasbih(final MainActivity act) {
+        final Ui.Screen screen = new Ui.Screen(act, "Tasbih Counter");
+        backButton(screen);
+
+        final int[] count = { Math.max(0,
+            prefInt(act, "bcw_tasbih_count", 0)) };
+        final int[] target = { prefInt(act, "bcw_tasbih_target", 33) };
+        if (target[0] < 1) target[0] = 33;
+
+        final TextView display = screen.line(
+            "Count " + count[0] + " of " + target[0]);
+        display.setTextSize(28);
+        display.setTypeface(Typeface.DEFAULT_BOLD);
+        screen.placeStatus();
+
+        final Button[] countBtn = new Button[1];
+        final Runnable show = new Runnable() {
+            public void run() {
+                display.setText("Count " + count[0] + " of " + target[0]);
+                if (countBtn[0] != null) {
+                    countBtn[0].setText("Count, " + count[0] + " of "
+                        + target[0] + ". Tap to add one.");
+                }
+            }
+        };
+        countBtn[0] = screen.button(
+            "Count, " + count[0] + " of " + target[0] + ". Tap to add one.",
+            new Ui.Action() {
+                public void run() {
+                    count[0] += 1;
+                    ApiClient.putPref(act, "bcw_tasbih_count",
+                        String.valueOf(count[0]));
+                    show.run();
+                    if (count[0] == target[0]) {
+                        screen.ok("Target reached. " + count[0]
+                            + " of " + target[0] + ".");
+                        vibrate(act, new long[] { 0, 200, 100, 200 });
+                    } else if (count[0] % 10 == 0) {
+                        screen.info(count[0] + " of " + target[0]);
+                        vibrate(act, new long[] { 0, 40 });
+                    }
+                }
+            });
+
+        // Target choices; a saved custom target is included first so
+        // the spinner always speaks the real current target.
+        final int[] choices = { 33, 99, 100, 500, 1000 };
+        boolean known = false;
+        for (int choice : choices) if (choice == target[0]) known = true;
+        final List<String> options = new ArrayList<String>();
+        if (!known) options.add(String.valueOf(target[0]));
+        for (int choice : choices) options.add(String.valueOf(choice));
+        Spinner targetSpinner = spinner(screen, "Target count",
+            options.toArray(new String[options.size()]),
+            new AdapterView.OnItemSelectedListener() {
+                public void onItemSelected(AdapterView<?> parent, View view,
+                        int position, long id) {
+                    int chosen;
+                    try {
+                        chosen = Integer.parseInt(
+                            String.valueOf(parent.getItemAtPosition(position)));
+                    } catch (Exception e) {
+                        return;
+                    }
+                    if (chosen == target[0]) return; // initial selection
+                    target[0] = chosen;
+                    ApiClient.putPref(act, "bcw_tasbih_target",
+                        String.valueOf(target[0]));
+                    show.run();
+                    screen.ok("Target " + target[0]
+                        + ". Count " + count[0] + ".");
+                }
+                public void onNothingSelected(AdapterView<?> parent) {}
+            });
+        targetSpinner.setSelection(options.indexOf(
+            String.valueOf(target[0])));
+
+        final EditText custom = screen.field("Custom target",
+            Ui.INPUT_NUMBER);
+        screen.button("Set custom target", new Ui.Action() {
+            public void run() {
+                int value;
+                try {
+                    value = Integer.parseInt(textOf(custom).trim());
+                } catch (Exception e) {
+                    value = 0;
+                }
+                if (value < 1) {
+                    screen.err("Enter a target of 1 or more.");
+                    return;
+                }
+                target[0] = value;
+                ApiClient.putPref(act, "bcw_tasbih_target",
+                    String.valueOf(target[0]));
+                show.run();
+                screen.ok("Target " + target[0]
+                    + ". Count " + count[0] + ".");
+            }
+        });
+        screen.button("Reset count to zero", new Ui.Action() {
+            public void run() {
+                count[0] = 0;
+                ApiClient.putPref(act, "bcw_tasbih_count", "0");
+                show.run();
+                screen.ok("Count reset to zero.");
+            }
+        });
+        show.run();
+        return screen;
+    }
+
+    // ---------- Stopwatch ----------
+
+    /**
+     * Start/pause/resume/lap/reset. The display text updates while
+     * running but is never announced per tick; time is announced on
+     * lap, pause and reset only, like the web tool.
+     */
+    public static Ui.Screen stopwatch(final MainActivity act) {
+        final Ui.Screen screen = new Ui.Screen(act, "Stopwatch");
+        backButton(screen);
+
+        final TextView display = screen.line(
+            "Stopwatch, " + ToolLogic.spokenTime(0));
+        display.setTextSize(28);
+        display.setTypeface(Typeface.DEFAULT_BOLD);
+        screen.placeStatus();
+
+        final long[] startedAt = { 0 };
+        final long[] elapsedBefore = { 0 };
+        final boolean[] running = { false };
+        final List<Long> laps = new ArrayList<Long>();
+        final Handler handler = new Handler(Looper.getMainLooper());
+        final LinearLayout lapsBox = new LinearLayout(act);
+        lapsBox.setOrientation(LinearLayout.VERTICAL);
+
+        final Runnable[] tick = new Runnable[1];
+        final Runnable show = new Runnable() {
+            public void run() {
+                long elapsed = elapsedBefore[0] + (running[0]
+                    ? SystemClock.elapsedRealtime() - startedAt[0] : 0);
+                String text = "Stopwatch, " + ToolLogic.spokenTime(elapsed);
+                if (!text.equals(display.getText().toString())) {
+                    display.setText(text);
+                }
+            }
+        };
+        tick[0] = new Runnable() {
+            public void run() {
+                if (!running[0]) return;
+                show.run();
+                handler.postDelayed(tick[0], 100);
+            }
+        };
+        final Runnable showLaps = new Runnable() {
+            public void run() {
+                lapsBox.removeAllViews();
+                if (laps.isEmpty()) {
+                    boxLine(act, lapsBox, "No laps yet.");
+                } else {
+                    boxLine(act, lapsBox, "Laps, " + laps.size());
+                    for (int i = 0; i < laps.size(); i++) {
+                        boxLine(act, lapsBox, "Lap " + (i + 1) + ": "
+                            + ToolLogic.clockTime(laps.get(i)));
+                    }
+                }
+            }
+        };
+
+        final Button[] startBtn = new Button[1];
+        startBtn[0] = screen.button("Start stopwatch", new Ui.Action() {
+            public void run() {
+                if (running[0]) {
+                    screen.info("Stopwatch already running.");
+                    return;
+                }
+                boolean resuming = elapsedBefore[0] > 0;
+                startedAt[0] = SystemClock.elapsedRealtime();
+                running[0] = true;
+                handler.removeCallbacks(tick[0]);
+                handler.post(tick[0]);
+                startBtn[0].setText("Stopwatch running");
+                screen.ok(resuming
+                    ? "Stopwatch resumed." : "Stopwatch started.");
+            }
+        });
+        screen.button("Pause stopwatch", new Ui.Action() {
+            public void run() {
+                if (!running[0]) {
+                    screen.info("Stopwatch is not running.");
+                    return;
+                }
+                elapsedBefore[0] +=
+                    SystemClock.elapsedRealtime() - startedAt[0];
+                running[0] = false;
+                handler.removeCallbacks(tick[0]);
+                startBtn[0].setText("Resume stopwatch");
+                show.run();
+                screen.ok("Paused at "
+                    + ToolLogic.spokenTime(elapsedBefore[0]) + ".");
+            }
+        });
+        screen.button("Lap", new Ui.Action() {
+            public void run() {
+                long lapMs = elapsedBefore[0] + (running[0]
+                    ? SystemClock.elapsedRealtime() - startedAt[0] : 0);
+                laps.add(lapMs);
+                showLaps.run();
+                screen.ok("Lap " + laps.size() + ", "
+                    + ToolLogic.spokenTime(lapMs) + ".");
+            }
+        });
+        screen.button("Reset stopwatch", new Ui.Action() {
+            public void run() {
+                running[0] = false;
+                handler.removeCallbacks(tick[0]);
+                elapsedBefore[0] = 0;
+                laps.clear();
+                showLaps.run();
+                startBtn[0].setText("Start stopwatch");
+                show.run();
+                screen.ok("Stopwatch reset to zero.");
+            }
+        });
+        screen.subheading("Laps");
+        screen.add(lapsBox, 4);
+        showLaps.run();
+        show.run();
+
+        // Leaving the screen stops the ticking; coming back to a
+        // still-running stopwatch restarts the display updates.
+        screen.onHide = new Runnable() {
+            public void run() { handler.removeCallbacks(tick[0]); }
+        };
+        screen.onResume = new Runnable() {
+            public void run() {
+                if (running[0]) {
+                    handler.removeCallbacks(tick[0]);
+                    handler.post(tick[0]);
+                }
+                show.run();
+            }
+        };
+        return screen;
+    }
+
+    // ---------- Password Generator ----------
+
+    /**
+     * Strong passwords made on this device only: never sent
+     * anywhere, never saved. Same labels and strength wording as
+     * the web tool.
+     */
+    public static Ui.Screen passwordGenerator(final MainActivity act) {
+        final Ui.Screen screen = new Ui.Screen(act, "Password Generator");
+        backButton(screen);
+        screen.hint("Passwords are made on this device only. "
+            + "They are not sent anywhere or saved.");
+
+        final EditText length = screen.field("Password length",
+            Ui.INPUT_NUMBER, "Between 8 and 64 characters.");
+        length.setText("16");
+        length.setSelection(length.getText().length());
+        final CheckBox lower = screen.check("Lowercase letters", true);
+        final CheckBox upper = screen.check("Uppercase letters", true);
+        final CheckBox digits = screen.check("Numbers", true);
+        final CheckBox symbols = screen.check("Symbols", true);
+        screen.placeStatus();
+
+        final EditText[] output = new EditText[1];
+        final TextView[] strength = new TextView[1];
+        screen.button("Generate password", new Ui.Action() {
+            public void run() {
+                boolean useLower = lower.isChecked();
+                boolean useUpper = upper.isChecked();
+                boolean useDigits = digits.isChecked();
+                boolean useSymbols = symbols.isChecked();
+                if (!useLower && !useUpper && !useDigits && !useSymbols) {
+                    screen.err("Turn on at least one kind of character.");
+                    return;
+                }
+                int len;
+                try {
+                    len = Integer.parseInt(textOf(length).trim());
+                } catch (Exception e) {
+                    len = 16;
+                }
+                len = Math.min(64, Math.max(8, len));
+                length.setText(String.valueOf(len));
+                String password = ToolLogic.generatePassword(len,
+                    useLower, useUpper, useDigits, useSymbols);
+                output[0].setText(password);
+                output[0].setSelection(password.length());
+                int pool = ToolLogic.poolSize(useLower, useUpper,
+                    useDigits, useSymbols);
+                int bits = ToolLogic.passwordBits(len, pool);
+                String message = "Password ready, " + len
+                    + " characters, about " + bits
+                    + " bits of strength. "
+                    + (bits >= 80 ? "Very strong."
+                        : bits >= 60 ? "Strong."
+                        : "Use a longer password for important accounts.");
+                strength[0].setText(message);
+                screen.ok(message);
+            }
+        });
+        output[0] = screen.field("Generated password", Ui.INPUT_TEXT);
+        output[0].setKeyListener(null); // read-only, like the web tool
+        strength[0] = screen.line("No password generated yet.");
+        screen.button("Copy password", new Ui.Action() {
+            public void run() {
+                if (textOf(output[0]).isEmpty()) {
+                    screen.err("Generate a password first.");
+                    return;
+                }
+                copyText(act, textOf(output[0]), "Password copied.", screen);
+            }
+        });
+        final boolean[] hidden = { false };
+        screen.button("Show or hide password", new Ui.Action() {
+            public void run() {
+                hidden[0] = !hidden[0];
+                String password = textOf(output[0]);
+                output[0].setInputType(hidden[0]
+                    ? Ui.INPUT_PASSWORD : Ui.INPUT_TEXT);
+                output[0].setKeyListener(null);
+                output[0].setText(password);
+                output[0].setSelection(password.length());
+                screen.info(hidden[0]
+                    ? "Password hidden." : "Password shown.");
+            }
+        });
+        return screen;
+    }
+
+    // ---------- Age Calculator ----------
+
+    private static final String[] MONTHS = {
+        "January", "February", "March", "April", "May", "June",
+        "July", "August", "September", "October", "November", "December",
+    };
+
+    /**
+     * Age from date of birth: years/months/days, total days, next
+     * birthday. A native date picker fills the year/month/day
+     * fields, which can also be typed directly.
+     */
+    public static Ui.Screen age(final MainActivity act) {
+        final Ui.Screen screen = new Ui.Screen(act, "Age Calculator");
+        backButton(screen);
+
+        final EditText year = screen.field("Date of birth, year",
+            Ui.INPUT_NUMBER, "For example 1990.");
+        final EditText month = screen.field("Date of birth, month",
+            Ui.INPUT_NUMBER, "Month number, 1 to 12.");
+        final EditText day = screen.field("Date of birth, day",
+            Ui.INPUT_NUMBER, "Day number, 1 to 31.");
+        screen.placeStatus();
+
+        screen.button("Choose date of birth", new Ui.Action() {
+            public void run() {
+                Calendar now = Calendar.getInstance();
+                int y = now.get(Calendar.YEAR);
+                int m = now.get(Calendar.MONTH);
+                int d = now.get(Calendar.DAY_OF_MONTH);
+                try {
+                    int fy = Integer.parseInt(textOf(year).trim());
+                    int fm = Integer.parseInt(textOf(month).trim());
+                    int fd = Integer.parseInt(textOf(day).trim());
+                    if (fy >= 1 && fm >= 1 && fm <= 12
+                            && fd >= 1 && fd <= 31) {
+                        y = fy; m = fm - 1; d = fd;
+                    }
+                } catch (Exception ignored) {
+                    // Start from today when the fields are not filled yet.
+                }
+                DatePickerDialog dialog = new DatePickerDialog(act,
+                    new DatePickerDialog.OnDateSetListener() {
+                        public void onDateSet(DatePicker view,
+                                int chosenYear, int chosenMonth,
+                                int chosenDay) {
+                            year.setText(String.valueOf(chosenYear));
+                            month.setText(String.valueOf(chosenMonth + 1));
+                            day.setText(String.valueOf(chosenDay));
+                            screen.ok("Date of birth set to " + chosenDay
+                                + " " + MONTHS[chosenMonth]
+                                + " " + chosenYear + ".");
+                        }
+                    }, y, m, d);
+                dialog.setTitle("Date of birth");
+                dialog.show();
+            }
+        });
+
+        final LinearLayout resultBox = new LinearLayout(act);
+        resultBox.setOrientation(LinearLayout.VERTICAL);
+        screen.button("Calculate age", new Ui.Action() {
+            public void run() {
+                int y, m, d;
+                try {
+                    y = Integer.parseInt(textOf(year).trim());
+                    m = Integer.parseInt(textOf(month).trim());
+                    d = Integer.parseInt(textOf(day).trim());
+                } catch (Exception e) {
+                    screen.err("Choose a date of birth.");
+                    return;
+                }
+                try {
+                    String[] lines = ToolLogic.ageLines(y, m, d,
+                        Calendar.getInstance());
+                    resultBox.removeAllViews();
+                    StringBuilder spoken = new StringBuilder();
+                    for (String line : lines) {
+                        if (line == null || line.isEmpty()) continue;
+                        boxLine(act, resultBox, line);
+                        if (spoken.length() > 0) spoken.append(". ");
+                        spoken.append(line);
+                    }
+                    screen.ok(spoken.toString());
+                } catch (IllegalArgumentException e) {
+                    screen.err(e.getMessage());
+                }
+            }
+        });
+        screen.add(resultBox, 4);
+        return screen;
+    }
+
+    // ---------- Zakat and Percent Calculator ----------
+
+    /**
+     * Zakat (2.5 percent above nisab) and everyday percent sums,
+     * same labels and result wording as the web tool.
+     */
+    public static Ui.Screen zakat(final MainActivity act) {
+        final Ui.Screen screen =
+            new Ui.Screen(act, "Zakat and Percent Calculator");
+        backButton(screen);
+
+        screen.subheading("Zakat");
+        screen.hint("Zakat is 2.5 percent of zakatable wealth when it "
+            + "reaches the nisab. Enter the nisab value in your "
+            + "currency; this tool does not fetch gold or silver prices.");
+        final EditText wealth = screen.field("Zakatable wealth",
+            INPUT_DECIMAL);
+        final EditText nisab = screen.field("Nisab threshold",
+            INPUT_DECIMAL, "Leave empty if you do not use a nisab.");
+        screen.placeStatus();
+        final TextView[] zakatResult = new TextView[1];
+        screen.button("Calculate zakat", new Ui.Action() {
+            public void run() {
+                double w;
+                try {
+                    w = parseNum(wealth);
+                } catch (IllegalArgumentException e) {
+                    screen.err("Enter zakatable wealth.");
+                    return;
+                }
+                if (w < 0) {
+                    screen.err("Enter zakatable wealth.");
+                    return;
+                }
+                boolean hasNisab = !textOf(nisab).trim().isEmpty();
+                double n = 0;
+                if (hasNisab) {
+                    try {
+                        n = parseNum(nisab);
+                    } catch (IllegalArgumentException e) {
+                        screen.err("Enter nisab threshold as a number.");
+                        return;
+                    }
+                }
+                double due = ToolLogic.zakat(w, n, hasNisab);
+                String message;
+                if (hasNisab && w < n) {
+                    message = "Wealth " + ToolLogic.fmt(w)
+                        + " is below nisab " + ToolLogic.fmt(n)
+                        + ". Zakat due: 0.";
+                } else {
+                    message = "Zakat due: " + ToolLogic.fmt(ToolLogic.money(due))
+                        + " (2.5 percent of " + ToolLogic.fmt(w) + ").";
+                }
+                zakatResult[0].setText(message);
+                screen.ok(message);
+            }
+        });
+        zakatResult[0] = screen.line("Zakat result will appear here.");
+
+        screen.subheading("Percent");
+        final EditText percent = screen.field("Percent", INPUT_DECIMAL);
+        final EditText ofAmount = screen.field("Of amount", INPUT_DECIMAL);
+        final TextView[] percentResult = new TextView[1];
+        screen.button("Calculate percent", new Ui.Action() {
+            public void run() {
+                double p, a;
+                try {
+                    p = parseNum(percent);
+                    a = parseNum(ofAmount);
+                } catch (IllegalArgumentException e) {
+                    screen.err("Enter percent and amount.");
+                    return;
+                }
+                double part = ToolLogic.percentOf(p, a);
+                String message = ToolLogic.fmt(p) + " percent of "
+                    + ToolLogic.fmt(a) + " = " + ToolLogic.fmt(ToolLogic.money(part))
+                    + ". After increase: " + ToolLogic.fmt(ToolLogic.money(a + part))
+                    + ". After decrease or discount: "
+                    + ToolLogic.fmt(ToolLogic.money(a - part)) + ".";
+                percentResult[0].setText(message);
+                screen.ok(message);
+            }
+        });
+        percentResult[0] = screen.line("Percent result will appear here.");
+        return screen;
+    }
+
+    // ---------- Unit and Currency Converter ----------
+
+    private static void setSpinnerOptions(MainActivity act, Spinner spinner,
+            String[] options, int selection) {
+        ArrayAdapter<String> adapter = new ArrayAdapter<String>(act,
+            android.R.layout.simple_spinner_item, options);
+        adapter.setDropDownViewResource(
+            android.R.layout.simple_spinner_dropdown_item);
+        spinner.setAdapter(adapter);
+        if (options.length > 0) {
+            spinner.setSelection(
+                Math.min(selection, options.length - 1));
+        }
+    }
+
+    private static String selectedOf(Spinner spinner) {
+        Object item = spinner.getSelectedItem();
+        return item == null ? "" : item.toString();
+    }
+
+    /**
+     * Unit conversion (length, weight, temperature, volume) plus
+     * currency conversion with a rate the user enters. No live
+     * currency rates are fetched; the rate field says so plainly,
+     * exactly like the web tool.
+     */
+    public static Ui.Screen converter(final MainActivity act) {
+        final Ui.Screen screen =
+            new Ui.Screen(act, "Unit and Currency Converter");
+        backButton(screen);
+
+        screen.subheading("Units");
+        final String[] categories = ToolLogic.CONV_CATEGORIES;
+        final String[] category = {
+            categories.length > 0 ? categories[0] : "" };
+        final Spinner[] fromUnit = new Spinner[1];
+        final Spinner[] toUnit = new Spinner[1];
+
+        spinner(screen, "Conversion type", categories,
+            new AdapterView.OnItemSelectedListener() {
+                public void onItemSelected(AdapterView<?> parent, View view,
+                        int position, long id) {
+                    String chosen = String.valueOf(
+                        parent.getItemAtPosition(position));
+                    if (chosen.equals(category[0])) return; // initial
+                    category[0] = chosen;
+                    String[] units = ToolLogic.unitsFor(category[0]);
+                    setSpinnerOptions(act, fromUnit[0], units, 0);
+                    setSpinnerOptions(act, toUnit[0], units, 1);
+                }
+                public void onNothingSelected(AdapterView<?> parent) {}
+            });
+        final EditText amount = screen.field("Amount", INPUT_DECIMAL);
+        String[] units = ToolLogic.unitsFor(category[0]);
+        fromUnit[0] = spinner(screen, "From unit", units);
+        toUnit[0] = spinner(screen, "To unit", units);
+        toUnit[0].setSelection(Math.min(1, Math.max(0, units.length - 1)));
+        screen.placeStatus();
+        final TextView[] result = new TextView[1];
+        screen.button("Convert", new Ui.Action() {
+            public void run() {
+                double value;
+                try {
+                    value = parseNum(amount);
+                } catch (IllegalArgumentException e) {
+                    screen.err("Enter an amount.");
+                    return;
+                }
+                String from = selectedOf(fromUnit[0]);
+                String to = selectedOf(toUnit[0]);
+                double out = ToolLogic.convert(category[0], value, from, to);
+                String message = ToolLogic.fmt(value) + " " + from
+                    + " = " + ToolLogic.fmt(out) + " " + to;
+                result[0].setText(message);
+                screen.ok(message);
+            }
+        });
+        result[0] = screen.line("Result will appear here.");
+
+        screen.subheading("Currency");
+        screen.hint("Enter today's rate yourself; "
+            + "this tool does not fetch live rates.");
+        final EditText curAmount = screen.field("Currency amount",
+            INPUT_DECIMAL);
+        final EditText curFrom = screen.field("From currency code",
+            Ui.INPUT_TEXT, "For example USD.");
+        final EditText curTo = screen.field("To currency code",
+            Ui.INPUT_TEXT, "For example PKR.");
+        final EditText curRate = screen.field(
+            "Rate: 1 unit of from-currency equals how many to-currency",
+            INPUT_DECIMAL);
+        final TextView[] curResult = new TextView[1];
+        screen.button("Convert currency", new Ui.Action() {
+            public void run() {
+                double value, rate;
+                try {
+                    value = parseNum(curAmount);
+                    rate = parseNum(curRate);
+                } catch (IllegalArgumentException e) {
+                    screen.err("Enter amount and rate.");
+                    return;
+                }
+                if (value == 0 || rate == 0) {
+                    screen.err("Enter amount and rate.");
+                    return;
+                }
+                String fromCode = textOf(curFrom).trim()
+                    .toUpperCase(Locale.ENGLISH);
+                String toCode = textOf(curTo).trim()
+                    .toUpperCase(Locale.ENGLISH);
+                String message = ToolLogic.fmt(value) + " "
+                    + (fromCode.isEmpty() ? "from" : fromCode)
+                    + " = " + ToolLogic.fmt(ToolLogic.money(value * rate)) + " "
+                    + (toCode.isEmpty() ? "to" : toCode)
+                    + " at rate " + ToolLogic.fmt(rate);
+                curResult[0].setText(message);
+                screen.ok(message);
+            }
+        });
+        curResult[0] = screen.line("Currency result will appear here.");
+        return screen;
+    }
+
+    // ---------- Text Tools ----------
+
+    /**
+     * Counts and case/clean-up transforms. A transform replaces the
+     * text and is announced with its new counts; the counts line
+     * also updates live while typing (text only, never announced
+     * per keystroke).
+     */
+    public static Ui.Screen textTools(final MainActivity act) {
+        final Ui.Screen screen = new Ui.Screen(act, "Text Tools");
+        backButton(screen);
+
+        final EditText text = screen.field("Text", Ui.INPUT_MULTILINE);
+        text.setMinLines(5);
+        final TextView counts = screen.line("0 characters, 0 words, 0 lines");
+        screen.placeStatus();
+
+        final Runnable updateCounts = new Runnable() {
+            public void run() {
+                int[] c = ToolLogic.counts(textOf(text));
+                counts.setText(c[0] + " characters, " + c[1]
+                    + " words, " + c[2] + " lines");
+            }
+        };
+        text.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start,
+                    int count, int after) {}
+            public void onTextChanged(CharSequence s, int start,
+                    int before, int count) {}
+            public void afterTextChanged(Editable s) {
+                updateCounts.run();
+            }
+        });
+        updateCounts.run();
+
+        screen.button("Count characters and words", new Ui.Action() {
+            public void run() {
+                updateCounts.run();
+                screen.ok(counts.getText().toString());
+            }
+        });
+
+        // Transform buttons: button label, spoken name, operation.
+        final String[][] transforms = {
+            { "UPPERCASE", "Uppercase" },
+            { "lowercase", "Lowercase" },
+            { "Title Case Every Word", "Title case" },
+            { "Sentence case", "Sentence case" },
+            { "Remove extra spaces", "Remove extra spaces" },
+            { "Remove empty lines", "Remove empty lines" },
+            { "Reverse text", "Reverse" },
+        };
+        for (final String[] transform : transforms) {
+            screen.button(transform[0], new Ui.Action() {
+                public void run() {
+                    String value = textOf(text);
+                    String result;
+                    if (transform[0].equals("UPPERCASE")) {
+                        result = ToolLogic.upper(value);
+                    } else if (transform[0].equals("lowercase")) {
+                        result = ToolLogic.lower(value);
+                    } else if (transform[0].equals("Title Case Every Word")) {
+                        result = ToolLogic.titleCase(value);
+                    } else if (transform[0].equals("Sentence case")) {
+                        result = ToolLogic.sentenceCase(value);
+                    } else if (transform[0].equals("Remove extra spaces")) {
+                        result = ToolLogic.removeExtraSpaces(value);
+                    } else if (transform[0].equals("Remove empty lines")) {
+                        result = ToolLogic.removeEmptyLines(value);
+                    } else {
+                        result = ToolLogic.reverse(value);
+                    }
+                    text.setText(result);
+                    text.setSelection(result.length());
+                    updateCounts.run();
+                    screen.ok(transform[1] + " done. "
+                        + counts.getText().toString() + ".");
+                }
+            });
+        }
+        screen.button("Copy text", new Ui.Action() {
+            public void run() {
+                if (textOf(text).isEmpty()) {
+                    screen.err("Nothing to copy. Enter text first.");
+                    return;
+                }
+                copyText(act, textOf(text), "Text copied.", screen);
+            }
+        });
+        screen.button("Clear text", new Ui.Action() {
+            public void run() {
+                text.setText("");
+                updateCounts.run();
+                screen.ok("Text cleared.");
+            }
+        });
+        return screen;
+    }
+}

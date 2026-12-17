@@ -57,11 +57,112 @@ export async function getJsonSetting(env, key, fallback) {
   }
 }
 
+/** Boolean setting stored as "1"/"0" (e.g. allow_vpn, default off). */
+export async function getBoolSetting(env, key, fallback = false) {
+  const raw = await getSetting(env, key, null);
+  if (raw === null || raw === undefined) return fallback;
+  return ["1", "true", "yes", "on"].includes(String(raw).trim().toLowerCase());
+}
+
 // ---------- Users ----------
 
-export function userSearchFields(u) {
+// Gender (required at registration since 2026-12-17; existing users may
+// have NULL until they set it via POST /api/me/gender).
+export const GENDER_VALUES = ["male", "female", "other"];
+export const GENDER_URDU = { male: "مرد", female: "عورت", other: "دیگر" };
+
+/** "Male" / " female " -> "male" / "female"; anything else -> "". */
+export function normalizeGender(value) {
+  const g = String(value ?? "").trim().toLowerCase();
+  return GENDER_VALUES.includes(g) ? g : "";
+}
+
+let usersGenderReady = false;
+/**
+ * Additive migration, same pattern as admins.permissions: add
+ * users.gender once on live databases created before it existed.
+ * Must run before any INSERT/UPDATE/SELECT that names the column.
+ * (SELECT * and publicUser tolerate the column being absent.)
+ */
+export async function ensureUsersGenderColumn(env) {
+  if (usersGenderReady) return;
+  const cols = await all(env, "PRAGMA table_info(users)");
+  if (cols.length && !cols.some((c) => c.name === "gender")) {
+    try {
+      await run(env, "ALTER TABLE users ADD COLUMN gender TEXT");
+    } catch (err) {
+      // Another isolate may have added it first; that is fine.
+      if (!/duplicate column/i.test(String(err?.message || err))) throw err;
+    }
+  }
+  usersGenderReady = true;
+}
+
+// Approval-request block (2026-12-17): an admin (approveUsers or
+// communityModeration right; owner always) can stop one user from
+// sending approval requests -- name-change requests and community
+// group/channel submissions. Stored as users.approval_requests_blocked
+// (1 = blocked, default 0). The account itself keeps working; this is
+// NOT the account block (users.status = 'blocked').
+export const APPROVAL_BLOCKED_MESSAGE =
+  "You cannot send approval requests. Please contact the admin team. "
+  + "آپ منظوری کی درخواستیں نہیں بھیج سکتے۔ براہ کرم ایڈمن ٹیم سے رابطہ کریں۔";
+
+let usersApprovalBlockedReady = false;
+/**
+ * Additive migration, same pattern as users.gender: add
+ * users.approval_requests_blocked once on live databases created
+ * before it existed. Must run before any INSERT/UPDATE/SELECT that
+ * names the column. (SELECT * and publicUser tolerate it absent.)
+ */
+export async function ensureUsersApprovalBlockedColumn(env) {
+  if (usersApprovalBlockedReady) return;
+  const cols = await all(env, "PRAGMA table_info(users)");
+  if (cols.length && !cols.some((c) => c.name === "approval_requests_blocked")) {
+    try {
+      await run(env,
+        "ALTER TABLE users ADD COLUMN approval_requests_blocked "
+        + "INTEGER NOT NULL DEFAULT 0");
+    } catch (err) {
+      // Another isolate may have added it first; that is fine.
+      if (!/duplicate column/i.test(String(err?.message || err))) throw err;
+    }
+  }
+  usersApprovalBlockedReady = true;
+}
+
+/** Current approval-request block state for one user (fresh read). */
+export async function approvalBlockedFor(env, userId) {
+  await ensureUsersApprovalBlockedColumn(env);
+  const row = await first(env,
+    "SELECT approval_requests_blocked FROM users WHERE id = ?", userId);
+  return Boolean(row?.approval_requests_blocked);
+}
+
+/**
+ * Gate for approval-request submissions (name change, community):
+ * throws the plain English + Urdu notice when the admin team has
+ * blocked this user from sending approval requests.
+ */
+export async function assertApprovalRequestsAllowed(env, user) {
+  if (await approvalBlockedFor(env, user.id)) {
+    throw new ApiError(403, "approval_blocked", APPROVAL_BLOCKED_MESSAGE);
+  }
+}
+
+export function userSearchFields(u,
+    { includeEmail = true, includeWhatsapp = true } = {}) {
   return [
-    u.id, u.name, u.email, u.whatsapp, u.status,
+    u.id, u.name,
+    // Admin search without the viewEmail/viewPhone right passes false
+    // here so a hidden contact value can never produce a match. The
+    // stored search_text always keeps both (internal column only).
+    includeEmail ? u.email : "",
+    includeWhatsapp ? u.whatsapp : "",
+    u.status,
+    // Gender in English + Urdu, so admin search finds مرد / عورت / دیگر
+    // as well as male / female / other.
+    u.gender, GENDER_URDU[u.gender] || "",
     u.device_id, u.device_name, u.device_company, u.os, u.os_version,
     u.app_version, u.language, u.last_city, u.last_region, u.last_country,
   ];
@@ -80,7 +181,11 @@ export function publicUser(u) {
     name: u.name,
     email: u.email,
     whatsapp: u.whatsapp,
+    gender: u.gender || "",
     status: u.status,
+    // True when the admin team blocked this user from sending
+    // approval requests (name change / community submissions).
+    approvalBlocked: Boolean(u.approval_requests_blocked),
     emailVerified: Boolean(u.email_verified_at),
     deviceId: u.device_id || "",
     deviceName: u.device_name || "",
@@ -191,4 +296,96 @@ export async function logSecurityEvent(env, type, detail = "", ip = "", userId =
   } catch {
     // Logging must never break the request it describes.
   }
+}
+
+// ---------- Community submissions (WhatsApp groups / YouTube channels) ----------
+// Approved users submit a group/channel link; an admin with the
+// communityModeration right approves it before it shows publicly.
+// Each section has a mode setting: off (visible, "coming soon",
+// submissions closed; the default), on (open), hidden (section and
+// list not shown). Table created additively, same pattern as chat /
+// name-change tables, so the live database needs no manual migration.
+
+export const COMMUNITY_TYPES = ["whatsapp_group", "youtube_channel"];
+export const COMMUNITY_MODES = ["off", "on", "hidden"];
+export const COMMUNITY_MODE_KEYS = {
+  whatsapp_group: "community_whatsapp_mode",
+  youtube_channel: "community_youtube_mode",
+};
+
+/** "whatsapp" / "youtube" / full type -> full type, else "". */
+export function normalizeCommunityType(value) {
+  const t = String(value ?? "").trim().toLowerCase();
+  if (["whatsapp_group", "whatsapp", "whatsapp-group", "group"].includes(t)) {
+    return "whatsapp_group";
+  }
+  if (["youtube_channel", "youtube", "youtube-channel", "channel"].includes(t)) {
+    return "youtube_channel";
+  }
+  return "";
+}
+
+export function normalizeCommunityMode(value) {
+  const m = String(value ?? "").trim().toLowerCase();
+  return COMMUNITY_MODES.includes(m) ? m : "off";
+}
+
+/** { whatsapp_group: mode, youtube_channel: mode }, default "off". */
+export async function getCommunityModes(env) {
+  const modes = {};
+  for (const type of COMMUNITY_TYPES) {
+    modes[type] = normalizeCommunityMode(
+      await getSetting(env, COMMUNITY_MODE_KEYS[type], "off"));
+  }
+  return modes;
+}
+
+const COMMUNITY_COLUMNS = {
+  id: "TEXT PRIMARY KEY",
+  type: "TEXT NOT NULL CHECK (type IN ('whatsapp_group', 'youtube_channel'))",
+  submitted_name: "TEXT NOT NULL DEFAULT ''",
+  verified_name: "TEXT NOT NULL DEFAULT ''",
+  link: "TEXT NOT NULL",
+  description: "TEXT NOT NULL DEFAULT ''",
+  approx_members: "INTEGER",
+  members_as_of: "TEXT",
+  status: "TEXT NOT NULL DEFAULT 'pending' "
+    + "CHECK (status IN ('pending', 'approved', 'rejected', 'removed'))",
+  user_id: "TEXT NOT NULL",
+  created_at: "TEXT NOT NULL",
+  reviewed_by: "TEXT",
+  reviewed_at: "TEXT",
+  fail_count: "INTEGER NOT NULL DEFAULT 0",
+  last_checked_at: "TEXT",
+  last_check_ok: "INTEGER",
+};
+
+let communityTableReady = false;
+export async function ensureCommunityTable(env) {
+  if (communityTableReady) return;
+  const colsSql = Object.entries(COMMUNITY_COLUMNS)
+    .map(([name, def]) => `${name} ${def}`).join(",\n    ");
+  await run(env, `CREATE TABLE IF NOT EXISTS community_submissions (\n    ${colsSql}\n  )`);
+  // Additive: if an older/partial table already exists, add any
+  // missing column (CHECK constraints cannot be added this way, which
+  // is fine — the handlers validate values before writing).
+  const cols = await all(env, "PRAGMA table_info(community_submissions)");
+  for (const [name, def] of Object.entries(COMMUNITY_COLUMNS)) {
+    if (name !== "id" && !cols.some((c) => c.name === name)) {
+      try {
+        await run(env,
+          `ALTER TABLE community_submissions ADD COLUMN ${name} `
+          + def.replace(/CHECK \([^)]*\)/, "").replace(/NOT NULL/g, "").trim());
+      } catch (err) {
+        if (!/duplicate column/i.test(String(err?.message || err))) throw err;
+      }
+    }
+  }
+  await run(env, "CREATE INDEX IF NOT EXISTS idx_community_status_type "
+    + "ON community_submissions (status, type, created_at)");
+  await run(env, "CREATE INDEX IF NOT EXISTS idx_community_user_status "
+    + "ON community_submissions (user_id, status)");
+  await run(env, "CREATE INDEX IF NOT EXISTS idx_community_link "
+    + "ON community_submissions (link)");
+  communityTableReady = true;
 }

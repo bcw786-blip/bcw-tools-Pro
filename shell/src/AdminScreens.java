@@ -3,6 +3,9 @@ package __PACKAGE__;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.View;
@@ -31,6 +34,8 @@ public final class AdminScreens {
     // Per-admin rights, same keys/labels/defaults as the web admin.
     static final String[][] PERMISSIONS = {
         {"viewUsers", "View users and statistics", "1"},
+        {"viewPhone", "See phone number of users", "0"},
+        {"viewEmail", "See email of users", "0"},
         {"approveUsers", "Approve users", "1"},
         {"blockUsers", "Block and unblock users", "1"},
         {"copyUsers", "Copy user details", "1"},
@@ -42,6 +47,8 @@ public final class AdminScreens {
         {"manageAdmins", "Manage admin team and rights", "0"},
         {"chatModeration",
             "Chat: read admin team messages, reply, delete public messages, mute users", "0"},
+        {"communityModeration",
+            "Community: approve WhatsApp groups and YouTube channels", "0"},
     };
 
     private static void saveAdmin(MainActivity act, JSONObject data) {
@@ -61,6 +68,7 @@ public final class AdminScreens {
         }
     }
     private static void clearAdmin(MainActivity act) {
+        AdminNotify.cancel(act);
         ApiClient.setToken(act, "");
         ApiClient.putPref(act, "bcw_admin_role", "");
         ApiClient.putPref(act, "bcw_admin_email", "");
@@ -290,6 +298,7 @@ public final class AdminScreens {
 
     // ---------- dashboard ----------
     public static Ui.Screen dashboard(final MainActivity act) {
+        AdminNotify.schedule(act);
         final Ui.Screen screen = new Ui.Screen(act, "BCW Admin");
         final android.widget.LinearLayout body = new android.widget.LinearLayout(act);
         body.setOrientation(android.widget.LinearLayout.VERTICAL);
@@ -353,7 +362,65 @@ public final class AdminScreens {
             addLine(act, body, "Signed in as: " + email + ", "
                 + (owner ? "owner" : "team admin"));
         }
+        addSub(act, body, "Notifications");
+        addLine(act, body, "BCW Admin checks about every 15 minutes "
+            + "for new users waiting for approval, name change "
+            + "requests and chat messages, and sends a notification. "
+            + "15 minutes is the shortest time Android allows.");
+        if (Build.VERSION.SDK_INT >= 33
+                && !AdminNotify.notificationsAllowed(act)) {
+            addButton(act, body, "Allow notifications", new Ui.Action() {
+                public void run() {
+                    act.requestNativePermission(
+                        "android.permission.POST_NOTIFICATIONS",
+                        new Runnable() {
+                            public void run() {
+                                AdminNotify.schedule(act);
+                                if (AdminNotify.notificationsAllowed(act)) {
+                                    act.announceCurrent(
+                                        "Notifications allowed. BCW Admin "
+                                            + "will alert you about new "
+                                            + "users, name change requests "
+                                            + "and chat messages.");
+                                    refreshDashboard(act, screen, body);
+                                } else {
+                                    act.announceCurrent(
+                                        "Notifications are still not "
+                                            + "allowed. Tap Allow "
+                                            + "notifications and choose Allow.");
+                                }
+                            }
+                        });
+                }
+            });
+        } else {
+            addLine(act, body, "Notifications are allowed.");
+        }
         JSONObject cats = ApiClient.obj(stats, "categories");
+        // Counts on screen = seen: seed the alert baseline from them.
+        AdminNotify.seedBaseline(act,
+            cats.has("waiting") ? cats.optInt("waiting", 0)
+                : stats.has("waitingUsers")
+                    ? stats.optInt("waitingUsers", 0) : -1,
+            stats.has("pendingNameChanges")
+                ? stats.optInt("pendingNameChanges", 0) : -1,
+            -1);
+        if (ApiClient.can(act, "viewUsers")
+                || ApiClient.can(act, "approveUsers")
+                || ApiClient.can(act, "communityModeration")) {
+            addSub(act, body, "Approvals");
+            addButton(act, body,
+                "Approvals, " + pendingApprovalsTotal(stats) + " waiting",
+                new Ui.Action() {
+                    public void run() {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return approvals(act, stats);
+                            }
+                        });
+                    }
+                });
+        }
         if (ApiClient.can(act, "viewUsers")) {
             addSub(act, body, "Users");
             String[][] categories = {
@@ -405,21 +472,6 @@ public final class AdminScreens {
                     + stats.optInt("guestVisitsToday", 0) + " visits");
             }
         }
-        if (ApiClient.can(act, "approveUsers")) {
-            addSub(act, body, "Name change requests");
-            int pendingNames = stats.optInt("pendingNameChanges", 0);
-            addButton(act, body,
-                "Name change requests, " + pendingNames + " waiting",
-                new Ui.Action() {
-                    public void run() {
-                        act.navShow(new Ui.Factory() {
-                            public Ui.Screen create() {
-                                return nameChanges(act);
-                            }
-                        });
-                    }
-                });
-        }
         if (ApiClient.can(act, "chatModeration")) {
             addSub(act, body, "Chat");
             final Button chatBtn = addButton(act, body, "Chat", new Ui.Action() {
@@ -433,6 +485,7 @@ public final class AdminScreens {
                 new ApiClient.Callback() {
                     public void onOk(JSONObject data) {
                         int n = ApiClient.i(data, "unreadTotal");
+                        AdminNotify.seedBaseline(act, -1, -1, n);
                         if (n > 0 && act.isCurrent(screen)) {
                             chatBtn.setText("Chat, " + n + " unread");
                         }
@@ -568,6 +621,474 @@ public final class AdminScreens {
                 }
             });
     }
+    // ---------- approvals hub ----------
+    private static int waitingUsersCount(JSONObject stats) {
+        JSONObject cats = ApiClient.obj(stats, "categories");
+        int n = cats.has("waiting") ? cats.optInt("waiting", 0)
+            : stats.optInt("waitingUsers", 0);
+        return Math.max(0, n);
+    }
+    private static int pendingApprovalsTotal(JSONObject stats) {
+        if (stats != null && stats.has("pendingApprovalsTotal")) {
+            return Math.max(0, stats.optInt("pendingApprovalsTotal", 0));
+        }
+        if (stats == null) return 0;
+        return waitingUsersCount(stats)
+            + Math.max(0, stats.optInt("pendingNameChanges", 0))
+            + Math.max(0, stats.optInt("pendingCommunityWhatsapp", 0))
+            + Math.max(0, stats.optInt("pendingCommunityYoutube", 0));
+    }
+
+    public static Ui.Screen approvals(final MainActivity act,
+                                      final JSONObject initialStats) {
+        final Ui.Screen screen = new Ui.Screen(act, "Approvals");
+        final android.widget.LinearLayout body =
+            new android.widget.LinearLayout(act);
+        body.setOrientation(android.widget.LinearLayout.VERTICAL);
+        screen.add(body);
+        final JSONObject[] currentStats = {
+            initialStats == null ? new JSONObject() : initialStats};
+        final Ui.Action paint = new Ui.Action() {
+            public void run() {
+                JSONObject stats = currentStats[0];
+                body.removeAllViews();
+                addLine(act, body, "Approvals, "
+                    + pendingApprovalsTotal(stats) + " waiting in total.");
+                boolean any = false;
+                if (ApiClient.can(act, "viewUsers")) {
+                    any = true;
+                    addButton(act, body, "New users, "
+                        + waitingUsersCount(stats) + " waiting",
+                        new Ui.Action() {
+                            public void run() {
+                                act.navShow(new Ui.Factory() {
+                                    public Ui.Screen create() {
+                                        return userList(act, "waiting",
+                                            "Waiting for approval users");
+                                    }
+                                });
+                            }
+                        });
+                }
+                if (ApiClient.can(act, "approveUsers")) {
+                    any = true;
+                    addButton(act, body, "Name changes, "
+                        + Math.max(0,
+                            stats.optInt("pendingNameChanges", 0))
+                        + " waiting", new Ui.Action() {
+                            public void run() {
+                                act.navShow(new Ui.Factory() {
+                                    public Ui.Screen create() {
+                                        return nameChanges(act);
+                                    }
+                                });
+                            }
+                        });
+                }
+                if (ApiClient.can(act, "communityModeration")) {
+                    any = true;
+                    addButton(act, body, "WhatsApp groups, "
+                        + Math.max(0,
+                            stats.optInt("pendingCommunityWhatsapp", 0))
+                        + " waiting", new Ui.Action() {
+                            public void run() {
+                                act.navShow(new Ui.Factory() {
+                                    public Ui.Screen create() {
+                                        return communityModeration(act,
+                                            "whatsapp_group");
+                                    }
+                                });
+                            }
+                        });
+                    addButton(act, body, "YouTube channels, "
+                        + Math.max(0,
+                            stats.optInt("pendingCommunityYoutube", 0))
+                        + " waiting", new Ui.Action() {
+                            public void run() {
+                                act.navShow(new Ui.Factory() {
+                                    public Ui.Screen create() {
+                                        return communityModeration(act,
+                                            "youtube_channel");
+                                    }
+                                });
+                            }
+                        });
+                }
+                if (!any) {
+                    addLine(act, body,
+                        "No approval sections are available for your rights.");
+                }
+            }
+        };
+        paint.run();
+        final Ui.Action refresh = new Ui.Action() {
+            public void run() {
+                ApiClient.get(act, "/api/admin/stats", true,
+                    new ApiClient.Callback() {
+                        public void onOk(JSONObject data) {
+                            if (!act.isCurrent(screen)) return;
+                            currentStats[0] = data;
+                            paint.run();
+                        }
+                        public void onError(ApiClient.ApiException e) {
+                            if (!act.isCurrent(screen)) return;
+                            if (handle401(act, e)) return;
+                            // Keep the counts we already have.
+                            if (e.status != 403) screen.err(e.getMessage());
+                        }
+                    });
+            }
+        };
+        screen.placeStatus();
+        screen.button("Back", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        screen.onResume = new Runnable() {
+            public void run() { refresh.run(); }
+        };
+        refresh.run();
+        return screen;
+    }
+
+    // ---------- community moderation ----------
+    private static boolean isWhatsappCommunity(String type) {
+        return "whatsapp_group".equals(type);
+    }
+    private static String communityKind(String type) {
+        return isWhatsappCommunity(type) ? "WhatsApp group" : "YouTube channel";
+    }
+    private static String communityKindPlural(String type) {
+        return isWhatsappCommunity(type)
+            ? "WhatsApp groups" : "YouTube channels";
+    }
+    private static String communityDisplayName(JSONObject item, String type) {
+        String name = ApiClient.s(item, "verifiedName").trim();
+        if (name.isEmpty()) name = ApiClient.s(item, "submittedName").trim();
+        return name.isEmpty() ? communityKind(type) : name;
+    }
+
+    public static Ui.Screen communityModeration(final MainActivity act,
+                                                final String type) {
+        final String plural = communityKindPlural(type);
+        final Ui.Screen screen = new Ui.Screen(act, plural + " approvals");
+        final String[] status = {"pending"};
+        final android.widget.LinearLayout listBox =
+            new android.widget.LinearLayout(act);
+        listBox.setOrientation(android.widget.LinearLayout.VERTICAL);
+        final Button[] waitingBtn = new Button[1];
+        final Button[] approvedBtn = new Button[1];
+        final Ui.Action[] loadHolder = new Ui.Action[1];
+        waitingBtn[0] = screen.button("", new Ui.Action() {
+            public void run() {
+                status[0] = "pending";
+                loadHolder[0].run();
+            }
+        });
+        approvedBtn[0] = screen.button("", new Ui.Action() {
+            public void run() {
+                status[0] = "approved";
+                loadHolder[0].run();
+            }
+        });
+        screen.add(listBox);
+        screen.placeStatus();
+        screen.button("Back", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        loadHolder[0] = new Ui.Action() {
+            public void run() {
+                boolean pending = "pending".equals(status[0]);
+                waitingBtn[0].setText("Show waiting " + plural
+                    + (pending ? ", selected" : ""));
+                approvedBtn[0].setText("Show approved " + plural
+                    + (pending ? "" : ", selected"));
+                listBox.removeAllViews();
+                listBox.addView(Ui.lineText(act, "Loading, please wait"));
+                String path = "/api/admin/community?status="
+                    + ApiClient.enc(status[0])
+                    + "&type=" + ApiClient.enc(type);
+                ApiClient.get(act, path, true, new ApiClient.Callback() {
+                    public void onOk(JSONObject data) {
+                        if (!act.isCurrent(screen)) return;
+                        listBox.removeAllViews();
+                        JSONArray items = ApiClient.arr(data, "items");
+                        if (items.length() == 0) {
+                            items = ApiClient.arr(data, "submissions");
+                        }
+                        if (items.length() == 0) {
+                            addLine(act, listBox, pending
+                                ? "No " + plural
+                                    + " waiting for approval."
+                                : "No approved " + plural + " yet.");
+                            return;
+                        }
+                        addLine(act, listBox, pending
+                            ? "Total " + items.length() + " " + plural
+                                + " waiting for approval."
+                            : "Total " + items.length() + " approved "
+                                + plural + ".");
+                        for (int idx = 0; idx < items.length(); idx++) {
+                            final JSONObject item =
+                                items.optJSONObject(idx);
+                            if (item == null) continue;
+                            String verified =
+                                ApiClient.s(item, "verifiedName").trim();
+                            String submitted =
+                                ApiClient.s(item, "submittedName").trim();
+                            StringBuilder label = new StringBuilder(
+                                communityDisplayName(item, type));
+                            label.append(". ");
+                            if (verified.isEmpty()) {
+                                label.append("Verified name not known yet. ");
+                            } else if (!submitted.isEmpty()
+                                    && !submitted.equals(verified)) {
+                                label.append("Submitted name: ")
+                                    .append(submitted).append(". ");
+                            }
+                            String submitter =
+                                ApiClient.s(item, "submitterName").trim();
+                            if (!submitter.isEmpty()) {
+                                label.append("Submitted by ")
+                                    .append(submitter).append(". ");
+                            }
+                            String created = ApiClient.fmtDate(
+                                ApiClient.s(item, "createdAt"));
+                            if (!created.isEmpty()) {
+                                label.append("Sent: ").append(created)
+                                    .append(".");
+                            }
+                            addButton(act, listBox, label.toString().trim(),
+                                new Ui.Action() {
+                                    public void run() {
+                                        act.navShow(new Ui.Factory() {
+                                            public Ui.Screen create() {
+                                                return communityDetail(
+                                                    act, type, item);
+                                            }
+                                        });
+                                    }
+                                });
+                        }
+                    }
+                    public void onError(ApiClient.ApiException e) {
+                        if (!act.isCurrent(screen)) return;
+                        listBox.removeAllViews();
+                        if (!handle401(act, e)) screen.err(e.getMessage());
+                    }
+                });
+            }
+        };
+        screen.onResume = new Runnable() {
+            public void run() { loadHolder[0].run(); }
+        };
+        loadHolder[0].run();
+        return screen;
+    }
+
+    public static Ui.Screen communityDetail(final MainActivity act,
+                                            final String type,
+                                            final JSONObject item) {
+        final String kind = communityKind(type);
+        final String name = communityDisplayName(item, type);
+        final String id = ApiClient.s(item, "id");
+        final String status = ApiClient.s(item, "status").trim();
+        // Verified name is the heading: the most prominent thing heard.
+        final Ui.Screen screen = new Ui.Screen(act, name);
+        screen.subheading("Verified name");
+        String verified = ApiClient.s(item, "verifiedName").trim();
+        screen.line(verified.isEmpty()
+            ? "Verified name: not known yet. Use Recheck name and link."
+            : "Verified name: " + verified);
+        String submitted = ApiClient.s(item, "submittedName").trim();
+        screen.line("Submitted name: "
+            + (submitted.isEmpty() ? "not given" : submitted));
+        screen.line("Type: " + kind);
+        screen.line("Status: " + (status.isEmpty() ? "pending" : status));
+        String description = ApiClient.s(item, "description").trim();
+        if (!description.isEmpty()) {
+            screen.line("Description: " + description);
+        }
+        if (item.has("approxMembers") && !item.isNull("approxMembers")) {
+            String members = ApiClient.s(item, "approxMembers").trim();
+            if (!members.isEmpty() && !"0".equals(members)) {
+                String asOf = ApiClient.fmtDate(
+                    ApiClient.s(item, "membersAsOf"));
+                screen.line("Approximate members: about " + members
+                    + ", as told by owner"
+                    + (asOf.isEmpty() ? "" : ", as of " + asOf));
+            }
+        }
+        final String link = ApiClient.s(item, "link").trim();
+        screen.line("Link: " + (link.isEmpty() ? "not given" : link));
+        screen.subheading("Submitted by");
+        String submitterName = ApiClient.s(item, "submitterName").trim();
+        String submitterEmail = ApiClient.s(item, "submitterEmail").trim();
+        String submitterWhatsapp =
+            ApiClient.s(item, "submitterWhatsapp").trim();
+        if (!submitterName.isEmpty()) {
+            screen.line("Submitter name: " + submitterName);
+        }
+        if (!submitterEmail.isEmpty()) {
+            screen.line("Submitter email: " + submitterEmail);
+        }
+        if (!submitterWhatsapp.isEmpty()) {
+            screen.line("Submitter WhatsApp: " + submitterWhatsapp);
+        }
+        final boolean submitterApprovalBlocked =
+            ApiClient.b(item, "submitterApprovalBlocked")
+                || ApiClient.b(item, "approvalBlocked");
+        if (item.has("submitterApprovalBlocked")
+                || item.has("approvalBlocked")) {
+            screen.line("Approval requests: "
+                + (submitterApprovalBlocked ? "Blocked" : "Allowed"));
+        }
+        String created = ApiClient.fmtDate(ApiClient.s(item, "createdAt"));
+        if (!created.isEmpty()) screen.line("Sent: " + created);
+        screen.placeStatus();
+        if (!link.isEmpty()) {
+            screen.button("Open link, " + name, new Ui.Action() {
+                public void run() {
+                    try {
+                        act.startActivity(new Intent(Intent.ACTION_VIEW,
+                            Uri.parse(link)));
+                    } catch (Exception e) {
+                        screen.err("No app found to open this link.");
+                    }
+                }
+            });
+        }
+        if (!"approved".equals(status)) {
+            final Button[] approveBtn = new Button[1];
+            approveBtn[0] = screen.button(
+                "Approve " + kind + ", " + name, new Ui.Action() {
+                    public void run() {
+                        approveBtn[0].setEnabled(false);
+                        communityAct(act, screen, id, "approve",
+                            "Approved. " + name, approveBtn[0]);
+                    }
+                });
+        }
+        if ("pending".equals(status) || status.isEmpty()) {
+            final Button[] rejectBtn = new Button[1];
+            rejectBtn[0] = screen.button(
+                "Reject " + kind + ", " + name, new Ui.Action() {
+                    public void run() {
+                        rejectBtn[0].setEnabled(false);
+                        communityAct(act, screen, id, "reject",
+                            "Rejected. " + name, rejectBtn[0]);
+                    }
+                });
+        }
+        final Button[] recheckBtn = new Button[1];
+        recheckBtn[0] = screen.button(
+            "Recheck name and link, " + name, new Ui.Action() {
+                public void run() {
+                    recheckBtn[0].setEnabled(false);
+                    screen.info("Rechecking name and link, please wait");
+                    ApiClient.post(act, "/api/admin/community/"
+                            + ApiClient.enc(id) + "/recheck",
+                        new JSONObject(), new ApiClient.Callback() {
+                            public void onOk(JSONObject data) {
+                                if (!act.isCurrent(screen)) return;
+                                JSONObject updated = mergeCommunityItem(
+                                    item, data);
+                                String msg = ApiClient.s(data, "message");
+                                act.replaceCurrent(communityDetail(
+                                    act, type, updated));
+                                act.announceCurrent(msg.isEmpty()
+                                    ? "Rechecked. Verified name: "
+                                        + communityDisplayName(updated, type)
+                                        + "."
+                                    : msg);
+                            }
+                            public void onError(ApiClient.ApiException e) {
+                                recheckBtn[0].setEnabled(true);
+                                if (!act.isCurrent(screen)) return;
+                                if (!handle401(act, e)) {
+                                    screen.err(e.getMessage());
+                                }
+                            }
+                        });
+                }
+            });
+        final boolean[] confirmRemove = {false};
+        final Button[] removeBtn = new Button[1];
+        removeBtn[0] = screen.button(
+            "Remove " + kind + ", " + name, new Ui.Action() {
+                public void run() {
+                    if (!confirmRemove[0]) {
+                        confirmRemove[0] = true;
+                        removeBtn[0].setText("Tap again to confirm removing "
+                            + kind + ", " + name);
+                        screen.announce(
+                            removeBtn[0].getText().toString());
+                        return;
+                    }
+                    removeBtn[0].setEnabled(false);
+                    communityAct(act, screen, id, "remove",
+                        "Removed. " + name, removeBtn[0]);
+                }
+            });
+        // Same approval-request block as user detail, for the
+        // submitter of this item (communityModeration right here;
+        // the server also accepts approveUsers, owner always).
+        final String submitterId = ApiClient.s(item, "userId");
+        if (!submitterId.isEmpty()) {
+            addApprovalBlockButton(act, screen, submitterId,
+                submitterName.isEmpty() ? "submitter" : submitterName,
+                submitterApprovalBlocked);
+        }
+        screen.button("Back", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        return screen;
+    }
+
+    /** Overlay a recheck answer (item/community object, or flat fields). */
+    private static JSONObject mergeCommunityItem(JSONObject item,
+                                                 JSONObject data) {
+        JSONObject updated;
+        try { updated = new JSONObject(item.toString()); }
+        catch (Exception e) { updated = new JSONObject(); }
+        JSONObject source = ApiClient.obj(data, "item");
+        if (source.length() == 0) source = ApiClient.obj(data, "community");
+        if (source.length() == 0) source = data;
+        String[] keys = {"id", "type", "submittedName", "verifiedName",
+            "link", "description", "approxMembers", "membersAsOf",
+            "userId", "submitterName", "submitterEmail",
+            "submitterWhatsapp", "submitterApprovalBlocked",
+            "approvalBlocked", "createdAt", "status"};
+        for (String key : keys) {
+            if (source.has(key)) {
+                try { updated.put(key, source.opt(key)); }
+                catch (Exception ignored) {}
+            }
+        }
+        return updated;
+    }
+
+    private static void communityAct(final MainActivity act,
+                                     final Ui.Screen screen, String id,
+                                     String action, final String fallback,
+                                     final Button btn) {
+        screen.info("Please wait");
+        ApiClient.post(act, "/api/admin/community/" + ApiClient.enc(id)
+                + "/" + action, new JSONObject(),
+            new ApiClient.Callback() {
+                public void onOk(JSONObject data) {
+                    if (!act.isCurrent(screen)) return;
+                    String msg = ApiClient.s(data, "message");
+                    act.navBack();
+                    act.announceCurrent(msg.isEmpty() ? fallback : msg);
+                }
+                public void onError(ApiClient.ApiException e) {
+                    if (btn != null) btn.setEnabled(true);
+                    if (!act.isCurrent(screen)) return;
+                    if (!handle401(act, e)) screen.err(e.getMessage());
+                }
+            });
+    }
+
     // Dashboard body helpers (same look as Ui.Screen controls).
     private static void addLine(MainActivity act, android.widget.LinearLayout body,
                                 String text) {
@@ -640,6 +1161,8 @@ public final class AdminScreens {
         addRow(rows, "Name", ApiClient.s(user, "name"));
         addRow(rows, "Email", ApiClient.s(user, "email"));
         addRow(rows, "WhatsApp", ApiClient.s(user, "whatsapp"));
+        String gender = PublicScreens.genderLabel(ApiClient.s(user, "gender"));
+        addRow(rows, "Gender", gender.isEmpty() ? "Not set" : gender);
         addRow(rows, "Status", statusOf(user));
         addRow(rows, "Registered", ApiClient.fmtDate(
             firstNonEmpty(ApiClient.s(user, "createdAt"),
@@ -647,6 +1170,11 @@ public final class AdminScreens {
         if (user.has("emailVerified")) {
             addRow(rows, "Email verified",
                 ApiClient.b(user, "emailVerified") ? "Yes" : "No");
+        }
+        if (user.has("approvalBlocked")) {
+            addRow(rows, "Approval requests",
+                ApiClient.b(user, "approvalBlocked")
+                    ? "Blocked" : "Allowed");
         }
         String userCity = ApiClient.s(user, "userCity");
         addRow(rows, "City (written by user)", userCity.isEmpty() ? "Not given" : userCity);
@@ -986,6 +1514,14 @@ public final class AdminScreens {
             });
             paintMute(muteBtn[0], muted[0], name);
         }
+        // Approval-request block: either right is enough; owner
+        // always (ApiClient.can is true for the owner). Starting
+        // state comes from the detail field approvalBlocked.
+        if (ApiClient.can(act, "approveUsers")
+                || ApiClient.can(act, "communityModeration")) {
+            addApprovalBlockButton(act, screen, userId, name,
+                ApiClient.b(user, "approvalBlocked"));
+        }
         screen.button("Back", new Ui.Action() {
             public void run() { act.navBack(); }
         });
@@ -994,6 +1530,52 @@ public final class AdminScreens {
     private static void paintMute(Button btn, boolean muted, String name) {
         btn.setText((muted ? "Unmute in public chat, " : "Mute in public chat, ")
             + name);
+    }
+    private static void paintApprovalBlock(Button btn, boolean blocked,
+                                           String name) {
+        btn.setText((blocked
+            ? "Unblock approval requests, "
+            : "Block approval requests, ") + name);
+    }
+    /**
+     * Toggle one user's approval-request block in place (same
+     * pattern as the chat mute button): label shows the action for
+     * the current state, and after tapping it repaints from the
+     * server's approvalBlocked answer and announces the result.
+     */
+    private static void addApprovalBlockButton(final MainActivity act,
+            final Ui.Screen screen, final String userId,
+            final String name, boolean initialBlocked) {
+        final boolean[] blocked = {initialBlocked};
+        final Button[] btn = new Button[1];
+        btn[0] = screen.button("", new Ui.Action() {
+            public void run() {
+                btn[0].setEnabled(false);
+                ApiClient.post(act, "/api/admin/users/"
+                        + ApiClient.enc(userId) + "/approval-block",
+                    ApiClient.body("blocked",
+                        Boolean.valueOf(!blocked[0])),
+                    new ApiClient.Callback() {
+                        public void onOk(JSONObject data) {
+                            blocked[0] = data.has("approvalBlocked")
+                                ? ApiClient.b(data, "approvalBlocked")
+                                : !blocked[0];
+                            paintApprovalBlock(btn[0], blocked[0], name);
+                            btn[0].setEnabled(true);
+                            String msg = ApiClient.s(data, "message");
+                            screen.ok(msg.isEmpty()
+                                ? btn[0].getText().toString() : msg);
+                        }
+                        public void onError(ApiClient.ApiException e) {
+                            btn[0].setEnabled(true);
+                            if (!handle401(act, e)) {
+                                screen.err(e.getMessage());
+                            }
+                        }
+                    });
+            }
+        });
+        paintApprovalBlock(btn[0], blocked[0], name);
     }
     private static void actOnUser(final MainActivity act, final Ui.Screen screen,
                                   String path, final String doneMessage) {
@@ -2034,7 +2616,10 @@ public final class AdminScreens {
                     ApiClient.s(s, "announcementTitle"),
                     ApiClient.s(s, "announcementBody"),
                     !s.has("emailVerificationEnabled")
-                        || ApiClient.b(s, "emailVerificationEnabled"));
+                        || ApiClient.b(s, "emailVerificationEnabled"),
+                    ApiClient.b(s, "allowVpn"),
+                    communityMode(ApiClient.s(s, "communityWhatsappMode")),
+                    communityMode(ApiClient.s(s, "communityYoutubeMode")));
                 act.replaceCurrent(fresh);
             }
             public void onError(ApiClient.ApiException e) {
@@ -2048,8 +2633,48 @@ public final class AdminScreens {
         });
         return screen;
     }
+    /** Community section mode: off (Coming soon), on, or hidden. */
+    private static String communityMode(String value) {
+        if ("on".equals(value) || "hidden".equals(value)) return value;
+        return "off";
+    }
+    private interface ModePick { void pick(String value); }
+    private static Button[] addCommunityModeButtons(
+            final Ui.Screen screen, final String sectionLabel,
+            final String[] selected, final ModePick pick) {
+        final String[][] modes = {
+            {"off", sectionLabel + ": Off, Coming soon"},
+            {"on", sectionLabel + ": On, users can add"},
+            {"hidden", sectionLabel + ": Hidden, not shown"},
+        };
+        final Button[] btns = new Button[modes.length];
+        for (int i = 0; i < modes.length; i++) {
+            final String value = modes[i][0];
+            final String label = modes[i][1];
+            btns[i] = screen.button(label, new Ui.Action() {
+                public void run() {
+                    selected[0] = value;
+                    for (int k = 0; k < modes.length; k++) {
+                        btns[k].setText(modes[k][1]
+                            + (modes[k][0].equals(selected[0])
+                                ? ", selected" : ""));
+                    }
+                    screen.announce(label + ", selected. "
+                        + "Tap Save settings to apply.");
+                    if (pick != null) pick.pick(value);
+                }
+            });
+            btns[i].setText(label
+                + (value.equals(selected[0]) ? ", selected" : ""));
+        }
+        return btns;
+    }
+
     private static Ui.Screen settingsLoaded(final MainActivity act, String title,
-                                            String bodyText, boolean verifyOn) {
+                                            String bodyText, boolean verifyOn,
+                                            boolean allowVpn,
+                                            String whatsappMode,
+                                            String youtubeMode) {
         final Ui.Screen screen = new Ui.Screen(act, "Announcements and settings");
         screen.subheading("Announcement for users");
         final EditText annTitle = screen.field("Announcement title", Ui.INPUT_TEXT);
@@ -2061,6 +2686,27 @@ public final class AdminScreens {
         final CheckBox verifyBox = screen.check("Email verification", verifyOn);
         screen.hint("The Brevo API key is set in Email settings, from the main "
             + "admin screen.");
+        screen.subheading("VPN for users");
+        final CheckBox vpnBox = screen.check("Allow VPN for users", allowVpn);
+        screen.hint("Off: BCW Tools Pro does not open while a VPN is on, "
+            + "so the real country is known and fake accounts are "
+            + "prevented. On: users may use the app with a VPN.");
+        screen.subheading("Public WhatsApp Groups section");
+        screen.hint("Off: users see the section with a Coming soon "
+            + "message and cannot add a group yet. On: approved users "
+            + "can send their WhatsApp group for approval. Hidden: the "
+            + "Public WhatsApp Groups button is not shown on Home.");
+        final String[] selectedWhatsappMode = {whatsappMode};
+        addCommunityModeButtons(screen, "WhatsApp groups",
+            selectedWhatsappMode, null);
+        screen.subheading("YouTube Channels section");
+        screen.hint("Off: users see the section with a Coming soon "
+            + "message and cannot add a channel yet. On: approved users "
+            + "can send their YouTube channel for approval. Hidden: the "
+            + "YouTube Channels button is not shown on Home.");
+        final String[] selectedYoutubeMode = {youtubeMode};
+        addCommunityModeButtons(screen, "YouTube channels",
+            selectedYoutubeMode, null);
         screen.placeStatus();
         final Button[] saveBtn = new Button[1];
         saveBtn[0] = screen.button("Save settings", new Ui.Action() {
@@ -2069,7 +2715,10 @@ public final class AdminScreens {
                 JSONObject payload = ApiClient.body(
                     "announcementTitle", annTitle.getText().toString().trim(),
                     "announcementBody", annBody.getText().toString().trim(),
-                    "emailVerificationEnabled", verifyBox.isChecked());
+                    "emailVerificationEnabled", verifyBox.isChecked(),
+                    "allowVpn", vpnBox.isChecked(),
+                    "communityWhatsappMode", selectedWhatsappMode[0],
+                    "communityYoutubeMode", selectedYoutubeMode[0]);
                 ApiClient.call(act, "PUT", "/api/admin/settings", payload, true,
                     new ApiClient.Callback() {
                         public void onOk(JSONObject data) {

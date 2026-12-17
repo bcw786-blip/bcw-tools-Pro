@@ -69,6 +69,22 @@
             </intent-filter>
 
         </activity>
+        <service
+            android:name=".UpdateNotify"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <service
+            android:name=".AdminNotify"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <receiver
+            android:name=".AdminNotify$BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
     </application>
 
     <!-- Permissions: maximal set declared now so future OTA tools can
@@ -119,6 +135,14 @@
     <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
+    <!-- OPTIONAL extra only (StorageGate): "Allow all files access"
+         lets the native File Manager reach every folder. The
+         mandatory storage gate is fully satisfiable by the media /
+         storage permissions above, never by this one alone being
+         required. Play Store note: MANAGE_EXTERNAL_STORAGE needs a
+         policy declaration (file-manager core function) or removal
+         before Play submission; the app must keep working without it. -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />

@@ -1,6 +1,7 @@
 package __PACKAGE__;
 
 import android.graphics.Color;
+import android.graphics.drawable.Drawable;
 import android.graphics.Typeface;
 import android.os.Build;
 import android.text.InputType;
@@ -149,19 +150,32 @@ public final class Ui {
 
         /** One-swipe button. Label must carry name + count/state together. */
         public Button button(String label, final Action action) {
-            Button btn = new Button(act);
-            btn.setText(label);
-            btn.setAllCaps(false);
-            btn.setTextSize(18);
-            btn.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-            btn.setMinHeight(dp(act, 56));
-            int pad = dp(act, 16);
-            btn.setPadding(pad, dp(act, 10), pad, dp(act, 10));
-            btn.setSoundEffectsEnabled(true);
-            btn.setOnClickListener(new View.OnClickListener() {
-                public void onClick(View v) { activate(v, action); }
-            });
+            return button(label, 0, action);
+        }
+
+        /**
+         * One-swipe button with a decorative system icon
+         * (android.R.drawable.*) at the start, about 28dp. The icon
+         * is a compound drawable, never its own swipe stop; the
+         * content description stays exactly the label, so TalkBack
+         * speaks name + count/description together, once.
+         */
+        public Button button(String label, int iconRes, final Action action) {
+            Button btn = makeButton(act, label, iconRes, action);
             add(btn, 12);
+            return btn;
+        }
+
+        /** Same button inside a dynamic box (search results, file
+         *  lists) that is rebuilt without recreating the screen. */
+        public Button buttonIn(LinearLayout parent, String label,
+                int iconRes, final Action action) {
+            Button btn = makeButton(act, label, iconRes, action);
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+            p.topMargin = dp(act, 12);
+            parent.addView(btn, p);
             return btn;
         }
 
@@ -244,6 +258,50 @@ public final class Ui {
         public void busy(final Button btn, boolean busy) {
             btn.setEnabled(!busy);
         }
+    }
+
+    private static Button makeButton(final MainActivity act, String label,
+            int iconRes, final Action action) {
+        Button btn = new Button(act);
+        btn.setText(label);
+        // Only icon buttons pin the content description to the label
+        // (icon stays decorative). Plain buttons keep speaking their
+        // text, so later setText label changes (unread counts,
+        // selected state) are always heard correctly.
+        if (iconRes != 0) btn.setContentDescription(label);
+        btn.setAllCaps(false);
+        btn.setTextSize(18);
+        btn.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        btn.setMinHeight(dp(act, 56));
+        int pad = dp(act, 16);
+        btn.setPadding(pad, dp(act, 10), pad, dp(act, 10));
+        btn.setSoundEffectsEnabled(true);
+        applyIcon(act, btn, iconRes);
+        btn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { activate(v, action); }
+        });
+        return btn;
+    }
+
+    /** Decorative ~28dp start icon; 0 = none. Never a swipe stop. */
+    public static void applyIcon(MainActivity act, Button btn, int iconRes) {
+        if (iconRes == 0) return;
+        try {
+            Drawable icon = act.getResources().getDrawable(iconRes, null);
+            if (icon == null) return;
+            int size = dp(act, 28);
+            icon.setBounds(0, 0, size, size);
+            btn.setCompoundDrawables(icon, null, null, null);
+            btn.setCompoundDrawablePadding(dp(act, 12));
+        } catch (Exception ignored) {
+            // Icon is decoration only; the label still speaks.
+        }
+    }
+
+    /** Keep text + content description in step after a label change. */
+    public static void relabel(Button btn, String label) {
+        btn.setText(label);
+        btn.setContentDescription(label);
     }
 
     static TextView headingText(MainActivity act, String text, int sizeSp) {

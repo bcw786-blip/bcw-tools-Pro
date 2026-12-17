@@ -1,0 +1,23 @@
+{
+	"android": {
+		"allowMixedContent": false,
+		"captureInput": true,
+		"webContentsDebuggingEnabled": false
+	},
+	"appId": "com.blindcommunicationworld.bcwadmin",
+	"appName": "BCW Admin",
+	"bundledWebRuntime": false,
+	"plugins": {
+		"SplashScreen": {
+			"backgroundColor": "#ffffff",
+			"launchAutoHide": true,
+			"launchShowDuration": 800,
+			"showSpinner": false
+		}
+	},
+	"server": {
+		"androidScheme": "https",
+		"cleartext": false
+	},
+	"webDir": "www"
+}
