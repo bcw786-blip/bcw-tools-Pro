@@ -160,20 +160,24 @@ export function adminDashboardScreen(ctx) {
       }
     }
     if (store.can("viewVisits")) {
+      // Same pattern as the user categories above: one button, name and
+      // count together, with a word before every number so the digits
+      // never run together ("Recent visits, 45" alone was unclear).
       children.push(el("h3", { text: "Visits" }));
-      children.push(button(`Recent visits${count("visitsTotal", "visits")}`, () =>
+      const visitsTotal = stats.visitsTotal ?? stats.visits;
+      children.push(button(
+        visitsTotal === undefined || visitsTotal === null
+          ? "Recent visits"
+          : `Recent visits, total ${visitsTotal} visits`, () =>
         ctx.nav.show((c) => adminVisitsScreen(c))));
-    }
-    if (store.can("viewVisits") && stats.visitsToday !== undefined) {
-      children.push(el("p", { class: "detail-field", text: `Visits today: ${stats.visitsToday}` }));
     }
     if (store.can("viewVisits") && stats.accountHolderVisitsTotal !== undefined) {
       children.push(el("p", { class: "detail-field",
-        text: `Account holder visits: ${stats.accountHolderVisitsTotal}, `
-          + `today ${stats.accountHolderVisitsToday || 0}` }));
+        text: `Account holder visits: total ${stats.accountHolderVisitsTotal} visits, `
+          + `today ${stats.accountHolderVisitsToday || 0} visits` }));
       children.push(el("p", { class: "detail-field",
-        text: `Guest visits, no account: ${stats.guestVisitsTotal || 0}, `
-          + `today ${stats.guestVisitsToday || 0}` }));
+        text: `Guest visits, no account: total ${stats.guestVisitsTotal || 0} visits, `
+          + `today ${stats.guestVisitsToday || 0} visits` }));
     }
     if (store.can("chatModeration")) {
       children.push(el("h3", { text: t("chat") }));
@@ -361,46 +365,133 @@ export function adminUserDetailScreen(ctx, user) {
   return el("section", {}, children);
 }
 
+// One visit as plain labelled lines, used for copy. Words before every
+// number; never a raw ID, path or user-agent.
+function visitFields(v) {
+  const langNames = { en: "English", ur: "Urdu", ar: "Arabic", hi: "Hindi" };
+  const lang = langNames[String(v.language || "").slice(0, 2).toLowerCase()]
+    || v.language || "";
+  const osText = [v.os, v.osVersion].filter(Boolean)
+    .filter((x, i, a) => a.indexOf(x) === i).join(" ");
+  const locText = [v.city, v.region, v.country].filter(Boolean).join(", ");
+  const rows = v.userId ? [
+    ["Visitor", v.name || v.email || "Account holder"],
+    ["Visitor type", "Account holder"],
+    ["Visit time", formatDate(v.visitedAt || v.createdAt || v.at)],
+    ["Status", v.userStatus || ""],
+    ["Registered", formatDate(v.registeredAt)],
+    ["Email", v.email || ""],
+  ] : [
+    ["Visitor", "Guest, no account"],
+    ["Visit time", formatDate(v.visitedAt || v.createdAt || v.at)],
+    ["Device company", v.deviceCompany || "Not known"],
+    ["Device model", v.deviceName || "Not known"],
+    ["Operating system", osText || "Not known"],
+    ["App language", lang || "Not known"],
+    ["Approximate location (from internet connection, may show internet company city)",
+      locText || "Not known"],
+    ["App version", v.appVersion || ""],
+  ];
+  return rows.filter(([, val]) => val !== undefined && val !== null && String(val) !== "");
+}
+function visitToText(v) {
+  return visitFields(v).map(([k, val]) => `${k}: ${val}`).join("\n");
+}
+// Row label: one swipe stop, same shape as the user rows, but every
+// number is introduced by its word so dates/times/status cannot merge
+// into one run of digits.
+function visitRowLabel(v) {
+  const visitTime = formatDate(v.visitedAt || v.createdAt || v.at);
+  if (v.userId) {
+    const parts = [`${v.name || v.email || "Account holder"}, account holder`];
+    if (visitTime) parts.push(`Visit time: ${visitTime}`);
+    const registered = formatDate(v.registeredAt);
+    if (registered) parts.push(`Registered: ${registered}`);
+    if (v.userStatus) parts.push(`Status: ${v.userStatus}`);
+    return parts.join(". ");
+  }
+  const parts = ["Guest, no account"];
+  if (visitTime) parts.push(`Visit time: ${visitTime}`);
+  const device = [v.deviceCompany, v.deviceName].filter(Boolean)
+    .filter((x, i, a) => a.indexOf(x) === i).join(" ");
+  if (device) parts.push(`Device: ${device}`);
+  const loc = [v.city, v.country].filter(Boolean).join(", ");
+  if (loc) parts.push(`Approximate location: ${loc}`);
+  return parts.join(". ");
+}
+
 export function adminVisitsScreen(ctx) {
-  let page = 1, totalPages = 1;
+  let page = 1, search = "", totalPages = 1, visits = [];
   const listBox = el("div", {}, el("p", { text: t("loading") }));
   const pageInfo = el("p", { class: "detail-field", role: "status" });
+  const searchInput = textInput({ type: "search", autocomplete: "off" });
+  const jumpInput = textInput({ type: "number", min: 1, inputmode: "numeric" });
   async function load() {
+    listBox.replaceChildren(el("p", { text: t("loading") }));
     try {
-      const data = await api.adminVisits(page);
-      const visits = (data && (data.visits || data.items)) || [];
+      const data = await api.adminVisits(page, search);
+      visits = (data && (data.visits || data.items)) || [];
       totalPages = Math.max(1, Number(data && (data.totalPages || data.pages)) || 1);
-      pageInfo.textContent = `${t("page")} ${page} ${t("of")} ${totalPages}, ${visits.length} visits`;
-      if (!visits.length) listBox.replaceChildren(el("p", { text: "No visits yet." }));
-      else {
+      const total = data && (data.total ?? data.count);
+      pageInfo.textContent = `${t("page")} ${page} ${t("of")} ${totalPages}`
+        + (total !== undefined ? `, total ${total} visits` : `, ${visits.length} visits on this page`);
+      if (!visits.length) {
+        listBox.replaceChildren(el("p", { text: search
+          ? "No visit matches that exact search." : "No visits yet." }));
+      } else {
         const ul = el("ul", { class: "plain-list" });
         for (const v of visits) {
-          // Human words only: never a filename, path or raw user-agent.
           const li = el("li");
-          // One swipe stop per visit (owner's order): registered user =
-          // name, visit time, registration time, status; guest = Guest,
-          // visit time. Tapping opens the detail list.
-          const visitTime = formatDate(v.visitedAt || v.createdAt || v.at);
-          const rowLabel = v.userId
-            ? `${v.name || v.email || "Account holder"}, visited ${visitTime}, `
-              + `registered ${formatDate(v.registeredAt)}, ${v.userStatus || ""}`
-            : `Guest, visited ${visitTime}`;
-          li.append(button(rowLabel,
+          li.append(button(visitRowLabel(v),
             () => ctx.nav.show((c) => adminVisitDetailScreen(c, v)),
             { id: `visit-row-${v.id}` }));
           ul.append(li);
         }
         listBox.replaceChildren(ul);
       }
-      announce(pageInfo.textContent);
+      announce(`Recent visits. ${pageInfo.textContent}.`);
     } catch (e) { listBox.replaceChildren(errorBox(ctx, e)); }
   }
+  const copyPageBtn = button("Copy this page, 20 visits", async () => {
+    await copyText(visits.map(visitToText).join("\n\n---\n\n"),
+      `${t("copied")}. ${visits.length} visits.`);
+  });
+  const copyAllBtn = button("Copy all visits", async () => {
+    copyAllBtn.disabled = true;
+    try {
+      const collected = [];
+      for (let p = 1; p <= totalPages; p += 1) {
+        announce(`Copying page ${p} ${t("of")} ${totalPages}`);
+        const data = await api.adminVisits(p, search);
+        collected.push(...((data && (data.visits || data.items)) || []));
+      }
+      await copyText(collected.map(visitToText).join("\n\n---\n\n"),
+        `${t("copied")}. ${collected.length} visits.`);
+    } catch (e) { announce(e.message || t("errorGeneric"), true); }
+    finally { copyAllBtn.disabled = false; }
+  });
   const node = el("section", {}, [
-    heading("Recent visits"), listBox, pageInfo,
+    heading("Recent visits"),
+    field(t("search"), searchInput,
+      "Exact search only, in all fields. For example, a name, Guest, or a city."),
+    button(t("search"), () => { search = searchInput.value.trim(); page = 1; load(); }, { primary: true }),
+    button("Clear search", () => { searchInput.value = ""; search = ""; page = 1; load(); }),
+    el("h3", { text: "Visits" }),
+    listBox, pageInfo,
     el("div", { class: "pager" }, [
       button(t("previousPage"), () => { if (page > 1) { page -= 1; load(); } }),
       button(t("nextPage"), () => { if (page < totalPages) { page += 1; load(); } }),
     ]),
+    field("Jump to page number", jumpInput),
+    button(t("goToPage"), () => {
+      const target = parseInt(jumpInput.value, 10);
+      if (!target || target < 1 || target > totalPages) {
+        announce(`${t("page")} 1 ${t("of")} ${totalPages}`, true); return;
+      }
+      page = target; load();
+    }),
+    ...(store.can("copyUsers")
+      ? [el("h3", { text: t("copy") }), copyPageBtn, copyAllBtn] : []),
     button(t("back"), () => ctx.nav.back()),
   ]);
   load();
@@ -408,15 +499,22 @@ export function adminVisitsScreen(ctx) {
 }
 
 
-// Detail for one tapped visit. Account holder: the same full user detail
-// as the user sections (fetched fresh). Guest: what is known about the
-// visit only, clearly labelled as no account.
+// Detail for one tapped visit. This visit's own labelled fields come
+// first (separate swipes), then for an account holder the same full user
+// detail as the user sections. Guest: what is known, clearly no account.
 export function adminVisitDetailScreen(ctx, visit) {
   const body = el("div", {}, el("p", { text: t("loading") }));
   const who = visit.name || visit.email
     || (visit.userId ? "Account holder" : "Guest visitor");
   const backBtn = button(t("back"), () => ctx.nav.back());
   const node = el("section", {}, [heading(who), body, backBtn]);
+  const visitBox = () => {
+    const box = el("div", {}, el("h3", { text: "This visit" }));
+    for (const [k, v] of visitFields(visit)) {
+      box.append(el("p", { class: "detail-field", text: `${k}: ${v}` }));
+    }
+    return box;
+  };
   (async () => {
     if (visit.userId) {
       try {
@@ -425,34 +523,18 @@ export function adminVisitDetailScreen(ctx, visit) {
         if (!user) throw new Error("User not found.");
         backBtn.remove(); // user detail brings its own heading and Back
         node.querySelector("h2")?.remove();
-        body.replaceChildren(adminUserDetailScreen(ctx, user));
+        body.replaceChildren(visitBox(), adminUserDetailScreen(ctx, user));
+        announce(`${who}. Visit time: ${formatDate(visit.visitedAt || visit.createdAt || visit.at)}`);
         return;
       } catch (e) { body.replaceChildren(errorBox(ctx, e)); return; }
     }
-    const langNames = { en: "English", ur: "Urdu", ar: "Arabic", hi: "Hindi" };
-    const lang = langNames[String(visit.language || "").slice(0, 2).toLowerCase()]
-      || visit.language || "";
-    const osText = [visit.os, visit.osVersion].filter(Boolean)
-      .filter((x, i, a) => a.indexOf(x) === i).join(" ");
-    const locText = [visit.city, visit.region, visit.country]
-      .filter(Boolean).join(", ");
-    const rows = [
-      ["Visitor", "Guest, no account"],
-      ["Visited", formatDate(visit.visitedAt || visit.createdAt || visit.at)],
-      ["Device company", visit.deviceCompany || "Not known"],
-      ["Device model", visit.deviceName || "Not known"],
-      ["Operating system", osText || "Not known"],
-      ["App language", lang || "Not known"],
-      ["Approximate location (from internet connection, may show internet company city)",
-        locText || "Not known"],
-      ["App version", visit.appVersion || ""],
-    ].filter(([, v]) => v !== undefined && v !== null && String(v) !== "");
-    const box = el("div");
-    for (const [k, v] of rows) {
-      box.append(el("p", { class: "detail-field", text: `${k}: ${v}` }));
+    const children = [visitBox()];
+    if (store.can("copyUsers")) {
+      children.push(button("Copy full details", () =>
+        copyText(visitToText(visit), `${t("copied")}. Guest visit.`), { primary: true }));
     }
-    body.replaceChildren(box);
-    announce(`Guest, no account. ${formatDate(visit.visitedAt)}`);
+    body.replaceChildren(...children);
+    announce(`Guest, no account. Visit time: ${formatDate(visit.visitedAt || visit.createdAt || visit.at)}`);
   })();
   return node;
 }

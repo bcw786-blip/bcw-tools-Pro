@@ -87,7 +87,11 @@ export function formatDate(value) {
   if (!value) return "";
   const d = new Date(value);
   if (Number.isNaN(d.getTime())) return String(value);
-  return d.toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Karachi" }) + " Pakistan time";
+  // 12-hour clock with am/pm: "17 Dec 2026, 3:11 am Pakistan time".
+  // A bare 24-hour "03:11" / "22:06" is easy to mishear as mixed digits.
+  return d.toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short",
+    timeZone: "Asia/Karachi", hourCycle: "h12" })
+    .replace(/, 0(?=\d:)/, ", ") + " Pakistan time";
 }
 export function formatBytes(n) {
   const num = Number(n) || 0;

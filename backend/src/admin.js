@@ -804,13 +804,34 @@ export async function adminVisits(request, env, url) {
   const page = Math.max(1, Number.parseInt(url.searchParams.get("page") || "1", 10) || 1);
   const pageSize = 20;
   const date = cleanString(url.searchParams.get("date") || "", 10);
-  const where = date ? "WHERE visit_date_pk = ?" : "";
-  const params = date ? [date] : [];
-  const totalRow = await first(env, `SELECT COUNT(*) AS n FROM visits ${where}`, ...params);
+  // Exact contiguous substring across every shown field, same rule as
+  // the user sections. Fields are newline-joined so a match cannot span
+  // two fields; "guest" finds guest rows, "account holder" the rest.
+  const search = normalizeSearch(url.searchParams.get("search") || "");
+  const conditions = [];
+  const params = [];
+  if (date) { conditions.push("v.visit_date_pk = ?"); params.push(date); }
+  if (search) {
+    conditions.push(`instr(lower(
+      coalesce(u.name,'') || char(10) || coalesce(u.email,'') || char(10) ||
+      coalesce(u.status,'') || char(10) ||
+      CASE WHEN v.user_id IS NULL THEN 'guest no account' ELSE 'account holder' END || char(10) ||
+      coalesce(v.device_company,'') || char(10) || coalesce(v.device_name,'') || char(10) ||
+      coalesce(v.os,'') || char(10) || coalesce(v.os_version,'') || char(10) ||
+      coalesce(v.language,'') || char(10) || coalesce(v.city,'') || char(10) ||
+      coalesce(v.region,'') || char(10) || coalesce(v.country,'') || char(10) ||
+      coalesce(v.app_version,'') || char(10) || coalesce(v.visited_at,'') || char(10) ||
+      coalesce(u.created_at,'')), ?) > 0`);
+    params.push(search);
+  }
+  const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
+  const totalRow = await first(env,
+    `SELECT COUNT(*) AS n FROM visits v LEFT JOIN users u ON u.id = v.user_id ${where}`,
+    ...params);
   const rows = await all(env,
     `SELECT v.*, u.name AS user_name, u.email AS user_email, u.status AS user_status, u.created_at AS user_created_at
      FROM visits v LEFT JOIN users u ON u.id = v.user_id
-     ${where ? where.replace("visit_date_pk", "v.visit_date_pk") : ""}
+     ${where}
      ORDER BY v.visited_at DESC LIMIT ? OFFSET ?`,
     ...params, pageSize, (page - 1) * pageSize);
   const byDate = await all(env,

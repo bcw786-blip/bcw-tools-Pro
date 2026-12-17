@@ -76,17 +76,19 @@ def build(kind):
     run([BT / "aapt2", "link", "-o", unsigned, "-I", ANDROID_JAR,
          "--manifest", SHELL / cfg["manifest"], "-A", assets,
          "--min-sdk-version", "24", "--target-sdk-version", "35",
-         "--version-code", "6", "--version-name", "1.5", res_zip])
+         "--version-code", "7", "--version-name", "2.0", res_zip])
 
-    # 3. java sources (package/url substituted)
+    # 3. java sources: every shell/src/*.java (native screens + shell),
+    #    with package / app-kind / OTA manifest URL substituted.
     src_dir = work / "src" / Path(cfg["package"].replace(".", "/"))
     src_dir.mkdir(parents=True)
     java_files = []
-    for name in ["MainActivity.java", "OtaUpdater.java"]:
-        text = (SHELL / "src" / name).read_text()
+    for src in sorted((SHELL / "src").glob("*.java")):
+        text = src.read_text()
         text = text.replace("__PACKAGE__", cfg["package"])
+        text = text.replace("__APP_KIND__", kind)
         text = text.replace("__MANIFEST_URL__", cfg["manifest_url"])
-        f = src_dir / name
+        f = src_dir / src.name
         f.write_text(text)
         java_files.append(f)
     classes = work / "classes"; classes.mkdir()

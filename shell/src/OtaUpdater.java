@@ -28,7 +28,11 @@ public final class OtaUpdater {
     private static final String TAG = "BCW-OTA";
     private static final String MANIFEST_URL =
         "__MANIFEST_URL__";
-    private static final String BUNDLED_VERSION = "1.3.0";
+    // Web bundle version bundled in assets (OTA compares against this).
+    private static final String BUNDLED_VERSION = "1.4.1";
+    // Native shell version (manifest minNativeVersion compares against this;
+    // keep in step with ApiClient.VERSION_NAME / build-apk.py).
+    private static final String NATIVE_VERSION = "2.0";
     private static final String PREFS = "bcw_ota";
 
     private OtaUpdater() {}
@@ -78,7 +82,7 @@ public final class OtaUpdater {
         if (version.isEmpty() || bundleUrl.isEmpty() || "null".equals(bundleUrl)) return false;
         if (compareVersions(version, currentVersion) <= 0) return false;
         if (!minNative.isEmpty() && !"null".equals(minNative)
-                && compareVersions(BUNDLED_VERSION, minNative) < 0) return false;
+                && compareVersions(NATIVE_VERSION, minNative) < 0) return false;
 
         File otaDir = new File(ctx.getFilesDir(), "ota");
         otaDir.mkdirs();

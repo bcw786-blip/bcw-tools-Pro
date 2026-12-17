@@ -24,7 +24,11 @@ export const api = {
     post(`/api/admin/users/${encodeURIComponent(id)}/${blocked ? "block" : "unblock"}`, {}),
   adminMarkEmailVerified: (id) =>
     post(`/api/admin/users/${encodeURIComponent(id)}/mark-email-verified`, {}),
-  adminVisits: (page = 1) => request(`/api/admin/visits?page=${page}`),
+  adminVisits: (page = 1, search = "") => {
+    const q = new URLSearchParams({ page: String(page) });
+    if (search) q.set("search", search); // exact substring, sent as typed
+    return request(`/api/admin/visits?${q}`);
+  },
   adminUser: (id) => request(`/api/admin/users/${encodeURIComponent(id)}`),
   adminGetSettings: () => request("/api/admin/settings"),
   adminSaveSettings: (payload) =>

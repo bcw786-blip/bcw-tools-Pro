@@ -6,9 +6,12 @@ import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.webkit.ConsoleMessage;
 import android.webkit.GeolocationPermissions;
 import android.webkit.JavascriptInterface;
@@ -21,6 +24,7 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Button;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import java.io.ByteArrayInputStream;
@@ -31,14 +35,16 @@ import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.util.ArrayList;
 import java.util.List;
+import org.json.JSONObject;
 
 /**
- * Plain native shell: one Activity + WebView, no AndroidX/Capacitor/Kotlin.
- * Serves bundled web assets (or OTA-downloaded bundle) at
- * https://appassets.androidplatform.net/ via shouldInterceptRequest, which
- * gives the page a secure context for mic/camera APIs.
- * Any startup failure is shown on screen (TalkBack-readable) instead of
- * the app silently closing.
+ * BCW native shell (v2.0): real native Android screens (programmatic
+ * views, no libraries) for login/home/chat/admin, with the WebView kept
+ * for the tools bundle (public) and as full-admin/setup fallback (admin).
+ * The OTA web bundle still updates on a single open, and the app itself
+ * self-updates: on launch it checks the backend for a newer APK and
+ * offers "Update now" before the home screen. Any startup failure is
+ * shown on screen (TalkBack-readable) instead of the app silently closing.
  */
 public class MainActivity extends Activity {
     private static final String TAG = "BCW-SHELL";
@@ -47,30 +53,368 @@ public class MainActivity extends Activity {
     private static final int REQ_PERM = 1002;
     private static final int REQ_BRIDGE_PERM = 1003;
     private static final int REQ_GEO_PERM = 1004;
+    static final int REQ_LOCATION = 1005;
 
+    // ---------- navigation ----------
+    private static final class Entry {
+        final Ui.Factory factory;
+        Ui.Screen screen;
+        Entry(Ui.Factory factory, Ui.Screen screen) {
+            this.factory = factory; this.screen = screen;
+        }
+    }
+    private final List<Entry> stack = new ArrayList<Entry>();
+    private Entry current;
+    private ScrollView scrollView;
+
+    // ---------- web fallback ----------
     private WebView webView;
+    private boolean webOpen;
+    private boolean webTokenInjected;
+    private String webReadyMessage = "";
     private ValueCallback<Uri[]> fileCallback;
     private PermissionRequest pendingPermission;
     private String pendingGeoOrigin;
     private GeolocationPermissions.Callback pendingGeoCallback;
     private boolean bridgeLocationInFlight;
 
+    // ---------- boot / visit / update ----------
+    private boolean bootContinued;
+    private boolean visitRecorded;
+    private boolean visitWaitingForLocation;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private Ui.Screen updateScreen;
+    private JSONObject pendingUpdate;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         try {
             start();
+            if (getIntent() != null) handleInstallIntent(getIntent());
         } catch (Throwable t) {
             Log.e(TAG, "startup failed", t);
             showError(t);
         }
     }
 
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleInstallIntent(intent);
+    }
+
     private void start() {
+        scrollView = new ScrollView(this);
+        scrollView.setFillViewport(true);
+        String appName = ApiClient.isAdmin() ? "BCW Admin" : "BCW Tools Pro";
+        Ui.Screen splash = new Ui.Screen(this, appName);
+        splash.line("Updating, please wait");
+        current = new Entry(null, splash);
+        display(splash);
+        // OTA web bundle + APK self-update check in parallel, short
+        // timeouts: offline/slow opens the current version without hanging.
+        final JSONObject[] update = new JSONObject[1];
+        Thread apkCheck = new Thread(new Runnable() {
+            public void run() { update[0] = SelfUpdater.checkForUpdate(); }
+        }, "bcw-apk-check");
+        apkCheck.start();
+        new Thread(new Runnable() {
+            public void run() {
+                OtaUpdater.checkBeforeLoad(MainActivity.this);
+                try { apkCheck.join(6000); } catch (Exception ignored) {}
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (isFinishing()) return;
+                        if (update[0] != null) showUpdateScreen(update[0]);
+                        else continueBoot();
+                    }
+                });
+            }
+        }, "bcw-ota-preload").start();
+    }
+
+    /** After update check (and location ask): the real first screen. */
+    void continueBoot() {
+        if (bootContinued) return;
+        if (!ApiClient.isAdmin()
+                && !ApiClient.prefBool(this, "bcw_location_asked")) {
+            navReset(new Ui.Factory() {
+                public Ui.Screen create() {
+                    return PublicScreens.locationAsk(MainActivity.this);
+                }
+            });
+            return;
+        }
+        bootContinued = true;
+        navReset(new Ui.Factory() {
+            public Ui.Screen create() {
+                return ApiClient.isAdmin()
+                    ? AdminScreens.boot(MainActivity.this)
+                    : PublicScreens.boot(MainActivity.this);
+            }
+        });
+        if (!ApiClient.isAdmin() && !visitWaitingForLocation) recordVisitOnce();
+    }
+
+    /** One visit record per launch (public app only; never blocks). */
+    void recordVisitOnce() {
+        if (visitRecorded || ApiClient.isAdmin()) return;
+        visitRecorded = true;
+        visitWaitingForLocation = false;
+        JSONObject payload = ApiClient.withDevice(this, new JSONObject());
+        ApiClient.post(this, "/api/visits", payload, new ApiClient.Callback() {
+            public void onOk(JSONObject data) {}
+            public void onError(ApiClient.ApiException e) { /* never blocks */ }
+        });
+    }
+    void locationFetchStarted() {
+        visitWaitingForLocation = true;
+        handler.postDelayed(new Runnable() {
+            public void run() { if (visitWaitingForLocation) recordVisitOnce(); }
+        }, 13000);
+    }
+    void locationSettled(String city) {
+        if (visitWaitingForLocation) recordVisitOnce();
+        announceCurrent(city == null || city.isEmpty()
+            ? "Location shared. Thank you."
+            : "Location shared. Thank you. Your city: " + city + ".");
+    }
+
+    // ---------- self-update screen ----------
+    private void showUpdateScreen(final JSONObject update) {
+        pendingUpdate = update;
+        String versionName = ApiClient.s(update, "versionName");
+        if (versionName.isEmpty()) versionName = "new version";
+        final Ui.Screen screen = new Ui.Screen(this,
+            "New update available, version " + versionName);
+        updateScreen = screen;
+        String notes = ApiClient.s(update, "releaseNotes");
+        if (!notes.isEmpty()) screen.line(notes);
+        long size = update.optLong("size", 0);
+        if (size > 0) {
+            screen.hint("Download size: about "
+                + Math.max(1, Math.round(size / 1024.0 / 1024.0)) + " MB.");
+        }
+        screen.hint("Your login and data stay saved. Android will ask you "
+            + "to tap Install to finish.");
+        screen.placeStatus();
+        final Button[] updateBtn = new Button[1];
+        updateBtn[0] = screen.button("Update now", new Ui.Action() {
+            public void run() { startUpdate(screen, updateBtn[0]); }
+        });
+        screen.button("Later", new Ui.Action() {
+            public void run() {
+                updateScreen = null;
+                continueBoot();
+            }
+        });
+        screen.onBack = new Runnable() {
+            public void run() {
+                updateScreen = null;
+                continueBoot();
+            }
+        };
+        navResetScreen(screen);
+    }
+    private boolean installSettingsShown;
+    private void startUpdate(final Ui.Screen screen, final Button updateBtn) {
+        if (!SelfUpdater.canInstall(this)) {
+            screen.err("Android needs your permission first: allow this app "
+                + "to install updates. Tap Open Settings, turn on Allow from "
+                + "this source, then come back and tap Update now again.");
+            if (!installSettingsShown) {
+                installSettingsShown = true;
+                screen.button("Open Settings to allow installs", new Ui.Action() {
+                    public void run() {
+                        SelfUpdater.openInstallSettings(MainActivity.this);
+                    }
+                });
+            }
+            return;
+        }
+        updateBtn.setEnabled(false);
+        screen.info("Downloading update, please wait");
+        SelfUpdater.downloadAndInstall(this, pendingUpdate,
+            new SelfUpdater.Listener() {
+                public void onStatus(String message) { screen.info(message); }
+                public void onError(String message) {
+                    updateBtn.setEnabled(true);
+                    screen.err(message);
+                }
+            });
+    }
+    private void handleInstallIntent(Intent intent) {
+        final Ui.Screen screen = updateScreen;
+        SelfUpdater.handleInstallResult(this, intent, new SelfUpdater.Listener() {
+            public void onStatus(String message) {
+                if (screen != null && isCurrent(screen)) screen.info(message);
+                else announceCurrent(message);
+            }
+            public void onError(String message) {
+                if (screen != null && isCurrent(screen)) screen.err(message);
+                else announceCurrent(message);
+            }
+        });
+    }
+
+    // ---------- navigation implementation ----------
+    boolean isCurrent(Ui.Screen screen) {
+        return current != null && current.screen == screen;
+    }
+    void announceCurrent(final String message) {
+        handler.postDelayed(new Runnable() {
+            public void run() {
+                if (current != null && current.screen != null) {
+                    current.screen.announce(message);
+                }
+            }
+        }, 350);
+    }
+    private void hideCurrent() {
+        if (current != null && current.screen != null
+                && current.screen.onHide != null) {
+            try { current.screen.onHide.run(); } catch (Exception ignored) {}
+        }
+    }
+    void navShow(Ui.Factory factory) {
+        hideCurrent();
+        if (current != null) stack.add(current);
+        current = new Entry(factory, factory.create());
+        display(current.screen);
+    }
+    void navReset(Ui.Factory factory) {
+        hideCurrent();
+        stack.clear();
+        current = new Entry(factory, factory.create());
+        display(current.screen);
+    }
+    void navResetScreen(Ui.Screen screen) {
+        hideCurrent();
+        stack.clear();
+        current = new Entry(null, screen);
+        display(screen);
+    }
+    /** Swap the current screen in place (loaded data), stack unchanged. */
+    void replaceCurrent(Ui.Screen screen) {
+        hideCurrent();
+        if (current == null) current = new Entry(null, screen);
+        else current.screen = screen;
+        display(screen);
+    }
+    void navBack() {
+        if (webOpen) { closeWeb(); return; }
+        if (current != null && current.screen != null
+                && current.screen.onBack != null) {
+            current.screen.onBack.run();
+            return;
+        }
+        if (stack.isEmpty()) { finish(); return; }
+        hideCurrent();
+        current = stack.remove(stack.size() - 1);
+        display(current.screen);
+        if (current.screen.onResume != null) {
+            try { current.screen.onResume.run(); } catch (Exception ignored) {}
+        }
+    }
+    private void display(Ui.Screen screen) {
+        webOpen = false;
+        if (screen.root.getParent() != null) {
+            ((ViewGroup) screen.root.getParent()).removeView(screen.root);
+        }
+        scrollView.removeAllViews();
+        scrollView.addView(screen.root, new ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT));
+        setContentView(scrollView);
+        scrollView.scrollTo(0, 0);
+        screen.headingView.requestFocus();
+        screen.headingView.performAccessibilityAction(
+            AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null);
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (webOpen) {
+            if (webView != null && webView.canGoBack()) webView.goBack();
+            else closeWeb();
+            return;
+        }
+        navBack();
+    }
+
+    // ---------- WebView tools / full admin fallback ----------
+    void openWebTools() {
+        openWeb("Tools opened. Use Back to return to the home screen.");
+    }
+    void openWebAdmin() {
+        openWeb("Full admin opened. Use Back to return.");
+    }
+    private void openWeb(String readyMessage) {
+        try {
+            ensureWebView();
+            webOpen = true;
+            webTokenInjected = false;
+            webReadyMessage = readyMessage;
+            announceCurrent("Opening, please wait");
+            setContentView(webView);
+            webView.loadUrl("https://" + HOST + "/index.html");
+        } catch (Throwable t) {
+            Log.e(TAG, "web open failed", t);
+            announceCurrent("The tools screen could not open. Please try again.");
+            if (current != null) display(current.screen);
+        }
+    }
+    private void closeWeb() {
+        webOpen = false;
+        if (current != null) {
+            display(current.screen);
+            if (current.screen.onResume != null) {
+                try { current.screen.onResume.run(); } catch (Exception ignored) {}
+            }
+        }
+    }
+    /** Inject the native token into WebView localStorage, then reload once
+     *  so the web bundle boots logged in (tools / full admin). */
+    private void injectTokenAndReload() {
+        String token = ApiClient.token(this);
+        StringBuilder js = new StringBuilder("(function(){try{");
+        if (ApiClient.isAdmin()) {
+            js.append("localStorage.setItem('bcw_admin_token',")
+                .append(jsString(token)).append(");");
+            js.append("localStorage.setItem('bcw_admin_role',")
+                .append(jsString(ApiClient.pref(this, "bcw_admin_role"))).append(");");
+            js.append("localStorage.setItem('bcw_admin_email',")
+                .append(jsString(ApiClient.pref(this, "bcw_admin_email"))).append(");");
+            String perms = ApiClient.pref(this, "bcw_admin_permissions");
+            if (!perms.isEmpty()) {
+                js.append("localStorage.setItem('bcw_admin_permissions',")
+                    .append(jsString(perms)).append(");");
+            }
+        } else {
+            js.append("localStorage.setItem('bcw_user_token',")
+                .append(jsString(token)).append(");");
+        }
+        js.append("}catch(e){}})()");
+        // Reload only after the token write has run, so the web bundle
+        // boots logged in on the first visible load.
+        webView.evaluateJavascript(js.toString(),
+            new ValueCallback<String>() {
+                public void onReceiveValue(String value) {
+                    if (webOpen) webView.reload();
+                }
+            });
+    }
+    private static String jsString(String value) {
+        if (value == null) value = "";
+        return "'" + value.replace("\\", "\\\\").replace("'", "\\'")
+            .replace("\n", "\\n").replace("\r", "\\r") + "'";
+    }
+
+    private void ensureWebView() {
+        if (webView != null) return;
         webView = new WebView(this);
-        // Accessibility: the WebView and its DOM must be fully traversable
-        // by TalkBack/Jieshuo/CSR. No contentDescription here - that would
-        // label the whole container and hide the page structure inside.
         webView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
         webView.setFocusable(true);
         webView.setFocusableInTouchMode(true);
@@ -91,37 +435,11 @@ public class MainActivity extends Activity {
         webView.setWebChromeClient(new ShellChrome());
         webView.addJavascriptInterface(new NativeBridge(), "BCWNative");
         webView.setDownloadListener(new android.webkit.DownloadListener() {
-            public void onDownloadStart(String url, String ua, String cd, String mime, long len) {
+            public void onDownloadStart(String url, String ua, String cd,
+                                        String mime, long len) {
                 openExternal(url);
             }
         });
-        // Accessible updating screen while the pre-load OTA check runs.
-        // Offline/slow: short timeouts inside OtaUpdater, then we load the
-        // current bundle. Update found: downloaded, verified, swapped and
-        // loaded in this same launch - no close/reopen needed.
-        TextView updating = new TextView(this);
-        updating.setText("Updating, please wait");
-        updating.setTextColor(Color.BLACK);
-        updating.setTextSize(20);
-        updating.setPadding(40, 40, 40, 40);
-        updating.setFocusable(true);
-        updating.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
-        updating.setContentDescription("Updating, please wait");
-        setContentView(updating);
-        updating.announceForAccessibility("Updating, please wait");
-        final Activity self = this;
-        new Thread(new Runnable() {
-            public void run() {
-                OtaUpdater.checkBeforeLoad(self);
-                runOnUiThread(new Runnable() {
-                    public void run() {
-                        if (isFinishing()) return;
-                        setContentView(webView);
-                        webView.loadUrl("https://" + HOST + "/index.html");
-                    }
-                });
-            }
-        }, "bcw-ota-preload").start();
     }
 
     private void showError(Throwable t) {
@@ -129,7 +447,8 @@ public class MainActivity extends Activity {
             StringWriter sw = new StringWriter();
             t.printStackTrace(new PrintWriter(sw));
             TextView tv = new TextView(this);
-            tv.setText("BCW app could not start. Please screenshot this message and send it.\n\n" + sw);
+            tv.setText("BCW app could not start. Please screenshot this message "
+                + "and send it.\n\n" + sw);
             tv.setTextColor(Color.BLACK);
             tv.setTextSize(16);
             tv.setPadding(40, 40, 40, 40);
@@ -145,17 +464,10 @@ public class MainActivity extends Activity {
 
     private void openExternal(String url) {
         try {
-            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
-            startActivity(i);
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
         } catch (Exception e) {
             Log.w(TAG, "no app for " + url, e);
         }
-    }
-
-    @Override
-    public void onBackPressed() {
-        if (webView != null && webView.canGoBack()) webView.goBack();
-        else super.onBackPressed();
     }
 
     @Override
@@ -167,7 +479,9 @@ public class MainActivity extends Activity {
                 if (data.getClipData() != null) {
                     int n = data.getClipData().getItemCount();
                     result = new Uri[n];
-                    for (int i = 0; i < n; i++) result[i] = data.getClipData().getItemAt(i).getUri();
+                    for (int i = 0; i < n; i++) {
+                        result[i] = data.getClipData().getItemAt(i).getUri();
+                    }
                 } else if (data.getData() != null) {
                     result = new Uri[]{data.getData()};
                 }
@@ -178,11 +492,24 @@ public class MainActivity extends Activity {
     }
 
     @Override
-    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+    public void onRequestPermissionsResult(int requestCode, String[] permissions,
+                                           int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_LOCATION) {
+            boolean granted = checkSelfPermission(
+                    "android.permission.ACCESS_FINE_LOCATION")
+                    == PackageManager.PERMISSION_GRANTED
+                || checkSelfPermission(
+                    "android.permission.ACCESS_COARSE_LOCATION")
+                    == PackageManager.PERMISSION_GRANTED;
+            PublicScreens.onLocationPermission(this, granted);
+            return;
+        }
         if (requestCode == REQ_PERM && pendingPermission != null) {
             boolean allGranted = grantResults.length > 0;
-            for (int r : grantResults) if (r != PackageManager.PERMISSION_GRANTED) allGranted = false;
+            for (int r : grantResults) {
+                if (r != PackageManager.PERMISSION_GRANTED) allGranted = false;
+            }
             if (allGranted) pendingPermission.grant(pendingPermission.getResources());
             else pendingPermission.deny();
             pendingPermission = null;
@@ -191,9 +518,11 @@ public class MainActivity extends Activity {
         if ((requestCode == REQ_GEO_PERM || requestCode == REQ_BRIDGE_PERM)
                 && pendingGeoCallback != null) {
             boolean granted = checkSelfPermission(
-                "android.permission.ACCESS_FINE_LOCATION") == PackageManager.PERMISSION_GRANTED
+                    "android.permission.ACCESS_FINE_LOCATION")
+                    == PackageManager.PERMISSION_GRANTED
                 || checkSelfPermission(
-                "android.permission.ACCESS_COARSE_LOCATION") == PackageManager.PERMISSION_GRANTED;
+                    "android.permission.ACCESS_COARSE_LOCATION")
+                    == PackageManager.PERMISSION_GRANTED;
             pendingGeoCallback.invoke(pendingGeoOrigin, granted, false);
             pendingGeoCallback = null;
             pendingGeoOrigin = null;
@@ -220,38 +549,52 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String shellInfo() {
-            return "{\"shell\":\"native-webview\",\"versionCode\":6}";
+            return "{\"shell\":\"native\",\"versionCode\":"
+                + ApiClient.VERSION_CODE + "}";
         }
     }
 
     private class ShellClient extends WebViewClient {
         @Override
-        public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+        public boolean shouldOverrideUrlLoading(WebView view,
+                                                WebResourceRequest request) {
             Uri url = request.getUrl();
             String scheme = url.getScheme();
             if ("https".equals(scheme) && HOST.equals(url.getHost())) return false;
-            if ("data".equals(scheme) || "blob".equals(scheme) || "about".equals(scheme)) return false;
-            // Everything else (YouTube, tel:, mailto:, whatsapp:, https links)
-            // opens in the proper app instead of trapping the user in WebView.
+            if ("data".equals(scheme) || "blob".equals(scheme)
+                    || "about".equals(scheme)) return false;
             openExternal(url.toString());
             return true;
         }
 
         @Override
-        public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+        public void onPageFinished(WebView view, String url) {
+            if (!webOpen) return;
+            if (!webTokenInjected && !ApiClient.token(MainActivity.this).isEmpty()) {
+                webTokenInjected = true;
+                injectTokenAndReload();
+            } else if (!webReadyMessage.isEmpty()) {
+                view.announceForAccessibility(webReadyMessage);
+                webReadyMessage = "";
+            }
+        }
+
+        @Override
+        public WebResourceResponse shouldInterceptRequest(WebView view,
+                                                           WebResourceRequest request) {
             Uri url = request.getUrl();
             if (!HOST.equals(url.getHost())) return null;
             String path = url.getPath();
             if (path == null || path.equals("/")) path = "/index.html";
             String rel = path.substring(1);
-            // Path traversal guard.
             if (rel.contains("..")) return notFound();
             try {
                 File ota = OtaUpdater.activeBundleDir(MainActivity.this);
                 if (ota != null) {
                     File f = new File(ota, rel);
                     if (f.isFile()) {
-                        return new WebResourceResponse(mime(rel), "utf-8", new FileInputStream(f));
+                        return new WebResourceResponse(mime(rel), "utf-8",
+                            new FileInputStream(f));
                     }
                     return notFound();
                 }
@@ -269,7 +612,8 @@ public class MainActivity extends Activity {
         }
 
         @Override
-        public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+        public void onReceivedError(WebView view, WebResourceRequest request,
+                                    WebResourceError error) {
             if (request.isForMainFrame()) {
                 Log.e(TAG, "main frame error: " + error.getDescription());
             }
@@ -312,14 +656,12 @@ public class MainActivity extends Activity {
         @Override
         public void onGeolocationPermissionsShowPrompt(String origin,
                 GeolocationPermissions.Callback callback) {
-            // The app explains first and asks once. If Android permission
-            // is not granted yet, ask now and hold the WebView callback
-            // until the user answers, instead of denying immediately
-            // (which made GPS fail even when the user tapped Allow).
             boolean granted = checkSelfPermission(
-                "android.permission.ACCESS_FINE_LOCATION") == PackageManager.PERMISSION_GRANTED
+                    "android.permission.ACCESS_FINE_LOCATION")
+                    == PackageManager.PERMISSION_GRANTED
                 || checkSelfPermission(
-                "android.permission.ACCESS_COARSE_LOCATION") == PackageManager.PERMISSION_GRANTED;
+                    "android.permission.ACCESS_COARSE_LOCATION")
+                    == PackageManager.PERMISSION_GRANTED;
             if (granted) {
                 callback.invoke(origin, true, false);
             } else {
@@ -330,15 +672,11 @@ public class MainActivity extends Activity {
                         "android.permission.ACCESS_FINE_LOCATION",
                         "android.permission.ACCESS_COARSE_LOCATION"}, REQ_GEO_PERM);
                 }
-                // else: the bridge permission dialog is already showing;
-                // its result resolves this callback in
-                // onRequestPermissionsResult.
             }
         }
 
         @Override
         public void onPermissionRequest(final PermissionRequest request) {
-            // Map WebView resources (mic/camera) to Android runtime permissions.
             List<String> needed = new ArrayList<String>();
             for (String res : request.getResources()) {
                 if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)

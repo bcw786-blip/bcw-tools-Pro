@@ -305,6 +305,61 @@ async function appBundleFile(env, request) {
   });
 }
 
+// ---------- APK self-update (native shell) ----------
+// Same settings pattern as the OTA bundle: the publish step stores the APK
+// bytes base64 in settings (apk_b64_public / apk_b64_admin) plus a small
+// JSON info record (apk_info_public / apk_info_admin). The installed shell
+// polls /api/app/apk, compares versionCode with its own, and when newer
+// downloads downloadUrl and hands it to the Android package installer.
+// Public by design: it is the same APK anyone can be given to install.
+// Note on size: base64 adds ~33%, so a ~100 KB APK is a ~133 KB settings
+// value, which D1 handles fine; if the APK ever grows to several MB this
+// should move to R2 instead of a settings row.
+async function appApkInfo(env, request) {
+  const app = otaApp(request);
+  const info = await getJsonSetting(env,
+    app === "admin" ? "apk_info_admin" : "apk_info_public", null);
+  if (!info || typeof info !== "object" || Array.isArray(info)) {
+    throw new ApiError(404, "apk_not_published", "No APK update is published yet.");
+  }
+  return ok({
+    app,
+    versionName: info.versionName ? String(info.versionName) : "",
+    versionCode: info.versionCode === null || info.versionCode === undefined
+      || !Number.isFinite(Number(info.versionCode)) ? null : Number(info.versionCode),
+    sha256: info.sha256 ? String(info.sha256) : "",
+    size: Number.isFinite(Number(info.size)) ? Number(info.size) : 0,
+    downloadUrl: info.downloadUrl ? String(info.downloadUrl)
+      : `https://bcw-tools-pro-api.bcw786.workers.dev/api/app/apk-file?app=${app}`,
+    releaseNotes: info.releaseNotes ? String(info.releaseNotes) : "",
+    publishedAt: info.publishedAt ? String(info.publishedAt) : null,
+    mandatory: Boolean(info.mandatory),
+  });
+}
+
+async function appApkFile(env, request) {
+  const app = otaApp(request);
+  const b64 = await getSetting(env,
+    app === "admin" ? "apk_b64_admin" : "apk_b64_public", null);
+  if (!b64) throw new ApiError(404, "apk_not_published", "No APK update is published yet.");
+  let bytes;
+  try {
+    const bin = atob(String(b64).replace(/\s+/g, ""));
+    bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  } catch {
+    throw new ApiError(500, "apk_corrupt", "The published APK could not be read. Please try again later.");
+  }
+  return new Response(bytes, {
+    headers: {
+      "content-type": "application/vnd.android.package-archive",
+      "content-length": String(bytes.length),
+      "content-disposition":
+        `attachment; filename="${app === "admin" ? "bcw-admin.apk" : "bcw-tools-pro.apk"}"`,
+    },
+  });
+}
+
 // ---------- Router ----------
 
 const routes = [
@@ -377,6 +432,8 @@ const routes = [
   ["GET", /^\/app\/bundle$/, (req, env) => appBundle(env, req)],
   ["GET", /^\/api\/app\/bundle$/, (req, env) => appBundle(env, req)],
   ["GET", /^\/api\/app\/bundle-file$/, (req, env) => appBundleFile(env, req)],
+  ["GET", /^\/api\/app\/apk$/, (req, env) => appApkInfo(env, req)],
+  ["GET", /^\/api\/app\/apk-file$/, (req, env) => appApkFile(env, req)],
 
   ["GET", /^\/api\/notes$/, (req, env) => notes(req, env, null)],
   ["POST", /^\/api\/notes$/, (req, env) => notes(req, env, null)],
