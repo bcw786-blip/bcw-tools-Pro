@@ -182,6 +182,9 @@ public final class Lang {
                     });
                 }
             });
+        // Dark mode toggle sits right next to the Language button
+        // (owner request): black background, light text, remembered.
+        Ui.addThemeButton(screen, rerender);
     }
 
     /**

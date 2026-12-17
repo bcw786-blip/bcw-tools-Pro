@@ -12,6 +12,14 @@
 
 export const CHANGELOG = [
   {
+    version: "2.3.0",
+    versionCode: 23,
+    seq: 20,
+    date: "17 Dec 2026",
+    changes: "Dark mode is here: tap Dark mode next to the Language button for a beautiful black background with light text, in the whole app including tools and chat. Tap Light mode to go back. Your choice is remembered. Document Reader OCR is better and now reads more languages: Urdu, English, Arabic, Persian, Hindi, Bengali and Punjabi are inside the app, and Pashto, Sindhi and Turkish download once in the background on first OCR use, then work offline. The language of a document is detected automatically. Pages are read more clearly, columns come in the right order, and meaningless stray letters are removed. A cover or picture-only page now says so plainly. Very small print can still have some mistakes.",
+    changesUr: "ڈارک موڈ آ گیا ہے: Language بٹن کے ساتھ Dark mode دبائیں، پوری ایپ میں خوبصورت کالا پس منظر اور ہلکی لکھائی ہو جائے گی، ٹولز اور چیٹ سمیت۔ واپس آنے کے لیے Light mode دبائیں۔ آپ کی پسند یاد رہے گی۔ Document Reader کا OCR بہتر ہو گیا ہے اور اب زیادہ زبانیں پڑھتا ہے: اردو، انگریزی، عربی، فارسی، ہندی، بنگالی اور پنجابی ایپ کے اندر ہیں، اور پشتو، سندھی اور ترکی پہلی بار OCR استعمال کرنے پر پس منظر میں ایک بار ڈاؤن لوڈ ہوں گی، پھر انٹرنیٹ کے بغیر چلیں گی۔ دستاویز کی زبان خود پہچانی جائے گی۔ صفحات زیادہ صفائی سے پڑھے جائیں گے، کالم درست ترتیب میں آئیں گے، اور بے معنی اضافی حروف ہٹا دیے جائیں گے۔ سرورق یا صرف تصویر والا صفحہ اب صاف بتا دے گا۔ بہت چھوٹی طباعت میں کچھ غلطیاں پھر بھی ہو سکتی ہیں۔",
+  },
+  {
     version: "2.2.7",
     versionCode: 22,
     seq: 19,
@@ -373,7 +381,7 @@ export const CHANGELOG = [
 // build. OTA-era entries (1.4.0 chat, 1.4.1 visitors) shipped between
 // shell vc6 and vc7, so a vc6 user updating straight to latest must
 // still see them: vc6 maps to seq 1 (only 1.3 included).
-const INSTALLED_SEQ = { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19 };
+const INSTALLED_SEQ = { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20 };
 
 /** Entries newer than an installed versionCode, newest first. */
 export function changesSince(installedVersionCode) {

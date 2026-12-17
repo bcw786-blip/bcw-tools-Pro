@@ -23,8 +23,17 @@ BT = SDK / "build-tools/35.0.0"
 R8_JAR = SDK / "cmdline-tools/latest/lib/r8.jar"
 ANDROID_JAR = SDK / "platforms/android-35/android.jar"
 OUT_DIR = HOME / "workspace/your_files"
-VERSION_CODE = 22
-VERSION_NAME = "2.2.7"
+# Per-app versions (owner rule 2026-12-17): Admin gets an update
+# ONLY when Admin itself changed, and the public app only when it
+# changed. Bump ONLY the app that changed, build only that app
+# (python3 shell/build-apk.py public|admin), and publish only that
+# app's apk_info/apk_b64 on the server. The other app's users then
+# see no update prompt at all. Version names may drift apart;
+# that is fine and expected.
+VERSIONS = {
+    "public": (23, "2.3.0"),
+    "admin": (23, "2.3.0"),
+}
 
 APPS = {
     "public": dict(package="com.blindcommunicationworld.bcwtoolspro",
@@ -72,7 +81,7 @@ def assemble_assets(kind, dest):
     if kind == "public":
         ensure_vendor()
         td = dest / "tessdata"; td.mkdir(parents=True, exist_ok=True)
-        for lang in ("eng", "urd"):
+        for lang in ("eng", "urd", "ara", "fas", "hin", "ben", "pan"):
             shutil.copy2(VENDOR / "tessdata" / (lang + ".traineddata"),
                          td / (lang + ".traineddata"))
     # OCR language models ship in assets (copied out on first use);
@@ -105,7 +114,8 @@ def ensure_vendor():
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(z.read(name))
     (VENDOR / "tessdata").mkdir(parents=True, exist_ok=True)
-    for lang in ("eng", "urd"):
+    for lang in ("eng", "urd", "ara", "fas", "hin", "ben", "pan",
+                 "pus", "snd", "tur"):
         urllib.request.urlretrieve(
             "https://github.com/tesseract-ocr/tessdata_fast/raw/main/"
             + lang + ".traineddata",
@@ -114,6 +124,7 @@ def ensure_vendor():
 def build(kind):
     ensure_vendor()
     cfg = APPS[kind]
+    VERSION_CODE, VERSION_NAME = VERSIONS[kind]
     work = Path("/tmp/bcw-shell-build") / kind
     if work.exists(): shutil.rmtree(work)
     work.mkdir(parents=True)

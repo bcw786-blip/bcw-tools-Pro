@@ -1,7 +1,11 @@
 package __PACKAGE__;
 
 import android.graphics.Color;
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
 import android.graphics.Typeface;
 import android.os.Build;
 import android.text.InputType;
@@ -30,6 +34,115 @@ public final class Ui {
     /** Owner's permanent tagline, English + Urdu together. */
     public static final String TAGLINE =
         "Our thinking, your future \u00b7 \u06c1\u0645\u0627\u0631\u06cc \u0633\u0648\u0686\u060c \u0622\u067e \u06a9\u0627 \u0645\u0633\u062a\u0642\u0628\u0644";
+
+
+    // ---------- Dark mode (owner request 2026-12-17) ----------
+    // Beautiful near-black background with light text for sighted
+    // users; the default light theme is unchanged. Choice is
+    // remembered in bcw_dark_mode and applies to every native
+    // screen (tools, chat, reader, admin) because display()
+    // re-colours the whole view tree each time a screen shows.
+    public static boolean dark(Context ctx) {
+        return ctx.getSharedPreferences("bcw_native", Context.MODE_PRIVATE)
+            .getBoolean("bcw_dark_mode", false);
+    }
+    public static void setDark(Context ctx, boolean on) {
+        ctx.getSharedPreferences("bcw_native", Context.MODE_PRIVATE).edit()
+            .putBoolean("bcw_dark_mode", on).apply();
+    }
+    public static int bgColor(Context ctx) {
+        return dark(ctx) ? Color.rgb(5, 7, 10) : Color.WHITE;
+    }
+    private static int textColor(Context ctx) {
+        return dark(ctx) ? Color.rgb(245, 247, 250) : Color.BLACK;
+    }
+    private static int mutedColor(Context ctx) {
+        return dark(ctx) ? Color.rgb(174, 185, 198) : Color.DKGRAY;
+    }
+    private static GradientDrawable surface(Context ctx, int fill,
+            int stroke) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(fill);
+        d.setCornerRadius(dp((MainActivity) ctx, 14));
+        d.setStroke(dp((MainActivity) ctx, 1), stroke);
+        return d;
+    }
+    /** Re-colour a whole screen tree for the current theme. */
+    public static void applyTheme(View v) {
+        if (v == null) return;
+        Context ctx = v.getContext();
+        boolean dark = dark(ctx);
+        Object tag = v.getTag();
+        if (v instanceof Button) {
+            Button b = (Button) v;
+            if (dark) {
+                b.setBackground(surface(ctx, Color.rgb(23, 29, 38),
+                    Color.rgb(46, 58, 74)));
+                b.setTextColor(Color.rgb(245, 247, 250));
+            } else {
+                b.setBackgroundResource(android.R.drawable.btn_default);
+                b.setTextColor(Color.BLACK);
+            }
+        } else if (v instanceof EditText) {
+            EditText e = (EditText) v;
+            if (dark) {
+                e.setBackground(surface(ctx, Color.rgb(16, 21, 29),
+                    Color.rgb(46, 58, 74)));
+                e.setTextColor(Color.rgb(245, 247, 250));
+                e.setHintTextColor(Color.rgb(138, 150, 165));
+            } else {
+                e.setBackgroundResource(android.R.drawable.edit_text);
+                e.setTextColor(Color.BLACK);
+                e.setHintTextColor(Color.GRAY);
+            }
+        } else if (v instanceof CheckBox) {
+            CheckBox c = (CheckBox) v;
+            c.setTextColor(textColor(ctx));
+            if (android.os.Build.VERSION.SDK_INT >= 21) {
+                c.setButtonTintList(ColorStateList.valueOf(dark
+                    ? Color.rgb(122, 184, 255) : Color.rgb(0, 110, 0)));
+            }
+        } else if (v instanceof TextView) {
+            TextView t = (TextView) v;
+            if ("bcw_ok".equals(tag)) {
+                t.setTextColor(dark ? Color.rgb(126, 226, 160)
+                    : Color.rgb(0, 110, 0));
+            } else if ("bcw_err".equals(tag)) {
+                t.setTextColor(dark ? Color.rgb(255, 154, 154)
+                    : Color.rgb(180, 0, 0));
+            } else if ("bcw_muted".equals(tag)) {
+                t.setTextColor(mutedColor(ctx));
+            } else {
+                t.setTextColor(textColor(ctx));
+            }
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                applyTheme(g.getChildAt(i));
+            }
+        }
+    }
+    /**
+     * "Dark mode" / "Light mode" toggle button, placed next to the
+     * Language button. Tapping flips the theme, remembers it, and
+     * re-renders the same screen in the new theme.
+     */
+    public static void addThemeButton(final Screen screen,
+                                      final Factory rerender) {
+        final MainActivity act = screen.act;
+        boolean on = dark(act);
+        screen.button(on ? "Light mode" : "Dark mode", new Action() {
+            public void run() { toggleTheme(act, rerender); }
+        });
+    }
+
+    public static void toggleTheme(final MainActivity act,
+                                   final Factory rerender) {
+        setDark(act, !dark(act));
+        act.replaceCurrent(rerender.create());
+        act.announceCurrent(dark(act) ? "Dark mode on." : "Light mode on.");
+    }
 
     public interface Action { void run(); }
 
@@ -102,6 +215,7 @@ public final class Ui {
             root = new LinearLayout(act);
             root.setOrientation(LinearLayout.VERTICAL);
             root.setSoundEffectsEnabled(true);
+            root.setBackgroundColor(bgColor(act));
             int pad = dp(act, 20);
             root.setPadding(pad, pad, pad, dp(act, 40));
             headingView = headingText(act, title, 26);
@@ -111,7 +225,8 @@ public final class Ui {
             // first focus), small muted centred text.
             TextView tagline = lineText(act, TAGLINE);
             tagline.setTextSize(14);
-            tagline.setTextColor(Color.DKGRAY);
+            tagline.setTag("bcw_muted");
+            tagline.setTextColor(mutedColor(act));
             tagline.setGravity(Gravity.CENTER);
             root.addView(tagline, matchWrap(act, 2));
         }
@@ -144,7 +259,8 @@ public final class Ui {
         public Screen hint(String text) {
             TextView tv = lineText(act, text);
             tv.setTextSize(15);
-            tv.setTextColor(Color.DKGRAY);
+            tv.setTag("bcw_muted");
+            tv.setTextColor(mutedColor(act));
             return add(tv, 4);
         }
 
@@ -224,9 +340,9 @@ public final class Ui {
             }
             return this;
         }
-        public void ok(String message) { showStatus(message, Color.rgb(0, 110, 0)); }
-        public void info(String message) { showStatus(message, Color.DKGRAY); }
-        public void err(String message) { showStatus(message, Color.rgb(180, 0, 0)); }
+        public void ok(String message) { placeStatus(); statusView.setTag("bcw_ok"); showStatus(message, dark(act) ? Color.rgb(126,226,160) : Color.rgb(0,110,0)); }
+        public void info(String message) { placeStatus(); statusView.setTag("bcw_muted"); showStatus(message, mutedColor(act)); }
+        public void err(String message) { placeStatus(); statusView.setTag("bcw_err"); showStatus(message, dark(act) ? Color.rgb(255,154,154) : Color.rgb(180,0,0)); }
         private void showStatus(String message, int color) {
             if (message == null || message.isEmpty()) {
                 if (statusView != null) {
@@ -246,7 +362,8 @@ public final class Ui {
             if (message == null || message.isEmpty()) return;
             placeStatus();
             statusView.setText(message);
-            statusView.setTextColor(Color.DKGRAY);
+            statusView.setTag("bcw_muted");
+            statusView.setTextColor(mutedColor(act));
             statusView.setVisibility(View.VISIBLE);
         }
         public void announce(String message) {
@@ -315,7 +432,7 @@ public final class Ui {
         TextView tv = new TextView(act);
         tv.setText(text == null ? "" : text);
         tv.setTextSize(17);
-        tv.setTextColor(Color.BLACK);
+        tv.setTextColor(textColor(act));
         tv.setFocusable(true);
         tv.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
         return tv;

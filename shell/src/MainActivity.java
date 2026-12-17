@@ -559,6 +559,9 @@ public class MainActivity extends Activity {
         scrollView.addView(screen.root, new ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT));
+        screen.root.setBackgroundColor(Ui.bgColor(this));
+        scrollView.setBackgroundColor(Ui.bgColor(this));
+        Ui.applyTheme(screen.root);
         setContentView(scrollView);
         scrollView.scrollTo(0, 0);
         screen.headingView.requestFocus();

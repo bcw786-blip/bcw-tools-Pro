@@ -56,3 +56,14 @@ public users, need not be announced publicly - use judgement. Such
 owner items can be noted in admin-facing notes instead. Public
 release notes list public-facing changes plainly, including bug
 fixes; owner-only items stay out of public notes.
+
+## Per-app updates (owner rule, 2026-12-17)
+
+Admin gets an update ONLY when Admin itself changed; the public app
+only when it changed. `shell/build-apk.py` keeps separate
+`VERSIONS["public"]` / `VERSIONS["admin"]`: bump only the app that
+changed, build only that app, and publish only that app's
+`apk_info_<app>` (plus its APK bytes/parts) on the server. The other
+app's versionCode stays where it was, so its users see no update
+prompt and no forced update. Public changelog notes describe public
+changes only; Admin-only internal changes stay out of public notes.

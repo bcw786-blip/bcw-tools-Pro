@@ -139,6 +139,9 @@ public final class AdminScreens {
         final EditText email = screen.field("Admin email", Ui.INPUT_EMAIL);
         email.setText(ApiClient.pref(act, "bcw_admin_email"));
         final EditText password = screen.field("Admin password", Ui.INPUT_PASSWORD);
+        Ui.addThemeButton(screen, new Ui.Factory() {
+            public Ui.Screen create() { return loginForm(act, ""); }
+        });
         screen.placeStatus();
         if (!notice.isEmpty()) screen.ok(notice);
         final Button[] loginBtn = new Button[1];
@@ -553,6 +556,14 @@ public final class AdminScreens {
         });
         addSub(act, body, "Account");
         addLine(act, body, "Version " + ApiClient.installedVersionName(act));
+        addButton(act, body, Ui.dark(act) ? "Light mode" : "Dark mode",
+            new Ui.Action() {
+                public void run() {
+                    Ui.toggleTheme(act, new Ui.Factory() {
+                        public Ui.Screen create() { return dashboard(act); }
+                    });
+                }
+            });
         addButton(act, body, Changelog.BUTTON_LABEL, new Ui.Action() {
             public void run() { Changelog.open(act); }
         });
