@@ -7,10 +7,28 @@
 // the backend and publish the APK update. The update screen shows every
 // entry with versionCode greater than the user's installed versionCode,
 // so a user who skipped several updates sees all the changes together.
-// The Account "What's new / Previous updates" screen shows this full
+// The Account "What's new and previous updates" screen shows this full
 // list. See docs/CHANGELOG.md.
 
 export const CHANGELOG = [
+  {
+    version: "2.2.3",
+    versionCode: 18,
+    seq: 15,
+    date: "17 Dec 2026",
+    changes:
+      "Some tools or sections may now show Coming soon while they " +
+      "are being prepared, and open for you in a later update. " +
+      "Labels and messages were cleaned up so the screen reader " +
+      "reads them clearly, and repeated headings were removed. " +
+      "Bug fixes and small improvements.",
+    changesUr:
+      "کچھ ٹولز یا حصے اب Coming soon لکھ کر نظر آ سکتے ہیں جب " +
+      "وہ تیار ہو رہے ہوں، اور بعد کی اپڈیٹ میں آپ کے لیے کھل " +
+      "جائیں گے۔ نام اور پیغامات صاف کیے گئے تاکہ اسکرین ریڈر " +
+      "انہیں واضح پڑھے، اور دہرائی ہوئی سرخیاں ہٹا دی گئیں۔ " +
+      "خرابیاں اور چھوٹی بہتریاں بھی کی گئیں۔",
+  },
   {
     version: "2.2.2",
     versionCode: 17,
@@ -256,7 +274,7 @@ export const CHANGELOG = [
 // build. OTA-era entries (1.4.0 chat, 1.4.1 visitors) shipped between
 // shell vc6 and vc7, so a vc6 user updating straight to latest must
 // still see them: vc6 maps to seq 1 (only 1.3 included).
-const INSTALLED_SEQ = { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14 };
+const INSTALLED_SEQ = { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15 };
 
 /** Entries newer than an installed versionCode, newest first. */
 export function changesSince(installedVersionCode) {

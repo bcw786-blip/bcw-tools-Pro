@@ -6,7 +6,7 @@
 import { ApiError, ok, readBody, cleanString, pick, nowIso } from "./util.js";
 import {
   all, first, run, logSecurityEvent,
-  approvalBlockedFor, assertApprovalRequestsAllowed,
+  approvalBlockedFor, assertApprovalRequestsAllowed, assertFeatureOn,
 } from "./db.js";
 import { requireApprovedUser } from "./auth.js";
 import { requirePermission, maskUserContact } from "./admin.js";
@@ -57,6 +57,7 @@ export async function myNameChange(request, env) {
 export async function requestNameChange(request, env) {
   const { user } = await requireApprovedUser(request, env);
   // Approval-request block: plain English + Urdu rejection.
+  await assertFeatureOn(env, "name-change", "Name change");
   await assertApprovalRequestsAllowed(env, user);
   await ensureNameChangeTable(env);
   const body = await readBody(request);

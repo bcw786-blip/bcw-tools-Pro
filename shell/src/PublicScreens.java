@@ -290,7 +290,7 @@ public final class PublicScreens {
     public static Ui.Screen boot(final MainActivity act) {
         if (ApiClient.token(act).isEmpty()) return login(act);
         final Ui.Screen screen = new Ui.Screen(act, "BCW Tools Pro");
-        screen.line("Loading, please wait");
+        screen.line("Loading. Please wait.");
         ApiClient.get(act, "/api/me", true, new ApiClient.Callback() {
             public void onOk(JSONObject data) {
                 if (act.isCurrent(screen)) routeAfterAuth(act, data);
@@ -429,7 +429,7 @@ public final class PublicScreens {
                 + whatsappExample);
         whatsapp.setText("+" + dial[0]);
         whatsapp.setSelection(whatsapp.getText().length());
-        screen.subheading("Gender / \u062c\u0646\u0633");
+        screen.subheading("Gender, \u062c\u0646\u0633");
         final String[] selectedGender = {""};
         addGenderButtons(screen, selectedGender, null);
         final EditText city = screen.field("Your city (optional)", Ui.INPUT_TEXT);
@@ -804,23 +804,51 @@ public final class PublicScreens {
             screen.subheading("Announcement");
             screen.line(announcement);
         }
-        screen.subheading("Chat");
-        final Button chatBtn = screen.button("Chat", new Ui.Action() {
+        FeatureStates.refresh(act, new Runnable() {
             public void run() {
-                act.navShow(new Ui.Factory() {
-                    public Ui.Screen create() { return chatHub(act); }
-                });
+                if (act.isCurrent(screen)) {
+                    act.replaceCurrent(home(act, offline));
+                }
             }
         });
+        final boolean publicChatHidden =
+            FeatureStates.isHidden(act, "public-chat");
+        final boolean adminChatHidden =
+            FeatureStates.isHidden(act, "message-admin-team");
+        final boolean chatComingSoon = !publicChatHidden && !adminChatHidden
+            && !FeatureStates.isOn(act, "public-chat")
+            && !FeatureStates.isOn(act, "message-admin-team");
+        final Button chatBtn;
+        if (publicChatHidden && adminChatHidden) {
+            chatBtn = null;
+        } else {
+            chatBtn = screen.button(
+                chatComingSoon ? "Chat, coming soon" : "Chat",
+                new Ui.Action() {
+                public void run() {
+                    if (chatComingSoon) {
+                        screen.info(FeatureStates.comingSoonNotice("Chat"));
+                        return;
+                    }
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() { return chatHub(act); }
+                    });
+                }
+            });
+        }
         final Ui.Action refreshChat = new Ui.Action() {
             public void run() {
                 ApiClient.get(act, "/api/chat/summary", true,
                     new ApiClient.Callback() {
                         public void onOk(JSONObject data) {
                             int n = ApiClient.i(data, "unreadAdminReplies");
-                            if (act.isCurrent(screen)) {
+                            if (act.isCurrent(screen) && chatBtn != null
+                                    && !chatComingSoon) {
                                 chatBtn.setText(n > 0
-                                    ? "Chat, " + n + " unread" : "Chat");
+                                    ? "Chat, " + n + (n == 1
+                                        ? " unread message"
+                                        : " unread messages")
+                                    : "Chat");
                             }
                         }
                         public void onError(ApiClient.ApiException e) {
@@ -835,9 +863,9 @@ public final class PublicScreens {
         };
 
         int toolCount = NativeTools.toolCount(act);
-        screen.subheading("Tools, " + toolCount + " tools");
-        screen.button("Tools, " + toolCount
-                + " tools. Opens the tools categories.", new Ui.Action() {
+        screen.button("Tools, total " + toolCount
+                + (toolCount == 1 ? " tool" : " tools")
+                + ". Opens the tool categories.", new Ui.Action() {
             public void run() {
                 act.navShow(new Ui.Factory() {
                     public Ui.Screen create() { return NativeTools.list(act); }
@@ -847,7 +875,16 @@ public final class PublicScreens {
         screen.hint("Document Reader, notepad, calculator, voice recorder, "
             + "file manager, audio and video editors, and more.");
 
+        final boolean joinHidden =
+            FeatureStates.isHidden(act, "join-section");
+        final boolean joinComingSoon =
+            !FeatureStates.isOn(act, "join-section");
+        if (!joinHidden) {
         screen.subheading("Join Blind Communication World");
+        if (joinComingSoon) {
+            screen.line(FeatureStates.comingSoonNotice(
+                "Join Blind Communication World"));
+        } else {
         screen.line("YouTube channel: Blind Communication World, "
             + "@blindcommunicationworld");
         screen.button("Open YouTube channel, Blind Communication World",
@@ -874,86 +911,64 @@ public final class PublicScreens {
         });
         screen.hint("Facebook group, mailing list and Google Groups "
             + "links will be added here in a later update.");
+        }
+        }
 
-        // Community sections: shown by default; a section's button is
-        // hidden only when the public settings say its mode is hidden.
-        final android.widget.LinearLayout communityBox =
-            new android.widget.LinearLayout(act);
-        communityBox.setOrientation(android.widget.LinearLayout.VERTICAL);
-        screen.add(communityBox);
-        final android.widget.TextView communityHeading =
-            Ui.headingText(act, "Community groups and channels", 20);
-        communityBox.addView(communityHeading);
-        final Button whatsappGroupsBtn = screen.buttonIn(communityBox,
-            "Public WhatsApp Groups", 0, new Ui.Action() {
-                public void run() {
-                    act.navShow(new Ui.Factory() {
-                        public Ui.Screen create() {
-                            return community(act, "whatsapp_group");
-                        }
-                    });
-                }
-            });
-        final Button youtubeChannelsBtn = screen.buttonIn(communityBox,
-            "YouTube Channels", 0, new Ui.Action() {
-                public void run() {
-                    act.navShow(new Ui.Factory() {
-                        public Ui.Screen create() {
-                            return community(act, "youtube_channel");
-                        }
-                    });
-                }
-            });
-        final Ui.Action refreshCommunity = new Ui.Action() {
-            public void run() {
-                ApiClient.get(act, "/api/settings", false,
-                    new ApiClient.Callback() {
-                        public void onOk(JSONObject data) {
-                            if (!act.isCurrent(screen)) return;
-                            JSONObject source = data;
-                            if (!source.has("communityWhatsappMode")
-                                    && !source.has("communityYoutubeMode")) {
-                                JSONObject nested =
-                                    ApiClient.obj(data, "settings");
-                                if (nested.has("communityWhatsappMode")
-                                        || nested.has("communityYoutubeMode")) {
-                                    source = nested;
-                                }
+        // Community sections follow Feature control: hidden sections
+        // are left out, off sections show a Coming soon label.
+        final boolean groupsHidden = FeatureStates.isHidden(
+            act, "community-whatsapp-groups");
+        final boolean channelsHidden = FeatureStates.isHidden(
+            act, "community-youtube-channels");
+        if (!groupsHidden || !channelsHidden) {
+            screen.subheading("Community groups and channels");
+            if (!groupsHidden) {
+                final boolean off = !FeatureStates.isOn(
+                    act, "community-whatsapp-groups");
+                screen.button(off
+                        ? "Public WhatsApp Groups, coming soon"
+                        : "Public WhatsApp Groups", new Ui.Action() {
+                    public void run() {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return community(act, "whatsapp_group");
                             }
-                            boolean hideWhatsapp = "hidden".equals(
-                                ApiClient.s(source, "communityWhatsappMode"));
-                            boolean hideYoutube = "hidden".equals(
-                                ApiClient.s(source, "communityYoutubeMode"));
-                            whatsappGroupsBtn.setVisibility(hideWhatsapp
-                                ? View.GONE : View.VISIBLE);
-                            youtubeChannelsBtn.setVisibility(hideYoutube
-                                ? View.GONE : View.VISIBLE);
-                            communityHeading.setVisibility(
-                                hideWhatsapp && hideYoutube
-                                    ? View.GONE : View.VISIBLE);
-                        }
-                        public void onError(ApiClient.ApiException e) {
-                            /* default: both buttons stay shown */
-                        }
-                    });
+                        });
+                    }
+                });
             }
-        };
-        refreshCommunity.run();
-        final Runnable previousOnResume = screen.onResume;
-        screen.onResume = new Runnable() {
-            public void run() {
-                if (previousOnResume != null) previousOnResume.run();
-                refreshCommunity.run();
+            if (!channelsHidden) {
+                final boolean off = !FeatureStates.isOn(
+                    act, "community-youtube-channels");
+                screen.button(off
+                        ? "YouTube Channels, coming soon"
+                        : "YouTube Channels", new Ui.Action() {
+                    public void run() {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return community(act, "youtube_channel");
+                            }
+                        });
+                    }
+                });
             }
-        };
+        }
 
+        final boolean videosHidden =
+            FeatureStates.isHidden(act, "latest-videos");
+        final boolean videosComingSoon =
+            !FeatureStates.isOn(act, "latest-videos");
+        if (!videosHidden) {
         screen.subheading("Latest videos");
+        if (videosComingSoon) {
+            screen.line(FeatureStates.comingSoonNotice("Latest videos"));
+        } else {
         final android.widget.LinearLayout videosBox =
             new android.widget.LinearLayout(act);
         videosBox.setOrientation(android.widget.LinearLayout.VERTICAL);
         screen.add(videosBox);
         final android.widget.TextView loading =
-            Ui.lineText(act, "Loading, please wait");
+            Ui.lineText(act, "Loading. Please wait.");
         videosBox.addView(loading);
         ApiClient.get(act, "/api/videos", false, new ApiClient.Callback() {
             public void onOk(JSONObject data) {
@@ -1018,6 +1033,8 @@ public final class PublicScreens {
             }
         });
 
+        }
+        }
         screen.subheading("Account");
         screen.line("Version " + ApiClient.installedVersionName(act));
         screen.button(Changelog.BUTTON_LABEL, new Ui.Action() {
@@ -1029,7 +1046,7 @@ public final class PublicScreens {
             screen.line("Logged in as: " + name
                 + (email.isEmpty() ? "" : ", " + email));
         }
-        screen.subheading("Gender / \u062c\u0646\u0633");
+        screen.subheading("Gender, \u062c\u0646\u0633");
         final String[] homeGender = {
             genderLabel(ApiClient.pref(act, "bcw_user_gender")).isEmpty()
                 ? "" : ApiClient.pref(act, "bcw_user_gender")};
@@ -1072,6 +1089,12 @@ public final class PublicScreens {
                         });
                 }
             });
+        // Full-name change request follows Feature control.
+        if (!FeatureStates.isHidden(act, "name-change")) {
+        screen.subheading("Name change");
+        if (!FeatureStates.isOn(act, "name-change")) {
+            screen.line(FeatureStates.comingSoonNotice("Name change"));
+        } else {
         // Full-name change request: admin must approve before it changes.
         final android.widget.TextView nameStatus =
             Ui.lineText(act, "Name change: checking, please wait");
@@ -1150,6 +1173,8 @@ public final class PublicScreens {
                 }
             }
         });
+        }
+        }
         final EditText city = screen.field("Your city (optional)", Ui.INPUT_TEXT);
         city.setText(ApiClient.pref(act, "bcw_user_city"));
         screen.placeStatus();
@@ -1283,7 +1308,7 @@ public final class PublicScreens {
             new android.widget.LinearLayout(act);
         body.setOrientation(android.widget.LinearLayout.VERTICAL);
         screen.add(body);
-        body.addView(Ui.lineText(act, "Loading, please wait"));
+        body.addView(Ui.lineText(act, "Loading. Please wait."));
         screen.placeStatus();
         screen.button("Back", new Ui.Action() {
             public void run() { act.navBack(); }
@@ -1480,7 +1505,7 @@ public final class PublicScreens {
                 new android.widget.LinearLayout(act);
             mineBox.setOrientation(android.widget.LinearLayout.VERTICAL);
             screen.add(mineBox);
-            mineBox.addView(Ui.lineText(act, "Loading, please wait"));
+            mineBox.addView(Ui.lineText(act, "Loading. Please wait."));
             ApiClient.get(act, "/api/me/community", true,
                 new ApiClient.Callback() {
                     public void onOk(JSONObject data) {
@@ -1560,26 +1585,51 @@ public final class PublicScreens {
     public static Ui.Screen chatHub(final MainActivity act) {
         final Ui.Screen screen = new Ui.Screen(act, "Chat");
         screen.hint("Talk with other members, or message the admin team privately.");
-        screen.button("Public chat", new Ui.Action() {
-            public void run() {
-                act.navShow(new Ui.Factory() {
-                    public Ui.Screen create() { return publicChat(act); }
-                });
-            }
-        });
-        final Button adminBtn = screen.button("Message Admin team", new Ui.Action() {
-            public void run() {
-                act.navShow(new Ui.Factory() {
-                    public Ui.Screen create() { return adminThread(act); }
-                });
-            }
-        });
+        if (!FeatureStates.isHidden(act, "public-chat")) {
+            final boolean off = !FeatureStates.isOn(act, "public-chat");
+            screen.button(off ? "Public chat, coming soon" : "Public chat",
+                new Ui.Action() {
+                public void run() {
+                    if (off) {
+                        screen.info(FeatureStates.comingSoonNotice(
+                            "Public chat"));
+                        return;
+                    }
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() { return publicChat(act); }
+                    });
+                }
+            });
+        }
+        final Button adminBtn;
+        if (FeatureStates.isHidden(act, "message-admin-team")) {
+            adminBtn = null;
+        } else {
+            final boolean off =
+                !FeatureStates.isOn(act, "message-admin-team");
+            adminBtn = screen.button(
+                off ? "Message Admin team, coming soon"
+                    : "Message Admin team", new Ui.Action() {
+                public void run() {
+                    if (off) {
+                        screen.info(FeatureStates.comingSoonNotice(
+                            "Message Admin team"));
+                        return;
+                    }
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() { return adminThread(act); }
+                    });
+                }
+            });
+        }
         screen.placeStatus();
         ApiClient.get(act, "/api/chat/summary", true, new ApiClient.Callback() {
             public void onOk(JSONObject data) {
                 int n = ApiClient.i(data, "unreadAdminReplies");
-                if (n > 0 && act.isCurrent(screen)) {
-                    adminBtn.setText("Message Admin team, " + n + " unread");
+                if (n > 0 && act.isCurrent(screen) && adminBtn != null
+                        && FeatureStates.isOn(act, "message-admin-team")) {
+                    adminBtn.setText("Message Admin team, " + n
+                        + (n == 1 ? " unread message" : " unread messages"));
                 }
             }
             public void onError(ApiClient.ApiException e) {
@@ -1684,7 +1734,7 @@ public final class PublicScreens {
         state.olderBtn = olderBtn[0];
         screenState.put(screen, state);
 
-        screen.info("Loading, please wait");
+        screen.info("Loading. Please wait.");
         ApiClient.get(act, path, true, new ApiClient.Callback() {
             public void onOk(JSONObject data) {
                 if (!act.isCurrent(screen)) return;

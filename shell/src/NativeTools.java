@@ -229,11 +229,11 @@ public final class NativeTools {
     }
 
     private static final class ToolEntry {
-        final String name; final String description;
+        final String id; final String name; final String description;
         final String category; final int icon; final Opener opener;
-        ToolEntry(String name, String description, String category,
-                int icon, Opener opener) {
-            this.name = name; this.description = description;
+        ToolEntry(String id, String name, String description,
+                String category, int icon, Opener opener) {
+            this.id = id; this.name = name; this.description = description;
             this.category = category; this.icon = icon;
             this.opener = opener;
         }
@@ -272,40 +272,40 @@ public final class NativeTools {
     /** All tools, in the original Home order. */
     private static ToolEntry[] tools(final MainActivity act) {
         return new ToolEntry[] {
-            new ToolEntry("Document Reader",
+            new ToolEntry("tool:document-reader", "Document Reader",
                 "Read PDF, Word, Excel and text files page by page",
                 "Text and documents", android.R.drawable.ic_menu_view,
                 nativeTool(new Ui.Factory() {
                     public Ui.Screen create() { return DocReader.intro(act); }
                 })),
-            new ToolEntry("Notepad", "Write and save very large notes",
+            new ToolEntry("tool:notepad", "Notepad", "Write and save very large notes",
                 "Text and documents", android.R.drawable.ic_menu_edit,
                 nativeTool(new Ui.Factory() {
                     public Ui.Screen create() {
                         return NativeTools2.notepad(act);
                     }
                 })),
-            new ToolEntry("File Manager",
+            new ToolEntry("tool:file-manager", "File Manager",
                 "Browse this phone, open files and account files",
                 "Files and media", android.R.drawable.ic_menu_myplaces,
                 new Opener() {
                     public void open(MainActivity a) { FileManager.open(a); }
                 }),
-            new ToolEntry("Calculator",
+            new ToolEntry("tool:calculator", "Calculator",
                 "Labelled calculator with history",
                 "Calculator and converters",
                 android.R.drawable.ic_menu_sort_by_size,
                 nativeTool(new Ui.Factory() {
                     public Ui.Screen create() { return calculator(act); }
                 })),
-            new ToolEntry("Audio Editor", "Trim audio and export WAV",
+            new ToolEntry("tool:audio-editor", "Audio Editor", "Trim audio and export WAV",
                 "Files and media", android.R.drawable.ic_media_play,
                 nativeTool(new Ui.Factory() {
                     public Ui.Screen create() {
                         return MediaEditors.audioEditor(act);
                     }
                 })),
-            new ToolEntry("Video Editor",
+            new ToolEntry("tool:video-editor", "Video Editor",
                 "Trim video, clips and frames",
                 "Files and media", android.R.drawable.ic_menu_slideshow,
                 nativeTool(new Ui.Factory() {
@@ -313,7 +313,7 @@ public final class NativeTools {
                         return MediaEditors.videoEditor(act);
                     }
                 })),
-            new ToolEntry("Voice Recorder",
+            new ToolEntry("tool:voice-recorder", "Voice Recorder",
                 "Record, play and download voice",
                 "Files and media", android.R.drawable.ic_btn_speak_now,
                 nativeTool(new Ui.Factory() {
@@ -321,7 +321,7 @@ public final class NativeTools {
                         return NativeTools2.voiceRecorder(act);
                     }
                 })),
-            new ToolEntry("Permission Centre",
+            new ToolEntry("tool:permission-centre", "Permission Centre",
                 "See and allow app permissions",
                 "Device, security and permissions",
                 android.R.drawable.ic_menu_preferences,
@@ -330,45 +330,45 @@ public final class NativeTools {
                         return NativeTools2.permissionCentre(act);
                     }
                 })),
-            new ToolEntry("Reader", "Read text aloud with voices",
+            new ToolEntry("tool:reader", "Reader", "Read text aloud with voices",
                 "Text and documents", android.R.drawable.ic_btn_speak_now,
                 nativeTool(new Ui.Factory() {
                     public Ui.Screen create() {
                         return NativeTools2.reader(act);
                     }
                 })),
-            new ToolEntry("Tasbih Counter",
+            new ToolEntry("tool:tasbih-counter", "Tasbih Counter",
                 "Count with target and vibration",
                 "Daily and Islamic", android.R.drawable.ic_menu_today,
                 nativeTool(new Ui.Factory() {
                     public Ui.Screen create() { return tasbih(act); }
                 })),
-            new ToolEntry("Unit and Currency Converter",
+            new ToolEntry("tool:unit-currency-converter", "Unit and Currency Converter",
                 "Length, weight, temperature, currency",
                 "Calculator and converters",
                 android.R.drawable.ic_menu_directions,
                 nativeTool(new Ui.Factory() {
                     public Ui.Screen create() { return converter(act); }
                 })),
-            new ToolEntry("Zakat and Percent Calculator",
+            new ToolEntry("tool:zakat-percent-calculator", "Zakat and Percent Calculator",
                 "Zakat 2.5 percent and percent sums",
                 "Calculator and converters",
                 android.R.drawable.ic_menu_agenda,
                 nativeTool(new Ui.Factory() {
                     public Ui.Screen create() { return zakat(act); }
                 })),
-            new ToolEntry("Age Calculator", "Age and next birthday",
+            new ToolEntry("tool:age-calculator", "Age Calculator", "Age and next birthday",
                 "Daily and Islamic", android.R.drawable.ic_menu_my_calendar,
                 nativeTool(new Ui.Factory() {
                     public Ui.Screen create() { return age(act); }
                 })),
-            new ToolEntry("Text Tools", "Count, case and clean text",
+            new ToolEntry("tool:text-tools", "Text Tools", "Count, case and clean text",
                 "Text and documents",
                 android.R.drawable.ic_menu_sort_alphabetically,
                 nativeTool(new Ui.Factory() {
                     public Ui.Screen create() { return textTools(act); }
                 })),
-            new ToolEntry("Password Generator",
+            new ToolEntry("tool:password-generator", "Password Generator",
                 "Strong passwords on this device",
                 "Device, security and permissions",
                 android.R.drawable.ic_lock_idle_lock,
@@ -377,7 +377,7 @@ public final class NativeTools {
                         return passwordGenerator(act);
                     }
                 })),
-            new ToolEntry("Stopwatch", "Timer with laps",
+            new ToolEntry("tool:stopwatch", "Stopwatch", "Timer with laps",
                 "Daily and Islamic", android.R.drawable.ic_lock_idle_alarm,
                 nativeTool(new Ui.Factory() {
                     public Ui.Screen create() { return stopwatch(act); }
@@ -385,8 +385,20 @@ public final class NativeTools {
         };
     }
 
-    /** Total registered tools (Home label stays correct as tools grow). */
-    public static int toolCount(MainActivity act) { return tools(act).length; }
+    /** Tools the user can see: hidden tools are left out completely. */
+    private static ToolEntry[] visibleTools(MainActivity act) {
+        ToolEntry[] all = tools(act);
+        java.util.List<ToolEntry> out = new java.util.ArrayList<ToolEntry>();
+        for (ToolEntry t : all) {
+            if (!FeatureStates.isHidden(act, t.id)) out.add(t);
+        }
+        return out.toArray(new ToolEntry[0]);
+    }
+
+    /** Visible tool count for the Home label (hidden tools not counted). */
+    public static int toolCount(MainActivity act) {
+        return visibleTools(act).length;
+    }
 
     private static int countIn(ToolEntry[] tools, String category) {
         int n = 0;
@@ -396,11 +408,21 @@ public final class NativeTools {
 
     private static void addToolButton(final Ui.Screen screen,
             LinearLayout box, final ToolEntry tool) {
+        final boolean off = !FeatureStates.isOn(screen.act, tool.id);
         Ui.Action action = new Ui.Action() {
-            public void run() { tool.opener.open(screen.act); }
+            public void run() {
+                if (off) {
+                    screen.info(FeatureStates.comingSoonNotice(tool.name));
+                } else {
+                    tool.opener.open(screen.act);
+                }
+            }
         };
-        if (box == null) screen.button(tool.label(), tool.icon, action);
-        else screen.buttonIn(box, tool.label(), tool.icon, action);
+        String label = off
+            ? tool.name + ", coming soon. " + tool.description
+            : tool.label();
+        if (box == null) screen.button(label, tool.icon, action);
+        else screen.buttonIn(box, label, tool.icon, action);
     }
 
     /**
@@ -411,10 +433,22 @@ public final class NativeTools {
      * tools, one swipe each; Back returns here.
      */
     public static Ui.Screen list(final MainActivity act) {
-        final ToolEntry[] all = tools(act);
+        final ToolEntry[] all = visibleTools(act);
         final Ui.Screen screen = new Ui.Screen(act, "Tools");
-        screen.hint("Total " + all.length + " tools in "
-            + CATEGORIES.length + " categories. Search, or swipe to a "
+        FeatureStates.refresh(act, new Runnable() {
+            public void run() {
+                if (act.isCurrent(screen)) act.replaceCurrent(list(act));
+            }
+        });
+        int visibleCategories = 0;
+        for (Category cat : CATEGORIES) {
+            if (countIn(all, cat.name) > 0) visibleCategories++;
+        }
+        screen.hint("Total " + all.length
+            + (all.length == 1 ? " tool" : " tools") + " in "
+            + visibleCategories
+            + (visibleCategories == 1 ? " category" : " categories")
+            + ". Search, or swipe to a "
             + "category and double tap to open it. "
             + "\u0679\u0648\u0644 \u062a\u0644\u0627\u0634 \u06a9\u0631\u06cc\u06ba "
             + "\u06cc\u0627 \u0632\u0645\u0631\u06c1 \u0686\u0646\u06cc\u06ba\u06d4");
@@ -442,7 +476,7 @@ public final class NativeTools {
                     if (hay.contains(query)) found++;
                 }
                 TextView countLine = Ui.lineText(act, found == 0
-                    ? "No tool matches " + query + "."
+                    ? "No tool matches \"" + query + "\"."
                     : "Search results, total " + found
                         + (found == 1 ? " tool" : " tools"));
                 LinearLayout.LayoutParams p =
@@ -461,10 +495,10 @@ public final class NativeTools {
             }
         });
 
-        screen.subheading("Categories, total " + CATEGORIES.length
-            + " categories");
-        screen.button("All tools, " + all.length
-                + " tools. Every tool in one list",
+        screen.subheading("Categories");
+        screen.button("All tools, total " + all.length
+                + (all.length == 1 ? " tool" : " tools")
+                + ". Every tool in one list",
             android.R.drawable.ic_menu_search, new Ui.Action() {
                 public void run() {
                     act.navShow(new Ui.Factory() {
@@ -476,6 +510,7 @@ public final class NativeTools {
             });
         for (final Category cat : CATEGORIES) {
             int n = countIn(all, cat.name);
+            if (n == 0) continue;
             screen.button(cat.name + ", " + n
                     + (n == 1 ? " tool. " : " tools. ") + cat.description,
                 cat.icon, new Ui.Action() {
@@ -495,7 +530,7 @@ public final class NativeTools {
     /** One category's tools (cat == null means All tools). */
     private static Ui.Screen categoryScreen(final MainActivity act,
             Category cat) {
-        ToolEntry[] all = tools(act);
+        ToolEntry[] all = visibleTools(act);
         String title = cat == null ? "All tools" : cat.name;
         int n = cat == null ? all.length : countIn(all, cat.name);
         final Ui.Screen screen = new Ui.Screen(act, title);

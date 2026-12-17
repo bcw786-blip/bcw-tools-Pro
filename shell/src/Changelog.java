@@ -4,7 +4,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * What's new / Previous updates: the permanent version history.
+ * What's new and previous updates: the permanent version history.
  * Canonical data lives on the backend (backend/src/changelog.js,
  * GET /api/app/changelog) so history grows with every release; a
  * bundled copy below is the offline fallback. Every version is one
@@ -17,7 +17,7 @@ import org.json.JSONObject;
 public final class Changelog {
     private Changelog() {}
 
-    public static final String BUTTON_LABEL = "What's new / Previous updates";
+    public static final String BUTTON_LABEL = "What's new and previous updates";
 
     /** Open the full-history screen (Account, update screen). */
     public static void open(final MainActivity act) {
@@ -36,7 +36,7 @@ public final class Changelog {
             new android.widget.LinearLayout(act);
         body.setOrientation(android.widget.LinearLayout.VERTICAL);
         screen.add(body);
-        body.addView(Ui.lineText(act, "Loading, please wait"));
+        body.addView(Ui.lineText(act, "Loading. Please wait."));
         screen.placeStatus();
         screen.button("Back", new Ui.Action() {
             public void run() { act.navBack(); }
@@ -99,6 +99,13 @@ public final class Changelog {
     static JSONArray bundled() {
         JSONArray a = new JSONArray();
         try {
+            a.put(entry("2.2.3", "17 Dec 2026",
+                "Some tools or sections may show Coming soon while "
+                + "they are being prepared. Labels and messages were "
+                + "cleaned up for the screen reader, and repeated "
+                + "headings were removed.",
+                "کچھ ٹولز یا حصے Coming soon لکھ کر نظر آ سکتے ہیں۔ "
+                + "نام اور پیغامات اسکرین ریڈر کے لیے صاف کیے گئے۔"));
             a.put(entry("2.2.2", "17 Dec 2026",
                 "Update is now required when you are online: "
                 + "please update now to keep using the app, there "

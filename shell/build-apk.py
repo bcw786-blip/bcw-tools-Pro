@@ -23,8 +23,8 @@ BT = SDK / "build-tools/35.0.0"
 R8_JAR = SDK / "cmdline-tools/latest/lib/r8.jar"
 ANDROID_JAR = SDK / "platforms/android-35/android.jar"
 OUT_DIR = HOME / "workspace/your_files"
-VERSION_CODE = 17
-VERSION_NAME = "2.2.2"
+VERSION_CODE = 18
+VERSION_NAME = "2.2.3"
 
 APPS = {
     "public": dict(package="com.blindcommunicationworld.bcwtoolspro",

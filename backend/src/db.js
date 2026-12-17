@@ -340,6 +340,90 @@ export async function getCommunityModes(env) {
   return modes;
 }
 
+// ---------- Feature control (on / off coming soon / hidden) ----------
+// One state per tool and per app feature, set in BCW Admin under
+// Announcements and settings, Feature control. "on" is normal, "off"
+// stays visible with a Coming soon label, "hidden" is removed from
+// lists, counts and search. Defaults: everything on, except the two
+// community sections which start off (coming soon). The community
+// keys mirror the older community mode settings so submission checks
+// in community.js keep working unchanged.
+export const FEATURE_STATES = ["on", "off", "hidden"];
+export const FEATURE_KEYS = [
+  "tool:document-reader", "tool:notepad", "tool:file-manager",
+  "tool:calculator", "tool:audio-editor", "tool:video-editor",
+  "tool:voice-recorder", "tool:permission-centre", "tool:reader",
+  "tool:tasbih-counter", "tool:unit-currency-converter",
+  "tool:zakat-percent-calculator", "tool:age-calculator",
+  "tool:text-tools", "tool:password-generator", "tool:stopwatch",
+  "public-chat", "message-admin-team", "community-whatsapp-groups",
+  "community-youtube-channels", "join-section", "latest-videos",
+  "name-change",
+];
+export const FEATURE_DEFAULTS = Object.fromEntries(
+  FEATURE_KEYS.map((k) => [k,
+    k.startsWith("community-") ? "off" : "on"]));
+
+export function normalizeFeatureState(value, fallback = "on") {
+  const v = String(value ?? "").trim().toLowerCase();
+  return FEATURE_STATES.includes(v) ? v : fallback;
+}
+
+/** Full { key: state } map with defaults and community modes merged. */
+export async function getFeatureStates(env) {
+  const saved = await getJsonSetting(env, "feature_states", {});
+  const states = { ...FEATURE_DEFAULTS };
+  if (saved && typeof saved === "object" && !Array.isArray(saved)) {
+    for (const key of FEATURE_KEYS) {
+      if (saved[key] !== undefined) {
+        states[key] = normalizeFeatureState(saved[key], states[key]);
+      }
+    }
+  }
+  // Community modes are the older setting; they win unless a feature
+  // state was explicitly saved for those keys.
+  const modes = await getCommunityModes(env);
+  if (!saved || saved["community-whatsapp-groups"] === undefined) {
+    states["community-whatsapp-groups"] = modes.whatsapp_group;
+  }
+  if (!saved || saved["community-youtube-channels"] === undefined) {
+    states["community-youtube-channels"] = modes.youtube_channel;
+  }
+  return states;
+}
+
+/** Save a partial { key: state } map; returns the full merged map. */
+export async function setFeatureStates(env, partial) {
+  const saved = await getJsonSetting(env, "feature_states", {});
+  const next = (saved && typeof saved === "object" && !Array.isArray(saved))
+    ? { ...saved } : {};
+  for (const [key, value] of Object.entries(partial || {})) {
+    if (!FEATURE_KEYS.includes(key)) continue;
+    next[key] = normalizeFeatureState(value, FEATURE_DEFAULTS[key]);
+  }
+  await setSetting(env, "feature_states", JSON.stringify(next));
+  // Keep the older community mode settings in step.
+  if (next["community-whatsapp-groups"] !== undefined) {
+    await setSetting(env, COMMUNITY_MODE_KEYS.whatsapp_group,
+      next["community-whatsapp-groups"]);
+  }
+  if (next["community-youtube-channels"] !== undefined) {
+    await setSetting(env, COMMUNITY_MODE_KEYS.youtube_channel,
+      next["community-youtube-channels"]);
+  }
+  return getFeatureStates(env);
+}
+
+/** Throw a plain coming-soon error when a feature is not on. */
+export async function assertFeatureOn(env, key, label) {
+  const states = await getFeatureStates(env);
+  if (states[key] !== "on") {
+    throw new ApiError(403, "feature_coming_soon",
+      `${label} is coming soon. It is not open yet. `
+      + "یہ سہولت جلد آ رہی ہے، ابھی کھلی نہیں ہے۔");
+  }
+}
+
 const COMMUNITY_COLUMNS = {
   id: "TEXT PRIMARY KEY",
   type: "TEXT NOT NULL CHECK (type IN ('whatsapp_group', 'youtube_channel'))",

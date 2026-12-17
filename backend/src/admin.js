@@ -18,6 +18,7 @@ import {
   getJsonSetting, getBoolSetting, ensureUsersGenderColumn,
   ensureUsersApprovalBlockedColumn,
   getCommunityModes, normalizeCommunityMode, COMMUNITY_MODES,
+  getFeatureStates, setFeatureStates, FEATURE_KEYS, FEATURE_STATES,
   ADMIN_USER_ID, ADMIN_SESSION_DAYS, userSearchFields,
 } from "./db.js";
 import { buildSearchText } from "./util.js";
@@ -1036,6 +1037,7 @@ export async function adminGetSettings(request, env) {
     settings: { announcementTitle, announcementBody, emailVerificationEnabled, allowVpn,
       communityWhatsappMode, communityYoutubeMode },
     toolVisibility: await getJsonSetting(env, "tool_visibility", {}),
+    featureStates: await getFeatureStates(env),
     email: hasPermission(actor, "emailSettings") ? email : null, // status only; key never returned
     recoveryKeySet: Boolean((await getOwner(env))?.recovery_key_hash),
     appVersion: await getJsonSetting(env, "app_version", null),
@@ -1049,7 +1051,8 @@ export async function adminSetSettings(request, env) {
     "emailVerificationEnabled", "allowVpn", "allow_vpn",
     "communityWhatsappMode", "community_whatsapp_mode",
     "communityYoutubeMode", "community_youtube_mode",
-    "toolVisibility", "tool_visibility", "tools"]
+    "toolVisibility", "tool_visibility", "tools",
+    "featureStates", "feature_states"]
     .some((k) => body[k] !== undefined);
   if (wantsSettings && !hasPermission(actor, "manageSettings")) {
     throw new ApiError(403, "permission_denied",
@@ -1105,6 +1108,30 @@ export async function adminSetSettings(request, env) {
       await logSecurityEvent(env, "community_mode_changed",
         `${key}=${mode} by ${actor.email}`, clientIp(request));
     }
+  }
+  // Feature control: partial { key: on|off|hidden } map, manageSettings
+  // right checked above. Community keys also update the older modes.
+  const featureInput = body.featureStates !== undefined
+    ? body.featureStates : body.feature_states;
+  if (featureInput !== undefined) {
+    if (!featureInput || typeof featureInput !== "object"
+        || Array.isArray(featureInput)) {
+      throw new ApiError(400, "feature_states_invalid",
+        "Feature states must be an object like "
+        + "{\"tool:calculator\": \"off\"}.");
+    }
+    for (const [key, value] of Object.entries(featureInput)) {
+      if (!FEATURE_KEYS.includes(key)
+          || !FEATURE_STATES.includes(String(value).trim().toLowerCase())) {
+        throw new ApiError(400, "feature_states_invalid",
+          "Each feature state must be on, off or hidden, for a known "
+          + "tool or feature. Off shows coming soon, hidden removes it.");
+      }
+    }
+    await setFeatureStates(env, featureInput);
+    await logSecurityEvent(env, "feature_states_changed",
+      Object.entries(featureInput).map(([k, v]) => `${k}=${v}`).join(", ")
+        .slice(0, 400) + ` by ${actor.email}`, clientIp(request));
   }
   // A Brevo key typed in settings is stored encrypted (see email.js).
   // An empty field must never erase the saved key.

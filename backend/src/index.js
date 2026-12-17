@@ -7,7 +7,7 @@ import {
 } from "./util.js";
 import {
   all, first, run, getSetting, getJsonSetting, getBoolSetting,
-  getCommunityModes,
+  getCommunityModes, getFeatureStates,
   rateLimit, logSecurityEvent,
 } from "./db.js";
 import * as auth from "./auth.js";
@@ -54,6 +54,7 @@ async function publicSettings(env) {
     communityWhatsappMode: communityModes.whatsapp_group,
     communityYoutubeMode: communityModes.youtube_channel,
     communityModes,
+    featureStates: await getFeatureStates(env),
   });
 }
 

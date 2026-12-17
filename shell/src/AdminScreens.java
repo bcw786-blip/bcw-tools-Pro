@@ -106,7 +106,7 @@ public final class AdminScreens {
     public static Ui.Screen login(final MainActivity act) {
         final Ui.Screen screen = new Ui.Screen(act, "BCW Admin");
         screen.subheading("Admin log in");
-        screen.line("Loading, please wait");
+        screen.line("Loading. Please wait.");
         // Setup check first: if first-time setup is still open, direct to
         // the web setup fallback (one-time only; owner setup is done).
         ApiClient.get(act, "/api/admin/setup-status", false, new ApiClient.Callback() {
@@ -303,7 +303,7 @@ public final class AdminScreens {
         final android.widget.LinearLayout body = new android.widget.LinearLayout(act);
         body.setOrientation(android.widget.LinearLayout.VERTICAL);
         screen.add(body);
-        body.addView(Ui.lineText(act, "Loading, please wait"));
+        body.addView(Ui.lineText(act, "Loading. Please wait."));
         refreshDashboard(act, screen, body);
         screen.onResume = new Runnable() {
             public void run() { refreshDashboard(act, screen, body); }
@@ -409,9 +409,8 @@ public final class AdminScreens {
         if (ApiClient.can(act, "viewUsers")
                 || ApiClient.can(act, "approveUsers")
                 || ApiClient.can(act, "communityModeration")) {
-            addSub(act, body, "Approvals");
             addButton(act, body,
-                "Approvals, " + pendingApprovalsTotal(stats) + " waiting",
+                "Approvals, total " + pendingApprovalsTotal(stats) + " waiting",
                 new Ui.Action() {
                     public void run() {
                         act.navShow(new Ui.Factory() {
@@ -452,7 +451,6 @@ public final class AdminScreens {
             }
         }
         if (ApiClient.can(act, "viewVisits")) {
-            addSub(act, body, "Visits");
             int visitsTotal = stats.optInt("visitsTotal", -1);
             addButton(act, body,
                 visitsTotal < 0 ? "Recent visits"
@@ -474,7 +472,6 @@ public final class AdminScreens {
             }
         }
         if (ApiClient.can(act, "chatModeration")) {
-            addSub(act, body, "Chat");
             final Button chatBtn = addButton(act, body, "Chat", new Ui.Action() {
                 public void run() {
                     act.navShow(new Ui.Factory() {
@@ -488,14 +485,13 @@ public final class AdminScreens {
                         int n = ApiClient.i(data, "unreadTotal");
                         AdminNotify.seedBaseline(act, -1, -1, n);
                         if (n > 0 && act.isCurrent(screen)) {
-                            chatBtn.setText("Chat, " + n + " unread");
+                            chatBtn.setText("Chat, " + n + (n == 1 ? " unread message" : " unread messages"));
                         }
                     }
                     public void onError(ApiClient.ApiException e) { /* plain */ }
                 });
         }
         if (ApiClient.can(act, "manageAdmins")) {
-            addSub(act, body, "Admin team");
             addButton(act, body, "Admin team", new Ui.Action() {
                 public void run() {
                     act.navShow(new Ui.Factory() {
@@ -505,7 +501,6 @@ public final class AdminScreens {
             });
         }
         if (ApiClient.can(act, "emailSettings")) {
-            addSub(act, body, "Email settings");
             addButton(act, body, "Email settings", new Ui.Action() {
                 public void run() {
                     act.navShow(new Ui.Factory() {
@@ -515,7 +510,6 @@ public final class AdminScreens {
             });
         }
         if (ApiClient.can(act, "manageSettings")) {
-            addSub(act, body, "Announcements and settings");
             addButton(act, body, "Announcements and settings", new Ui.Action() {
                 public void run() {
                     act.navShow(new Ui.Factory() {
@@ -524,7 +518,6 @@ public final class AdminScreens {
                 }
             });
         }
-        addSub(act, body, "Recovery key");
         addButton(act, body, "Set my recovery key", new Ui.Action() {
             public void run() {
                 act.navShow(new Ui.Factory() {
@@ -532,8 +525,7 @@ public final class AdminScreens {
                 });
             }
         });
-        addSub(act, body, "Full admin");
-        addButton(act, body, "Open full admin (web version)", new Ui.Action() {
+        addButton(act, body, "Open full admin, web version", new Ui.Action() {
             public void run() { act.openWebAdmin(); }
         });
         addSub(act, body, "Account");
@@ -559,7 +551,7 @@ public final class AdminScreens {
         final android.widget.LinearLayout body = new android.widget.LinearLayout(act);
         body.setOrientation(android.widget.LinearLayout.VERTICAL);
         screen.add(body);
-        body.addView(Ui.lineText(act, "Loading, please wait"));
+        body.addView(Ui.lineText(act, "Loading. Please wait."));
         screen.placeStatus();
         screen.button("Back", new Ui.Action() {
             public void run() { act.navBack(); }
@@ -804,7 +796,7 @@ public final class AdminScreens {
                 approvedBtn[0].setText("Show approved " + plural
                     + (pending ? "" : ", selected"));
                 listBox.removeAllViews();
-                listBox.addView(Ui.lineText(act, "Loading, please wait"));
+                listBox.addView(Ui.lineText(act, "Loading. Please wait."));
                 String path = "/api/admin/community?status="
                     + ApiClient.enc(status[0])
                     + "&type=" + ApiClient.enc(type);
@@ -1252,7 +1244,7 @@ public final class AdminScreens {
                     + "&page=" + page[0]
                     + (search[0].isEmpty() ? ""
                         : "&search=" + ApiClient.enc(search[0]));
-                screen.info("Loading, please wait");
+                screen.info("Loading. Please wait.");
                 ApiClient.get(act, path, true, new ApiClient.Callback() {
                     public void onOk(JSONObject data) {
                         if (!act.isCurrent(screen)) return;
@@ -1319,7 +1311,7 @@ public final class AdminScreens {
         });
         screen.subheading("Users");
         screen.add(listBox);
-        listBox.addView(Ui.lineText(act, "Loading, please wait"));
+        listBox.addView(Ui.lineText(act, "Loading. Please wait."));
         screen.add(pageLine);
         screen.placeStatus();
         screen.button("Previous page", new Ui.Action() {
@@ -1351,7 +1343,6 @@ public final class AdminScreens {
             }
         });
         if (ApiClient.can(act, "copyUsers")) {
-            screen.subheading("Copy");
             screen.button("Copy this page, 20 users", new Ui.Action() {
                 public void run() {
                     StringBuilder sb = new StringBuilder();
@@ -1682,7 +1673,7 @@ public final class AdminScreens {
                 String path = "/api/admin/visits?page=" + page[0]
                     + (search[0].isEmpty() ? ""
                         : "&search=" + ApiClient.enc(search[0]));
-                screen.info("Loading, please wait");
+                screen.info("Loading. Please wait.");
                 ApiClient.get(act, path, true, new ApiClient.Callback() {
                     public void onOk(JSONObject data) {
                         if (!act.isCurrent(screen)) return;
@@ -1743,7 +1734,7 @@ public final class AdminScreens {
         });
         screen.subheading("Visits");
         screen.add(listBox);
-        listBox.addView(Ui.lineText(act, "Loading, please wait"));
+        listBox.addView(Ui.lineText(act, "Loading. Please wait."));
         screen.add(pageLine);
         screen.placeStatus();
         screen.button("Previous page", new Ui.Action() {
@@ -1775,7 +1766,6 @@ public final class AdminScreens {
             }
         });
         if (ApiClient.can(act, "copyUsers")) {
-            screen.subheading("Copy");
             screen.button("Copy this page, 20 visits", new Ui.Action() {
                 public void run() {
                     StringBuilder sb = new StringBuilder();
@@ -1864,7 +1854,7 @@ public final class AdminScreens {
         String who = firstNonEmpty(ApiClient.s(visit, "name"),
             ApiClient.s(visit, "email"), "Account holder");
         final Ui.Screen screen = new Ui.Screen(act, who);
-        screen.line("Loading, please wait");
+        screen.line("Loading. Please wait.");
         screen.placeStatus();
         screen.button("Back", new Ui.Action() {
             public void run() { act.navBack(); }
@@ -1902,7 +1892,7 @@ public final class AdminScreens {
             public void onOk(JSONObject data) {
                 int n = ApiClient.i(data, "unreadTotal");
                 if (n > 0 && act.isCurrent(screen)) {
-                    threadsBtn.setText("Admin team messages, " + n + " unread");
+                    threadsBtn.setText("Admin team messages, " + n + (n == 1 ? " unread message" : " unread messages"));
                 }
             }
             public void onError(ApiClient.ApiException e) { /* plain label */ }
@@ -1926,7 +1916,7 @@ public final class AdminScreens {
             new android.widget.LinearLayout(act);
         listBox.setOrientation(android.widget.LinearLayout.VERTICAL);
         screen.add(listBox);
-        listBox.addView(Ui.lineText(act, "Loading, please wait"));
+        listBox.addView(Ui.lineText(act, "Loading. Please wait."));
         screen.placeStatus();
         final boolean[] stopped = {false};
         final Ui.Action load = new Ui.Action() {
@@ -1977,7 +1967,7 @@ public final class AdminScreens {
                             + ", last message "
                             + ApiClient.fmtDate(ApiClient.s(thread, "lastMessageAt"));
                         int unread = ApiClient.i(thread, "unread");
-                        if (unread > 0) label += ", " + unread + " unread";
+                        if (unread > 0) label += ", " + unread + (unread == 1 ? " unread message" : " unread messages");
                         if (ApiClient.b(thread, "muted")) {
                             label += ", muted in public chat";
                         }
@@ -2084,7 +2074,7 @@ public final class AdminScreens {
         state.anchor = anchor;
         state.olderBtn = olderBtn[0];
         threadState.put(screen, state);
-        screen.info("Loading, please wait");
+        screen.info("Loading. Please wait.");
         ApiClient.get(act, "/api/admin/chat/threads/" + ApiClient.enc(userId),
             true, new ApiClient.Callback() {
                 public void onOk(JSONObject data) {
@@ -2261,7 +2251,7 @@ public final class AdminScreens {
         state.anchor = anchor;
         state.olderBtn = olderBtn[0];
         threadState.put(screen, state);
-        screen.info("Loading, please wait");
+        screen.info("Loading. Please wait.");
         ApiClient.get(act, "/api/admin/chat/public", true, new ApiClient.Callback() {
             public void onOk(JSONObject data) {
                 if (!act.isCurrent(screen)) return;
@@ -2608,7 +2598,7 @@ public final class AdminScreens {
     // ---------- announcements / settings ----------
     public static Ui.Screen settings(final MainActivity act) {
         final Ui.Screen screen = new Ui.Screen(act, "Announcements and settings");
-        screen.line("Loading, please wait");
+        screen.line("Loading. Please wait.");
         ApiClient.get(act, "/api/admin/settings", true, new ApiClient.Callback() {
             public void onOk(JSONObject data) {
                 if (!act.isCurrent(screen)) return;
@@ -2692,22 +2682,20 @@ public final class AdminScreens {
         screen.hint("Off: BCW Tools Pro does not open while a VPN is on, "
             + "so the real country is known and fake accounts are "
             + "prevented. On: users may use the app with a VPN.");
-        screen.subheading("Public WhatsApp Groups section");
-        screen.hint("Off: users see the section with a Coming soon "
-            + "message and cannot add a group yet. On: approved users "
-            + "can send their WhatsApp group for approval. Hidden: the "
-            + "Public WhatsApp Groups button is not shown on Home.");
-        final String[] selectedWhatsappMode = {whatsappMode};
-        addCommunityModeButtons(screen, "WhatsApp groups",
-            selectedWhatsappMode, null);
-        screen.subheading("YouTube Channels section");
-        screen.hint("Off: users see the section with a Coming soon "
-            + "message and cannot add a channel yet. On: approved users "
-            + "can send their YouTube channel for approval. Hidden: the "
-            + "YouTube Channels button is not shown on Home.");
-        final String[] selectedYoutubeMode = {youtubeMode};
-        addCommunityModeButtons(screen, "YouTube channels",
-            selectedYoutubeMode, null);
+        screen.subheading("Feature control");
+        screen.hint("Turn any tool or app feature on, off with a "
+            + "Coming soon label, or hidden. This includes the Public "
+            + "WhatsApp Groups and YouTube Channels sections.");
+        screen.button("Feature control. Tools and app features, "
+                + "on, off or hidden", new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return featureControl(act);
+                    }
+                });
+            }
+        });
         screen.placeStatus();
         final Button[] saveBtn = new Button[1];
         saveBtn[0] = screen.button("Save settings", new Ui.Action() {
@@ -2717,9 +2705,7 @@ public final class AdminScreens {
                     "announcementTitle", annTitle.getText().toString().trim(),
                     "announcementBody", annBody.getText().toString().trim(),
                     "emailVerificationEnabled", verifyBox.isChecked(),
-                    "allowVpn", vpnBox.isChecked(),
-                    "communityWhatsappMode", selectedWhatsappMode[0],
-                    "communityYoutubeMode", selectedYoutubeMode[0]);
+                    "allowVpn", vpnBox.isChecked());
                 ApiClient.call(act, "PUT", "/api/admin/settings", payload, true,
                     new ApiClient.Callback() {
                         public void onOk(JSONObject data) {
@@ -2733,6 +2719,115 @@ public final class AdminScreens {
                     });
             }
         });
+        screen.button("Back", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        return screen;
+    }
+
+    // ---------- feature control ----------
+    /**
+     * Every tool and app feature in one place, grouped. Each item is
+     * one swipe: name and state. Tapping opens the three states;
+     * choosing one saves at once. Off stays visible to users with a
+     * Coming soon label, hidden is removed from lists and search.
+     */
+    public static Ui.Screen featureControl(final MainActivity act) {
+        final Ui.Screen screen = new Ui.Screen(act, "Feature control");
+        screen.hint("Each item is one swipe, name and state. Double tap "
+            + "an item to change it. On is normal. Off shows Coming "
+            + "soon to users. Hidden removes it completely.");
+        final android.widget.LinearLayout body =
+            new android.widget.LinearLayout(act);
+        body.setOrientation(android.widget.LinearLayout.VERTICAL);
+        screen.add(body);
+        body.addView(Ui.lineText(act, "Loading. Please wait."));
+        screen.placeStatus();
+        screen.button("Back", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        ApiClient.get(act, "/api/admin/settings", true,
+            new ApiClient.Callback() {
+                public void onOk(JSONObject data) {
+                    if (!act.isCurrent(screen)) return;
+                    JSONObject states = ApiClient.obj(data, "featureStates");
+                    body.removeAllViews();
+                    String group = "";
+                    for (final String[] item : FeatureStates.ITEMS) {
+                        if (!item[2].equals(group)) {
+                            group = item[2];
+                            addSub(act, body, group);
+                        }
+                        String state = ApiClient.s(states, item[0]);
+                        if (!FeatureStates.ON.equals(state)
+                                && !FeatureStates.OFF.equals(state)
+                                && !FeatureStates.HIDDEN.equals(state)) {
+                            state = FeatureStates.defaultState(item[0]);
+                        }
+                        final String current = state;
+                        addButton(act, body, item[1] + ", "
+                                + FeatureStates.stateWords(current),
+                            new Ui.Action() {
+                                public void run() {
+                                    act.navShow(new Ui.Factory() {
+                                        public Ui.Screen create() {
+                                            return featureStatePick(act,
+                                                item[0], item[1], current);
+                                        }
+                                    });
+                                }
+                            });
+                    }
+                }
+                public void onError(ApiClient.ApiException e) {
+                    if (act.isCurrent(screen) && !handle401(act, e)) {
+                        screen.err(e.getMessage());
+                    }
+                }
+            });
+        return screen;
+    }
+
+    private static Ui.Screen featureStatePick(final MainActivity act,
+            final String key, final String label, String current) {
+        final Ui.Screen screen = new Ui.Screen(act, label);
+        screen.hint(label + " is now "
+            + FeatureStates.stateWords(current) + ". Choose a state. "
+            + "It saves at once.");
+        final String[][] states = {
+            {FeatureStates.ON, label + ": On, users can use it"},
+            {FeatureStates.OFF,
+                label + ": Off, Coming soon. Users see it but cannot use it yet"},
+            {FeatureStates.HIDDEN,
+                label + ": Hidden. Users do not see it at all"},
+        };
+        for (final String[] st : states) {
+            screen.button(st[1] + (st[0].equals(current) ? ", selected" : ""),
+                new Ui.Action() {
+                    public void run() {
+                        JSONObject featureStates = new JSONObject();
+                        try { featureStates.put(key, st[0]); }
+                        catch (Exception ignored) {}
+                        ApiClient.call(act, "PUT", "/api/admin/settings",
+                            ApiClient.body("featureStates", featureStates),
+                            true, new ApiClient.Callback() {
+                                public void onOk(JSONObject data) {
+                                    act.replaceCurrent(featureControl(act));
+                                    act.announceCurrent(label + " is now "
+                                        + FeatureStates.stateWords(st[0])
+                                        + ".");
+                                }
+                                public void onError(
+                                        ApiClient.ApiException e) {
+                                    if (!handle401(act, e)) {
+                                        screen.err(e.getMessage());
+                                    }
+                                }
+                            });
+                    }
+                });
+        }
+        screen.placeStatus();
         screen.button("Back", new Ui.Action() {
             public void run() { act.navBack(); }
         });
@@ -2831,7 +2926,7 @@ public final class AdminScreens {
             new android.widget.LinearLayout(act);
         listBox.setOrientation(android.widget.LinearLayout.VERTICAL);
         screen.add(listBox);
-        listBox.addView(Ui.lineText(act, "Loading, please wait"));
+        listBox.addView(Ui.lineText(act, "Loading. Please wait."));
         screen.subheading("Add admin");
         final EditText email = screen.field("Team member email", Ui.INPUT_EMAIL);
         final EditText temp = screen.field("Temporary password", Ui.INPUT_PASSWORD,

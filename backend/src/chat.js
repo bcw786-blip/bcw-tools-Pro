@@ -5,7 +5,7 @@
 // (voice notes are a later phase). Tables are created additively on first
 // use, like the admins table, so the live D1 needs no manual migration.
 import { ApiError, ok, readBody, cleanString, pick, nowIso } from "./util.js";
-import { all, first, run, rateLimit, logSecurityEvent, getUserById } from "./db.js";
+import { all, first, run, rateLimit, logSecurityEvent, getUserById, assertFeatureOn } from "./db.js";
 import { requireApprovedUser } from "./auth.js";
 import { requirePermission } from "./admin.js";
 
@@ -110,6 +110,7 @@ export async function publicChatList(request, env, url) {
 
 export async function publicChatSend(request, env) {
   const { user } = await requireApprovedUser(request, env);
+  await assertFeatureOn(env, "public-chat", "Public chat");
   await ensureChatTables(env);
   if (await isMuted(env, user.id)) {
     throw new ApiError(403, "chat_muted",
@@ -174,6 +175,7 @@ export async function adminThreadList(request, env, url) {
 
 export async function adminThreadSend(request, env) {
   const { user } = await requireApprovedUser(request, env);
+  await assertFeatureOn(env, "message-admin-team", "Message Admin team");
   await ensureChatTables(env);
   // Muted users may still message the admin team (by design).
   await rateLimit(env, `chat-admin-thread:${user.id}`, 15, 60);
