@@ -69,9 +69,8 @@ public final class DocReader {
             + "EPUB books, RTF, and every kind of text file: txt, csv, "
             + "html, xml, json, markdown, subtitles and more.");
         screen.hint("Scanned or picture PDF pages are read with OCR "
-            + "in Urdu and English. The first time, OCR downloads "
-            + "free once (internet needed, about 13 MB); after that "
-            + "it works without internet. Clear printed pages read best.");
+            + "in Urdu and English, on your phone, without internet. "
+            + "Clear printed pages read best.");
         screen.hint("You can also open a document from your Files app "
             + "with Open with, or share a document to BCW Tools Pro.");
         screen.hint("Choose any pages: type one or more page numbers from anywhere in this book or document, for example 5, 7, 13. This is only an example. If you read the book before and remember something is on this page and something on that page, open those pages together instead of opening them one by one. Next page and Previous page then move only among your chosen pages, like a small book of chosen pages.");
@@ -234,12 +233,9 @@ public final class DocReader {
                                 List<String> ph =
                                     new ArrayList<String>();
                                 ph.add("This page could not be read "
-                                    + "with OCR. Check the internet "
-                                    + "for the first OCR download "
-                                    + "and try again. "
+                                    + "with OCR. Please try again. "
                                     + "یہ صفحہ نہیں پڑھا جا سکا۔ "
-                                    + "انٹرنیٹ دیکھ کر دوبارہ "
-                                    + "کوشش کریں۔");
+                                    + "دوبارہ کوشش کریں۔");
                                 doc.pages.set(doneIdx,
                                     new DocParse.Page("", ph));
                                 ocrNeeded.remove(doneIdx);
@@ -290,9 +286,7 @@ public final class DocReader {
         loading.line(progressLine());
         loading.hint("The whole document loads in the background, "
             + "one page at a time. You can go back and read ready "
-            + "pages, or jump to any page and it will be read first. "
-            + "The first time, OCR downloads free once (internet "
-            + "needed, about 13 MB).");
+            + "pages, or jump to any page and it will be read first.");
         loading.placeStatus();
         loading.button("Cancel waiting for this page", new Ui.Action() {
             public void run() {

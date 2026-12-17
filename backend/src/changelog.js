@@ -12,6 +12,14 @@
 
 export const CHANGELOG = [
   {
+    version: "2.2.7",
+    versionCode: 22,
+    seq: 19,
+    date: "17 Dec 2026",
+    changes: "Bug fix: OCR in Document Reader now truly works. Before, scanned pages could say the page could not be read, because the phone blocked the downloaded OCR engine from starting. The OCR engine and Urdu and English language models are now inside the app itself, so scanned and picture pages read on your phone with no download and no internet needed. The app is a little bigger because of this.",
+    changesUr: "خرابی کی درستگی: Document Reader میں OCR اب واقعی کام کرے گا۔ پہلے اسکین شدہ صفحات پر یہ آ سکتا تھا کہ صفحہ نہیں پڑھا جا سکا، کیونکہ فون ڈاؤن لوڈ شدہ OCR انجن کو چلنے سے روک دیتا تھا۔ اب OCR انجن اور اردو و انگریزی کے ماڈل ایپ کے اندر ہی ہیں، اس لیے اسکین شدہ اور تصویری صفحات آپ کے فون پر بغیر ڈاؤن لوڈ اور بغیر انٹرنیٹ کے پڑھے جائیں گے۔ اسی وجہ سے ایپ تھوڑی بڑی ہو گئی ہے۔",
+  },
+  {
     version: "2.2.6",
     versionCode: 21,
     seq: 18,
@@ -365,7 +373,7 @@ export const CHANGELOG = [
 // build. OTA-era entries (1.4.0 chat, 1.4.1 visitors) shipped between
 // shell vc6 and vc7, so a vc6 user updating straight to latest must
 // still see them: vc6 maps to seq 1 (only 1.3 included).
-const INSTALLED_SEQ = { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18 };
+const INSTALLED_SEQ = { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19 };
 
 /** Entries newer than an installed versionCode, newest first. */
 export function changesSince(installedVersionCode) {

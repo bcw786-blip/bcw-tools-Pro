@@ -23,8 +23,8 @@ BT = SDK / "build-tools/35.0.0"
 R8_JAR = SDK / "cmdline-tools/latest/lib/r8.jar"
 ANDROID_JAR = SDK / "platforms/android-35/android.jar"
 OUT_DIR = HOME / "workspace/your_files"
-VERSION_CODE = 21
-VERSION_NAME = "2.2.6"
+VERSION_CODE = 22
+VERSION_NAME = "2.2.7"
 
 APPS = {
     "public": dict(package="com.blindcommunicationworld.bcwtoolspro",
@@ -69,9 +69,16 @@ def assemble_assets(kind, dest):
                     "js/http.js", "js/device.js"]:
             shutil.copy2(ROOT / "frontend" / rel, shared / rel)
     assert (public / "index.html").is_file(), "index.html missing from bundle"
-    # OCR engine + language models are downloaded free on first
-    # OCR use (see Ocr.java) so the APK and its self-update stay
-    # small; after that one download OCR works offline.
+    if kind == "public":
+        ensure_vendor()
+        td = dest / "tessdata"; td.mkdir(parents=True, exist_ok=True)
+        for lang in ("eng", "urd"):
+            shutil.copy2(VENDOR / "tessdata" / (lang + ".traineddata"),
+                         td / (lang + ".traineddata"))
+    # OCR language models ship in assets (copied out on first use);
+    # native libraries ship in lib/<abi>/ below. Android blocks
+    # loading downloaded .so files from the writable app folder,
+    # so bundling is the only route that actually works.
 
 VENDOR = SHELL / "vendor"
 TESS_JAR = VENDOR / "tesseract" / "classes.jar"
@@ -179,8 +186,13 @@ def build(kind):
     with zipfile.ZipFile(final, "a", zipfile.ZIP_DEFLATED) as z:
         for dex in sorted(dexdir.glob("*.dex")):
             z.write(dex, dex.name)
-        # No OCR native libraries in the APK: first OCR use
-        # downloads them free once (see Ocr.java).
+        # OCR native libraries inside the public APK (Admin has no
+        # Document Reader). Deflated + extractNativeLibs=true keeps
+        # the self-update download as small as possible.
+        if kind == "public":
+            for abi in ("arm64-v8a", "armeabi-v7a"):
+                for so in sorted((VENDOR / "tesseract" / "jni" / abi).glob("*.so")):
+                    z.write(so, f"lib/{abi}/{so.name}")
     aligned = work / "aligned.apk"
     run([BT / "zipalign", "-f", "-p", "4", final, aligned])
     OUT_DIR.mkdir(parents=True, exist_ok=True)

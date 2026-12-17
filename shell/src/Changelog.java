@@ -102,6 +102,9 @@ public final class Changelog {
     static JSONArray bundled() {
         JSONArray a = new JSONArray();
         try {
+            a.put(entry("2.2.7", "17 Dec 2026",
+                "Bug fix: OCR in Document Reader now truly works. Before, scanned pages could say the page could not be read, because the phone blocked the downloaded OCR engine from starting. The OCR engine and Urdu and English language models are now inside the app itself, so scanned and picture pages read on your phone with no download and no internet needed. The app is a little bigger because of this.",
+                "خرابی کی درستگی: Document Reader میں OCR اب واقعی کام کرے گا۔ پہلے اسکین شدہ صفحات پر یہ آ سکتا تھا کہ صفحہ نہیں پڑھا جا سکا، کیونکہ فون ڈاؤن لوڈ شدہ OCR انجن کو چلنے سے روک دیتا تھا۔ اب OCR انجن اور اردو و انگریزی کے ماڈل ایپ کے اندر ہی ہیں، اس لیے اسکین شدہ اور تصویری صفحات آپ کے فون پر بغیر ڈاؤن لوڈ اور بغیر انٹرنیٹ کے پڑھے جائیں گے۔ اسی وجہ سے ایپ تھوڑی بڑی ہو گئی ہے۔"));
             a.put(entry("2.2.6", "17 Dec 2026",
                 "Bug fix: Document Reader no longer closes the app on large scanned books. A big scanned PDF now opens quickly and the whole document loads in the background, one page at a time, showing pages ready, and the page you jump to is read first. You can read ready pages while the rest load, and stop background loading any time. If a page cannot be read, the app stays open and tells you plainly instead of closing.",
                 "خرابی کی درستگی: Document Reader اب بڑی اسکین شدہ کتابوں پر ایپ بند نہیں کرے گا۔ بڑی اسکین شدہ PDF اب جلدی کھلے گی اور پوری دستاویز پس منظر میں لوڈ ہوگی، ایک وقت میں ایک صفحہ، تیار صفحات کی تعداد نظر آئے گی، اور جس صفحے پر آپ جائیں گے وہ پہلے پڑھا جائے گا۔ باقی لوڈ ہوتے ہوئے آپ تیار صفحات پڑھ سکتے ہیں، اور پس منظر لوڈنگ کسی وقت روک بھی سکتے ہیں۔ اگر کوئی صفحہ نہ پڑھا جا سکے تو ایپ بند ہونے کے بجائے کھلی رہے گی اور صاف بتا دے گی۔"));

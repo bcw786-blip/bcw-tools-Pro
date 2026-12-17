@@ -8,12 +8,7 @@ import android.os.ParcelFileDescriptor;
 import com.googlecode.tesseract.android.TessBaseAPI;
 import java.io.File;
 import java.io.FileOutputStream;
-import java.io.FileInputStream;
 import java.io.InputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipInputStream;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -21,9 +16,8 @@ import java.util.List;
  * On-device OCR (Tesseract, free and open source) for scanned or
  * picture PDF pages and for PDFs whose built-in text layer is
  * broken/garbled. Languages: Urdu + English. The free OCR engine
- * and language models download once on first OCR use (internet
- * needed that one time, about 13 MB) and are kept in the app
- * folder; after that OCR works offline. No paid service. Clear
+ * and language models ship inside the app, so OCR works offline
+ * from the first use with no download. No paid service. Clear
  * printed pages read best; blurry, tilted or handwritten pages
  * can have mistakes.
  */
@@ -89,17 +83,43 @@ public final class Ocr {
         return l;
     }
 
+    private static boolean libsLoaded = false;
+
+    private static synchronized void loadLibs() {
+        if (libsLoaded) return;
+        // Native libraries ship inside the APK (lib/<abi>/), the only
+        // place Android allows loading them from on modern phones:
+        // loading downloaded .so files from the writable app folder
+        // is blocked (W^X), which is why OCR never started before.
+        System.loadLibrary("jpeg");
+        System.loadLibrary("pngx");
+        System.loadLibrary("leptonica");
+        System.loadLibrary("tesseract");
+        libsLoaded = true;
+    }
+
     private static TessBaseAPI init(Context ctx) throws Exception {
+        loadLibs();
         File base = new File(ctx.getFilesDir(), "ocr");
         File tessdata = new File(base, "tessdata");
         if (!tessdata.exists()) tessdata.mkdirs();
-        ensureEngine(ctx, base);
+        // Language models ship inside the APK assets; copy out once.
+        // No download, no internet needed, works offline from start.
         for (String lang : new String[]{"eng", "urd"}) {
             File f = new File(tessdata, lang + ".traineddata");
             if (f.exists() && f.length() > 1000000) continue;
-            if (f.exists()) f.delete(); // partial/corrupt
-            download("https://github.com/tesseract-ocr/tessdata_fast"
-                + "/raw/main/" + lang + ".traineddata", f);
+            if (f.exists()) f.delete();
+            File tmp = new File(f.getAbsolutePath() + ".part");
+            InputStream in = ctx.getAssets().open(
+                "tessdata/" + lang + ".traineddata");
+            FileOutputStream out = new FileOutputStream(tmp);
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            out.close(); in.close();
+            if (!tmp.renameTo(f)) {
+                throw new Exception("OCR could not start on this phone.");
+            }
         }
         TessBaseAPI api = new TessBaseAPI();
         if (!api.init(base.getAbsolutePath(), "urd+eng")) {
@@ -107,98 +127,6 @@ public final class Ocr {
         }
         api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_AUTO);
         return api;
-    }
-
-    /**
-     * Download the free Tesseract native libraries once (from the
-     * Tesseract4Android release on JitPack) and load them from the
-     * app folder. Keeps the APK small; afterwards OCR is offline.
-     */
-    private static void ensureEngine(Context ctx, File base)
-            throws Exception {
-        File libDir = new File(base, "lib");
-        if (!libDir.exists()) libDir.mkdirs();
-        String abi = android.os.Build.SUPPORTED_ABIS.length > 0
-            ? android.os.Build.SUPPORTED_ABIS[0] : "arm64-v8a";
-        if (!abi.equals("arm64-v8a") && !abi.equals("armeabi-v7a")) {
-            abi = "arm64-v8a";
-        }
-        String[] libs = {"libjpeg.so", "libpngx.so",
-            "libleptonica.so", "libtesseract.so"};
-        long[] minSize = {100000, 100000, 1500000, 2500000};
-        boolean have = true;
-        for (int i = 0; i < libs.length; i++) {
-            File f = new File(libDir, libs[i]);
-            if (!f.exists() || f.length() < minSize[i]) {
-                // Partial download (e.g. app minimised mid-download)
-                // must not be loaded: it crashed the app.
-                if (f.exists()) f.delete();
-                have = false;
-            }
-        }
-        if (!have) {
-            File aar = new File(base, "tesseract.aar");
-            download("https://jitpack.io/com/github/adaptech-cz/"
-                + "Tesseract4Android/tesseract4android/4.8.0/"
-                + "tesseract4android-4.8.0.aar", aar);
-            ZipInputStream zin = new ZipInputStream(
-                new FileInputStream(aar));
-            ZipEntry e;
-            byte[] buf = new byte[65536];
-            while ((e = zin.getNextEntry()) != null) {
-                String prefix = "jni/" + abi + "/";
-                if (e.getName().startsWith(prefix)
-                        && e.getName().endsWith(".so")) {
-                    File out = new File(libDir,
-                        e.getName().substring(prefix.length()));
-                    File part = new File(out.getAbsolutePath() + ".part");
-                    FileOutputStream fos = new FileOutputStream(part);
-                    int n;
-                    while ((n = zin.read(buf)) > 0) fos.write(buf, 0, n);
-                    fos.close();
-                    if (out.exists()) out.delete();
-                    part.renameTo(out);
-                }
-            }
-            zin.close();
-            aar.delete();
-        }
-        for (String lib : libs) {
-            File f = new File(libDir, lib);
-            if (!f.exists()) {
-                throw new Exception("OCR download did not complete. "
-                    + "Connect to the internet and try again. OCR is "
-                    + "downloaded free only the first time.");
-            }
-            try {
-                System.load(f.getAbsolutePath());
-            } catch (Throwable t) {
-                for (String l : libs) new File(libDir, l).delete();
-                throw new Exception("OCR download did not complete. "
-                    + "Connect to the internet and try again. OCR is "
-                    + "downloaded free only the first time.");
-            }
-        }
-    }
-
-    private static void download(String url, File dest) throws Exception {
-        HttpURLConnection conn = (HttpURLConnection)
-            new URL(url).openConnection();
-        conn.setConnectTimeout(30000);
-        conn.setReadTimeout(120000);
-        conn.setInstanceFollowRedirects(true);
-        InputStream in = conn.getInputStream();
-        File tmp = new File(dest.getAbsolutePath() + ".part");
-        FileOutputStream out = new FileOutputStream(tmp);
-        byte[] buf = new byte[65536];
-        int n;
-        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-        out.close();
-        in.close();
-        if (!tmp.renameTo(dest)) {
-            throw new Exception("OCR download did not complete. "
-                + "Connect to the internet and try again.");
-        }
     }
 
     /**
