@@ -12,6 +12,14 @@
 
 export const CHANGELOG = [
   {
+    version: "2.2.6",
+    versionCode: 21,
+    seq: 18,
+    date: "17 Dec 2026",
+    changes: "Bug fix: Document Reader no longer closes the app on large scanned books. A big scanned PDF now opens quickly and the whole document loads in the background, one page at a time, showing pages ready, and the page you jump to is read first. You can read ready pages while the rest load, and stop background loading any time. If a page cannot be read, the app stays open and tells you plainly instead of closing.",
+    changesUr: "خرابی کی درستگی: Document Reader اب بڑی اسکین شدہ کتابوں پر ایپ بند نہیں کرے گا۔ بڑی اسکین شدہ PDF اب جلدی کھلے گی اور پوری دستاویز پس منظر میں لوڈ ہوگی، ایک وقت میں ایک صفحہ، تیار صفحات کی تعداد نظر آئے گی، اور جس صفحے پر آپ جائیں گے وہ پہلے پڑھا جائے گا۔ باقی لوڈ ہوتے ہوئے آپ تیار صفحات پڑھ سکتے ہیں، اور پس منظر لوڈنگ کسی وقت روک بھی سکتے ہیں۔ اگر کوئی صفحہ نہ پڑھا جا سکے تو ایپ بند ہونے کے بجائے کھلی رہے گی اور صاف بتا دے گی۔",
+  },
+  {
     version: "2.2.5",
     versionCode: 20,
     seq: 17,
@@ -357,7 +365,7 @@ export const CHANGELOG = [
 // build. OTA-era entries (1.4.0 chat, 1.4.1 visitors) shipped between
 // shell vc6 and vc7, so a vc6 user updating straight to latest must
 // still see them: vc6 maps to seq 1 (only 1.3 included).
-const INSTALLED_SEQ = { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17 };
+const INSTALLED_SEQ = { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18 };
 
 /** Entries newer than an installed versionCode, newest first. */
 export function changesSince(installedVersionCode) {

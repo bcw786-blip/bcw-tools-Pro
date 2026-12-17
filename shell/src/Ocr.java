@@ -30,67 +30,55 @@ import java.util.List;
 public final class Ocr {
     private Ocr() {}
 
-    public interface Progress {
-        void onPage(int pageNumber, int totalPages);
-    }
-
-    public static int pdfPageCount(Context ctx, byte[] pdf) throws Exception {
-        File tmp = new File(ctx.getCacheDir(), "bcw-ocr-count.pdf");
-        FileOutputStream fos = new FileOutputStream(tmp);
-        fos.write(pdf); fos.close();
-        ParcelFileDescriptor fd = ParcelFileDescriptor.open(tmp,
+    public static int pdfPageCount(File pdf) throws Exception {
+        ParcelFileDescriptor fd = ParcelFileDescriptor.open(pdf,
             ParcelFileDescriptor.MODE_READ_ONLY);
-        PdfRenderer r = new PdfRenderer(fd);
-        int n = r.getPageCount();
-        r.close(); fd.close(); tmp.delete();
-        return n;
+        try {
+            PdfRenderer r = new PdfRenderer(fd);
+            int n = r.getPageCount();
+            r.close();
+            return n;
+        } finally {
+            fd.close();
+        }
     }
 
-    /** OCR the given 0-based PDF pages; returns swipe-ready chunks per page. */
-    public static List<List<String>> ocrPdfPages(Context ctx, byte[] pdf,
-            List<Integer> pageIndexes, Progress progress) throws Exception {
-        File tmp = new File(ctx.getCacheDir(), "bcw-ocr.pdf");
-        FileOutputStream fos = new FileOutputStream(tmp);
-        fos.write(pdf);
-        fos.close();
+    /**
+     * OCR ONE 0-based PDF page. Lazy by design: a large scanned
+     * book must never be OCR'd whole at open (memory exhaustion
+     * closed the app). Bitmap is capped so one page stays light.
+     */
+    public static List<String> ocrPdfPage(Context ctx, File pdf,
+            int pageIndex) throws Exception {
         TessBaseAPI api = init(ctx);
-        ParcelFileDescriptor fd = ParcelFileDescriptor.open(tmp,
+        ParcelFileDescriptor fd = ParcelFileDescriptor.open(pdf,
             ParcelFileDescriptor.MODE_READ_ONLY);
         PdfRenderer renderer = new PdfRenderer(fd);
-        List<List<String>> out = new ArrayList<List<String>>();
+        Bitmap bmp = null;
         try {
-            for (int idx : pageIndexes) {
-                if (progress != null) {
-                    progress.onPage(idx + 1, renderer.getPageCount());
-                }
-                if (idx < 0 || idx >= renderer.getPageCount()) {
-                    out.add(noText());
-                    continue;
-                }
-                PdfRenderer.Page page = renderer.openPage(idx);
-                // Render wide enough for OCR (about 2000 px across),
-                // white background, then recognise.
-                int w = Math.max(1200, Math.min(2400, page.getWidth() * 3));
-                int h = Math.max(1, (int) ((long) page.getHeight() * w
-                    / Math.max(1, page.getWidth())));
-                Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-                bmp.eraseColor(Color.WHITE);
-                page.render(bmp, null, null,
-                    PdfRenderer.Page.RENDER_MODE_FOR_PRINT);
-                page.close();
-                api.setImage(bmp);
-                String text = api.getUTF8Text();
-                api.clear();
-                bmp.recycle();
-                out.add(chunks(text));
+            if (pageIndex < 0 || pageIndex >= renderer.getPageCount()) {
+                return noText();
             }
+            PdfRenderer.Page page = renderer.openPage(pageIndex);
+            int w = Math.max(900, Math.min(1600, page.getWidth() * 2));
+            int h = Math.max(1, (int) ((long) page.getHeight() * w
+                / Math.max(1, page.getWidth())));
+            if (h > 2400) { w = (int) ((long) w * 2400 / h); h = 2400; }
+            bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            bmp.eraseColor(Color.WHITE);
+            page.render(bmp, null, null,
+                PdfRenderer.Page.RENDER_MODE_FOR_PRINT);
+            page.close();
+            api.setImage(bmp);
+            String text = api.getUTF8Text();
+            api.clear();
+            return chunks(text);
         } finally {
-            renderer.close();
-            fd.close();
-            api.recycle();
-            tmp.delete();
+            if (bmp != null) bmp.recycle();
+            try { renderer.close(); } catch (Throwable ignored) {}
+            try { fd.close(); } catch (Throwable ignored) {}
+            try { api.recycle(); } catch (Throwable ignored) {}
         }
-        return out;
     }
 
     private static List<String> noText() {
@@ -108,7 +96,8 @@ public final class Ocr {
         ensureEngine(ctx, base);
         for (String lang : new String[]{"eng", "urd"}) {
             File f = new File(tessdata, lang + ".traineddata");
-            if (f.exists() && f.length() > 100000) continue;
+            if (f.exists() && f.length() > 1000000) continue;
+            if (f.exists()) f.delete(); // partial/corrupt
             download("https://github.com/tesseract-ocr/tessdata_fast"
                 + "/raw/main/" + lang + ".traineddata", f);
         }
@@ -136,10 +125,16 @@ public final class Ocr {
         }
         String[] libs = {"libjpeg.so", "libpngx.so",
             "libleptonica.so", "libtesseract.so"};
+        long[] minSize = {100000, 100000, 1500000, 2500000};
         boolean have = true;
-        for (String lib : libs) {
-            File f = new File(libDir, lib);
-            if (!f.exists() || f.length() < 10000) have = false;
+        for (int i = 0; i < libs.length; i++) {
+            File f = new File(libDir, libs[i]);
+            if (!f.exists() || f.length() < minSize[i]) {
+                // Partial download (e.g. app minimised mid-download)
+                // must not be loaded: it crashed the app.
+                if (f.exists()) f.delete();
+                have = false;
+            }
         }
         if (!have) {
             File aar = new File(base, "tesseract.aar");
@@ -156,10 +151,13 @@ public final class Ocr {
                         && e.getName().endsWith(".so")) {
                     File out = new File(libDir,
                         e.getName().substring(prefix.length()));
-                    FileOutputStream fos = new FileOutputStream(out);
+                    File part = new File(out.getAbsolutePath() + ".part");
+                    FileOutputStream fos = new FileOutputStream(part);
                     int n;
                     while ((n = zin.read(buf)) > 0) fos.write(buf, 0, n);
                     fos.close();
+                    if (out.exists()) out.delete();
+                    part.renameTo(out);
                 }
             }
             zin.close();
@@ -172,7 +170,14 @@ public final class Ocr {
                     + "Connect to the internet and try again. OCR is "
                     + "downloaded free only the first time.");
             }
-            System.load(f.getAbsolutePath());
+            try {
+                System.load(f.getAbsolutePath());
+            } catch (Throwable t) {
+                for (String l : libs) new File(libDir, l).delete();
+                throw new Exception("OCR download did not complete. "
+                    + "Connect to the internet and try again. OCR is "
+                    + "downloaded free only the first time.");
+            }
         }
     }
 

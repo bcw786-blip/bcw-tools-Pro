@@ -10,8 +10,12 @@ import android.provider.OpenableColumns;
 import android.widget.EditText;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Document Reader: accessible native reader for PDF, Word, Excel,
@@ -45,6 +49,17 @@ public final class DocReader {
     private static String docKey = "";
     private static List<Integer> selection;   // null = whole document
     private static int position;              // index into current list
+    // Lazy OCR state: only the page being read is OCR'd, never the
+    // whole book upfront (a 130-page scanned novel OCR'd at open
+    // exhausted memory and closed the app).
+    private static File pdfFile;
+    private static final Set<Integer> ocrNeeded = new HashSet<Integer>();
+    private static int ocrGeneration = 0;
+    private static int ocrTotal = 0;
+    private static int priorityPage = -1;  // page user jumped to
+    private static int waitingPage = -1;   // page user is waiting on
+    private static boolean bgRunning = false;
+    private static boolean bgStopped = false;
 
     // ---------- entry screens ----------
     public static Ui.Screen intro(final MainActivity act) {
@@ -82,13 +97,45 @@ public final class DocReader {
                 try {
                     byte[] data = readAll(act, uri);
                     final DocParse.Doc parsed = DocParse.parse(name, mime, data);
+                    final Set<Integer> needed = new HashSet<Integer>();
+                    File kept = null;
                     if (parsed.isPdf && !parsed.ocrPages.isEmpty()) {
-                        runOcr(act, loading, data, parsed);
+                        // Keep the PDF in cache so each page can be
+                        // OCR'd lazily when the user reaches it.
+                        kept = new File(act.getCacheDir(), "bcw-doc.pdf");
+                        FileOutputStream fos = new FileOutputStream(kept);
+                        fos.write(data); fos.close();
+                        if (parsed.ocrPages.contains(-1)) {
+                            int total = Ocr.pdfPageCount(kept);
+                            parsed.pages.clear();
+                            for (int i = 0; i < total; i++) {
+                                List<String> ph = new ArrayList<String>();
+                                ph.add("This page will be read with OCR when you open it.");
+                                parsed.pages.add(new DocParse.Page("", ph));
+                                needed.add(i);
+                            }
+                        } else {
+                            needed.addAll(parsed.ocrPages);
+                        }
+                        parsed.note = "Scanned pages are read with OCR "
+                            + "(Urdu and English) in the background, "
+                            + "one page at a time. The page you open "
+                            + "is read first. Clear printed pages "
+                            + "read best.";
                     }
+                    final File keptFile = kept;
                     act.runOnUiThread(new Runnable() {
                         public void run() {
                             doc = parsed;
                             docName = name;
+                            pdfFile = keptFile;
+                            ocrNeeded.clear();
+                            ocrNeeded.addAll(needed);
+                            ocrTotal = needed.size();
+                            priorityPage = -1;
+                            waitingPage = -1;
+                            bgStopped = false;
+                            ocrGeneration++;
                             docKey = "bcw_doc_page_"
                                 + Integer.toHexString((name + parsed.pages.size())
                                     .hashCode());
@@ -100,19 +147,20 @@ public final class DocReader {
                             } catch (Exception ignored) {}
                             position = Math.max(0, Math.min(remembered,
                                 parsed.pages.size() - 1));
-                            act.replaceCurrent(readerScreen(act));
+                            showCurrent(act);
                             act.announceCurrent(name + ". " + parsed.format
                                 + ". Total " + parsed.pages.size() + " pages.");
                         }
                     });
-                } catch (final Exception e) {
+                } catch (final Throwable e) {
                     act.runOnUiThread(new Runnable() {
                         public void run() {
                             Ui.Screen err = new Ui.Screen(act, "Document Reader");
                             err.line(name);
-                            err.err(e.getMessage() == null
-                                ? "This document could not be read."
-                                : e.getMessage());
+                            err.err("This document could not be read. "
+                                + "Please try another file. "
+                                + "یہ دستاویز نہیں پڑھی جا سکی۔ "
+                                + "براہ کرم دوسری فائل آزمائیں۔");
                             err.button("Open another document", new Ui.Action() {
                                 public void run() { act.pickDocument(); }
                             });
@@ -127,45 +175,147 @@ public final class DocReader {
         }, "bcw-doc-open").start();
     }
 
-    /** OCR missing/garbled PDF pages in place, with progress. */
-    private static void runOcr(final MainActivity act,
-            final Ui.Screen loading, byte[] data, DocParse.Doc parsed)
-            throws Exception {
-        List<Integer> indexes = new ArrayList<Integer>();
-        boolean all = parsed.ocrPages.contains(-1);
-        int total = Ocr.pdfPageCount(act, data);
-        if (all) {
-            for (int i = 0; i < total; i++) indexes.add(i);
-            parsed.pages.clear();
-            for (int i = 0; i < total; i++) {
-                List<String> ph = new ArrayList<String>();
-                ph.add("Reading this page with OCR, please wait.");
-                parsed.pages.add(new DocParse.Page("", ph));
-            }
-        } else {
-            indexes.addAll(parsed.ocrPages);
-        }
-        List<List<String>> results = Ocr.ocrPdfPages(act, data, indexes,
-            new Ocr.Progress() {
-                public void onPage(final int pageNumber, final int totalPages) {
-                    act.runOnUiThread(new Runnable() {
-                        public void run() {
-                            act.announceCurrent("Reading page " + pageNumber
-                                + " of " + totalPages + " with OCR, please wait.");
+    private static String progressLine() {
+        int ready = ocrTotal - ocrNeeded.size();
+        return "Pages ready: " + ready + " of " + ocrTotal
+            + ". Loading continues in the background. "
+            + "تیار صفحات: " + ready + " از " + ocrTotal
+            + "۔ لوڈنگ پس منظر میں جاری ہے۔";
+    }
+
+    /**
+     * Background progressive OCR: current/jumped-to page first,
+     * then the rest in order, one page at a time so memory stays
+     * light. The document opens immediately; ready pages can be
+     * read and jumped to while the rest load. Never crashes:
+     * a failed page gets a plain message and loading continues.
+     */
+    private static synchronized void startBackground(
+            final MainActivity act) {
+        if (bgRunning || bgStopped || ocrNeeded.isEmpty()
+                || pdfFile == null) return;
+        bgRunning = true;
+        final int gen = ocrGeneration;
+        final File file = pdfFile;
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    while (true) {
+                        int idx;
+                        synchronized (DocReader.class) {
+                            if (gen != ocrGeneration || bgStopped
+                                    || ocrNeeded.isEmpty()) break;
+                            if (priorityPage >= 0
+                                    && ocrNeeded.contains(priorityPage)) {
+                                idx = priorityPage;
+                            } else {
+                                idx = Integer.MAX_VALUE;
+                                for (int n : ocrNeeded) {
+                                    if (n < idx) idx = n;
+                                }
+                            }
+                            priorityPage = -1;
                         }
-                    });
+                        List<String> result = null;
+                        try {
+                            result = Ocr.ocrPdfPage(act, file, idx);
+                        } catch (Throwable t) {
+                            result = null;
+                        }
+                        final int doneIdx = idx;
+                        final List<String> done = result;
+                        synchronized (DocReader.class) {
+                            if (gen != ocrGeneration) break;
+                            if (done != null) {
+                                doc.pages.set(doneIdx,
+                                    new DocParse.Page("", done));
+                                ocrNeeded.remove(doneIdx);
+                            } else {
+                                List<String> ph =
+                                    new ArrayList<String>();
+                                ph.add("This page could not be read "
+                                    + "with OCR. Check the internet "
+                                    + "for the first OCR download "
+                                    + "and try again. "
+                                    + "یہ صفحہ نہیں پڑھا جا سکا۔ "
+                                    + "انٹرنیٹ دیکھ کر دوبارہ "
+                                    + "کوشش کریں۔");
+                                doc.pages.set(doneIdx,
+                                    new DocParse.Page("", ph));
+                                ocrNeeded.remove(doneIdx);
+                            }
+                        }
+                        if (waitingPage == doneIdx + 1) {
+                            waitingPage = -1;
+                            act.runOnUiThread(new Runnable() {
+                                public void run() {
+                                    if (gen != ocrGeneration) return;
+                                    act.replaceCurrent(
+                                        readerScreen(act));
+                                    act.announceCurrent("Page "
+                                        + (doneIdx + 1) + " is ready. "
+                                        + progressLine());
+                                }
+                            });
+                        }
+                    }
+                } finally {
+                    synchronized (DocReader.class) {
+                        bgRunning = false;
+                    }
                 }
-            });
-        for (int i = 0; i < indexes.size(); i++) {
-            int idx = indexes.get(i);
-            if (idx >= 0 && idx < parsed.pages.size()) {
-                parsed.pages.set(idx,
-                    new DocParse.Page("", results.get(i)));
             }
+        }, "bcw-doc-ocr-bg").start();
+    }
+
+    /** Show current page; if not ready yet, prioritise it. */
+    private static void showCurrent(final MainActivity act) {
+        final List<Integer> list = currentList();
+        if (position < 0) position = 0;
+        if (position >= list.size()) position = list.size() - 1;
+        final int pageNo = list.get(position);
+        if (!ocrNeeded.contains(pageNo - 1) || pdfFile == null) {
+            waitingPage = -1;
+            act.replaceCurrent(readerScreen(act));
+            startBackground(act);
+            return;
         }
-        parsed.note = "Some pages were read with OCR (Urdu and English). "
-            + "Clear printed pages read best; blurry or handwritten "
-            + "pages can have mistakes.";
+        priorityPage = pageNo - 1;
+        waitingPage = pageNo;
+        bgStopped = false;
+        Ui.Screen loading = new Ui.Screen(act, docName);
+        loading.line("Page " + pageNo + " of " + doc.pages.size() + ".");
+        loading.line("Reading this page with OCR, please wait. "
+            + "اس صفحے کو پڑھا جا رہا ہے، براہ کرم انتظار کریں۔");
+        loading.line(progressLine());
+        loading.hint("The whole document loads in the background, "
+            + "one page at a time. You can go back and read ready "
+            + "pages, or jump to any page and it will be read first. "
+            + "The first time, OCR downloads free once (internet "
+            + "needed, about 13 MB).");
+        loading.placeStatus();
+        loading.button("Cancel waiting for this page", new Ui.Action() {
+            public void run() {
+                waitingPage = -1;
+                act.replaceCurrent(readerScreen(act));
+                act.announceCurrent("You can read ready pages. "
+                    + "Loading continues in the background. "
+                    + progressLine());
+            }
+        });
+        loading.button("Stop background loading", new Ui.Action() {
+            public void run() {
+                bgStopped = true;
+                waitingPage = -1;
+                act.replaceCurrent(readerScreen(act));
+                act.announceCurrent("Background loading stopped. "
+                    + "پس منظر لوڈنگ روک دی گئی۔");
+            }
+        });
+        act.replaceCurrent(loading);
+        act.announceCurrent("Reading page " + pageNo + " with OCR, "
+            + "please wait. " + progressLine());
+        startBackground(act);
     }
 
     private static List<Integer> currentList() {
@@ -186,6 +336,11 @@ public final class DocReader {
         Ui.Screen screen = new Ui.Screen(act, docName);
         screen.line(doc.format + ". Total " + doc.pages.size() + " pages.");
         if (!doc.note.isEmpty()) screen.hint(doc.note);
+        if (ocrTotal > 0 && !ocrNeeded.isEmpty()) {
+            screen.line(progressLine());
+        } else if (ocrTotal > 0) {
+            screen.line("All pages are ready. تمام صفحات تیار ہیں۔");
+        }
         if (selection != null) {
             screen.subheading("Selected pages. Page " + pageNo
                 + ", " + (position + 1) + " of " + list.size() + " selected");
@@ -196,12 +351,18 @@ public final class DocReader {
         for (String para : page.paragraphs) screen.line(para);
 
         screen.placeStatus();
+        if (ocrNeeded.contains(pageNo - 1)) {
+            screen.button("Read this page with OCR, page " + pageNo,
+                new Ui.Action() {
+                    public void run() { showCurrent(act); }
+                });
+        }
         if (position > 0) {
             final int prev = list.get(position - 1);
             screen.button("Previous page, page " + prev, new Ui.Action() {
                 public void run() {
                     position--;
-                    act.replaceCurrent(readerScreen(act));
+                    showCurrent(act);
                 }
             });
         }
@@ -210,7 +371,7 @@ public final class DocReader {
             screen.button("Next page, page " + next, new Ui.Action() {
                 public void run() {
                     position++;
-                    act.replaceCurrent(readerScreen(act));
+                    showCurrent(act);
                 }
             });
         }
@@ -227,7 +388,7 @@ public final class DocReader {
                     }
                     selection = null;
                     position = n - 1;
-                    act.replaceCurrent(readerScreen(act));
+                    showCurrent(act);
                 } catch (Exception e) {
                     screen.err("Write a page number from 1 to "
                         + doc.pages.size() + ".");
@@ -244,7 +405,7 @@ public final class DocReader {
                     selection = DocParse.parsePageSelection(
                         choose.getText().toString(), doc.pages.size());
                     position = 0;
-                    act.replaceCurrent(readerScreen(act));
+                    showCurrent(act);
                     act.announceCurrent("Selected total " + selection.size()
                         + " pages.");
                 } catch (DocParse.DocException e) {
@@ -257,7 +418,7 @@ public final class DocReader {
                 public void run() {
                     position = list.get(position) - 1;
                     selection = null;
-                    act.replaceCurrent(readerScreen(act));
+                    showCurrent(act);
                 }
             });
         }
@@ -298,6 +459,27 @@ public final class DocReader {
                     + doc.pages.size() + " pages.");
             }
         });
+        if (!ocrNeeded.isEmpty() && !bgStopped) {
+            screen.button("Stop background loading", new Ui.Action() {
+                public void run() {
+                    bgStopped = true;
+                    act.replaceCurrent(readerScreen(act));
+                    act.announceCurrent("Background loading stopped. "
+                        + "پس منظر لوڈنگ روک دی گئی۔");
+                }
+            });
+        }
+        if (!ocrNeeded.isEmpty() && bgStopped) {
+            screen.button("Resume background loading", new Ui.Action() {
+                public void run() {
+                    bgStopped = false;
+                    act.replaceCurrent(readerScreen(act));
+                    startBackground(act);
+                    act.announceCurrent("Background loading resumed. "
+                        + progressLine());
+                }
+            });
+        }
         screen.button("Open another document", new Ui.Action() {
             public void run() { act.pickDocument(); }
         });
