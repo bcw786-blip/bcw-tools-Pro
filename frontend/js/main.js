@@ -60,14 +60,22 @@ const ctx = {
 
 // Language selector: switches the whole app, including RTL for Urdu/Arabic.
 const languageSelect = document.getElementById("language-select");
+function applyTagline() {
+  for (const id of ["tagline", "tagline-footer"]) {
+    const node = document.getElementById(id);
+    if (node) node.textContent = t("tagline");
+  }
+}
 languageSelect.addEventListener("change", () => {
   setLanguage(languageSelect.value);
+  applyTagline();
   announce(t("language"));
   nav.rerender();
 });
 
 async function boot() {
   setLanguage(getLanguage());
+  applyTagline();
   // One visit record per browser session (visit counts).
   if (!store.visitRecorded) {
     store.visitRecorded = true;

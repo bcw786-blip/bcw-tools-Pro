@@ -76,7 +76,7 @@ def build(kind):
     run([BT / "aapt2", "link", "-o", unsigned, "-I", ANDROID_JAR,
          "--manifest", SHELL / cfg["manifest"], "-A", assets,
          "--min-sdk-version", "24", "--target-sdk-version", "35",
-         "--version-code", "7", "--version-name", "2.0", res_zip])
+         "--version-code", "8", "--version-name", "2.0.1", res_zip])
 
     # 3. java sources: every shell/src/*.java (native screens + shell),
     #    with package / app-kind / OTA manifest URL substituted.

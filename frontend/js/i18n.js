@@ -6,7 +6,7 @@
 // registered at startup via addStrings().
 const STRINGS = {
   en: {
-    language:"Language", back:"Back", loading:"Loading, please wait",
+    language:"Language", tagline:"Our thinking, your future", back:"Back", loading:"Loading, please wait",
     login:"Log in", register:"Register", createAccount:"Create account",
     fullName:"Full name", email:"Email", whatsapp:"WhatsApp number", password:"Password",
     newPassword:"New password", forgotPassword:"Forgot password",
@@ -48,7 +48,7 @@ const STRINGS = {
     networkError:"Could not reach the server. Check your internet and try again.",
   },
   ur: {
-    language:"زبان", back:"واپس", loading:"لوڈ ہو رہا ہے، براہ کرم انتظار کریں",
+    language:"زبان", tagline:"ہماری سوچ، آپ کا مستقبل", back:"واپس", loading:"لوڈ ہو رہا ہے، براہ کرم انتظار کریں",
     login:"لاگ اِن", register:"رجسٹر کریں", createAccount:"اکاؤنٹ بنائیں",
     fullName:"پورا نام", email:"ای میل", whatsapp:"واٹس ایپ نمبر", password:"پاس ورڈ",
     newPassword:"نیا پاس ورڈ", forgotPassword:"پاس ورڈ بھول گئے",
@@ -90,7 +90,7 @@ const STRINGS = {
     networkError:"سرور تک رسائی نہیں ہوئی۔ انٹرنیٹ چیک کر کے دوبارہ کوشش کریں۔",
   },
   ar: {
-    language:"اللغة", back:"رجوع", loading:"جارٍ التحميل، يرجى الانتظار",
+    language:"اللغة", tagline:"تفكيرنا، مستقبلك", back:"رجوع", loading:"جارٍ التحميل، يرجى الانتظار",
     login:"تسجيل الدخول", register:"إنشاء حساب", createAccount:"إنشاء الحساب",
     fullName:"الاسم الكامل", email:"البريد الإلكتروني", whatsapp:"رقم واتساب", password:"كلمة المرور",
     newPassword:"كلمة المرور الجديدة", forgotPassword:"نسيت كلمة المرور",
@@ -132,7 +132,7 @@ const STRINGS = {
     networkError:"تعذّر الوصول إلى الخادم. تحقق من الإنترنت وحاول مرة أخرى.",
   },
   hi: {
-    language:"भाषा", back:"वापस", loading:"लोड हो रहा है, कृपया प्रतीक्षा करें",
+    language:"भाषा", tagline:"हमारी सोच, आपका भविष्य", back:"वापस", loading:"लोड हो रहा है, कृपया प्रतीक्षा करें",
     login:"लॉग इन", register:"रजिस्टर करें", createAccount:"खाता बनाएँ",
     fullName:"पूरा नाम", email:"ईमेल", whatsapp:"WhatsApp नंबर", password:"पासवर्ड",
     newPassword:"नया पासवर्ड", forgotPassword:"पासवर्ड भूल गए",

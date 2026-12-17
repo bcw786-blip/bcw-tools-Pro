@@ -26,6 +26,10 @@ import android.widget.TextView;
 public final class Ui {
     private Ui() {}
 
+    /** Owner's permanent tagline, English + Urdu together. */
+    public static final String TAGLINE =
+        "Our thinking, your future \u00b7 \u06c1\u0645\u0627\u0631\u06cc \u0633\u0648\u0686\u060c \u0622\u067e \u06a9\u0627 \u0645\u0633\u062a\u0642\u0628\u0644";
+
     public interface Action { void run(); }
     public interface Factory { Screen create(); }
 
@@ -72,6 +76,14 @@ public final class Ui {
             root.setPadding(pad, pad, pad, dp(act, 40));
             headingView = headingText(act, title, 26);
             root.addView(headingView, matchWrap(act, 0));
+            // Blind Communication World tagline: permanent on every
+            // screen, one swipe stop under the heading (heading keeps
+            // first focus), small muted centred text.
+            TextView tagline = lineText(act, TAGLINE);
+            tagline.setTextSize(14);
+            tagline.setTextColor(Color.DKGRAY);
+            tagline.setGravity(Gravity.CENTER);
+            root.addView(tagline, matchWrap(act, 2));
         }
 
         public Screen add(View v) {
