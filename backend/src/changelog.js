@@ -12,6 +12,24 @@
 
 export const CHANGELOG = [
   {
+    version: "2.1.3",
+    versionCode: 13,
+    seq: 10,
+    date: "17 Dec 2026",
+    changes:
+      "Document Reader wording made clear with a book example: in " +
+      "Choose any pages to read, type one or more page numbers from " +
+      "anywhere in the book or document. Numbers shown are only an " +
+      "example. Chosen pages open together, like a small book of " +
+      "chosen pages, with Next and Previous among them.",
+    changesUr:
+      "Document Reader کے الفاظ کتاب کی مثال سے صاف کیے گئے: " +
+      "Choose any pages to read میں کتاب یا دستاویز میں کہیں سے بھی " +
+      "ایک یا زیادہ صفحوں کے نمبر لکھیں۔ دکھائے گئے نمبر صرف مثال " +
+      "ہیں۔ چنے ہوئے صفحے اکٹھے کھلیں گے، جیسے چنے ہوئے صفحوں کی " +
+      "چھوٹی سی کتاب، اور Next اور Previous انہی میں چلیں گے۔",
+  },
+  {
     version: "2.1.2",
     versionCode: 12,
     seq: 9,
@@ -45,12 +63,18 @@ export const CHANGELOG = [
     changes:
       "New Document Reader tool: read PDF, Word, Excel, PowerPoint, " +
       "EPUB and every kind of text file page by page, with next page, " +
-      "previous page, jump to page, and choose pages like 4, 6, 15. " +
+      "previous page, jump to page, and choose any pages: type one " +
+      "or more page numbers from anywhere in the book or document " +
+      "(numbers shown are only an example). Chosen pages open " +
+      "together, like a small book of chosen pages. " +
       "The app also appears when you open or share a document.",
     changesUr:
       "نیا Document Reader ٹول: PDF، Word، Excel، PowerPoint، EPUB اور " +
       "ہر طرح کی ٹیکسٹ فائل صفحہ بہ صفحہ پڑھیں، اگلا صفحہ، پچھلا صفحہ، " +
-      "کسی صفحے پر جانا، اور 4، 6، 15 جیسے صفحے چننا۔ دستاویز کھولنے " +
+      "کسی صفحے پر جانا، اور کوئی بھی صفحے چننا: کتاب یا دستاویز " +
+      "میں کہیں سے بھی ایک یا زیادہ صفحوں کے نمبر لکھیں (دکھائے گئے " +
+      "نمبر صرف مثال ہیں)۔ چنے ہوئے صفحے اکٹھے کھلیں گے، جیسے چنے " +
+      "ہوئے صفحوں کی چھوٹی سی کتاب۔ دستاویز کھولنے " +
       "یا شیئر کرنے پر بھی ایپ آئے گی۔",
   },
   {
@@ -143,7 +167,7 @@ export const CHANGELOG = [
 // build. OTA-era entries (1.4.0 chat, 1.4.1 visitors) shipped between
 // shell vc6 and vc7, so a vc6 user updating straight to latest must
 // still see them: vc6 maps to seq 1 (only 1.3 included).
-const INSTALLED_SEQ = { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9 };
+const INSTALLED_SEQ = { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10 };
 
 /** Entries newer than an installed versionCode, newest first. */
 export function changesSince(installedVersionCode) {

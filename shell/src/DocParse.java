@@ -1001,12 +1001,13 @@ public final class DocParse {
         return true;
     }
 
-    /** Parse "4, 6, 15" / "4-6, 9" into 1-based page numbers in order. */
+    /** Parse any page numbers the user writes, e.g. "5, 7, 13" (example only). */
     public static List<Integer> parsePageSelection(String input, int totalPages)
             throws DocException {
         List<Integer> out = new ArrayList<Integer>();
         if (input == null || input.trim().isEmpty()) {
-            throw new DocException("Write page numbers first, for example 4, 6, 15.");
+            throw new DocException("Write any page numbers first, for example 5, 7, 13. "
+                + "This is only an example; you can write any pages from this document.");
         }
         String cleaned = input.replace("،", ",").replace(";", ",")
             .replace("–", "-").replace("—", "-");
@@ -1028,7 +1029,8 @@ public final class DocParse {
             }
         }
         if (out.isEmpty()) {
-            throw new DocException("Write page numbers first, for example 4, 6, 15.");
+            throw new DocException("Write any page numbers first, for example 5, 7, 13. "
+                + "This is only an example; you can write any pages from this document.");
         }
         return out;
     }
@@ -1038,7 +1040,8 @@ public final class DocParse {
             n = Integer.parseInt(s);
         } catch (Exception e) {
             throw new DocException("\"" + s + "\" is not a page number. "
-                + "Write numbers like 4, 6, 15 or 4-6.");
+                + "Write any page numbers, for example 5, 7, 13. "
+                + "This is only an example; you can write any pages from this document.");
         }
         if (n < 1 || n > totalPages) {
             throw new DocException("Page " + n + " is not in this document. "

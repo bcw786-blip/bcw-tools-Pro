@@ -99,6 +99,13 @@ public final class Changelog {
     static JSONArray bundled() {
         JSONArray a = new JSONArray();
         try {
+            a.put(entry("2.1.3", "17 Dec 2026",
+                "Document Reader wording made clear with a book example: "
+                + "type one or more page numbers from anywhere in the "
+                + "book or document. Numbers shown are only an example. "
+                + "Chosen pages open together, like a small book of chosen pages.",
+                "Document Reader کے الفاظ صاف کیے گئے: کوئی بھی صفحے "
+                + "لکھ سکتے ہیں، نمبر صرف مثال ہیں۔"));
             a.put(entry("2.1.2", "17 Dec 2026",
                 "What's new: you can now read what changed in this update "
                 + "and in every previous update. If you skipped some "
@@ -116,7 +123,8 @@ public final class Changelog {
                 "New Document Reader tool: read PDF, Word, Excel, "
                 + "PowerPoint, EPUB and every kind of text file page by "
                 + "page, with next page, previous page, jump to page, "
-                + "and choose pages like 4, 6, 15.",
+                + "and choose any pages: type one or more page numbers from "
+                + "anywhere in the book or document (numbers shown are only an example). Chosen pages open together, like a small book of chosen pages.",
                 "نیا Document Reader ٹول: PDF، Word، Excel اور ہر طرح کی "
                 + "ٹیکسٹ فائل صفحہ بہ صفحہ پڑھیں۔"));
             a.put(entry("2.0.2", "17 Dec 2026",
