@@ -10,7 +10,7 @@ Env:    ANDROID_SDK (default ~/workspace/android-toolchain/sdk)
         BCW_KEYSTORE (default ~/workspace/android-toolchain/debug.keystore)
 Output: ~/workspace/your_files/bcw-tools-pro.apk / bcw-admin.apk
 """
-import os, shutil, subprocess, sys, zipfile
+import os, shutil, subprocess, sys, urllib.request, zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent          # github-app/
@@ -23,8 +23,8 @@ BT = SDK / "build-tools/35.0.0"
 R8_JAR = SDK / "cmdline-tools/latest/lib/r8.jar"
 ANDROID_JAR = SDK / "platforms/android-35/android.jar"
 OUT_DIR = HOME / "workspace/your_files"
-VERSION_CODE = 19
-VERSION_NAME = "2.2.4"
+VERSION_CODE = 20
+VERSION_NAME = "2.2.5"
 
 APPS = {
     "public": dict(package="com.blindcommunicationworld.bcwtoolspro",
@@ -69,8 +69,47 @@ def assemble_assets(kind, dest):
                     "js/http.js", "js/device.js"]:
             shutil.copy2(ROOT / "frontend" / rel, shared / rel)
     assert (public / "index.html").is_file(), "index.html missing from bundle"
+    if kind == "public":
+        # OCR language models (Urdu + English) for Document Reader.
+        td = dest / "tessdata"
+        td.mkdir(parents=True, exist_ok=True)
+        for lang in ("eng", "urd"):
+            shutil.copy2(VENDOR / "tessdata" / (lang + ".traineddata"),
+                         td / (lang + ".traineddata"))
+
+VENDOR = SHELL / "vendor"
+TESS_JAR = VENDOR / "tesseract" / "classes.jar"
+
+def ensure_vendor():
+    """OCR engine (Tesseract4Android AAR, free/open source) and Urdu+
+    English tessdata_fast models. Binary files are not kept in Git;
+    download them once into shell/vendor/ when missing."""
+    if TESS_JAR.is_file() and (VENDOR / "tessdata" / "urd.traineddata").is_file():
+        return
+    print("Downloading OCR vendor files (one time)...")
+    aar = VENDOR / "tesseract.aar"
+    aar.parent.mkdir(parents=True, exist_ok=True)
+    urllib.request.urlretrieve(
+        "https://jitpack.io/com/github/adaptech-cz/Tesseract4Android/"
+        "tesseract4android/4.8.0/tesseract4android-4.8.0.aar", aar)
+    with zipfile.ZipFile(aar) as z:
+        for name in z.namelist():
+            if name == "classes.jar" or (
+                    name.startswith("jni/arm64-v8a/")
+                    or name.startswith("jni/armeabi-v7a/")) \
+                    and name.endswith(".so"):
+                dest = VENDOR / "tesseract" / name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(z.read(name))
+    (VENDOR / "tessdata").mkdir(parents=True, exist_ok=True)
+    for lang in ("eng", "urd"):
+        urllib.request.urlretrieve(
+            "https://github.com/tesseract-ocr/tessdata_fast/raw/main/"
+            + lang + ".traineddata",
+            VENDOR / "tessdata" / (lang + ".traineddata"))
 
 def build(kind):
+    ensure_vendor()
     cfg = APPS[kind]
     work = Path("/tmp/bcw-shell-build") / kind
     if work.exists(): shutil.rmtree(work)
@@ -111,7 +150,8 @@ def build(kind):
         java_files.append(f)
     classes = work / "classes"; classes.mkdir()
     run([JAVA / "javac", "-source", "8", "-target", "8", "-g:none",
-         "-bootclasspath", ANDROID_JAR, "-d", classes, *java_files])
+         "-bootclasspath", ANDROID_JAR, "-cp", TESS_JAR,
+         "-d", classes, *java_files])
 
     # 4. R8 shrink + obfuscate (code protection): class/method/field
     # names become meaningless, debug info stripped. Keep only the
@@ -128,11 +168,14 @@ def build(kind):
 -keep class {pkg}.UpdateNotify {{ *; }}
 -keepclassmembers class {pkg}.MainActivity$NativeBridge {{ public *; }}
 -keepattributes Signature
+-keep class com.googlecode.tesseract.** {{ *; }}
+-keep class com.googlecode.leptonica.** {{ *; }}
+-keep class cz.adaptech.tesseract4android.** {{ *; }}
 -dontwarn **
 """)
     run([JAVA / "java", "-cp", R8_JAR, "com.android.tools.r8.R8", "--release", "--min-api", "24",
          "--lib", ANDROID_JAR, "--pg-conf", rules,
-         "--output", dexdir, *class_files])
+         "--output", dexdir, *class_files, TESS_JAR])
 
     # 5. package dex, align, sign (same debug keystore as v1/v2)
     final = work / "final-unsigned.apk"
@@ -140,6 +183,12 @@ def build(kind):
     with zipfile.ZipFile(final, "a", zipfile.ZIP_DEFLATED) as z:
         for dex in sorted(dexdir.glob("*.dex")):
             z.write(dex, dex.name)
+        if kind == "public":
+            # OCR native libraries (Admin app does not need OCR).
+            for abi in ("arm64-v8a", "armeabi-v7a"):
+                for so in sorted((VENDOR / "tesseract" / "jni" / abi)
+                                 .glob("*.so")):
+                    z.write(so, f"lib/{abi}/{so.name}")
     aligned = work / "aligned.apk"
     run([BT / "zipalign", "-f", "-p", "4", final, aligned])
     OUT_DIR.mkdir(parents=True, exist_ok=True)

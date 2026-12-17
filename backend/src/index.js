@@ -367,8 +367,24 @@ async function appApkInfo(env, request) {
 
 async function appApkFile(env, request) {
   const app = otaApp(request);
-  const b64 = await getSetting(env,
-    app === "admin" ? "apk_b64_admin" : "apk_b64_public", null);
+  // Large APKs (OCR libraries) are stored in chunks:
+  // apk_b64_<app>_0 .. _N with apk_chunks_<app> = N. Older small
+  // APKs used one apk_b64_<app> value; both still work.
+  let b64 = null;
+  const chunks = Number(await getSetting(env, `apk_chunks_${app}`, 0)) || 0;
+  if (chunks > 0) {
+    const parts = [];
+    for (let i = 0; i < chunks; i++) {
+      const part = await getSetting(env, `apk_b64_${app}_${i}`, null);
+      if (!part) throw new ApiError(500, "apk_corrupt",
+        "The published APK could not be read. Please try again later.");
+      parts.push(part);
+    }
+    b64 = parts.join("");
+  } else {
+    b64 = await getSetting(env,
+      app === "admin" ? "apk_b64_admin" : "apk_b64_public", null);
+  }
   if (!b64) throw new ApiError(404, "apk_not_published", "No APK update is published yet.");
   let bytes;
   try {

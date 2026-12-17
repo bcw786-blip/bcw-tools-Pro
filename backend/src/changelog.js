@@ -12,6 +12,14 @@
 
 export const CHANGELOG = [
   {
+    version: "2.2.5",
+    versionCode: 20,
+    seq: 17,
+    date: "17 Dec 2026",
+    changes: "Small improvement: the app now checks in the background for a new update only every 12 hours, instead of every 15 minutes. This saves battery and keeps our free hosting within its limits as more friends join. Opening the app still checks for an update immediately, so you will not miss an update. Document Reader now reads scanned and picture PDF pages with OCR in Urdu and English, on your phone and without internet, keeping the document's own paragraphs and order. If a PDF's built-in text is broken and shows symbols instead of words, the app now reads those pages with OCR instead of showing gibberish. You can now copy this page, copy your selected pages, or copy the complete file text.",
+    changesUr: "چھوٹی بہتری: ایپ اب پس منظر میں نئی اپڈیٹ صرف ہر 12 گھنٹے بعد دیکھے گی، پہلے ہر 15 منٹ بعد دیکھتی تھی۔ اس سے بیٹری بچے گی اور دوست بڑھنے پر بھی ہماری مفت ہوسٹنگ اپنی حد کے اندر رہے گی۔ ایپ کھولنے پر اپڈیٹ پھر بھی فوراً نظر آئے گی، اس لیے کوئی اپڈیٹ آپ سے نہیں چھوٹے گی۔ Document Reader اب اسکین شدہ اور تصویری PDF صفحات کو OCR سے اردو اور انگریزی میں پڑھتا ہے، آپ کے فون پر اور انٹرنیٹ کے بغیر، دستاویز کے اپنے پیراگراف اور ترتیب کے ساتھ۔ اگر کسی PDF کا اندرونی متن خراب ہو اور لفظوں کی جگہ علامتیں آئیں تو ایپ اب وہ صفحات OCR سے پڑھے گی، بے معنی متن نہیں دکھائے گی۔ اب آپ یہ صفحہ، اپنے منتخب صفحات، یا پوری فائل کا متن کاپی بھی کر سکتے ہیں۔",
+  },
+  {
     version: "2.2.4",
     versionCode: 19,
     seq: 16,
@@ -349,7 +357,7 @@ export const CHANGELOG = [
 // build. OTA-era entries (1.4.0 chat, 1.4.1 visitors) shipped between
 // shell vc6 and vc7, so a vc6 user updating straight to latest must
 // still see them: vc6 maps to seq 1 (only 1.3 included).
-const INSTALLED_SEQ = { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16 };
+const INSTALLED_SEQ = { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17 };
 
 /** Entries newer than an installed versionCode, newest first. */
 export function changesSince(installedVersionCode) {

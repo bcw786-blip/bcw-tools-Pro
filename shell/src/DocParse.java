@@ -37,6 +37,9 @@ public final class DocParse {
         public String format = "";
         public String note = "";              // plain-words caveat, may be ""
         public final List<Page> pages = new ArrayList<Page>();
+        /** 0-based PDF pages whose text is missing or garbled: OCR them. */
+        public final List<Integer> ocrPages = new ArrayList<Integer>();
+        public boolean isPdf = false;
     }
     public static final class DocException extends Exception {
         DocException(String message) { super(message); }
@@ -743,6 +746,7 @@ public final class DocParse {
         java.util.Collections.sort(pageObjs);
         Doc doc = new Doc();
         doc.format = "PDF document";
+        doc.isPdf = true;
         if (!pageObjs.isEmpty()) {
             for (int pageObj : pageObjs) {
                 String body = objects.get(pageObj);
@@ -761,9 +765,13 @@ public final class DocParse {
                     if (s != null) text.append(pdfText(s)).append('\n');
                 }
                 List<String> paras = splitParagraphs(text.toString());
-                if (paras.isEmpty()) {
-                    paras.add("No readable text on this page. It may be a "
-                        + "scanned picture page.");
+                if (paras.isEmpty() || looksGarbled(text.toString())) {
+                    // Scanned picture page, or a broken text layer
+                    // (glyph codes shown as $ and symbols): OCR this
+                    // page instead of showing gibberish.
+                    doc.ocrPages.add(doc.pages.size());
+                    paras = new ArrayList<String>();
+                    paras.add("Reading this page with OCR, please wait.");
                 }
                 doc.pages.add(new Page("", paras));
             }
@@ -775,20 +783,47 @@ public final class DocParse {
                     all.append(pdfText(s)).append("\n\n");
                 }
             }
-            chunkParagraphs(doc, splitParagraphs(all.toString()), "");
-        }
-        boolean anyText = false;
-        for (Page p : doc.pages) {
-            for (String para : p.paragraphs) {
-                if (!para.startsWith("No readable text")) anyText = true;
+            if (looksGarbled(all.toString())
+                    || splitParagraphs(all.toString()).isEmpty()) {
+                // No usable text layer at all: OCR every page.
+                // -1 means "all pages" (reader asks PdfRenderer).
+                doc.ocrPages.add(-1);
+                List<String> paras = new ArrayList<String>();
+                paras.add("Reading this document with OCR, please wait.");
+                doc.pages.add(new Page("", paras));
+            } else {
+                chunkParagraphs(doc, splitParagraphs(all.toString()), "");
             }
         }
-        if (!anyText) {
-            throw new DocException("No readable text was found in this PDF. "
-                + "It is probably made of scanned pictures. Reading scanned "
-                + "pages aloud needs OCR, which will come in a later update.");
-        }
         return doc;
+    }
+
+    /**
+     * True when extracted PDF text looks like broken glyph codes
+     * rather than real words: many symbols/dollar signs, control or
+     * private-use characters, or almost no letters in a long text.
+     * Such pages go to OCR instead of being shown as gibberish.
+     */
+    static boolean looksGarbled(String text) {
+        if (text == null) return true;
+        String t = text.trim();
+        if (t.length() < 20) return t.length() == 0;
+        int letters = 0, symbols = 0, weird = 0, spaces = 0;
+        for (int i = 0; i < t.length(); i++) {
+            char c = t.charAt(i);
+            if (Character.isLetter(c)) letters++;
+            else if (c == ' ' || c == '\n' || c == '\t') spaces++;
+            else if (c < 32 || (c >= 0xE000 && c <= 0xF8FF)
+                    || c == 0xFFFD) weird++;
+            else if ("$#@\\^~`|<>={}[]".indexOf(c) >= 0) symbols++;
+        }
+        int n = t.length();
+        if (weird > n / 50) return true;
+        if (symbols > n / 12) return true;
+        if (letters < n / 3) return true;
+        // Real text has spaces between words.
+        if (n > 200 && spaces < n / 60) return true;
+        return false;
     }
 
     private static byte[] inflate(byte[] data) {

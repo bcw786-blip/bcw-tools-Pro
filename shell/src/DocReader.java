@@ -53,6 +53,9 @@ public final class DocReader {
         screen.hint("Supports PDF, Word, Excel, PowerPoint, OpenDocument, "
             + "EPUB books, RTF, and every kind of text file: txt, csv, "
             + "html, xml, json, markdown, subtitles and more.");
+        screen.hint("Scanned or picture PDF pages are read with OCR "
+            + "in Urdu and English, on your phone, without internet. "
+            + "Clear printed pages read best.");
         screen.hint("You can also open a document from your Files app "
             + "with Open with, or share a document to BCW Tools Pro.");
         screen.hint("Choose any pages: type one or more page numbers from anywhere in this book or document, for example 5, 7, 13. This is only an example. If you read the book before and remember something is on this page and something on that page, open those pages together instead of opening them one by one. Next page and Previous page then move only among your chosen pages, like a small book of chosen pages.");
@@ -78,6 +81,9 @@ public final class DocReader {
                 try {
                     byte[] data = readAll(act, uri);
                     final DocParse.Doc parsed = DocParse.parse(name, mime, data);
+                    if (parsed.isPdf && !parsed.ocrPages.isEmpty()) {
+                        runOcr(act, loading, data, parsed);
+                    }
                     act.runOnUiThread(new Runnable() {
                         public void run() {
                             doc = parsed;
@@ -118,6 +124,47 @@ public final class DocReader {
                 }
             }
         }, "bcw-doc-open").start();
+    }
+
+    /** OCR missing/garbled PDF pages in place, with progress. */
+    private static void runOcr(final MainActivity act,
+            final Ui.Screen loading, byte[] data, DocParse.Doc parsed)
+            throws Exception {
+        List<Integer> indexes = new ArrayList<Integer>();
+        boolean all = parsed.ocrPages.contains(-1);
+        int total = Ocr.pdfPageCount(act, data);
+        if (all) {
+            for (int i = 0; i < total; i++) indexes.add(i);
+            parsed.pages.clear();
+            for (int i = 0; i < total; i++) {
+                List<String> ph = new ArrayList<String>();
+                ph.add("Reading this page with OCR, please wait.");
+                parsed.pages.add(new DocParse.Page("", ph));
+            }
+        } else {
+            indexes.addAll(parsed.ocrPages);
+        }
+        List<List<String>> results = Ocr.ocrPdfPages(act, data, indexes,
+            new Ocr.Progress() {
+                public void onPage(final int pageNumber, final int totalPages) {
+                    act.runOnUiThread(new Runnable() {
+                        public void run() {
+                            act.announceCurrent("Reading page " + pageNumber
+                                + " of " + totalPages + " with OCR, please wait.");
+                        }
+                    });
+                }
+            });
+        for (int i = 0; i < indexes.size(); i++) {
+            int idx = indexes.get(i);
+            if (idx >= 0 && idx < parsed.pages.size()) {
+                parsed.pages.set(idx,
+                    new DocParse.Page("", results.get(i)));
+            }
+        }
+        parsed.note = "Some pages were read with OCR (Urdu and English). "
+            + "Clear printed pages read best; blurry or handwritten "
+            + "pages can have mistakes.";
     }
 
     private static List<Integer> currentList() {
@@ -216,20 +263,38 @@ public final class DocReader {
         final DocParse.Page currentPage = page;
         screen.button("Copy this page, page " + pageNo, new Ui.Action() {
             public void run() {
+                copyText(act, screen, pageText(currentPage),
+                    "Page " + pageNo + " copied.");
+            }
+        });
+        if (selection != null) {
+            final List<Integer> sel = new ArrayList<Integer>(selection);
+            screen.button("Copy selected pages, total " + sel.size()
+                    + " pages", new Ui.Action() {
+                public void run() {
+                    StringBuilder sb = new StringBuilder();
+                    for (int n : sel) {
+                        sb.append("Page ").append(n).append("\n\n");
+                        sb.append(pageText(doc.pages.get(n - 1)))
+                            .append("\n\n");
+                    }
+                    copyText(act, screen, sb.toString(),
+                        "Selected total " + sel.size() + " pages copied.");
+                }
+            });
+        }
+        screen.button("Copy complete file text, total "
+                + doc.pages.size() + " pages", new Ui.Action() {
+            public void run() {
                 StringBuilder sb = new StringBuilder();
-                if (!currentPage.title.isEmpty()) {
-                    sb.append(currentPage.title).append("\n\n");
+                sb.append(docName).append("\n\n");
+                for (int i = 0; i < doc.pages.size(); i++) {
+                    sb.append("Page ").append(i + 1).append("\n\n");
+                    sb.append(pageText(doc.pages.get(i))).append("\n\n");
                 }
-                for (String para : currentPage.paragraphs) {
-                    sb.append(para).append("\n\n");
-                }
-                ClipboardManager cm = (ClipboardManager)
-                    act.getSystemService(Context.CLIPBOARD_SERVICE);
-                if (cm != null) {
-                    cm.setPrimaryClip(ClipData.newPlainText(docName,
-                        sb.toString().trim()));
-                    screen.ok("Page " + pageNo + " copied.");
-                }
+                copyText(act, screen, sb.toString(),
+                    "Complete file text copied, total "
+                    + doc.pages.size() + " pages.");
             }
         });
         screen.button("Open another document", new Ui.Action() {
@@ -239,6 +304,25 @@ public final class DocReader {
             public void run() { act.docBack(); }
         });
         return screen;
+    }
+
+    private static String pageText(DocParse.Page page) {
+        StringBuilder sb = new StringBuilder();
+        if (!page.title.isEmpty()) sb.append(page.title).append("\n\n");
+        for (String para : page.paragraphs) {
+            sb.append(para).append("\n\n");
+        }
+        return sb.toString().trim();
+    }
+
+    private static void copyText(MainActivity act, Ui.Screen screen,
+            String text, String doneMessage) {
+        ClipboardManager cm = (ClipboardManager)
+            act.getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.setPrimaryClip(ClipData.newPlainText(docName, text.trim()));
+            screen.ok(doneMessage);
+        }
     }
 
     // ---------- file access ----------

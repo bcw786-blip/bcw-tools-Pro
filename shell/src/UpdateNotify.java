@@ -19,24 +19,34 @@ import org.json.JSONObject;
  * periodic JobService checks the self-update endpoint and posts ONE
  * notification per new version: "BCW Tools Pro update available,
  * open app to update". Tapping opens the app, whose update screen
- * shows the cumulative changelog. Android minimum periodic interval
- * is 15 minutes; battery settings can delay it further. Respects
- * notification permission: no permission, no notification.
+ * shows the cumulative changelog. The background check runs every
+ * 12 hours (owner decision 2026-12-17) to protect the free hosting
+ * request budget: 15 minutes meant about 96 requests a day from
+ * every phone, 12 hours means about 2. Opening the app still
+ * checks for an update immediately. Battery settings can delay
+ * the background check further. Respects notification permission:
+ * no permission, no notification.
  */
 public class UpdateNotify extends JobService {
     private static final int JOB_ID = 4712;
     private static final int NOTIFICATION_ID = 4712;
     private static final String CHANNEL_ID = "bcw_updates";
     private static final String LAST_NOTIFIED = "bcw_update_notified_vc";
+    private static final long PERIOD_MS = 12L * 60L * 60L * 1000L;
 
     public static void schedule(Context ctx) {
         try {
             JobScheduler scheduler = (JobScheduler)
                 ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE);
-            if (scheduler == null || scheduler.getPendingJob(JOB_ID) != null) return;
+            if (scheduler == null) return;
+            JobInfo pending = scheduler.getPendingJob(JOB_ID);
+            // Older versions scheduled this job every 15 minutes.
+            // Replace that job so the 12-hour interval really applies
+            // after updating, instead of keeping the old schedule.
+            if (pending != null && pending.getIntervalMillis() == PERIOD_MS) return;
             scheduler.schedule(new JobInfo.Builder(JOB_ID,
                     new ComponentName(ctx, UpdateNotify.class))
-                .setPeriodic(15L * 60L * 1000L)
+                .setPeriodic(PERIOD_MS)
                 .setPersisted(true)
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                 .build());
