@@ -56,7 +56,6 @@ public final class DocReader {
         screen.hint("You can also open a document from your Files app "
             + "with Open with, or share a document to BCW Tools Pro.");
         screen.hint("Choose any pages: type one or more page numbers from anywhere in this book or document, for example 5, 7, 13. This is only an example. If you read the book before and remember something is on this page and something on that page, open those pages together instead of opening them one by one. Next page and Previous page then move only among your chosen pages, like a small book of chosen pages.");
-        screen.hint("کوئی بھی صفحے چنیں: اس کتاب یا دستاویز میں کہیں سے بھی ایک یا زیادہ صفحوں کے نمبر لکھیں، مثال کے طور پر 5، 7، 13۔ یہ صرف مثال ہے۔ اگر کتاب پہلے پڑھی ہو اور یاد ہو کہ کچھ اس صفحے پر ہے اور کچھ اس صفحے پر، تو وہ صفحے الگ الگ کھولنے کے بجائے اکٹھے کھول لیں۔ پھر Next page اور Previous page صرف آپ کے چنے ہوئے صفحوں میں چلیں گے، جیسے چنے ہوئے صفحوں کی چھوٹی سی کتاب۔");
         screen.placeStatus();
         screen.button("Open a document", new Ui.Action() {
             public void run() { act.pickDocument(); }
@@ -190,8 +189,7 @@ public final class DocReader {
 
         final EditText choose = screen.field("Choose any pages to read",
             Ui.INPUT_TEXT,
-            "Type one or more page numbers from anywhere in this book or document, for example 5, 7, 13. This is only an example; write any pages you want. They open together, like a small book of your chosen pages, and Next page and Previous page move among them. "
-            + "اس کتاب یا دستاویز میں کہیں سے بھی ایک یا زیادہ صفحوں کے نمبر لکھیں، مثال کے طور پر 5، 7، 13۔ یہ صرف مثال ہے، جو صفحے چاہیں لکھیں۔ وہ اکٹھے کھلیں گے، جیسے چنے ہوئے صفحوں کی چھوٹی سی کتاب، اور Next page اور Previous page انہی میں چلیں گے۔");
+            "Type one or more page numbers from anywhere in this book or document, for example 5, 7, 13. This is only an example; write any pages you want. They open together, like a small book of your chosen pages, and Next page and Previous page move among them.");
         screen.button("Open selected pages", new Ui.Action() {
             public void run() {
                 try {

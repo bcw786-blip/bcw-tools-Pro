@@ -14,6 +14,7 @@ import * as auth from "./auth.js";
 import * as admin from "./admin.js";
 import * as chat from "./chat.js";
 import * as namechange from "./namechange.js";
+import * as profile from "./profile.js";
 import * as community from "./community.js";
 import { CHANGELOG, changesSince } from "./changelog.js";
 
@@ -65,8 +66,12 @@ let videoCache = { at: 0, videos: [] };
 function decodeXml(text) {
   return String(text || "")
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+    .replace(/&#x([0-9a-fA-F]+);/g,
+      (m, hex) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g,
+      (m, dec) => String.fromCodePoint(Number(dec)))
     .replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'")
+    .replace(/&quot;/g, '"').replace(/&apos;/g, "'")
     .trim();
 }
 
@@ -92,14 +97,16 @@ function parseRss(xml) {
   return videos;
 }
 
+// Blind Communication World (@blindcommunicationworld) channel ID,
+// used when YOUTUBE_CHANNEL_ID is not configured.
+const DEFAULT_YOUTUBE_CHANNEL_ID = "UCn70z4sRIpJiGURwGftUzyA";
+
 async function videos(env) {
-  // Channel: @blindcommunicationworld. RSS needs the channel ID (UC…),
-  // configured as YOUTUBE_CHANNEL_ID, or a full YOUTUBE_RSS_URL override.
+  // RSS needs the channel ID (UC…): YOUTUBE_CHANNEL_ID overrides the
+  // default above, or a full YOUTUBE_RSS_URL overrides both.
+  const channelId = env.YOUTUBE_CHANNEL_ID || DEFAULT_YOUTUBE_CHANNEL_ID;
   const feedUrl = env.YOUTUBE_RSS_URL ||
-    (env.YOUTUBE_CHANNEL_ID
-      ? `https://www.youtube.com/feeds/videos.xml?channel_id=${encodeURIComponent(env.YOUTUBE_CHANNEL_ID)}`
-      : "");
-  if (!feedUrl) return ok({ videos: [], source: "fallback" });
+    `https://www.youtube.com/feeds/videos.xml?channel_id=${encodeURIComponent(channelId)}`;
   if (Date.now() - videoCache.at < 30 * 60_000 && videoCache.videos.length) {
     return ok({ videos: videoCache.videos, source: "cache" });
   }
@@ -450,21 +457,38 @@ const routes = [
 
   ["GET", /^\/api\/chat\/public$/, (req, env, url) => chat.publicChatList(req, env, url)],
   ["POST", /^\/api\/chat\/public$/, chat.publicChatSend],
+  ["POST", /^\/api\/chat\/public\/([^/]+)\/report$/, (req, env, url, m) => chat.publicChatReport(req, env, decodeURIComponent(m[1]))],
   ["GET", /^\/api\/chat\/admin-thread$/, (req, env, url) => chat.adminThreadList(req, env, url)],
   ["POST", /^\/api\/chat\/admin-thread$/, chat.adminThreadSend],
+  ["POST", /^\/api\/chat\/admin-thread\/voice$/, chat.adminThreadVoiceSend],
+  ["GET", /^\/api\/chat\/admin-thread\/messages\/([^/]+)\/audio$/, (req, env, url, m) => chat.adminThreadVoiceAudio(req, env, decodeURIComponent(m[1]))],
   ["GET", /^\/api\/chat\/summary$/, chat.chatSummary],
+  ["GET", /^\/api\/me\/profile$/, profile.myProfile],
+  ["PUT", /^\/api\/me\/profile$/, profile.saveMyProfile],
+  ["POST", /^\/api\/me\/profile$/, profile.saveMyProfile],
+  ["GET", /^\/api\/users\/([^/]+)\/profile$/, (req, env, url, m) => profile.memberProfile(req, env, decodeURIComponent(m[1]))],
   ["GET", /^\/api\/me\/name-change$/, namechange.myNameChange],
   ["POST", /^\/api\/me\/name-change$/, namechange.requestNameChange],
+  ["GET", /^\/api\/admin\/profile-approvals$/, profile.adminProfileApprovals],
+  ["POST", /^\/api\/admin\/profile-approvals\/([^/]+)\/approve$/, (req, env, url, m) => profile.adminApproveProfileApproval(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/admin\/profile-approvals\/([^/]+)\/reject$/, (req, env, url, m) => profile.adminRejectProfileApproval(req, env, decodeURIComponent(m[1]))],
   ["GET", /^\/api\/admin\/name-changes$/, namechange.adminNameChanges],
   ["POST", /^\/api\/admin\/name-changes\/([^/]+)\/approve$/, (req, env, url, m) => namechange.adminApproveNameChange(req, env, decodeURIComponent(m[1]))],
   ["POST", /^\/api\/admin\/name-changes\/([^/]+)\/reject$/, (req, env, url, m) => namechange.adminRejectNameChange(req, env, decodeURIComponent(m[1]))],
   ["GET", /^\/api\/admin\/chat\/threads$/, chat.adminChatThreads],
   ["GET", /^\/api\/admin\/chat\/threads\/([^/]+)$/, (req, env, url, m) => chat.adminChatThread(req, env, url, decodeURIComponent(m[1]))],
   ["POST", /^\/api\/admin\/chat\/threads\/([^/]+)\/reply$/, (req, env, url, m) => chat.adminChatReply(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/admin\/chat\/threads\/([^/]+)\/voice$/, (req, env, url, m) => chat.adminChatVoiceReply(req, env, decodeURIComponent(m[1]))],
+  ["GET", /^\/api\/admin\/chat\/threads\/([^/]+)\/messages\/([^/]+)\/audio$/, (req, env, url, m) => chat.adminChatVoiceAudio(req, env, decodeURIComponent(m[1]), decodeURIComponent(m[2]))],
+  ["POST", /^\/api\/admin\/chat\/threads\/([^/]+)\/messages\/([^/]+)\/delete$/, (req, env, url, m) => chat.adminChatDeleteThreadMessage(req, env, decodeURIComponent(m[1]), decodeURIComponent(m[2]))],
   ["GET", /^\/api\/admin\/chat\/public$/, (req, env, url) => chat.adminPublicChatList(req, env, url)],
   ["POST", /^\/api\/admin\/chat\/public\/([^/]+)\/delete$/, (req, env, url, m) => chat.adminDeletePublicMessage(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/admin\/chat\/public\/clear$/, chat.adminClearPublicChat],
+  ["POST", /^\/api\/admin\/chat\/threads\/([^/]+)\/clear$/, (req, env, url, m) => chat.adminClearThread(req, env, decodeURIComponent(m[1]))],
   ["POST", /^\/api\/admin\/chat\/users\/([^/]+)\/mute$/, (req, env, url, m) => chat.adminSetMute(req, env, decodeURIComponent(m[1]), true)],
   ["POST", /^\/api\/admin\/chat\/users\/([^/]+)\/unmute$/, (req, env, url, m) => chat.adminSetMute(req, env, decodeURIComponent(m[1]), false)],
+  ["POST", /^\/api\/admin\/chat\/users\/([^/]+)\/thread-block$/, (req, env, url, m) => chat.adminSetAdminThreadBlock(req, env, decodeURIComponent(m[1]), true)],
+  ["POST", /^\/api\/admin\/chat\/users\/([^/]+)\/thread-unblock$/, (req, env, url, m) => chat.adminSetAdminThreadBlock(req, env, decodeURIComponent(m[1]), false)],
 
   ["GET", /^\/api\/community$/, (req, env, url) => community.listCommunity(req, env, url)],
   ["POST", /^\/api\/community$/, community.submitCommunity],
@@ -556,3 +580,4 @@ export default {
     }
   },
 };
+

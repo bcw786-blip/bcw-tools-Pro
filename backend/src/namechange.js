@@ -1,15 +1,24 @@
-// Full-name change requests (2026-12-17): a user asks in Account, the
-// name does NOT change until an admin approves in BCW Admin. Approve
-// updates users.name (chat joins users, so the new name shows
-// everywhere at once); reject keeps the old name. Gated by the existing
-// approveUsers right; owner always passes. Table created additively.
-import { ApiError, ok, readBody, cleanString, pick, nowIso } from "./util.js";
+// Full-name change compatibility layer (2026-12-17): name changes are
+// now one field of the bundled profile approval request (profile.js).
+// POST /api/me/name-change creates/updates the name field of that same
+// bundle (submitting again replaces the pending name, it no longer
+// conflicts), and the admin name-change endpoints list/decide the
+// bundled requests that contain a name change. Old pending
+// name_change_requests rows are migrated into the bundle on read by
+// profile.js; decided legacy rows remain as history for the status
+// check below. Gated by the approveUsers right; owner always passes.
+import { ApiError, ok, readBody, cleanString, pick } from "./util.js";
 import {
-  all, first, run, logSecurityEvent,
-  approvalBlockedFor, assertApprovalRequestsAllowed, assertFeatureOn,
+  all, first, run, approvalBlockedFor, assertApprovalRequestsAllowed,
+  assertFeatureOn,
 } from "./db.js";
 import { requireApprovedUser } from "./auth.js";
-import { requirePermission, maskUserContact } from "./admin.js";
+import {
+  submitProfileChanges, pendingProfileRequest,
+  pendingProfileApprovalCounts, adminProfileApprovals,
+  adminApproveProfileApproval, adminRejectProfileApproval,
+  migrateLegacyNameChanges, parseProfileChanges,
+} from "./profile.js";
 
 let tableReady = false;
 export async function ensureNameChangeTable(env) {
@@ -30,25 +39,57 @@ export async function ensureNameChangeTable(env) {
   tableReady = true;
 }
 
-function out(row) {
-  return {
-    id: row.id, userId: row.user_id,
-    oldName: row.old_name, newName: row.new_name,
-    status: row.status, createdAt: row.created_at,
-    decidedAt: row.decided_at || null,
-  };
-}
-
 // ---------- User side ----------
 export async function myNameChange(request, env) {
   const { user } = await requireApprovedUser(request, env);
   await ensureNameChangeTable(env);
-  const row = await first(env,
-    "SELECT * FROM name_change_requests WHERE user_id = ? "
-    + "ORDER BY created_at DESC LIMIT 1", user.id);
+  // A pending name change lives in the bundled profile request now
+  // (legacy pending rows migrate into it here).
+  const pending = await pendingProfileRequest(env, user.id);
+  let requestOut = null;
+  if (pending && pending.changes.name) {
+    requestOut = {
+      id: pending.id, userId: user.id,
+      oldName: pending.changes.name.old,
+      newName: pending.changes.name.new,
+      status: "pending", createdAt: pending.createdAt,
+      decidedAt: null,
+    };
+  } else {
+    // No pending name change: report the last decided one, whether it
+    // was decided as a bundled profile request or a legacy row.
+    const decided = await all(env,
+      "SELECT * FROM profile_change_requests WHERE user_id = ? "
+      + "AND status != 'pending' ORDER BY decided_at DESC LIMIT 5",
+      user.id);
+    const bundled = decided.find(
+      (r) => parseProfileChanges(r.changes).name);
+    if (bundled) {
+      const change = parseProfileChanges(bundled.changes).name;
+      requestOut = {
+        id: bundled.id, userId: user.id,
+        oldName: change.old, newName: change.new,
+        status: bundled.status, createdAt: bundled.created_at,
+        decidedAt: bundled.decided_at || null,
+      };
+    } else {
+      const row = await first(env,
+        "SELECT * FROM name_change_requests WHERE user_id = ? "
+        + "ORDER BY created_at DESC LIMIT 1", user.id);
+      if (row) {
+        requestOut = {
+          id: row.id, userId: row.user_id,
+          oldName: row.old_name, newName: row.new_name,
+          status: row.status, createdAt: row.created_at,
+          decidedAt: row.decided_at || null,
+        };
+      }
+    }
+  }
   return ok({
     currentName: user.name,
-    request: row ? out(row) : null,
+    request: requestOut,
+    pendingRequest: pending,
     // Account screen shows the notice + disables sending when true.
     approvalBlocked: await approvalBlockedFor(env, user.id),
   });
@@ -59,7 +100,6 @@ export async function requestNameChange(request, env) {
   // Approval-request block: plain English + Urdu rejection.
   await assertFeatureOn(env, "name-change", "Name change");
   await assertApprovalRequestsAllowed(env, user);
-  await ensureNameChangeTable(env);
   const body = await readBody(request);
   const newName = cleanString(pick(body, "newName", "name"), 80);
   if (!newName || newName.length < 2) {
@@ -70,87 +110,48 @@ export async function requestNameChange(request, env) {
     throw new ApiError(400, "name_same",
       "This is already your name. Write a different name.");
   }
-  const pending = await first(env,
-    "SELECT id FROM name_change_requests WHERE user_id = ? AND status = 'pending'",
-    user.id);
-  if (pending) {
-    throw new ApiError(409, "name_change_pending",
-      "Your name change request is already waiting for admin approval.");
-  }
-  const id = crypto.randomUUID();
-  await run(env,
-    "INSERT INTO name_change_requests (id, user_id, old_name, new_name, "
-    + "status, created_at) VALUES (?, ?, ?, ?, 'pending', ?)",
-    id, user.id, user.name, newName, nowIso());
+  // Same bundled profile request: replaces any pending name field,
+  // keeps other pending profile fields waiting with it.
+  const { request: pending } =
+    await submitProfileChanges(env, user, { name: newName });
   return ok({
-    message: "Name change request sent. Your name will change only "
-      + "after the admin approves it.",
-    request: { id, oldName: user.name, newName, status: "pending" },
+    message: "Name change sent for profile approval. Your name will "
+      + "change only after the admin approves it.",
+    request: {
+      id: pending ? pending.id : null,
+      oldName: user.name, newName, status: "pending",
+    },
+    pendingRequest: pending,
   });
 }
 
-// ---------- Admin side ----------
+// ---------- Admin side (compatibility shapes) ----------
 export async function adminNameChanges(request, env) {
-  const admin = await requirePermission(request, env, "approveUsers");
-  await ensureNameChangeTable(env);
-  const rows = await all(env,
-    `SELECT r.*, u.email AS email, u.whatsapp AS whatsapp, u.name AS current_name
-     FROM name_change_requests r JOIN users u ON u.id = r.user_id
-     WHERE r.status = 'pending' ORDER BY r.created_at ASC LIMIT 200`);
-  return ok({
-    // Email/WhatsApp masked unless the admin holds viewEmail/viewPhone.
-    requests: rows.map((r) => maskUserContact({
-      ...out(r), email: r.email, whatsapp: r.whatsapp,
-      currentName: r.current_name,
-    }, admin)),
-    pendingCount: rows.length,
-  });
+  const response = await adminProfileApprovals(request, env);
+  const data = await response.clone().json();
+  const requests = (data.requests || [])
+    .filter((r) => r.changes && r.changes.name)
+    .map((r) => ({
+      id: r.id, userId: r.userId,
+      oldName: r.changes.name.old, newName: r.changes.name.new,
+      status: r.status, createdAt: r.createdAt, decidedAt: null,
+      email: r.email, whatsapp: r.whatsapp,
+      currentName: r.currentName, changes: r.changes,
+    }));
+  return ok({ requests, pendingCount: requests.length });
 }
 
-async function decide(request, env, id, approve) {
-  const admin = await requirePermission(request, env, "approveUsers");
-  await ensureNameChangeTable(env);
-  const row = await first(env,
-    "SELECT * FROM name_change_requests WHERE id = ?", id);
-  if (!row) {
-    throw new ApiError(404, "not_found", "This request was not found.");
-  }
-  if (row.status !== "pending") {
-    throw new ApiError(409, "already_decided",
-      "This request was already " + row.status + ".");
-  }
-  const now = nowIso();
-  if (approve) {
-    await run(env, "UPDATE users SET name = ? WHERE id = ?",
-      row.new_name, row.user_id);
-  }
-  await run(env,
-    "UPDATE name_change_requests SET status = ?, decided_at = ?, "
-    + "decided_by = ? WHERE id = ?",
-    approve ? "approved" : "rejected", now, admin.email, id);
-  await logSecurityEvent(env,
-    approve ? "name_change_approved" : "name_change_rejected",
-    `${row.old_name} -> ${row.new_name} by ${admin.email}`, "");
-  return ok({
-    message: approve
-      ? `Name changed: ${row.old_name} is now ${row.new_name}.`
-      : `Request rejected. The name stays ${row.old_name}.`,
-  });
-}
+// Approving/rejecting by the old endpoint decides the whole bundled
+// profile request that contains the name change.
 export function adminApproveNameChange(request, env, id) {
-  return decide(request, env, id, true);
+  return adminApproveProfileApproval(request, env, id);
 }
 export function adminRejectNameChange(request, env, id) {
-  return decide(request, env, id, false);
+  return adminRejectProfileApproval(request, env, id);
 }
 
 export async function pendingNameChangeCount(env) {
-  try {
-    await ensureNameChangeTable(env);
-    const row = await first(env,
-      "SELECT COUNT(*) AS n FROM name_change_requests WHERE status = 'pending'");
-    return row?.n || 0;
-  } catch {
-    return 0;
-  }
+  return (await pendingProfileApprovalCounts(env)).withNameChange;
 }
+
+export { migrateLegacyNameChanges };

@@ -47,6 +47,20 @@ CREATE TABLE IF NOT EXISTS users (
   location_timezone TEXT NOT NULL DEFAULT '',
   location_updated_at TEXT,
   user_city TEXT NOT NULL DEFAULT '',
+  -- Profile (2026-12-17): optional, filled from My profile. City is
+  -- user_city above (written by the user); gender is above too.
+  -- profile_visibility is JSON {qualification, aboutMe, hobbies,
+  -- dateOfBirth, city, gender: "public"|"private"}; defaults
+  -- qualification/aboutMe/hobbies/city public, dateOfBirth/gender
+  -- private. Email/WhatsApp are
+  -- never public and have no toggle. On live databases the columns
+  -- are added additively by ensureUsersProfileColumns (db.js).
+  qualification TEXT NOT NULL DEFAULT '',
+  about_me TEXT NOT NULL DEFAULT '',
+  hobbies TEXT NOT NULL DEFAULT '',
+  profile_fields TEXT,                    -- JSON rich categories: occupation, country, languages, favourite book/music/food/sport, interests, skills, yes/no answers
+  date_of_birth TEXT,                      -- YYYY-MM-DD, optional
+  profile_visibility TEXT,                 -- JSON, see above
   gps_city TEXT NOT NULL DEFAULT '',
   gps_lat REAL,
   gps_lng REAL
@@ -225,7 +239,13 @@ CREATE TABLE IF NOT EXISTS chat_messages (
   body TEXT NOT NULL,
   created_at TEXT NOT NULL,
   deleted_at TEXT,
-  deleted_by TEXT
+  deleted_by TEXT,
+  -- Reply quote snapshot (2026-12-17), copied at send time so the
+  -- quote survives deletion of the original. On live databases added
+  -- additively by ensureChatTables (chat.js).
+  reply_to_id TEXT,
+  reply_to_name TEXT NOT NULL DEFAULT '',
+  reply_to_body TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_chat_messages_user ON chat_messages (user_id, seq);
 
@@ -245,9 +265,40 @@ CREATE TABLE IF NOT EXISTS admin_thread_messages (
   body TEXT NOT NULL,
   created_at TEXT NOT NULL,
   read_by_admin_at TEXT,
-  read_by_user_at TEXT
+  read_by_user_at TEXT,
+  -- Voice notes (Message Admin team only): base64 m4a/AAC at
+  -- about 24 kbps (roughly 180 KB per minute), max 2 minutes /
+  -- about 1 MB. Audio older than 90 days is removed on thread
+  -- access; admin delete/clear hard-deletes rows + audio.
+  -- Also added additively by chat.js.
+  audio_base64 TEXT,
+  audio_mime TEXT NOT NULL DEFAULT '',
+  audio_duration_ms INTEGER,
+  audio_size_bytes INTEGER,
+  -- Message reports (2026-12-17): kind='report' rows in the
+  -- reporter's own admin thread, with a quoted snapshot of the
+  -- reported public message + author. Optional voice attachment
+  -- uses the audio columns above. Also added additively by chat.js.
+  kind TEXT NOT NULL DEFAULT '',
+  report_message_id TEXT,
+  report_author_id TEXT,
+  report_author_name TEXT NOT NULL DEFAULT '',
+  report_body TEXT NOT NULL DEFAULT '',
+  report_message_at TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_admin_thread_user ON admin_thread_messages (user_id, seq);
+-- One report per member per public message.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_admin_thread_report_once
+  ON admin_thread_messages (user_id, report_message_id)
+  WHERE kind = 'report' AND report_message_id IS NOT NULL;
+
+-- Block from messaging the admin team (separate from public chat
+-- mute and account block). Also created additively by chat.js.
+CREATE TABLE IF NOT EXISTS admin_thread_blocks (
+  user_id TEXT PRIMARY KEY,
+  blocked_by TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
 
 -- Full-name change requests: user asks, admin approves/rejects.
 CREATE TABLE IF NOT EXISTS name_change_requests (
@@ -263,6 +314,27 @@ CREATE TABLE IF NOT EXISTS name_change_requests (
 );
 CREATE INDEX IF NOT EXISTS idx_name_change_status
   ON name_change_requests (status, created_at);
+
+-- Bundled profile approval requests: one pending row per member,
+-- changes JSON {field: {old, new}} for name/gender/qualification/
+-- aboutMe/hobbies/dateOfBirth/city. Nothing applies until an admin
+-- approves. Also created additively by ensureProfileChangeTable in
+-- profile.js; old pending name_change_requests migrate into it.
+CREATE TABLE IF NOT EXISTS profile_change_requests (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  changes TEXT NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending', 'approved', 'rejected')),
+  created_at TEXT NOT NULL,
+  updated_at TEXT,
+  decided_at TEXT,
+  decided_by TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_profile_change_status
+  ON profile_change_requests (status, created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_profile_change_one_pending
+  ON profile_change_requests (user_id) WHERE status = 'pending';
 
 -- Community submissions: WhatsApp groups / YouTube channels submitted
 -- by approved users, shown publicly only after admin approval

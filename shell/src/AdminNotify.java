@@ -14,34 +14,63 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
-import java.util.ArrayList;
-import java.util.List;
 import org.json.JSONObject;
 
 /**
  * BCW Admin alerts without email (owner rule, 2026-12-17): a periodic
- * JobService checks for new waiting users, new name change requests
- * and new admin chat messages, and posts ONE notification when a
- * count has grown since the last check. Android's minimum periodic
- * job interval is 15 minutes, so alerts can be up to about 15 minutes
- * late; that is an Android limit, not a setting.
+ * JobService checks each kind separately and posts a SEPARATE
+ * notification per kind, with its own notification ID and wording,
+ * when that count has grown since the last check:
+ *  - "1 new user waiting for approval"      -> Users, waiting
+ *  - "1 profile approval waiting"           -> Profile approvals
+ *  - "2 new chat messages"                  -> Chat
+ *  - "1 new message report"                 -> Chat (reports are
+ *    counted separately from plain chat messages, so one report
+ *    alerts once as a report, not again as a chat message)
+ *  - "1 WhatsApp group submission waiting"  -> WhatsApp groups
+ *  - "1 YouTube channel submission waiting" -> YouTube channels
+ * Tapping a notification opens that section (intent extra
+ * "bcw_admin_section", handled in MainActivity/AdminScreens).
+ * Android's minimum periodic job interval is 15 minutes, so alerts
+ * can be up to about 15 minutes late; that is an Android limit.
  *
  * Declared in both manifests (same shell sources), but schedule()
  * only ever runs in the Admin app with an admin token present, so the
  * public app never schedules or posts anything. Categories respect
  * the admin's rights: waiting users need viewUsers or approveUsers,
- * name changes need approveUsers, chat needs chatModeration; the
- * owner has every right (ApiClient.can).
+ * profile approvals need approveUsers, WhatsApp/YouTube submissions
+ * need communityModeration, chat needs chatModeration; the owner
+ * has every right (ApiClient.can).
  */
 public class AdminNotify extends JobService {
     private static final int JOB_ID = 4711;
-    private static final int NOTIFICATION_ID = 4711;
     private static final String CHANNEL_ID = "bcw_admin_alerts";
     private static final long PERIOD_MS = 15L * 60L * 1000L; // Android minimum
 
+    public static final String EXTRA_SECTION = "bcw_admin_section";
+
+    // Separate notification ID per kind, so they never replace
+    // each other in the notification shade.
+    private static final int ID_WAITING = 4712;
+    private static final int ID_PROFILE = 4713;
+    private static final int ID_CHAT = 4714;
+    private static final int ID_WHATSAPP = 4715;
+    private static final int ID_YOUTUBE = 4716;
+    private static final int ID_REPORT = 4717;
+
     private static final String LAST_WAITING = "bcw_notify_last_waiting";
-    private static final String LAST_NAMES = "bcw_notify_last_name_changes";
+    private static final String LAST_PROFILE =
+        "bcw_notify_last_profile_approvals";
     private static final String LAST_CHAT = "bcw_notify_last_chat_unread";
+    private static final String LAST_WHATSAPP =
+        "bcw_notify_last_whatsapp_submissions";
+    private static final String LAST_YOUTUBE =
+        "bcw_notify_last_youtube_submissions";
+    private static final String LAST_REPORT =
+        "bcw_notify_last_message_reports";
+    // Old combined-alert baseline key, cleared on cancel.
+    private static final String LAST_NAMES_OLD =
+        "bcw_notify_last_name_changes";
 
     /** Schedule the periodic check (admin app + logged in only). */
     public static void schedule(Context ctx) {
@@ -63,7 +92,7 @@ public class AdminNotify extends JobService {
         }
     }
 
-    /** Stop alerts and forget the baseline (admin log out). */
+    /** Stop alerts and forget the baselines (admin log out). */
     public static void cancel(Context ctx) {
         try {
             JobScheduler scheduler = (JobScheduler)
@@ -71,7 +100,9 @@ public class AdminNotify extends JobService {
             if (scheduler != null) scheduler.cancel(JOB_ID);
         } catch (Exception ignored) {}
         ApiClient.prefs(ctx).edit()
-            .remove(LAST_WAITING).remove(LAST_NAMES).remove(LAST_CHAT)
+            .remove(LAST_WAITING).remove(LAST_PROFILE).remove(LAST_CHAT)
+            .remove(LAST_WHATSAPP).remove(LAST_YOUTUBE)
+            .remove(LAST_REPORT).remove(LAST_NAMES_OLD)
             .apply();
     }
 
@@ -80,14 +111,21 @@ public class AdminNotify extends JobService {
      * become the baseline: only increases after this alert. -1 = skip
      * (count not present in the answer, e.g. no stats right).
      */
-    public static void seedBaseline(Context ctx, int waiting, int names,
-                                    int chatUnread) {
+    public static void seedBaseline(Context ctx, int waiting,
+                                    int profileApprovals, int chatUnread,
+                                    int whatsapp, int youtube,
+                                    int messageReports) {
         if (!ApiClient.isAdmin()) return;
         android.content.SharedPreferences.Editor e =
             ApiClient.prefs(ctx).edit();
         if (waiting >= 0) e.putInt(LAST_WAITING, waiting);
-        if (names >= 0) e.putInt(LAST_NAMES, names);
+        if (profileApprovals >= 0) e.putInt(LAST_PROFILE, profileApprovals);
         if (chatUnread >= 0) e.putInt(LAST_CHAT, chatUnread);
+        if (whatsapp >= 0) e.putInt(LAST_WHATSAPP, whatsapp);
+        if (youtube >= 0) e.putInt(LAST_YOUTUBE, youtube);
+        if (messageReports >= 0) {
+            e.putInt(LAST_REPORT, messageReports);
+        }
         e.apply();
     }
 
@@ -136,20 +174,26 @@ public class AdminNotify extends JobService {
 
     /**
      * Blocking check on the job thread. First ever check only records
-     * the baseline, so old waiting users never trigger an alert.
+     * the baselines, so old waiting items never trigger an alert.
+     * Each kind that grew posts its own notification.
      */
     static void checkNow(Context ctx) {
         if (!ApiClient.isAdmin() || ApiClient.token(ctx).isEmpty()) return;
         boolean wantWaiting = ApiClient.can(ctx, "viewUsers")
             || ApiClient.can(ctx, "approveUsers");
-        boolean wantNames = ApiClient.can(ctx, "approveUsers");
+        boolean wantProfile = ApiClient.can(ctx, "approveUsers");
+        boolean wantCommunity = ApiClient.can(ctx, "communityModeration");
         boolean wantChat = ApiClient.can(ctx, "chatModeration");
-        if (!wantWaiting && !wantNames && !wantChat) return;
+        if (!wantWaiting && !wantProfile && !wantCommunity
+                && !wantChat) return;
 
         Integer waiting = null;
-        Integer names = null;
+        Integer profile = null;
+        Integer whatsapp = null;
+        Integer youtube = null;
         Integer chat = null;
-        if (wantWaiting || wantNames) {
+        Integer reports = null;
+        if (wantWaiting || wantProfile || wantCommunity) {
             try {
                 JSONObject stats = ApiClient.request(
                     ctx, "GET", "/api/admin/stats", null, true);
@@ -159,9 +203,15 @@ public class AdminNotify extends JobService {
                         ? cats.optInt("waiting", 0)
                         : stats.optInt("waitingUsers", 0));
                 }
-                if (wantNames) {
-                    names = Integer.valueOf(
-                        stats.optInt("pendingNameChanges", 0));
+                if (wantProfile) {
+                    profile = Integer.valueOf(
+                        stats.optInt("pendingProfileApprovals", 0));
+                }
+                if (wantCommunity) {
+                    whatsapp = Integer.valueOf(
+                        stats.optInt("pendingCommunityWhatsapp", 0));
+                    youtube = Integer.valueOf(
+                        stats.optInt("pendingCommunityYoutube", 0));
                 }
             } catch (Exception ignored) {
                 /* offline / no stats right: retry next period */
@@ -171,61 +221,68 @@ public class AdminNotify extends JobService {
             try {
                 JSONObject threads = ApiClient.request(
                     ctx, "GET", "/api/admin/chat/threads", null, true);
-                chat = Integer.valueOf(threads.optInt("unreadTotal", 0));
+                // Plain chat excludes reports (they alert as their
+                // own kind below); older backends only send the
+                // total, which then stays the chat count.
+                chat = Integer.valueOf(threads.has("unreadChatMessages")
+                    ? threads.optInt("unreadChatMessages", 0)
+                    : threads.optInt("unreadTotal", 0));
+                if (threads.has("unreadReports")) {
+                    reports = Integer.valueOf(
+                        threads.optInt("unreadReports", 0));
+                }
             } catch (Exception ignored) {
                 /* retry next period */
             }
         }
 
-        List<String> parts = new ArrayList<String>();
-        addPart(ctx, parts, LAST_WAITING, waiting,
+        boolean allowed = notificationsAllowed(ctx);
+        // If notifications are not allowed yet, keep the old
+        // baselines so the alerts are still waiting once they are.
+        checkKind(ctx, allowed, LAST_WAITING, waiting, ID_WAITING,
+            "waiting-users",
             "new user waiting for approval",
             "new users waiting for approval");
-        addPart(ctx, parts, LAST_NAMES, names,
-            "new name change request waiting",
-            "new name change requests waiting");
-        addPart(ctx, parts, LAST_CHAT, chat,
+        checkKind(ctx, allowed, LAST_PROFILE, profile, ID_PROFILE,
+            "profile-approvals",
+            "profile approval waiting",
+            "profile approvals waiting");
+        checkKind(ctx, allowed, LAST_CHAT, chat, ID_CHAT,
+            "chat",
             "new chat message", "new chat messages");
-
-        if (!parts.isEmpty() && !notificationsAllowed(ctx)) {
-            // Permission not granted yet: keep the old baseline so the
-            // alert is still waiting once notifications are allowed.
-            return;
-        }
-        if (!parts.isEmpty()) postNotification(ctx, join(parts));
-        saveBaseline(ctx, LAST_WAITING, waiting);
-        saveBaseline(ctx, LAST_NAMES, names);
-        saveBaseline(ctx, LAST_CHAT, chat);
+        checkKind(ctx, allowed, LAST_WHATSAPP, whatsapp, ID_WHATSAPP,
+            "whatsapp-groups",
+            "WhatsApp group submission waiting",
+            "WhatsApp group submissions waiting");
+        checkKind(ctx, allowed, LAST_YOUTUBE, youtube, ID_YOUTUBE,
+            "youtube-channels",
+            "YouTube channel submission waiting",
+            "YouTube channel submissions waiting");
+        checkKind(ctx, allowed, LAST_REPORT, reports, ID_REPORT,
+            "chat",
+            "new message report", "new message reports");
     }
 
-    private static void addPart(Context ctx, List<String> parts, String key,
-                                Integer current, String singular,
-                                String plural) {
+    private static void checkKind(Context ctx, boolean allowed,
+                                  String key, Integer current,
+                                  int notificationId, String section,
+                                  String singular, String plural) {
         if (current == null) return;
         int last = ApiClient.prefs(ctx).getInt(key, -1);
-        if (last < 0) return; // first check: baseline only, no alert
-        int delta = current.intValue() - last;
-        if (delta > 0) {
-            parts.add(delta + " " + (delta == 1 ? singular : plural));
+        if (last >= 0) {
+            int delta = current.intValue() - last;
+            if (delta > 0) {
+                if (!allowed) return; // keep baseline, alert later
+                postNotification(ctx, notificationId, section,
+                    delta + " " + (delta == 1 ? singular : plural));
+            }
         }
+        ApiClient.prefs(ctx).edit()
+            .putInt(key, current.intValue()).apply();
     }
 
-    private static void saveBaseline(Context ctx, String key, Integer current) {
-        if (current == null) return;
-        ApiClient.prefs(ctx).edit().putInt(key, current.intValue()).apply();
-    }
-
-    private static String join(List<String> parts) {
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < parts.size(); i++) {
-            if (i > 0) sb.append(i == parts.size() - 1 ? " and " : ", ");
-            sb.append(parts.get(i));
-        }
-        String text = sb.toString();
-        return Character.toUpperCase(text.charAt(0)) + text.substring(1) + ".";
-    }
-
-    private static void postNotification(Context ctx, String text) {
+    private static void postNotification(Context ctx, int id,
+                                         String section, String text) {
         NotificationManager nm = (NotificationManager)
             ctx.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm == null) return;
@@ -234,16 +291,23 @@ public class AdminNotify extends JobService {
                 CHANNEL_ID, "BCW Admin alerts",
                 NotificationManager.IMPORTANCE_DEFAULT);
             channel.setDescription(
-                "New users waiting for approval, name change requests "
-                    + "and admin chat messages.");
+                "New users waiting for approval, profile approvals, "
+                    + "WhatsApp group and YouTube channel submissions, "
+                    + "admin chat messages and message reports. "
+                    + "Each kind has its own notification.");
             nm.createNotificationChannel(channel);
         }
         Intent open = new Intent(ctx, MainActivity.class);
         open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK
             | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        open.putExtra(EXTRA_SECTION, section);
+        // A data URI per section keeps each PendingIntent distinct.
+        open.setData(android.net.Uri.parse("bcwadmin://section/"
+            + section));
         int flags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= 23) flags |= PendingIntent.FLAG_IMMUTABLE;
-        PendingIntent tap = PendingIntent.getActivity(ctx, 0, open, flags);
+        PendingIntent tap = PendingIntent.getActivity(
+            ctx, id, open, flags);
         Notification.Builder builder = Build.VERSION.SDK_INT >= 26
             ? new Notification.Builder(ctx, CHANNEL_ID)
             : new Notification.Builder(ctx);
@@ -255,6 +319,6 @@ public class AdminNotify extends JobService {
             .setContentIntent(tap)
             .setAutoCancel(true)
             .build();
-        nm.notify(NOTIFICATION_ID, notification);
+        nm.notify(id, notification);
     }
 }

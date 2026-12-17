@@ -96,6 +96,9 @@ public class MainActivity extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private Ui.Screen updateScreen;
     private JSONObject pendingUpdate;
+    // Admin notification tap: section to open once the dashboard is
+    // up (or immediately, when the app is already running).
+    private String pendingAdminSection = "";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -115,6 +118,7 @@ public class MainActivity extends Activity {
         }
         try {
             UpdateNotify.schedule(this);
+            pendingAdminSection = adminSectionOf(getIntent());
             pendingDocUri = ApiClient.isAdmin() ? null
                 : DocReader.intentUri(getIntent());
             start();
@@ -130,12 +134,53 @@ public class MainActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         handleInstallIntent(intent);
+        String section = adminSectionOf(intent);
+        if (!section.isEmpty()) {
+            pendingAdminSection = section;
+            // Already booted and logged in: open the section now.
+            // Otherwise the dashboard consumes it after boot/login.
+            if (bootContinued) openPendingAdminSectionLater();
+        }
         Uri docUri = ApiClient.isAdmin() ? null : DocReader.intentUri(intent);
         if (docUri != null) {
             pendingDocUri = docUri;
             bootContinued = true;
             DocReader.open(this, docUri);
         }
+    }
+
+    private static String adminSectionOf(Intent intent) {
+        if (intent == null || !ApiClient.isAdmin()) return "";
+        String section = intent.getStringExtra(
+            AdminNotify.EXTRA_SECTION);
+        return section == null ? "" : section.trim();
+    }
+
+    /**
+     * Open the section an admin notification pointed at, on top of
+     * the dashboard so Back returns there. Called by the dashboard
+     * after boot/login and directly on a notification tap while the
+     * app is running. No token yet: keep it pending for after login.
+     */
+    void openPendingAdminSectionLater() {
+        if (pendingAdminSection.isEmpty() || !ApiClient.isAdmin()) {
+            return;
+        }
+        if (ApiClient.token(this).isEmpty()) return;
+        final String section = pendingAdminSection;
+        pendingAdminSection = "";
+        handler.postDelayed(new Runnable() {
+            public void run() {
+                if (isFinishing()) return;
+                if (!AdminScreens.isKnownSection(section)) return;
+                navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return AdminScreens.sectionScreen(
+                            MainActivity.this, section);
+                    }
+                });
+            }
+        }, 400);
     }
 
     private void start() {
@@ -322,8 +367,9 @@ public class MainActivity extends Activity {
         }
         screen.hint("You have version "
             + ApiClient.installedVersionName(this) + " now.");
-        screen.hint("Your login and data stay saved. Android will ask you "
-            + "to tap Install to finish.");
+        screen.hint("Your login and data stay saved. Android will "
+            + "ask you to tap Install to finish. "
+            + "\u0622\u067e \u06a9\u0627 \u0644\u0627\u06af \u0627\u0646 \u0627\u0648\u0631 \u0688\u06cc\u0679\u0627 \u0645\u062d\u0641\u0648\u0638 \u0631\u06c1\u06d2 \u06af\u0627\u06d4 \u0645\u06a9\u0645\u0644 \u06a9\u0631\u0646\u06d2 \u06a9\u06d2 \u0644\u06cc\u06d2 Android \u0622\u067e \u0633\u06d2 Install \u067e\u0631 \u0679\u06cc\u067e \u06a9\u0631\u0646\u06d2 \u06a9\u0648 \u06a9\u06c1\u06d2 \u06af\u0627\u06d4");
         screen.placeStatus();
         final Button[] updateBtn = new Button[1];
         updateBtn[0] = screen.button("Update now", new Ui.Action() {
@@ -340,8 +386,9 @@ public class MainActivity extends Activity {
         // Document Reader file intents are exempt in start().
         screen.onBack = new Runnable() {
             public void run() {
-                screen.err("This update is required. Please tap Update "
-                    + "now to keep using the app.");
+                screen.err("This update is required. Please tap "
+                    + "Update now to keep using the app. "
+                    + "\u06cc\u06c1 \u0627\u067e\u0688\u06cc\u0679 \u0644\u0627\u0632\u0645\u06cc \u06c1\u06d2\u06d4 \u0627\u06cc\u067e \u0627\u0633\u062a\u0639\u0645\u0627\u0644 \u06a9\u0631\u0646\u06d2 \u06a9\u06d2 \u0644\u06cc\u06d2 Update now \u067e\u0631 \u0679\u06cc\u067e \u06a9\u0631\u06cc\u06ba\u06d4");
             }
         };
         navResetScreen(screen);
@@ -349,9 +396,11 @@ public class MainActivity extends Activity {
     private boolean installSettingsShown;
     private void startUpdate(final Ui.Screen screen, final Button updateBtn) {
         if (!SelfUpdater.canInstall(this)) {
-            screen.err("Android needs your permission first: allow this app "
-                + "to install updates. Tap Open Settings, turn on Allow from "
-                + "this source, then come back and tap Update now again.");
+            screen.err("Android needs your permission first: allow "
+                + "this app to install updates. Tap Open Settings, "
+                + "turn on Allow from this source, then come back "
+                + "and tap Update now again. "
+                + "\u067e\u06c1\u0644\u06d2 Android \u06a9\u06cc \u0627\u062c\u0627\u0632\u062a \u0686\u0627\u06c1\u06cc\u06d2: \u0627\u0633 \u0627\u06cc\u067e \u06a9\u0648 \u0627\u067e\u0688\u06cc\u0679 \u0627\u0646\u0633\u0679\u0627\u0644 \u06a9\u0631\u0646\u06d2 \u06a9\u06cc \u0627\u062c\u0627\u0632\u062a \u062f\u06cc\u06ba\u06d4 Open Settings \u067e\u0631 \u0679\u06cc\u067e \u06a9\u0631\u06cc\u06ba\u060c Allow from this source \u0622\u0646 \u06a9\u0631\u06cc\u06ba\u060c \u067e\u06be\u0631 \u0648\u0627\u067e\u0633 \u0622 \u06a9\u0631 \u062f\u0648\u0628\u0627\u0631\u06c1 Update now \u067e\u0631 \u0679\u06cc\u067e \u06a9\u0631\u06cc\u06ba\u06d4");
             if (!installSettingsShown) {
                 installSettingsShown = true;
                 screen.button("Open Settings to allow installs", new Ui.Action() {
@@ -371,7 +420,8 @@ public class MainActivity extends Activity {
                     updateBtn.setEnabled(true);
                     screen.err(message + " Check your internet "
                         + "connection, then tap Update now or Check "
-                        + "connection and try again.");
+                        + "connection and try again. "
+                        + "\u0627\u067e\u0646\u0627 \u0627\u0646\u0679\u0631\u0646\u06cc\u0679 \u0686\u06cc\u06a9 \u06a9\u0631\u06cc\u06ba\u060c \u067e\u06be\u0631 Update now \u067e\u0631 \u0679\u06cc\u067e \u06a9\u0631\u06cc\u06ba\u06d4");
                 }
             });
     }
@@ -453,6 +503,18 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             announceCurrent("No file picker found on this phone.");
         }
+    }
+    /**
+     * Pop the current screen (e.g. the language selector) and
+     * re-render the screen underneath it from factory, in one
+     * display: the stale underneath screen is never shown again.
+     * The stack below that screen is unchanged.
+     */
+    void popAndReplace(Ui.Factory factory) {
+        hideCurrent();
+        if (!stack.isEmpty()) stack.remove(stack.size() - 1);
+        current = new Entry(factory, factory.create());
+        display(current.screen);
     }
     /** Swap the current screen in place (loaded data), stack unchanged. */
     void replaceCurrent(Ui.Screen screen) {

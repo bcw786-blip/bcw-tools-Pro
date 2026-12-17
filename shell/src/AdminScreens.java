@@ -46,7 +46,7 @@ public final class AdminScreens {
         {"otaPublish", "Publish app updates (OTA)", "0"},
         {"manageAdmins", "Manage admin team and rights", "0"},
         {"chatModeration",
-            "Chat: read admin team messages, reply, delete public messages, mute users", "0"},
+            "Chat: read admin team messages, reply, delete and clear chat messages, mute users", "0"},
         {"communityModeration",
             "Community: approve WhatsApp groups and YouTube channels", "0"},
     };
@@ -299,6 +299,9 @@ public final class AdminScreens {
     // ---------- dashboard ----------
     public static Ui.Screen dashboard(final MainActivity act) {
         AdminNotify.schedule(act);
+        // Opened by tapping an admin notification: go to that section
+        // once the dashboard is up (Back returns to the dashboard).
+        act.openPendingAdminSectionLater();
         final Ui.Screen screen = new Ui.Screen(act, "BCW Admin");
         final android.widget.LinearLayout body = new android.widget.LinearLayout(act);
         body.setOrientation(android.widget.LinearLayout.VERTICAL);
@@ -365,9 +368,13 @@ public final class AdminScreens {
         act.maybeAskNotifications();
         addSub(act, body, "Notifications");
         addLine(act, body, "BCW Admin checks about every 15 minutes "
-            + "for new users waiting for approval, name change "
-            + "requests and chat messages, and sends a notification. "
-            + "15 minutes is the shortest time Android allows.");
+            + "and sends a separate notification for each kind: new "
+            + "users waiting for approval, profile approvals, "
+            + "WhatsApp group submissions, YouTube channel "
+            + "submissions, chat messages and message reports. "
+            + "Tapping a notification "
+            + "opens that section. 15 minutes is the shortest time "
+            + "Android allows.");
         if (Build.VERSION.SDK_INT >= 33
                 && !AdminNotify.notificationsAllowed(act)) {
             addButton(act, body, "Allow notifications", new Ui.Action() {
@@ -380,9 +387,13 @@ public final class AdminScreens {
                                 if (AdminNotify.notificationsAllowed(act)) {
                                     act.announceCurrent(
                                         "Notifications allowed. BCW Admin "
-                                            + "will alert you about new "
-                                            + "users, name change requests "
-                                            + "and chat messages.");
+                                            + "will alert you separately "
+                                            + "about new users, profile "
+                                            + "approvals, WhatsApp group "
+                                            + "and YouTube channel "
+                                            + "submissions, chat "
+                                            + "messages and message "
+                                            + "reports.");
                                     refreshDashboard(act, screen, body);
                                 } else {
                                     act.announceCurrent(
@@ -403,11 +414,17 @@ public final class AdminScreens {
             cats.has("waiting") ? cats.optInt("waiting", 0)
                 : stats.has("waitingUsers")
                     ? stats.optInt("waitingUsers", 0) : -1,
-            stats.has("pendingNameChanges")
-                ? stats.optInt("pendingNameChanges", 0) : -1,
+            stats.has("pendingProfileApprovals")
+                ? stats.optInt("pendingProfileApprovals", 0) : -1,
+            -1,
+            stats.has("pendingCommunityWhatsapp")
+                ? stats.optInt("pendingCommunityWhatsapp", 0) : -1,
+            stats.has("pendingCommunityYoutube")
+                ? stats.optInt("pendingCommunityYoutube", 0) : -1,
             -1);
-        if (ApiClient.can(act, "viewUsers")
-                || ApiClient.can(act, "approveUsers")
+        // Approvals hub holds profile approvals + community
+        // submissions only; waiting new users stay in Users below.
+        if (ApiClient.can(act, "approveUsers")
                 || ApiClient.can(act, "communityModeration")) {
             addButton(act, body,
                 "Approvals, total " + pendingApprovalsTotal(stats) + " waiting",
@@ -482,10 +499,16 @@ public final class AdminScreens {
             ApiClient.get(act, "/api/admin/chat/threads", true,
                 new ApiClient.Callback() {
                     public void onOk(JSONObject data) {
-                        int n = ApiClient.i(data, "unreadTotal");
-                        AdminNotify.seedBaseline(act, -1, -1, n);
-                        if (n > 0 && act.isCurrent(screen)) {
-                            chatBtn.setText("Chat, " + n + (n == 1 ? " unread message" : " unread messages"));
+                        int reports = ApiClient.i(data, "unreadReports");
+                        int n = data.has("unreadChatMessages")
+                            ? ApiClient.i(data, "unreadChatMessages")
+                            : ApiClient.i(data, "unreadTotal");
+                        AdminNotify.seedBaseline(act, -1, -1, n, -1, -1,
+                            data.has("unreadReports") ? reports : -1);
+                        if ((n > 0 || reports > 0)
+                                && act.isCurrent(screen)) {
+                            chatBtn.setText(chatCountLabel("Chat", n,
+                                reports));
                         }
                     }
                     public void onError(ApiClient.ApiException e) { /* plain */ }
@@ -545,10 +568,68 @@ public final class AdminScreens {
         screen.placeStatus();
     }
 
-    // ---------- name change requests ----------
-    public static Ui.Screen nameChanges(final MainActivity act) {
-        final Ui.Screen screen = new Ui.Screen(act, "Name change requests");
-        final android.widget.LinearLayout body = new android.widget.LinearLayout(act);
+    // ---------- profile approvals ----------
+    // Bundled profile change requests (name, gender, qualification,
+    // about me, hobbies and the other profile fields): old to new
+    // per changed field in the detail, Approve applies all at once,
+    // Reject applies none. Old name-change requests arrive here too.
+    private static final String[][] PROFILE_CHANGE_LABELS = {
+        {"name", "Name"}, {"gender", "Gender"},
+        {"qualification", "Qualification"}, {"aboutMe", "About me"},
+        {"occupation", "Occupation"}, {"city", "City"},
+        {"country", "Country"}, {"languages", "Languages"},
+        {"hobbies", "Hobbies"}, {"favouriteBook", "Favourite book"},
+        {"favouriteMusic", "Favourite music"},
+        {"favouriteFood", "Favourite food"},
+        {"favouriteSport", "Favourite sport"},
+        {"interests", "Interests"}, {"skills", "Skills"},
+        {"isStudent", "Student"}, {"isEmployed", "Employed"},
+        {"availableToHelp", "Available to help others"},
+        {"interestedInVoiceChatRooms",
+            "Interested in voice chat rooms"},
+        {"dateOfBirth", "Date of birth"},
+    };
+    private static String profileChangeValue(String field, String value) {
+        if (value == null || value.trim().isEmpty()) return "not given";
+        if ("gender".equals(field)) {
+            String label = PublicScreens.genderLabel(value);
+            return label.isEmpty() ? value : label;
+        }
+        if ("dateOfBirth".equals(field)) {
+            return PublicScreens.dateOfBirthText(value);
+        }
+        if ("yes".equals(value)) return "Yes";
+        if ("no".equals(value)) return "No";
+        if ("prefer_not_to_say".equals(value)) {
+            return "Prefer not to say";
+        }
+        return value;
+    }
+    private static int profileChangeCount(JSONObject request) {
+        return ApiClient.obj(request, "changes").length();
+    }
+    private static String profileChangesText(JSONObject request) {
+        JSONObject changes = ApiClient.obj(request, "changes");
+        StringBuilder sb = new StringBuilder();
+        for (String[] f : PROFILE_CHANGE_LABELS) {
+            JSONObject change = ApiClient.obj(changes, f[0]);
+            if (change.length() == 0) continue;
+            if (sb.length() > 0) sb.append(" ");
+            sb.append(f[1]).append(": ")
+                .append(profileChangeValue(f[0],
+                    ApiClient.s(change, "old")))
+                .append(" to ")
+                .append(profileChangeValue(f[0],
+                    ApiClient.s(change, "new")))
+                .append(".");
+        }
+        return sb.toString();
+    }
+
+    public static Ui.Screen profileApprovals(final MainActivity act) {
+        final Ui.Screen screen = new Ui.Screen(act, "Profile approvals");
+        final android.widget.LinearLayout body =
+            new android.widget.LinearLayout(act);
         body.setOrientation(android.widget.LinearLayout.VERTICAL);
         screen.add(body);
         body.addView(Ui.lineText(act, "Loading. Please wait."));
@@ -556,41 +637,40 @@ public final class AdminScreens {
         screen.button("Back", new Ui.Action() {
             public void run() { act.navBack(); }
         });
-        ApiClient.get(act, "/api/admin/name-changes", true, new ApiClient.Callback() {
+        ApiClient.get(act, "/api/admin/profile-approvals", true,
+                new ApiClient.Callback() {
             public void onOk(JSONObject data) {
                 if (!act.isCurrent(screen)) return;
                 body.removeAllViews();
                 org.json.JSONArray reqs = ApiClient.arr(data, "requests");
                 if (reqs.length() == 0) {
-                    addLine(act, body, "No name change requests waiting.");
+                    addLine(act, body,
+                        "No profile approvals waiting.");
                     return;
                 }
                 addLine(act, body, "Total " + reqs.length()
-                    + " requests waiting.");
+                    + (reqs.length() == 1
+                        ? " profile approval waiting."
+                        : " profile approvals waiting."));
                 for (int i = 0; i < reqs.length(); i++) {
-                    JSONObject r = reqs.optJSONObject(i);
+                    final JSONObject r = reqs.optJSONObject(i);
                     if (r == null) continue;
-                    final String id = ApiClient.s(r, "id");
-                    final String oldName = ApiClient.s(r, "oldName");
-                    final String newName = ApiClient.s(r, "newName");
-                    addLine(act, body, oldName + " wants to become " + newName
-                        + ". Email: " + ApiClient.s(r, "email")
-                        + ". Requested: "
-                        + ApiClient.fmtDate(ApiClient.s(r, "createdAt")));
-                    addButton(act, body,
-                        "Approve name change, " + oldName + " to " + newName,
-                        new Ui.Action() {
-                            public void run() {
-                                decideNameChange(act, screen, id, true);
-                            }
-                        });
-                    addButton(act, body,
-                        "Reject name change, " + oldName + " to " + newName,
-                        new Ui.Action() {
-                            public void run() {
-                                decideNameChange(act, screen, id, false);
-                            }
-                        });
+                    String name = ApiClient.s(r, "currentName");
+                    if (name.isEmpty()) name = ApiClient.s(r, "name");
+                    int n = profileChangeCount(r);
+                    String label = "Profile approval, " + name + ", "
+                        + n + (n == 1 ? " change" : " changes")
+                        + ". Sent: " + ApiClient.fmtDate(
+                            ApiClient.s(r, "createdAt"));
+                    addButton(act, body, label, new Ui.Action() {
+                        public void run() {
+                            act.navShow(new Ui.Factory() {
+                                public Ui.Screen create() {
+                                    return profileApprovalDetail(act, r);
+                                }
+                            });
+                        }
+                    });
                 }
             }
             public void onError(ApiClient.ApiException e) {
@@ -599,14 +679,60 @@ public final class AdminScreens {
         });
         return screen;
     }
-    private static void decideNameChange(final MainActivity act,
-                                         final Ui.Screen screen,
-                                         String id, boolean approve) {
-        ApiClient.post(act, "/api/admin/name-changes/" + id
+
+    public static Ui.Screen profileApprovalDetail(
+            final MainActivity act, final JSONObject request) {
+        String name = ApiClient.s(request, "currentName");
+        if (name.isEmpty()) name = ApiClient.s(request, "name");
+        final String memberName = name;
+        final String id = ApiClient.s(request, "id");
+        final Ui.Screen screen =
+            new Ui.Screen(act, "Profile approval, " + memberName);
+        screen.line("Member: " + memberName);
+        String email = ApiClient.s(request, "email");
+        if (!email.isEmpty()) screen.line("Email: " + email);
+        String whatsapp = ApiClient.s(request, "whatsapp");
+        if (!whatsapp.isEmpty()) screen.line("WhatsApp: " + whatsapp);
+        screen.line("Sent: " + ApiClient.fmtDate(
+            ApiClient.s(request, "createdAt")));
+        screen.subheading("Submitted changes, old to new");
+        JSONObject changes = ApiClient.obj(request, "changes");
+        for (String[] f : PROFILE_CHANGE_LABELS) {
+            JSONObject change = ApiClient.obj(changes, f[0]);
+            if (change.length() == 0) continue;
+            screen.line(f[1] + ": "
+                + profileChangeValue(f[0], ApiClient.s(change, "old"))
+                + " to "
+                + profileChangeValue(f[0], ApiClient.s(change, "new")));
+        }
+        screen.hint("Approve applies all these changes at once. "
+            + "Reject applies none of them.");
+        screen.placeStatus();
+        screen.button("Approve profile, " + memberName,
+                new Ui.Action() {
+            public void run() {
+                decideProfileApproval(act, screen, id, true);
+            }
+        });
+        screen.button("Reject profile, " + memberName,
+                new Ui.Action() {
+            public void run() {
+                decideProfileApproval(act, screen, id, false);
+            }
+        });
+        screen.button("Back", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        return screen;
+    }
+    private static void decideProfileApproval(final MainActivity act,
+                                              final Ui.Screen screen,
+                                              String id, boolean approve) {
+        ApiClient.post(act, "/api/admin/profile-approvals/" + id
                 + (approve ? "/approve" : "/reject"),
             new JSONObject(), new ApiClient.Callback() {
                 public void onOk(JSONObject data) {
-                    act.replaceCurrent(nameChanges(act));
+                    act.replaceCurrent(profileApprovals(act));
                     act.announceCurrent(ApiClient.s(data, "message"));
                 }
                 public void onError(ApiClient.ApiException e) {
@@ -614,20 +740,25 @@ public final class AdminScreens {
                 }
             });
     }
+
     // ---------- approvals hub ----------
-    private static int waitingUsersCount(JSONObject stats) {
-        JSONObject cats = ApiClient.obj(stats, "categories");
-        int n = cats.has("waiting") ? cats.optInt("waiting", 0)
-            : stats.optInt("waitingUsers", 0);
-        return Math.max(0, n);
+    // Profile approvals, WhatsApp groups and YouTube channels only.
+    // New users waiting stay in their own Users section on the
+    // dashboard and are never part of this hub or its total.
+    private static int pendingProfileApprovals(JSONObject stats) {
+        if (stats == null) return 0;
+        if (stats.has("pendingProfileApprovals")) {
+            return Math.max(0,
+                stats.optInt("pendingProfileApprovals", 0));
+        }
+        return Math.max(0, stats.optInt("pendingNameChanges", 0));
     }
     private static int pendingApprovalsTotal(JSONObject stats) {
         if (stats != null && stats.has("pendingApprovalsTotal")) {
             return Math.max(0, stats.optInt("pendingApprovalsTotal", 0));
         }
         if (stats == null) return 0;
-        return waitingUsersCount(stats)
-            + Math.max(0, stats.optInt("pendingNameChanges", 0))
+        return pendingProfileApprovals(stats)
             + Math.max(0, stats.optInt("pendingCommunityWhatsapp", 0))
             + Math.max(0, stats.optInt("pendingCommunityYoutube", 0));
     }
@@ -648,31 +779,15 @@ public final class AdminScreens {
                 addLine(act, body, "Approvals, "
                     + pendingApprovalsTotal(stats) + " waiting in total.");
                 boolean any = false;
-                if (ApiClient.can(act, "viewUsers")) {
-                    any = true;
-                    addButton(act, body, "New users, "
-                        + waitingUsersCount(stats) + " waiting",
-                        new Ui.Action() {
-                            public void run() {
-                                act.navShow(new Ui.Factory() {
-                                    public Ui.Screen create() {
-                                        return userList(act, "waiting",
-                                            "Waiting for approval users");
-                                    }
-                                });
-                            }
-                        });
-                }
                 if (ApiClient.can(act, "approveUsers")) {
                     any = true;
-                    addButton(act, body, "Name changes, "
-                        + Math.max(0,
-                            stats.optInt("pendingNameChanges", 0))
+                    addButton(act, body, "Profile approvals, "
+                        + pendingProfileApprovals(stats)
                         + " waiting", new Ui.Action() {
                             public void run() {
                                 act.navShow(new Ui.Factory() {
                                     public Ui.Screen create() {
-                                        return nameChanges(act);
+                                        return profileApprovals(act);
                                     }
                                 });
                             }
@@ -741,6 +856,36 @@ public final class AdminScreens {
         };
         refresh.run();
         return screen;
+    }
+
+    public static boolean isKnownSection(String section) {
+        return "waiting-users".equals(section)
+            || "profile-approvals".equals(section)
+            || "whatsapp-groups".equals(section)
+            || "youtube-channels".equals(section)
+            || "chat".equals(section)
+            || "approvals".equals(section);
+    }
+    /** Screen for an admin notification tap (section extra). */
+    public static Ui.Screen sectionScreen(final MainActivity act,
+                                          String section) {
+        if (section == null) return null;
+        if ("waiting-users".equals(section)) {
+            return userList(act, "waiting",
+                "Waiting for approval users");
+        }
+        if ("profile-approvals".equals(section)) {
+            return profileApprovals(act);
+        }
+        if ("whatsapp-groups".equals(section)) {
+            return communityModeration(act, "whatsapp_group");
+        }
+        if ("youtube-channels".equals(section)) {
+            return communityModeration(act, "youtube_channel");
+        }
+        if ("chat".equals(section)) return chatHub(act);
+        if ("approvals".equals(section)) return approvals(act, null);
+        return null;
     }
 
     // ---------- community moderation ----------
@@ -1171,6 +1316,39 @@ public final class AdminScreens {
         }
         String userCity = ApiClient.s(user, "userCity");
         addRow(rows, "City (written by user)", userCity.isEmpty() ? "Not given" : userCity);
+        // Profile: admin sees every field, public or private.
+        String qualification = ApiClient.s(user, "qualification");
+        addRow(rows, "Qualification",
+            qualification.isEmpty() ? "Not given" : qualification);
+        String aboutMe = ApiClient.s(user, "aboutMe");
+        addRow(rows, "About me", aboutMe.isEmpty() ? "Not given" : aboutMe);
+        String hobbies = ApiClient.s(user, "hobbies");
+        addRow(rows, "Hobbies", hobbies.isEmpty() ? "Not given" : hobbies);
+        // Rich profile categories: admin sees every field, public or
+        // private. Email/WhatsApp above have no public option.
+        String[][] richFields = {
+            {"occupation", "Occupation"}, {"country", "Country"},
+            {"languages", "Languages"},
+            {"favouriteBook", "Favourite book"},
+            {"favouriteMusic", "Favourite music"},
+            {"favouriteFood", "Favourite food"},
+            {"favouriteSport", "Favourite sport"},
+            {"interests", "Interests"}, {"skills", "Skills"},
+            {"isStudent", "Student"}, {"isEmployed", "Employed"},
+            {"availableToHelp", "Available to help others"},
+            {"interestedInVoiceChatRooms",
+                "Interested in voice chat rooms"},
+        };
+        for (String[] f : richFields) {
+            String value = ApiClient.s(user, f[0]);
+            addRow(rows, f[1], value.isEmpty() ? "Not given"
+                : profileChangeValue(f[0], value));
+        }
+        String dateOfBirth = ApiClient.s(user, "dateOfBirth");
+        addRow(rows, "Date of birth", dateOfBirth.isEmpty()
+            ? "Not given"
+            : PublicScreens.dateOfBirthText(dateOfBirth));
+        addRow(rows, "Profile visibility", profileVisibilityText(user));
         String gpsCity = ApiClient.s(user, "gpsCity");
         addRow(rows, "Location (from phone location)",
             gpsCity.isEmpty() ? "Not shared" : gpsCity);
@@ -1194,6 +1372,138 @@ public final class AdminScreens {
         addRow(rows, "User ID", ApiClient.s(user, "id"));
         return rows;
     }
+    /**
+     * "Qualification public, About me private, ..." Defaults match
+     * the server when no choice is stored yet. Email and WhatsApp
+     * are never public and have no toggle.
+     */
+    static String profileVisibilityText(JSONObject user) {
+        JSONObject vis = ApiClient.obj(user, "profileVisibility");
+        if (vis.length() == 0) {
+            JSONObject profile = ApiClient.obj(user, "profile");
+            vis = ApiClient.obj(profile, "visibility");
+        }
+        String[][] fields = {
+            {"qualification", "Qualification", "public"},
+            {"aboutMe", "About me", "public"},
+            {"hobbies", "Hobbies", "public"},
+            {"occupation", "Occupation", "public"},
+            {"country", "Country", "public"},
+            {"languages", "Languages", "public"},
+            {"favouriteBook", "Favourite book", "public"},
+            {"favouriteMusic", "Favourite music", "public"},
+            {"favouriteFood", "Favourite food", "public"},
+            {"favouriteSport", "Favourite sport", "public"},
+            {"interests", "Interests", "public"},
+            {"skills", "Skills", "public"},
+            {"isStudent", "Student", "private"},
+            {"isEmployed", "Employed", "private"},
+            {"availableToHelp", "Available to help others", "public"},
+            {"interestedInVoiceChatRooms",
+                "Interested in voice chat rooms", "public"},
+            {"dateOfBirth", "Date of birth", "private"},
+            {"city", "City", "public"},
+            {"gender", "Gender", "private"},
+        };
+        StringBuilder sb = new StringBuilder();
+        for (String[] f : fields) {
+            String v = ApiClient.s(vis, f[0]);
+            if (!"public".equals(v) && !"private".equals(v)) v = f[2];
+            if (sb.length() > 0) sb.append(", ");
+            sb.append(f[1]).append(" ").append(v);
+        }
+        sb.append(". Email and WhatsApp are never public.");
+        return sb.toString();
+    }
+    /**
+     * Full profile rows for View profile: every profile field, each
+     * its own swipe stop, with the member's public/private choice.
+     * Email/WhatsApp show the server-masked value for this admin's
+     * viewEmail/viewPhone rights and are never public. Copy full
+     * details / copy this page / copy all users all use userToText
+     * (userFields above), so they include these complete profile
+     * fields with the same masking.
+     */
+    static List<String[]> profileRows(JSONObject user) {
+        JSONObject vis = ApiClient.obj(user, "profileVisibility");
+        if (vis.length() == 0) {
+            vis = ApiClient.obj(ApiClient.obj(user, "profile"),
+                "visibility");
+        }
+        List<String[]> rows = new ArrayList<String[]>();
+        addRow(rows, "Name", ApiClient.s(user, "name"));
+        addRow(rows, "Email", ApiClient.s(user, "email")
+            + ", private, never public");
+        addRow(rows, "WhatsApp", ApiClient.s(user, "whatsapp")
+            + ", private, never public");
+        String[][] fields = {
+            {"gender", "Gender", "private"},
+            {"qualification", "Qualification", "public"},
+            {"occupation", "Occupation", "public"},
+            {"aboutMe", "About me", "public"},
+            {"hobbies", "Hobbies", "public"},
+            {"interests", "Interests", "public"},
+            {"skills", "Skills", "public"},
+            {"languages", "Languages", "public"},
+            {"favouriteBook", "Favourite book", "public"},
+            {"favouriteMusic", "Favourite music", "public"},
+            {"favouriteFood", "Favourite food", "public"},
+            {"favouriteSport", "Favourite sport", "public"},
+            {"city", "City", "public"},
+            {"country", "Country", "public"},
+            {"dateOfBirth", "Date of birth", "private"},
+            {"isStudent", "Student", "private"},
+            {"isEmployed", "Employed", "private"},
+            {"availableToHelp", "Available to help others", "public"},
+            {"interestedInVoiceChatRooms",
+                "Interested in voice chat rooms", "public"},
+        };
+        for (String[] f : fields) {
+            String value = "city".equals(f[0])
+                ? firstNonEmpty(ApiClient.s(user, "userCity"),
+                    ApiClient.s(ApiClient.obj(user, "profile"), "city"))
+                : ApiClient.s(user, f[0]);
+            String shown = value.isEmpty() ? "Not given"
+                : profileChangeValue(f[0], value);
+            String choice = ApiClient.s(vis, f[0]);
+            if (!"public".equals(choice)
+                    && !"private".equals(choice)) {
+                choice = f[2];
+            }
+            addRow(rows, f[1], shown + ", " + choice);
+        }
+        return rows;
+    }
+
+    /** Full profile screen: each field a separate swipe stop. */
+    public static Ui.Screen viewProfile(final MainActivity act,
+                                        final JSONObject user) {
+        String name = firstNonEmpty(ApiClient.s(user, "name"),
+            ApiClient.s(user, "email"), "User");
+        final Ui.Screen screen =
+            new Ui.Screen(act, "Profile, " + name);
+        screen.hint("Full profile. Each field is separate. "
+            + "Public or private is the member's choice for other "
+            + "members; the admin team sees every field. Email and "
+            + "WhatsApp are never public.");
+        for (String[] row : profileRows(user)) {
+            screen.line(row[0] + ": " + row[1]);
+        }
+        screen.placeStatus();
+        if (ApiClient.can(act, "copyUsers")) {
+            screen.button("Copy full details", new Ui.Action() {
+                public void run() {
+                    copy(act, screen, userToText(user),
+                        "Copied. " + name);
+                }
+            });
+        }
+        screen.button("Back", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        return screen;
+    }
+
     static String userToText(JSONObject user) {
         StringBuilder sb = new StringBuilder();
         for (String[] row : userFields(user)) {
@@ -1428,6 +1738,15 @@ public final class AdminScreens {
         }
         screen.placeStatus();
         final String userId = ApiClient.s(user, "id");
+        screen.button("View profile, " + name, new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return viewProfile(act, user);
+                    }
+                });
+            }
+        });
         if (ApiClient.can(act, "copyUsers")) {
             screen.button("Copy full details", new Ui.Action() {
                 public void run() {
@@ -1518,6 +1837,13 @@ public final class AdminScreens {
             public void run() { act.navBack(); }
         });
         return screen;
+    }
+    private static void paintThreadBlock(Button btn, boolean blocked,
+                                         String userName) {
+        btn.setText(blocked
+            ? "Unblock " + userName
+                + " for messaging admin team, currently blocked"
+            : "Block " + userName + " from messaging admin team");
     }
     private static void paintMute(Button btn, boolean muted, String name) {
         btn.setText((muted ? "Unmute in public chat, " : "Mute in public chat, ")
@@ -1878,6 +2204,21 @@ public final class AdminScreens {
     }
 
     // ---------- chat ----------
+    /** "Chat, 2 unread messages, 1 message report" (either part). */
+    private static String chatCountLabel(String base, int unread,
+                                         int reports) {
+        String label = base;
+        if (unread > 0) {
+            label += ", " + unread + (unread == 1
+                ? " unread message" : " unread messages");
+        }
+        if (reports > 0) {
+            label += ", " + reports + (reports == 1
+                ? " message report" : " message reports");
+        }
+        return label;
+    }
+
     public static Ui.Screen chatHub(final MainActivity act) {
         final Ui.Screen screen = new Ui.Screen(act, "Chat");
         final Button threadsBtn = screen.button("Admin team messages",
@@ -1890,9 +2231,13 @@ public final class AdminScreens {
             });
         ApiClient.get(act, "/api/admin/chat/threads", true, new ApiClient.Callback() {
             public void onOk(JSONObject data) {
-                int n = ApiClient.i(data, "unreadTotal");
-                if (n > 0 && act.isCurrent(screen)) {
-                    threadsBtn.setText("Admin team messages, " + n + (n == 1 ? " unread message" : " unread messages"));
+                int reports = ApiClient.i(data, "unreadReports");
+                int n = data.has("unreadChatMessages")
+                    ? ApiClient.i(data, "unreadChatMessages")
+                    : ApiClient.i(data, "unreadTotal");
+                if ((n > 0 || reports > 0) && act.isCurrent(screen)) {
+                    threadsBtn.setText(chatCountLabel(
+                        "Admin team messages", n, reports));
                 }
             }
             public void onError(ApiClient.ApiException e) { /* plain label */ }
@@ -1944,6 +2289,14 @@ public final class AdminScreens {
                 handler.removeCallbacks(poll[0]);
             }
         };
+        screen.onResume = new Runnable() {
+            public void run() {
+                stopped[0] = false;
+                handler.removeCallbacks(poll[0]);
+                handler.postDelayed(poll[0], 30000);
+                load.run();
+            }
+        };
         load.run();
         return screen;
     }
@@ -1968,8 +2321,20 @@ public final class AdminScreens {
                             + ApiClient.fmtDate(ApiClient.s(thread, "lastMessageAt"));
                         int unread = ApiClient.i(thread, "unread");
                         if (unread > 0) label += ", " + unread + (unread == 1 ? " unread message" : " unread messages");
+                        int unreadReports =
+                            ApiClient.i(thread, "unreadReports");
+                        if (unreadReports > 0) {
+                            label += ", including " + unreadReports
+                                + (unreadReports == 1
+                                    ? " message report"
+                                    : " message reports");
+                        }
                         if (ApiClient.b(thread, "muted")) {
                             label += ", muted in public chat";
+                        }
+                        if (ApiClient.b(thread, "adminThreadBlocked")) {
+                            label += ", blocked from messaging "
+                                + "admin team";
                         }
                         addButton(act, listBox, label, new Ui.Action() {
                             public void run() {
@@ -1998,6 +2363,8 @@ public final class AdminScreens {
         final String userId = ApiClient.s(thread, "userId");
         final String userName = firstNonEmpty(ApiClient.s(thread, "name"), "Member");
         final Ui.Screen screen = new Ui.Screen(act, userName);
+        screen.hint("Long press a message for options: copy, or "
+            + "delete it for everyone.");
         final Button[] olderBtn = new Button[1];
         olderBtn[0] = screen.button("Load older messages", new Ui.Action() {
             public void run() {
@@ -2042,6 +2409,55 @@ public final class AdminScreens {
                     });
             }
         });
+        // Admin voice reply in this thread (voice notes are only in
+        // Message Admin team, never public chat).
+        final VoiceNote voice = VoiceNote.addTo(act, screen,
+            "/api/admin/chat/threads/" + ApiClient.enc(userId)
+                + "/voice",
+            new VoiceNote.SentListener() {
+                public void onSent(JSONObject message) {
+                    if (message != null && message.length() > 0) {
+                        appendThreadMessages(act, screen, anchor,
+                            userName, single(message), false);
+                    }
+                }
+            });
+        // Block/unblock messaging the admin team: separate from the
+        // public chat mute below and from the account block. The
+        // member cannot send text or voice; admin replies still work.
+        final boolean[] threadBlocked = {
+            ApiClient.b(thread, "adminThreadBlocked")};
+        final Button[] threadBlockBtn = new Button[1];
+        threadBlockBtn[0] = screen.button("", new Ui.Action() {
+            public void run() {
+                threadBlockBtn[0].setEnabled(false);
+                String path = "/api/admin/chat/users/"
+                    + ApiClient.enc(userId)
+                    + (threadBlocked[0]
+                        ? "/thread-unblock" : "/thread-block");
+                ApiClient.post(act, path, new JSONObject(),
+                        new ApiClient.Callback() {
+                    public void onOk(JSONObject data) {
+                        threadBlocked[0] = ApiClient.b(data,
+                            "adminThreadBlocked");
+                        paintThreadBlock(threadBlockBtn[0],
+                            threadBlocked[0], userName);
+                        threadBlockBtn[0].setEnabled(true);
+                        String msg = ApiClient.s(data, "message");
+                        screen.ok(msg.isEmpty()
+                            ? threadBlockBtn[0].getText().toString()
+                            : msg);
+                    }
+                    public void onError(ApiClient.ApiException e) {
+                        threadBlockBtn[0].setEnabled(true);
+                        if (!handle401(act, e)) {
+                            screen.err(e.getMessage());
+                        }
+                    }
+                });
+            }
+        });
+        paintThreadBlock(threadBlockBtn[0], threadBlocked[0], userName);
         final boolean[] muted = {ApiClient.b(thread, "muted")};
         final Button[] muteBtn = new Button[1];
         muteBtn[0] = screen.button("", new Ui.Action() {
@@ -2066,6 +2482,27 @@ public final class AdminScreens {
             }
         });
         paintMute(muteBtn[0], muted[0], userName);
+        final Button[] clearBtn = new Button[1];
+        clearBtn[0] = screen.button("Clear chat, " + userName,
+                new Ui.Action() {
+            public void run() {
+                ChatOptions.confirmTwice(act,
+                    "Clear chat, " + userName + "?",
+                    "All messages and voice notes in this chat "
+                        + "will be deleted for everyone, including "
+                        + "from hosting.",
+                    "Clear chat",
+                    new Ui.Action() {
+                        public void run() {
+                            clearChat(act, screen, clearBtn[0],
+                                "/api/admin/chat/threads/"
+                                    + ApiClient.enc(userId)
+                                    + "/clear",
+                                "No messages from members yet.");
+                        }
+                    });
+            }
+        });
         screen.button("Back", new Ui.Action() {
             public void run() { act.navBack(); }
         });
@@ -2073,6 +2510,8 @@ public final class AdminScreens {
         ThreadState state = new ThreadState();
         state.anchor = anchor;
         state.olderBtn = olderBtn[0];
+        state.voice = voice;
+        state.userId = userId;
         threadState.put(screen, state);
         screen.info("Loading. Please wait.");
         ApiClient.get(act, "/api/admin/chat/threads/" + ApiClient.enc(userId),
@@ -2086,6 +2525,10 @@ public final class AdminScreens {
                         state.hasOlder ? View.VISIBLE : View.GONE);
                     muted[0] = ApiClient.b(data, "muted");
                     paintMute(muteBtn[0], muted[0], userName);
+                    threadBlocked[0] = ApiClient.b(data,
+                        "adminThreadBlocked");
+                    paintThreadBlock(threadBlockBtn[0],
+                        threadBlocked[0], userName);
                     if (state.seen.isEmpty()) {
                         android.widget.TextView empty = Ui.lineText(act,
                             "No messages from members yet.");
@@ -2099,25 +2542,30 @@ public final class AdminScreens {
                     if (!handle401(act, e)) screen.err(e.getMessage());
                 }
             });
+        final Runnable fetchNew = new Runnable() {
+            public void run() {
+                if (state.stopped || state.lastSeq <= 0
+                        || !act.isCurrent(screen)) return;
+                ApiClient.get(act, "/api/admin/chat/threads/"
+                        + ApiClient.enc(userId) + "?after=" + state.lastSeq,
+                    true, new ApiClient.Callback() {
+                        public void onOk(JSONObject data) {
+                            if (state.stopped || !act.isCurrent(screen)) return;
+                            appendThreadMessages(act, screen, anchor, userName,
+                                ApiClient.arr(data, "messages"), true);
+                        }
+                        public void onError(ApiClient.ApiException e) {
+                            /* silent retry */
+                        }
+                    });
+            }
+        };
         final Handler handler = new Handler(Looper.getMainLooper());
         final Runnable[] poll = new Runnable[1];
         poll[0] = new Runnable() {
             public void run() {
                 if (state.stopped) return;
-                if (state.lastSeq > 0 && act.isCurrent(screen)) {
-                    ApiClient.get(act, "/api/admin/chat/threads/"
-                            + ApiClient.enc(userId) + "?after=" + state.lastSeq,
-                        true, new ApiClient.Callback() {
-                            public void onOk(JSONObject data) {
-                                if (state.stopped || !act.isCurrent(screen)) return;
-                                appendThreadMessages(act, screen, anchor, userName,
-                                    ApiClient.arr(data, "messages"), true);
-                            }
-                            public void onError(ApiClient.ApiException e) {
-                                /* silent retry */
-                            }
-                        });
-                }
+                fetchNew.run();
                 handler.postDelayed(poll[0], 10000);
             }
         };
@@ -2126,7 +2574,18 @@ public final class AdminScreens {
             public void run() {
                 state.stopped = true;
                 handler.removeCallbacks(poll[0]);
+                if (state.voice != null) state.voice.cleanup();
                 threadState.remove(screen);
+            }
+        };
+        screen.onResume = new Runnable() {
+            public void run() {
+                state.stopped = false;
+                threadState.put(screen, state);
+                if (state.voice != null) state.voice.refresh();
+                handler.removeCallbacks(poll[0]);
+                handler.postDelayed(poll[0], 10000);
+                fetchNew.run();
             }
         };
         return screen;
@@ -2141,6 +2600,10 @@ public final class AdminScreens {
         View emptyView;
         View firstMessageView;
         Button olderBtn;
+        VoiceNote voice;
+        String userId = "";
+        final java.util.List<View> messageViews =
+            new ArrayList<View>();
     }
     private static final java.util.Map<Ui.Screen, ThreadState> threadState =
         new java.util.WeakHashMap<Ui.Screen, ThreadState>();
@@ -2148,6 +2611,142 @@ public final class AdminScreens {
         JSONArray a = new JSONArray();
         a.put(msg);
         return a;
+    }
+    /**
+     * Clear a whole chat for everyone (admin only): the server
+     * hard-deletes every row, including voice audio blobs. Shown
+     * messages are removed; lastSeq is kept so polling only brings
+     * newer messages (seq values are never reused).
+     */
+    private static void clearChat(final MainActivity act,
+                                  final Ui.Screen screen,
+                                  final Button clearBtn,
+                                  String clearPath,
+                                  final String emptyText) {
+        clearBtn.setEnabled(false);
+        ApiClient.post(act, clearPath, new JSONObject(),
+                new ApiClient.Callback() {
+            public void onOk(JSONObject data) {
+                clearBtn.setEnabled(true);
+                VoiceNote.stopPlaying();
+                ThreadState state = threadState.get(screen);
+                if (state != null) {
+                    for (View v : state.messageViews) {
+                        screen.remove(v);
+                    }
+                    state.messageViews.clear();
+                    state.firstMessageView = null;
+                    state.firstSeq = state.lastSeq + 1;
+                    state.hasOlder = false;
+                    if (state.olderBtn != null) {
+                        state.olderBtn.setVisibility(View.GONE);
+                    }
+                    if (state.emptyView == null
+                            && state.anchor != null) {
+                        android.widget.TextView empty =
+                            Ui.lineText(act, emptyText);
+                        state.emptyView = empty;
+                        screen.insertAt(screen.root
+                            .indexOfChild(state.anchor), empty);
+                    }
+                }
+                String msg = ApiClient.s(data, "message");
+                screen.ok(msg.isEmpty() ? "Chat cleared." : msg);
+            }
+            public void onError(ApiClient.ApiException e) {
+                clearBtn.setEnabled(true);
+                if (!handle401(act, e)) screen.err(e.getMessage());
+            }
+        });
+    }
+
+    /**
+     * One thread message view = one swipe stop, long press for
+     * options (Copy message, Delete for everyone). Voice notes
+     * keep their Play button; there is no delete button to swipe
+     * past. Admin delete hard-deletes the row and its audio.
+     */
+    private static View threadMessageView(final MainActivity act,
+            final Ui.Screen screen, JSONObject m, String userName,
+            String userId) {
+        final String who = "admin".equals(ApiClient.s(m, "senderType"))
+            ? "Admin team" : userName;
+        String date = ApiClient.fmtDate(ApiClient.s(m, "createdAt"));
+        final boolean voice = VoiceNote.isVoice(m);
+        final String body = ApiClient.s(m, "body");
+        String length = VoiceNote.durationText(
+            m.optLong("audioDurationMs", m.optLong("durationMs", 0)));
+        String text = voice
+            ? who + ", " + date + ": Voice note, " + length
+                + (body.trim().isEmpty() ? "." : ". " + body.trim())
+            : who + ", " + date + ": " + body;
+        final String copyText = voice
+            ? (body.trim().isEmpty()
+                ? "Voice note, " + length + " from " + who : body)
+            : body;
+        final android.widget.TextView line = Ui.lineText(act,
+            ChatOptions.hint(text));
+        final String messageId = ApiClient.s(m, "id");
+        final String deletePath = "/api/admin/chat/threads/"
+            + ApiClient.enc(userId) + "/messages/"
+            + ApiClient.enc(messageId) + "/delete";
+        final View[] viewHolder = new View[1];
+        ChatOptions.attach(line, new Ui.Action() {
+            public void run() {
+                ChatOptions.show(act, "Message options",
+                    new String[] {
+                        "Copy message",
+                        voice ? "Delete voice note for everyone"
+                            : "Delete message for everyone",
+                    },
+                    new Ui.Action[] {
+                        new Ui.Action() {
+                            public void run() {
+                                ChatOptions.copy(act, screen,
+                                    copyText);
+                            }
+                        },
+                        new Ui.Action() {
+                            public void run() {
+                                ChatOptions.confirmDelete(act,
+                                    voice
+                                        ? "Delete voice note for "
+                                            + "everyone?"
+                                        : "Delete message for "
+                                            + "everyone?",
+                                    "It will be deleted for "
+                                        + "everyone, including "
+                                        + "from hosting. This "
+                                        + "cannot be undone.",
+                                    "Delete for everyone",
+                                    new Ui.Action() {
+                                        public void run() {
+                                            ChatOptions
+                                                .deleteMessage(act,
+                                                    screen, deletePath,
+                                                    viewHolder[0]);
+                                        }
+                                    });
+                            }
+                        },
+                    });
+            }
+        });
+        if (!voice) {
+            viewHolder[0] = line;
+            return line;
+        }
+        final android.widget.LinearLayout block =
+            new android.widget.LinearLayout(act);
+        block.setOrientation(android.widget.LinearLayout.VERTICAL);
+        block.addView(line, topParams(act, 10));
+        String label = "voice note from " + who + ", " + date
+            + ", " + length;
+        VoiceNote.addMessageButtons(act, screen, block, label,
+            "/api/admin/chat/threads/" + ApiClient.enc(userId)
+                + "/messages/" + ApiClient.enc(messageId) + "/audio");
+        viewHolder[0] = block;
+        return block;
     }
     private static int appendThreadMessages(MainActivity act, Ui.Screen screen,
                                             View anchor, String userName,
@@ -2166,12 +2765,10 @@ public final class AdminScreens {
             long seq = m.optLong("seq", 0);
             if (state.firstSeq < 0 || seq < state.firstSeq) state.firstSeq = seq;
             if (seq > state.lastSeq) state.lastSeq = seq;
-            String who = "admin".equals(ApiClient.s(m, "senderType"))
-                ? "Admin team" : userName;
             if (!"admin".equals(ApiClient.s(m, "senderType"))) fromUser = true;
-            android.widget.TextView line = Ui.lineText(act, who + ", "
-                + ApiClient.fmtDate(ApiClient.s(m, "createdAt"))
-                + ": " + ApiClient.s(m, "body"));
+            View line = threadMessageView(act, screen, m, userName,
+                state.userId);
+            state.messageViews.add(line);
             screen.insertAt(screen.root.indexOfChild(anchor), line);
             if (state.firstMessageView == null) state.firstMessageView = line;
             added++;
@@ -2209,11 +2806,9 @@ public final class AdminScreens {
                     if (!id.isEmpty()) state.seen.add(id);
                     long seq = m.optLong("seq", 0);
                     if (seq < state.firstSeq) state.firstSeq = seq;
-                    String who = "admin".equals(ApiClient.s(m, "senderType"))
-                        ? "Admin team" : userName;
-                    android.widget.TextView line = Ui.lineText(act, who + ", "
-                        + ApiClient.fmtDate(ApiClient.s(m, "createdAt"))
-                        + ": " + ApiClient.s(m, "body"));
+                    View line = threadMessageView(act, screen, m,
+                        userName, userId);
+                    state.messageViews.add(line);
                     int at = state.firstMessageView == null
                         ? screen.root.indexOfChild(state.anchor)
                         : screen.root.indexOfChild(state.firstMessageView);
@@ -2235,6 +2830,8 @@ public final class AdminScreens {
 
     public static Ui.Screen publicChatModeration(final MainActivity act) {
         final Ui.Screen screen = new Ui.Screen(act, "Public chat moderation");
+        screen.hint("Long press a message for options: copy, "
+            + "delete it for everyone, or mute its author.");
         final Button[] olderBtn = new Button[1];
         olderBtn[0] = screen.button("Load older messages", new Ui.Action() {
             public void run() { loadOlderModeration(act, screen); }
@@ -2244,6 +2841,25 @@ public final class AdminScreens {
         anchor.setVisibility(View.GONE);
         screen.add(anchor);
         screen.placeStatus();
+        final Button[] clearBtn = new Button[1];
+        clearBtn[0] = screen.button("Clear public chat",
+                new Ui.Action() {
+            public void run() {
+                ChatOptions.confirmTwice(act,
+                    "Clear public chat?",
+                    "All public chat messages will be deleted "
+                        + "for everyone, including from hosting.",
+                    "Clear public chat",
+                    new Ui.Action() {
+                        public void run() {
+                            clearChat(act, screen, clearBtn[0],
+                                "/api/admin/chat/public/clear",
+                                "No messages yet. Write the "
+                                    + "first message.");
+                        }
+                    });
+            }
+        });
         screen.button("Back", new Ui.Action() {
             public void run() { act.navBack(); }
         });
@@ -2320,71 +2936,120 @@ public final class AdminScreens {
             long seq = m.optLong("seq", 0);
             if (state.firstSeq < 0 || seq < state.firstSeq) state.firstSeq = seq;
             if (seq > state.lastSeq) state.lastSeq = seq;
-            final android.widget.LinearLayout block =
-                new android.widget.LinearLayout(act);
-            block.setOrientation(android.widget.LinearLayout.VERTICAL);
-            String name = firstNonEmpty(ApiClient.s(m, "name"), "Member");
-            String label = name
-                + (ApiClient.b(m, "muted") ? ", muted in public chat" : "")
-                + ", " + ApiClient.fmtDate(ApiClient.s(m, "createdAt"))
-                + ": " + ApiClient.s(m, "body");
-            block.addView(Ui.lineText(act, label), topParams(act, 14));
-            final boolean[] armed = {false};
-            final Button[] delBtn = new Button[1];
-            delBtn[0] = addButton(act, block, "Delete message from " + name,
-                new Ui.Action() {
-                    public void run() {
-                        if (!armed[0]) {
-                            armed[0] = true;
-                            delBtn[0].setText(
-                                "Tap again to confirm deleting this message from, "
-                                    + name);
-                            screen.announce(delBtn[0].getText().toString());
-                            return;
-                        }
-                        delBtn[0].setEnabled(false);
-                        ApiClient.post(act, "/api/admin/chat/public/"
-                                + ApiClient.enc(ApiClient.s(m, "id")) + "/delete",
-                            new JSONObject(), new ApiClient.Callback() {
-                                public void onOk(JSONObject data) {
-                                    screen.remove(block);
-                                    screen.ok("Message deleted.");
-                                }
-                                public void onError(ApiClient.ApiException e) {
-                                    delBtn[0].setEnabled(true);
-                                    if (!handle401(act, e)) {
-                                        screen.err(e.getMessage());
-                                    }
-                                }
-                            });
-                    }
-                });
+            final String name = firstNonEmpty(ApiClient.s(m, "name"),
+                "Member");
+            String replyBody = ApiClient.s(m, "replyToBody");
+            String replyName = ApiClient.s(m, "replyToName");
+            String quote = replyBody.trim().isEmpty() ? ""
+                : "Reply to "
+                    + (replyName.isEmpty() ? "Member" : replyName)
+                    + ": \""
+                    + (replyBody.trim().length() > 160
+                        ? replyBody.trim().substring(0, 160) + "..."
+                        : replyBody.trim())
+                    + "\". Message: ";
+            final String labelBase = name + ", "
+                + ApiClient.fmtDate(ApiClient.s(m, "createdAt"))
+                + ": " + quote + ApiClient.s(m, "body");
             final boolean[] muted = {ApiClient.b(m, "muted")};
-            final Button[] muteBtn = new Button[1];
-            muteBtn[0] = addButton(act, block, "", new Ui.Action() {
+            final android.widget.TextView line = Ui.lineText(act, "");
+            // One swipe stop; long press for Copy / Delete for
+            // everyone / Mute. No per-message buttons to swipe past.
+            final Runnable paintLine = new Runnable() {
                 public void run() {
-                    muteBtn[0].setEnabled(false);
-                    String path = "/api/admin/chat/users/"
-                        + ApiClient.enc(ApiClient.s(m, "userId"))
-                        + (muted[0] ? "/unmute" : "/mute");
-                    ApiClient.post(act, path, new JSONObject(),
-                        new ApiClient.Callback() {
-                            public void onOk(JSONObject data) {
-                                muted[0] = ApiClient.b(data, "muted");
-                                paintMute(muteBtn[0], muted[0], name);
-                                muteBtn[0].setEnabled(true);
-                                String msg = ApiClient.s(data, "message");
-                                screen.ok(msg.isEmpty()
-                                    ? muteBtn[0].getText().toString() : msg);
-                            }
-                            public void onError(ApiClient.ApiException e) {
-                                muteBtn[0].setEnabled(true);
-                                if (!handle401(act, e)) screen.err(e.getMessage());
-                            }
+                    line.setText(ChatOptions.hint(name
+                        + (muted[0] ? ", muted in public chat" : "")
+                        + labelBase.substring(name.length())));
+                }
+            };
+            paintLine.run();
+            final String messageId = ApiClient.s(m, "id");
+            final String authorId = ApiClient.s(m, "userId");
+            final String body = ApiClient.s(m, "body");
+            ChatOptions.attach(line, new Ui.Action() {
+                public void run() {
+                    ChatOptions.show(act, "Message options",
+                        new String[] {
+                            "Copy message",
+                            "Delete message for everyone",
+                            (muted[0] ? "Unmute in public chat, "
+                                : "Mute in public chat, ") + name,
+                        },
+                        new Ui.Action[] {
+                            new Ui.Action() {
+                                public void run() {
+                                    ChatOptions.copy(act, screen,
+                                        body);
+                                }
+                            },
+                            new Ui.Action() {
+                                public void run() {
+                                    ChatOptions.confirmDelete(act,
+                                        "Delete message for "
+                                            + "everyone?",
+                                        "This message from " + name
+                                            + " will be deleted for "
+                                            + "everyone, including "
+                                            + "from hosting. This "
+                                            + "cannot be undone.",
+                                        "Delete for everyone",
+                                        new Ui.Action() {
+                                            public void run() {
+                                                ChatOptions
+                                                    .deleteMessage(act,
+                                                        screen,
+                                                        "/api/admin/chat"
+                                                            + "/public/"
+                                                            + ApiClient
+                                                                .enc(messageId)
+                                                            + "/delete",
+                                                        line);
+                                            }
+                                        });
+                                }
+                            },
+                            new Ui.Action() {
+                                public void run() {
+                                    String path =
+                                        "/api/admin/chat/users/"
+                                            + ApiClient.enc(authorId)
+                                            + (muted[0] ? "/unmute"
+                                                : "/mute");
+                                    ApiClient.post(act, path,
+                                        new JSONObject(),
+                                        new ApiClient.Callback() {
+                                        public void onOk(
+                                                JSONObject data) {
+                                            muted[0] = ApiClient.b(
+                                                data, "muted");
+                                            paintLine.run();
+                                            String msg = ApiClient.s(
+                                                data, "message");
+                                            screen.ok(msg.isEmpty()
+                                                ? (muted[0]
+                                                    ? "Muted in public "
+                                                        + "chat, " + name
+                                                    : "Unmuted in "
+                                                        + "public chat, "
+                                                        + name)
+                                                : msg);
+                                        }
+                                        public void onError(
+                                                ApiClient.ApiException
+                                                    e) {
+                                            if (!handle401(act, e)) {
+                                                screen.err(
+                                                    e.getMessage());
+                                            }
+                                        }
+                                    });
+                                }
+                            },
                         });
                 }
             });
-            paintMute(muteBtn[0], muted[0], name);
+            final View block = line;
+            state.messageViews.add(block);
             screen.insertAt(screen.root.indexOfChild(anchor), block);
             if (state.firstMessageView == null) state.firstMessageView = block;
             lastName = name;
@@ -2765,7 +3430,7 @@ public final class AdminScreens {
                             state = FeatureStates.defaultState(item[0]);
                         }
                         final String current = state;
-                        addButton(act, body, item[1] + ", "
+                        addButton(act, body, item[1] + ". Status: "
                                 + FeatureStates.stateWords(current),
                             new Ui.Action() {
                                 public void run() {

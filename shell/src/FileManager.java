@@ -71,11 +71,7 @@ public final class FileManager {
         final Ui.Screen screen = new Ui.Screen(act, "File Manager");
         screen.hint("Browse files on this phone, even offline. "
             + "Android asks you to choose a folder once; after that "
-            + "BCW Tools Pro can open it every time. "
-            + "\u0627\u0633 \u0641\u0648\u0646 \u06a9\u06cc "
-            + "\u0641\u0627\u0626\u0644\u06cc\u06ba \u0622\u0641 "
-            + "\u0644\u0627\u0626\u0646 \u0628\u06be\u06cc "
-            + "\u06a9\u06be\u0644\u062a\u06cc \u06c1\u06cc\u06ba\u06d4");
+            + "BCW Tools Pro can open it every time.");
         NativeTools.backButton(screen);
         screen.placeStatus();
 

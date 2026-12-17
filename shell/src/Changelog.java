@@ -29,7 +29,8 @@ public final class Changelog {
     public static Ui.Screen screen(final MainActivity act) {
         final Ui.Screen screen = new Ui.Screen(act, "What's new");
         screen.line("You have version "
-            + ApiClient.installedVersionName(act) + " now.");
+            + ApiClient.installedVersionName(act) + " now. "
+            + "اس وقت آپ کے پاس یہ ورژن ہے۔");
         screen.hint("Previous updates, newest first. "
             + "پچھلی اپڈیٹس، نئی پہلے۔");
         final android.widget.LinearLayout body =
@@ -55,7 +56,9 @@ public final class Changelog {
                     // Offline: bundled history still answers the question.
                     render(act, body, bundled());
                     screen.info("Showing the saved list. "
-                        + "Connect to the internet for the latest list.");
+                        + "Connect to the internet for the latest "
+                        + "list. محفوظ فہرست دکھائی جا رہی ہے۔ تازہ "
+                        + "فہرست کے لیے انٹرنیٹ سے جڑیں۔");
                 }
             });
         return screen;
@@ -99,6 +102,76 @@ public final class Changelog {
     static JSONArray bundled() {
         JSONArray a = new JSONArray();
         try {
+            a.put(entry("2.2.4", "17 Dec 2026",
+                "Notepad is now bigger: write assignments and large "
+                + "notes, with text tools inside Notepad and export "
+                + "as TXT, PDF, Word, Excel, PowerPoint, RTF, HTML, "
+                + "Markdown or CSV. There is no separate Text Tools "
+                + "tool now. Latest videos now shows real videos from "
+                + "Blind Communication World. Gender is asked only "
+                + "once, at registration or one time for existing "
+                + "users, and no longer shows on Home."
+                + " New My profile on Home: add your qualification, about me, "
+                + "city, date of birth and gender, and choose public or "
+                + "private for each one. Name change is now inside My "
+                + "profile. In Public chat you can now reply to a message "
+                + "and view a member profile. Your email and WhatsApp are "
+                + "never shown to other members."
+                + " Profile changes now wait for admin approval: name, gender, " +
+                "qualification, about me, hobbies and your other profile " +
+                "details show only after the admin approves them, while " +
+                "public/private choices apply immediately. My profile has " +
+                "more optional categories: occupation, country, languages, " +
+                "favourite book, music, food and sport, interests, skills, " +
+                "and yes or no questions, each with its own public or " +
+                "private choice. In Message Admin team you can now send " +
+                "voice notes up to 2 minutes, and the admin team can reply " +
+                "with voice notes too. Voice notes are never in public chat. "
+                + "Recording a voice note puts you straight on Send voice "
+                + "note, with Cancel recording next to it. Long press any "
+                + "chat message for options: reply, view profile, copy, "
+                + "delete for me or clear chat for me. Delete for me hides "
+                + "messages only on your phone; other members still see them."
+                + " In Public chat, long press another member's message and "
+                + "choose Report message to send a private report to the admin "
+                + "team, with a written reason, a voice note, or both. The "
+                + "report appears in your Message Admin team thread, not in "
+                + "public chat. Important screens now also explain things in "
+                + "Urdu: registration, login, verification code, waiting for "
+                + "approval, profile, permissions, update and voice notes.",
+                "Notepad اب بڑا ہے: اسائنمنٹ اور بڑے نوٹس لکھیں، متن کے "
+                + "ٹولز اب Notepad کے اندر ہیں، اور TXT، PDF، Word، "
+                + "Excel، PowerPoint، RTF، HTML، Markdown یا CSV میں "
+                + "export کریں۔ اب الگ Text Tools ٹول نہیں ہے۔ Latest "
+                + "videos میں اب Blind Communication World کی اصل "
+                + "ویڈیوز آتی ہیں۔ جنس صرف ایک بار پوچھی جاتی ہے اور "
+                + "Home پر اب نظر نہیں آتی۔"
+                + " Home پر نیا My profile: اپنی تعلیم، اپنے بارے میں، شہر، "
+                + "تاریخ پیدائش اور جنس شامل کریں، اور ہر ایک کے لیے public "
+                + "یا private منتخب کریں۔ نام کی تبدیلی اب My profile کے "
+                + "اندر ہے۔ Public chat میں اب آپ کسی پیغام کا جواب دے "
+                + "سکتے ہیں اور ممبر کی پروفائل دیکھ سکتے ہیں۔ آپ کا ای میل "
+                + "اور WhatsApp دوسرے ممبرز کو کبھی نہیں دکھایا جاتا۔"
+                + " پروفائل کی تبدیلیاں اب ایڈمن کی منظوری کے بعد نظر آئیں گی، " +
+                "جبکہ public یا private کا انتخاب فوراً لاگو ہوگا۔ My profile " +
+                "میں مزید اختیاری تفصیلات شامل ہیں: پیشہ، ملک، زبانیں، پسندیدہ " +
+                "کتاب، موسیقی، کھانا اور کھیل، دلچسپیاں، مہارتیں اور ہاں یا نہ " +
+                "کے سوالات، ہر ایک کے لیے الگ public یا private انتخاب۔ " +
+                "Message Admin team میں اب 2 منٹ تک کے وائس نوٹس بھیج سکتے " +
+                "ہیں اور ایڈمن ٹیم بھی وائس نوٹ میں جواب دے سکتی ہے۔ وائس " +
+                "نوٹس Public chat میں کبھی نہیں ہوتے۔ وائس نوٹ ریکارڈ کرتے "
+                + "ہی آپ سیدھا Send voice note پر آ جاتے ہیں اور Cancel "
+                + "recording اس کے ساتھ ہوتا ہے۔ کسی بھی چیٹ پیغام پر long "
+                + "press کریں: reply، profile، copy، delete for me یا clear "
+                + "chat for me۔ Delete for me پیغام صرف آپ کے فون پر چھپاتا "
+                + "ہے؛ دوسرے ممبرز اسے دیکھ سکتے ہیں۔"
+                + " Public chat میں کسی دوسرے ممبر کے پیغام پر long press کر "
+                + "کے Report message منتخب کریں اور ایڈمن ٹیم کو نجی رپورٹ "
+                + "بھیجیں؛ وجہ لکھ سکتے ہیں، وائس نوٹ بھیج سکتے ہیں یا دونوں۔ "
+                + "رپورٹ آپ کے Message Admin team میں نظر آئے گی، Public "
+                + "chat میں نہیں۔ اہم اسکرینز پر اب اردو میں بھی وضاحت ہے: "
+                + "رجسٹریشن، لاگ ان، تصدیقی کوڈ، منظوری کا انتظار، پروفائل، "
+                + "اجازتیں، اپڈیٹ اور وائس نوٹس۔"));
             a.put(entry("2.2.3", "17 Dec 2026",
                 "Some tools or sections may show Coming soon while "
                 + "they are being prepared. Labels and messages were "
@@ -123,7 +196,7 @@ public final class Changelog {
                 "Home پر نئے حصے: Public WhatsApp Groups اور YouTube "
                 + "Channels۔ جلد آ رہا ہے، ابھی درخواستیں کھلی نہیں۔"));
             a.put(entry("2.2.0", "17 Dec 2026",
-                "All 16 tools are now proper Android tools in "
+                "All 15 tools are now proper Android tools in "
                 + "categories with icons and search, and work offline "
                 + "after login. Registration needs a Gmail address "
                 + "and gender; existing users are asked once. Storage "
@@ -133,7 +206,7 @@ public final class Changelog {
                 + "WhatsApp Channel and WhatsApp Community. "
                 + "Update notifications added. Bug fixes and app "
                 + "protection improved.",
-                "اب تمام 16 ٹولز باقاعدہ Android ٹولز ہیں، زمروں اور "
+                "اب تمام 15 ٹولز باقاعدہ Android ٹولز ہیں، زمروں اور "
                 + "تلاش کے ساتھ، اور لاگ اِن کے بعد انٹرنیٹ کے بغیر "
                 + "چلتے ہیں۔ رجسٹریشن کے لیے Gmail اور جنس لازم ہے۔ "
                 + "اسٹوریج اجازت لازم ہے۔ VPN آن ہو تو ایپ نہیں چلے گی۔ "

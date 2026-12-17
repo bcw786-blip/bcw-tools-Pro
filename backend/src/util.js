@@ -242,7 +242,9 @@ export async function verifyPassword(password, stored) {
 
 export function validatePassword(password, label = "Password") {
   if (typeof password !== "string" || password.length < 8) {
-    throw new ApiError(400, "weak_password", `${label} must be at least 8 characters long.`);
+    throw new ApiError(400, "weak_password",
+      `${label} must be at least 8 characters long. `
+      + "پاس ورڈ کم از کم 8 حروف کا ہونا چاہیے۔");
   }
   if (password.length > 200) {
     throw new ApiError(400, "weak_password", `${label} is too long.`);

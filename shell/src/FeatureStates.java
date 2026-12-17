@@ -34,7 +34,6 @@ public final class FeatureStates {
         {"tool:unit-currency-converter", "Unit and Currency Converter", "Tools"},
         {"tool:zakat-percent-calculator", "Zakat and Percent Calculator", "Tools"},
         {"tool:age-calculator", "Age Calculator", "Tools"},
-        {"tool:text-tools", "Text Tools", "Tools"},
         {"tool:password-generator", "Password Generator", "Tools"},
         {"tool:stopwatch", "Stopwatch", "Tools"},
         {"public-chat", "Public chat", "App features"},
@@ -73,9 +72,9 @@ public final class FeatureStates {
 
     /** Spoken state words, for one-swipe labels. */
     public static String stateWords(String state) {
-        if (OFF.equals(state)) return "off, coming soon";
-        if (HIDDEN.equals(state)) return "hidden";
-        return "on";
+        if (OFF.equals(state)) return "Off, coming soon";
+        if (HIDDEN.equals(state)) return "Hidden";
+        return "On";
     }
 
     /** Plain notice shown when an off, coming-soon item is tapped. */

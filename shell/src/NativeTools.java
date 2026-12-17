@@ -34,8 +34,8 @@ import java.util.Locale;
 /**
  * BCW Tools Pro native tools, phase 1 (simple tools): the tools list
  * plus Calculator, Tasbih Counter, Stopwatch, Password Generator, Age
- * Calculator, Zakat and Percent Calculator, Unit and Currency
- * Converter and Text Tools.
+ * Calculator, Zakat and Percent Calculator and Unit and Currency
+ * Converter. Text tools live inside Notepad (NativeTools2).
  *
  * Labels and behaviour match the web tools in frontend/js/tools/*.js
  * exactly, so users hear the same words as before: every control is
@@ -45,7 +45,7 @@ import java.util.Locale;
  * Pure calculations live in ToolLogic; Notepad, Voice Recorder,
  * Permission Centre and Reader live in
  * NativeTools2, File Manager in FileManager, audio/video editors
- * in MediaEditors. All 16 tools are native; no tool opens WebView.
+ * in MediaEditors. All 15 tools are native; no tool opens WebView.
  */
 public final class NativeTools {
     private NativeTools() {}
@@ -278,7 +278,8 @@ public final class NativeTools {
                 nativeTool(new Ui.Factory() {
                     public Ui.Screen create() { return DocReader.intro(act); }
                 })),
-            new ToolEntry("tool:notepad", "Notepad", "Write and save very large notes",
+            new ToolEntry("tool:notepad", "Notepad",
+                "Write assignments and large notes, text tools and export inside",
                 "Text and documents", android.R.drawable.ic_menu_edit,
                 nativeTool(new Ui.Factory() {
                     public Ui.Screen create() {
@@ -362,12 +363,6 @@ public final class NativeTools {
                 nativeTool(new Ui.Factory() {
                     public Ui.Screen create() { return age(act); }
                 })),
-            new ToolEntry("tool:text-tools", "Text Tools", "Count, case and clean text",
-                "Text and documents",
-                android.R.drawable.ic_menu_sort_alphabetically,
-                nativeTool(new Ui.Factory() {
-                    public Ui.Screen create() { return textTools(act); }
-                })),
             new ToolEntry("tool:password-generator", "Password Generator",
                 "Strong passwords on this device",
                 "Device, security and permissions",
@@ -432,9 +427,18 @@ public final class NativeTools {
      * "Name, N tools. Description". Tapping opens that category's
      * tools, one swipe each; Back returns here.
      */
+    /** Back button with the chosen language (tools list level only;
+     *  inside each tool the labels stay English). */
+    private static void langBackButton(final Ui.Screen screen) {
+        screen.button(Lang.t(screen.act, "back"), new Ui.Action() {
+            public void run() { screen.act.navBack(); }
+        });
+    }
+
     public static Ui.Screen list(final MainActivity act) {
         final ToolEntry[] all = visibleTools(act);
-        final Ui.Screen screen = new Ui.Screen(act, "Tools");
+        final Ui.Screen screen =
+            new Ui.Screen(act, Lang.t(act, "tools"));
         FeatureStates.refresh(act, new Runnable() {
             public void run() {
                 if (act.isCurrent(screen)) act.replaceCurrent(list(act));
@@ -444,19 +448,14 @@ public final class NativeTools {
         for (Category cat : CATEGORIES) {
             if (countIn(all, cat.name) > 0) visibleCategories++;
         }
-        screen.hint("Total " + all.length
-            + (all.length == 1 ? " tool" : " tools") + " in "
-            + visibleCategories
-            + (visibleCategories == 1 ? " category" : " categories")
-            + ". Search, or swipe to a "
-            + "category and double tap to open it. "
-            + "\u0679\u0648\u0644 \u062a\u0644\u0627\u0634 \u06a9\u0631\u06cc\u06ba "
-            + "\u06cc\u0627 \u0632\u0645\u0631\u06c1 \u0686\u0646\u06cc\u06ba\u06d4");
-        backButton(screen);
+        screen.hint(Lang.cap(Lang.totalTools(act, all.length))
+            + ", " + Lang.countCategories(act, visibleCategories)
+            + ". " + Lang.t(act, "toolsListHintTail"));
+        langBackButton(screen);
 
-        final EditText search = screen.field("Search tools",
-            Ui.INPUT_TEXT,
-            "Type part of a tool name, for example calculator.");
+        final EditText search = screen.field(
+            Lang.t(act, "searchTools"), Ui.INPUT_TEXT,
+            Lang.t(act, "searchToolsHint"));
         final LinearLayout results = new LinearLayout(act);
         results.setOrientation(LinearLayout.VERTICAL);
         screen.add(results, 4);
@@ -476,9 +475,9 @@ public final class NativeTools {
                     if (hay.contains(query)) found++;
                 }
                 TextView countLine = Ui.lineText(act, found == 0
-                    ? "No tool matches \"" + query + "\"."
-                    : "Search results, total " + found
-                        + (found == 1 ? " tool" : " tools"));
+                    ? Lang.fmt(act, "noToolMatches", query)
+                    : Lang.t(act, "searchResults") + ", "
+                        + Lang.totalTools(act, found));
                 LinearLayout.LayoutParams p =
                     new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -495,10 +494,10 @@ public final class NativeTools {
             }
         });
 
-        screen.subheading("Categories");
-        screen.button("All tools, total " + all.length
-                + (all.length == 1 ? " tool" : " tools")
-                + ". Every tool in one list",
+        screen.subheading(Lang.t(act, "categories"));
+        screen.button(Lang.t(act, "allTools") + ", "
+                + Lang.totalTools(act, all.length)
+                + ". " + Lang.t(act, "everyToolOneList"),
             android.R.drawable.ic_menu_search, new Ui.Action() {
                 public void run() {
                     act.navShow(new Ui.Factory() {
@@ -511,8 +510,9 @@ public final class NativeTools {
         for (final Category cat : CATEGORIES) {
             int n = countIn(all, cat.name);
             if (n == 0) continue;
-            screen.button(cat.name + ", " + n
-                    + (n == 1 ? " tool. " : " tools. ") + cat.description,
+            screen.button(Lang.categoryName(act, cat.name) + ", "
+                    + Lang.countTools(act, n) + ". "
+                    + Lang.categoryDescription(act, cat.name),
                 cat.icon, new Ui.Action() {
                     public void run() {
                         act.navShow(new Ui.Factory() {
@@ -523,7 +523,7 @@ public final class NativeTools {
                     }
                 });
         }
-        backButton(screen);
+        langBackButton(screen);
         return screen;
     }
 
@@ -531,18 +531,19 @@ public final class NativeTools {
     private static Ui.Screen categoryScreen(final MainActivity act,
             Category cat) {
         ToolEntry[] all = visibleTools(act);
-        String title = cat == null ? "All tools" : cat.name;
+        String title = cat == null ? Lang.t(act, "allTools")
+            : Lang.categoryName(act, cat.name);
         int n = cat == null ? all.length : countIn(all, cat.name);
         final Ui.Screen screen = new Ui.Screen(act, title);
-        screen.hint("Total " + n + (n == 1 ? " tool" : " tools")
-            + ". Swipe to a tool and double tap to open it.");
-        backButton(screen);
+        screen.hint(Lang.cap(Lang.totalTools(act, n)) + ". "
+            + Lang.t(act, "categoryHintTail"));
+        langBackButton(screen);
         for (ToolEntry t : all) {
             if (cat == null || t.category.equals(cat.name)) {
                 addToolButton(screen, null, t);
             }
         }
-        backButton(screen);
+        langBackButton(screen);
         return screen;
     }
 
@@ -1364,102 +1365,4 @@ public final class NativeTools {
         return screen;
     }
 
-    // ---------- Text Tools ----------
-
-    /**
-     * Counts and case/clean-up transforms. A transform replaces the
-     * text and is announced with its new counts; the counts line
-     * also updates live while typing (text only, never announced
-     * per keystroke).
-     */
-    public static Ui.Screen textTools(final MainActivity act) {
-        final Ui.Screen screen = new Ui.Screen(act, "Text Tools");
-        backButton(screen);
-
-        final EditText text = screen.field("Text", Ui.INPUT_MULTILINE);
-        text.setMinLines(5);
-        final TextView counts = screen.line("0 characters, 0 words, 0 lines");
-        screen.placeStatus();
-
-        final Runnable updateCounts = new Runnable() {
-            public void run() {
-                int[] c = ToolLogic.counts(textOf(text));
-                counts.setText(c[0] + " characters, " + c[1]
-                    + " words, " + c[2] + " lines");
-            }
-        };
-        text.addTextChangedListener(new TextWatcher() {
-            public void beforeTextChanged(CharSequence s, int start,
-                    int count, int after) {}
-            public void onTextChanged(CharSequence s, int start,
-                    int before, int count) {}
-            public void afterTextChanged(Editable s) {
-                updateCounts.run();
-            }
-        });
-        updateCounts.run();
-
-        screen.button("Count characters and words", new Ui.Action() {
-            public void run() {
-                updateCounts.run();
-                screen.ok(counts.getText().toString());
-            }
-        });
-
-        // Transform buttons: button label, spoken name, operation.
-        final String[][] transforms = {
-            { "UPPERCASE", "Uppercase" },
-            { "lowercase", "Lowercase" },
-            { "Title Case Every Word", "Title case" },
-            { "Sentence case", "Sentence case" },
-            { "Remove extra spaces", "Remove extra spaces" },
-            { "Remove empty lines", "Remove empty lines" },
-            { "Reverse text", "Reverse" },
-        };
-        for (final String[] transform : transforms) {
-            screen.button(transform[0], new Ui.Action() {
-                public void run() {
-                    String value = textOf(text);
-                    String result;
-                    if (transform[0].equals("UPPERCASE")) {
-                        result = ToolLogic.upper(value);
-                    } else if (transform[0].equals("lowercase")) {
-                        result = ToolLogic.lower(value);
-                    } else if (transform[0].equals("Title Case Every Word")) {
-                        result = ToolLogic.titleCase(value);
-                    } else if (transform[0].equals("Sentence case")) {
-                        result = ToolLogic.sentenceCase(value);
-                    } else if (transform[0].equals("Remove extra spaces")) {
-                        result = ToolLogic.removeExtraSpaces(value);
-                    } else if (transform[0].equals("Remove empty lines")) {
-                        result = ToolLogic.removeEmptyLines(value);
-                    } else {
-                        result = ToolLogic.reverse(value);
-                    }
-                    text.setText(result);
-                    text.setSelection(result.length());
-                    updateCounts.run();
-                    screen.ok(transform[1] + " done. "
-                        + counts.getText().toString() + ".");
-                }
-            });
-        }
-        screen.button("Copy text", new Ui.Action() {
-            public void run() {
-                if (textOf(text).isEmpty()) {
-                    screen.err("Nothing to copy. Enter text first.");
-                    return;
-                }
-                copyText(act, textOf(text), "Text copied.", screen);
-            }
-        });
-        screen.button("Clear text", new Ui.Action() {
-            public void run() {
-                text.setText("");
-                updateCounts.run();
-                screen.ok("Text cleared.");
-            }
-        });
-        return screen;
-    }
 }

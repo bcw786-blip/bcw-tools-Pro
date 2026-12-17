@@ -12,6 +12,81 @@
 
 export const CHANGELOG = [
   {
+    version: "2.2.4",
+    versionCode: 19,
+    seq: 16,
+    date: "17 Dec 2026",
+    changes:
+      "Notepad is now bigger: write assignments and large notes, " +
+      "with text tools inside Notepad and export as TXT, PDF, Word, " +
+      "Excel, PowerPoint, RTF, HTML, Markdown or CSV. There is no " +
+      "separate Text Tools tool now. Latest videos now shows real " +
+      "videos from Blind Communication World. Gender is asked only " +
+      "once, at registration or one time for existing users, and no " +
+      "longer shows on Home." +
+      " New My profile on Home: add your qualification, about me, " +
+      "city, date of birth and gender, and choose public or " +
+      "private for each one. Name change is now inside My " +
+      "profile. In Public chat you can now reply to a message " +
+      "and view a member profile. Your email and WhatsApp are " +
+      "never shown to other members." +
+      " Profile changes now wait for admin approval: name, gender, " +
+      "qualification, about me, hobbies and your other profile " +
+      "details show only after the admin approves them, while " +
+      "public/private choices apply immediately. My profile has " +
+      "more optional categories: occupation, country, languages, " +
+      "favourite book, music, food and sport, interests, skills, " +
+      "and yes or no questions, each with its own public or " +
+      "private choice. In Message Admin team you can now send " +
+      "voice notes up to 2 minutes, and the admin team can reply " +
+      "with voice notes too. Voice notes are never in public chat. " +
+      "Recording a voice note puts you straight on Send voice " +
+      "note, with Cancel recording next to it. Long press any " +
+      "chat message for options: reply, view profile, copy, " +
+      "delete for me or clear chat for me. Delete for me hides " +
+      "messages only on your phone; other members still see them." +
+      " In Public chat, long press another member's message and " +
+      "choose Report message to send a private report to the admin " +
+      "team, with a written reason, a voice note, or both. The " +
+      "report appears in your Message Admin team thread, not in " +
+      "public chat. Important screens now also explain things in " +
+      "Urdu: registration, login, verification code, waiting for " +
+      "approval, profile, permissions, update and voice notes.",
+    changesUr:
+      "Notepad اب بڑا ہے: اسائنمنٹ اور بڑے نوٹس لکھیں، متن کے ٹولز " +
+      "اب Notepad کے اندر ہیں، اور TXT، PDF، Word، Excel، " +
+      "PowerPoint، RTF، HTML، Markdown یا CSV میں export کریں۔ " +
+      "اب الگ Text Tools ٹول نہیں ہے۔ Latest videos میں اب Blind " +
+      "Communication World کی اصل ویڈیوز آتی ہیں۔ جنس صرف ایک بار " +
+      "پوچھی جاتی ہے اور Home پر اب نظر نہیں آتی۔" +
+      " Home پر نیا My profile: اپنی تعلیم، اپنے بارے میں، شہر، " +
+      "تاریخ پیدائش اور جنس شامل کریں، اور ہر ایک کے لیے public " +
+      "یا private منتخب کریں۔ نام کی تبدیلی اب My profile کے " +
+      "اندر ہے۔ Public chat میں اب آپ کسی پیغام کا جواب دے " +
+      "سکتے ہیں اور ممبر کی پروفائل دیکھ سکتے ہیں۔ آپ کا ای میل " +
+      "اور WhatsApp دوسرے ممبرز کو کبھی نہیں دکھایا جاتا۔" +
+      " پروفائل کی تبدیلیاں اب ایڈمن کی منظوری کے بعد نظر آئیں گی، " +
+      "جبکہ public یا private کا انتخاب فوراً لاگو ہوگا۔ My profile " +
+      "میں مزید اختیاری تفصیلات شامل ہیں: پیشہ، ملک، زبانیں، پسندیدہ " +
+      "کتاب، موسیقی، کھانا اور کھیل، دلچسپیاں، مہارتیں اور ہاں یا نہ " +
+      "کے سوالات، ہر ایک کے لیے الگ public یا private انتخاب۔ " +
+      "Message Admin team میں اب 2 منٹ تک کے وائس نوٹس بھیج سکتے " +
+      "ہیں اور ایڈمن ٹیم بھی وائس نوٹ میں جواب دے سکتی ہے۔ وائس " +
+      "نوٹس Public chat میں کبھی نہیں ہوتے۔ وائس نوٹ ریکارڈ کرتے " +
+      "ہی آپ سیدھا Send voice note پر آ جاتے ہیں اور Cancel " +
+      "recording اس کے ساتھ ہوتا ہے۔ کسی بھی چیٹ پیغام پر long " +
+      "press کریں: reply، profile، copy، delete for me یا clear " +
+      "chat for me۔ Delete for me پیغام صرف آپ کے فون پر چھپاتا " +
+      "ہے؛ دوسرے ممبرز اسے دیکھ سکتے ہیں۔" +
+      " Public chat میں کسی دوسرے ممبر کے پیغام پر long press کر " +
+      "کے Report message منتخب کریں اور ایڈمن ٹیم کو نجی رپورٹ " +
+      "بھیجیں؛ وجہ لکھ سکتے ہیں، وائس نوٹ بھیج سکتے ہیں یا دونوں۔ " +
+      "رپورٹ آپ کے Message Admin team میں نظر آئے گی، Public " +
+      "chat میں نہیں۔ اہم اسکرینز پر اب اردو میں بھی وضاحت ہے: " +
+      "رجسٹریشن، لاگ ان، تصدیقی کوڈ، منظوری کا انتظار، پروفائل، " +
+      "اجازتیں، اپڈیٹ اور وائس نوٹس۔",
+  },
+  {
     version: "2.2.3",
     versionCode: 18,
     seq: 15,
@@ -71,11 +146,11 @@ export const CHANGELOG = [
     seq: 12,
     date: "17 Dec 2026",
     changes:
-      "All 16 tools are now proper Android tools in categories " +
+      "All 15 tools are now proper Android tools in categories " +
       "with icons and search: Document Reader, Notepad, File " +
       "Manager, Calculator, Audio Editor, Video Editor, Voice " +
       "Recorder, Permission Centre, Reader, " +
-      "Tasbih, Converter, Zakat, Age, Text Tools, Password " +
+      "Tasbih, Converter, Zakat, Age, Password " +
       "Generator and Stopwatch. Tools work offline after login. " +
       "Registration now needs a Gmail address and gender " +
       "(Male, Female or Other); existing users are asked once. " +
@@ -89,11 +164,11 @@ export const CHANGELOG = [
       "Bug fixes and protection: click sound, update message and " +
       "app code protection improved.",
     changesUr:
-      "اب تمام 16 ٹولز باقاعدہ Android ٹولز ہیں، زمروں، آئیکنز اور " +
+      "اب تمام 15 ٹولز باقاعدہ Android ٹولز ہیں، زمروں، آئیکنز اور " +
       "تلاش کے ساتھ: Document Reader، Notepad، File Manager، " +
       "Calculator، Audio Editor، Video Editor، Voice Recorder، " +
       "Permission Centre، Reader، Tasbih، " +
-      "Converter، Zakat، Age، Text Tools، Password Generator اور " +
+      "Converter، Zakat، Age، Password Generator اور " +
       "Stopwatch۔ لاگ اِن کے بعد ٹولز انٹرنیٹ کے بغیر بھی چلتے ہیں۔ " +
       "رجسٹریشن کے لیے اب Gmail ایڈریس اور جنس (مرد، عورت یا دیگر) " +
       "لازم ہے؛ پرانے صارفین سے ایک بار پوچھا جائے گا۔ WhatsApp نمبر " +
@@ -274,7 +349,7 @@ export const CHANGELOG = [
 // build. OTA-era entries (1.4.0 chat, 1.4.1 visitors) shipped between
 // shell vc6 and vc7, so a vc6 user updating straight to latest must
 // still see them: vc6 maps to seq 1 (only 1.3 included).
-const INSTALLED_SEQ = { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15 };
+const INSTALLED_SEQ = { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16 };
 
 /** Entries newer than an installed versionCode, newest first. */
 export function changesSince(installedVersionCode) {

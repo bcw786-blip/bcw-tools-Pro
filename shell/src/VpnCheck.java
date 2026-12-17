@@ -146,6 +146,8 @@ public final class VpnCheck {
     private static void showBlockScreen(final MainActivity act) {
         Ui.Screen screen = new Ui.Screen(act, "VPN is on");
         screen.line(BLOCK_MESSAGE);
+        screen.hint("Turn the VPN off, then tap Check again. "
+            + "VPN \u0628\u0646\u062f \u06a9\u0631\u06cc\u06ba\u060c \u067e\u06be\u0631 Check again \u067e\u0631 \u0679\u06cc\u067e \u06a9\u0631\u06cc\u06ba\u06d4");
         screen.placeStatus();
         screen.button("Check again", new Ui.Action() {
             public void run() {
@@ -166,8 +168,10 @@ public final class VpnCheck {
                             Settings.ACTION_WIRELESS_SETTINGS));
                     } catch (Exception ignored) {
                         act.announceCurrent(
-                            "Could not open VPN settings on this phone. "
-                                + "Please open Settings and turn the VPN off.");
+                            "Could not open VPN settings on this "
+                                + "phone. Please open Settings and "
+                                + "turn the VPN off. "
+                                + "\u0627\u0633 \u0641\u0648\u0646 \u067e\u0631 VPN settings \u0646\u06c1\u06cc\u06ba \u06a9\u06be\u0644 \u0633\u06a9\u06cc\u06ba\u06d4 Settings \u06a9\u06be\u0648\u0644 \u06a9\u0631 VPN \u0628\u0646\u062f \u06a9\u0631 \u062f\u06cc\u06ba\u06d4");
                     }
                 }
             }

@@ -44,6 +44,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -328,6 +329,12 @@ public final class NativeTools2 {
         String localId;        // device id when editing a device note
         boolean deleteArmed;
         Button deleteBtn;
+        String undoText;       // body before the last text-tool change
+        EditText searchField;
+        String searchQuery = "";
+        JSONArray accountNotes; // last account list loaded, for search
+        boolean accountLoaded;
+        boolean accountLoadFailed;
     }
 
     public static Ui.Screen notepad(final MainActivity act) {
@@ -397,26 +404,9 @@ public final class NativeTools2 {
                 NativeTools.shareText(act, text, noteTitleOrUntitled(st));
             }
         });
-        screen.button("Download note as text file", new Ui.Action() {
-            public void run() {
-                String text = st.body.getText().toString();
-                if (text.trim().isEmpty()
-                        && trimmed(st.title).isEmpty()) {
-                    screen.err("Write something first.");
-                    return;
-                }
-                String base = trimmed(st.title)
-                    .replaceAll("[^\\w\\- ]", "").trim();
-                if (base.isEmpty()) base = "note";
-                final byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
-                saveToDownloads(act, screen, base + ".txt",
-                    "text/plain", new ByteSource() {
-                        InputStream open() {
-                            return new ByteArrayInputStream(bytes);
-                        }
-                    });
-            }
-        });
+        addNoteTextTools(act, st, screen);
+        addNoteFormatting(act, st, screen);
+        addNoteExport(act, st, screen);
         st.deleteBtn = screen.button("Delete this note", new Ui.Action() {
             public void run() { deleteNote(act, st); }
         });
@@ -446,6 +436,36 @@ public final class NativeTools2 {
             }
         });
 
+        screen.subheading("Search saved notes");
+        screen.hint("Type part of a note title, then tap Search.");
+        st.searchField = screen.field("Search saved notes by title",
+            Ui.INPUT_TEXT);
+        screen.button("Search saved notes", new Ui.Action() {
+            public void run() {
+                st.searchQuery = trimmed(st.searchField)
+                    .toLowerCase(Locale.ENGLISH);
+                int found = renderNoteList(act, st);
+                if (st.searchQuery.isEmpty()) {
+                    screen.announce("Showing all saved notes, "
+                        + found + (found == 1 ? " note." : " notes."));
+                } else {
+                    screen.announce("Search results for "
+                        + trimmed(st.searchField) + ", " + found
+                        + (found == 1 ? " note found." : " notes found."));
+                }
+            }
+        });
+        screen.button("Clear search, show all saved notes",
+            new Ui.Action() {
+                public void run() {
+                    st.searchField.setText("");
+                    st.searchQuery = "";
+                    int found = renderNoteList(act, st);
+                    screen.announce("Search cleared. Showing all "
+                        + "saved notes, " + found
+                        + (found == 1 ? " note." : " notes."));
+                }
+            });
         st.listBox = container(screen);
         NativeTools.backButton(screen);
         screen.onResume = new Runnable() {
@@ -478,6 +498,508 @@ public final class NativeTools2 {
             st.deleteArmed = false;
             if (st.deleteBtn != null) st.deleteBtn.setText("Delete this note");
         }
+    }
+
+
+    // ---- Notepad text tools, formatting, templates and export ----
+
+    private static String noteBody(NotepadState st) {
+        return st.body.getText().toString();
+    }
+
+    private static boolean requireNoteText(NotepadState st) {
+        if (noteBody(st).trim().isEmpty()) {
+            st.screen.err("Write something in the note first.");
+            return false;
+        }
+        return true;
+    }
+
+    private static String countsWords(String text) {
+        int[] c = ToolLogic.counts(text);
+        int sentences = 0;
+        boolean inSentence = false;
+        for (int i = 0; i < text.length(); i++) {
+            char ch = text.charAt(i);
+            if (ch == '.' || ch == '!' || ch == '?') {
+                if (inSentence) sentences++;
+                inSentence = false;
+            } else if (!Character.isWhitespace(ch)) {
+                inSentence = true;
+            }
+        }
+        if (inSentence) sentences++;
+        int paragraphs = 0;
+        for (String part : text.split("\n\\s*\n")) {
+            if (!part.trim().isEmpty()) paragraphs++;
+        }
+        return c[0] + " characters, " + c[1] + " words, " + c[2]
+            + " lines, " + sentences + " sentences, " + paragraphs
+            + " paragraphs";
+    }
+
+    /** Replace the body, remembering the old text for Undo. */
+    private static void setNoteBody(NotepadState st, String newText,
+                                    String message) {
+        st.undoText = noteBody(st);
+        st.body.setText(newText);
+        st.body.setSelection(newText.length());
+        updateNoteCounts(st);
+        disarmNoteDelete(st);
+        st.screen.ok(message);
+    }
+
+    private static void transformButton(final MainActivity act,
+                                        final NotepadState st,
+                                        Ui.Screen screen, String label,
+                                        final String code) {
+        screen.button(label, new Ui.Action() {
+            public void run() { transformNote(st, code); }
+        });
+    }
+
+    private static void transformNote(NotepadState st, String code) {
+        if (!requireNoteText(st)) return;
+        String old = noteBody(st);
+        String result;
+        String done;
+        if ("upper".equals(code)) {
+            result = ToolLogic.upper(old);
+            done = "UPPERCASE done.";
+        } else if ("lower".equals(code)) {
+            result = ToolLogic.lower(old);
+            done = "lowercase done.";
+        } else if ("title".equals(code)) {
+            result = ToolLogic.titleCase(old);
+            done = "Title Case done.";
+        } else if ("sentence".equals(code)) {
+            result = ToolLogic.sentenceCase(old);
+            done = "Sentence case done.";
+        } else if ("spaces".equals(code)) {
+            result = ToolLogic.removeExtraSpaces(old);
+            done = "Extra spaces removed.";
+        } else if ("emptyLines".equals(code)) {
+            result = ToolLogic.removeEmptyLines(old);
+            done = "Empty lines removed.";
+        } else if ("reverse".equals(code)) {
+            result = ToolLogic.reverse(old);
+            done = "Text reversed.";
+        } else if ("sort".equals(code)) {
+            result = sortNoteLines(old);
+            done = "Lines sorted A to Z.";
+        } else if ("dedupe".equals(code)) {
+            int[] removed = new int[1];
+            result = removeDuplicateLines(old, removed);
+            if (removed[0] == 0) {
+                st.screen.info("No duplicate lines found. "
+                    + "Note unchanged.");
+                return;
+            }
+            done = "Duplicate lines removed, " + removed[0]
+                + (removed[0] == 1 ? " line removed." : " lines removed.");
+        } else if ("numberAdd".equals(code)) {
+            result = addLineNumbers(old);
+            done = "Line numbers added.";
+        } else if ("numberRemove".equals(code)) {
+            result = removeLineNumbers(old);
+            done = "Line numbers removed.";
+        } else {
+            return;
+        }
+        if (result.equals(old)) {
+            st.screen.info("No change needed. Note unchanged.");
+            return;
+        }
+        setNoteBody(st, result, done + " " + countsWords(result) + ".");
+    }
+
+    private static String sortNoteLines(String text) {
+        List<String> filled = new ArrayList<String>();
+        int empty = 0;
+        for (String line : text.split("\n", -1)) {
+            if (line.trim().isEmpty()) empty++;
+            else filled.add(line);
+        }
+        Collections.sort(filled, new Comparator<String>() {
+            public int compare(String a, String b) {
+                int c = a.trim().compareToIgnoreCase(b.trim());
+                return c != 0 ? c : a.compareTo(b);
+            }
+        });
+        StringBuilder out = new StringBuilder();
+        for (String line : filled) {
+            if (out.length() > 0) out.append('\n');
+            out.append(line);
+        }
+        for (int i = 0; i < empty; i++) out.append('\n');
+        return out.toString();
+    }
+
+    private static String removeDuplicateLines(String text, int[] removed) {
+        Set<String> seen = new HashSet<String>();
+        StringBuilder out = new StringBuilder();
+        boolean first = true;
+        for (String line : text.split("\n", -1)) {
+            if (!seen.add(line)) {
+                removed[0]++;
+                continue;
+            }
+            if (!first) out.append('\n');
+            out.append(line);
+            first = false;
+        }
+        return out.toString();
+    }
+
+    private static String addLineNumbers(String text) {
+        String[] lines = text.split("\n", -1);
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < lines.length; i++) {
+            if (i > 0) out.append('\n');
+            out.append(i + 1).append(". ").append(lines[i]);
+        }
+        return out.toString();
+    }
+
+    private static String removeLineNumbers(String text) {
+        String[] lines = text.split("\n", -1);
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < lines.length; i++) {
+            if (i > 0) out.append('\n');
+            out.append(lines[i].replaceFirst("^\\s*\\d+[.)]\\s?", ""));
+        }
+        return out.toString();
+    }
+
+    private static void addNoteTextTools(final MainActivity act,
+                                         final NotepadState st,
+                                         final Ui.Screen screen) {
+        screen.subheading("Text tools");
+        screen.hint("These change the note text above.");
+        screen.button("Count characters, words and lines",
+            new Ui.Action() {
+                public void run() {
+                    st.screen.ok("Note has "
+                        + countsWords(noteBody(st)) + ".");
+                }
+            });
+        screen.button("Undo last text change", new Ui.Action() {
+            public void run() {
+                if (st.undoText == null) {
+                    screen.info("Nothing to undo.");
+                    return;
+                }
+                String current = noteBody(st);
+                String restore = st.undoText;
+                st.undoText = current;
+                st.body.setText(restore);
+                st.body.setSelection(restore.length());
+                updateNoteCounts(st);
+                screen.ok("Undone. " + countsWords(restore) + ".");
+            }
+        });
+        transformButton(act, st, screen, "Make UPPERCASE", "upper");
+        transformButton(act, st, screen, "Make lowercase", "lower");
+        transformButton(act, st, screen, "Make Title Case", "title");
+        transformButton(act, st, screen, "Make Sentence case", "sentence");
+        transformButton(act, st, screen, "Remove extra spaces", "spaces");
+        transformButton(act, st, screen, "Remove empty lines",
+            "emptyLines");
+        transformButton(act, st, screen, "Reverse text", "reverse");
+        transformButton(act, st, screen, "Sort lines A to Z", "sort");
+        transformButton(act, st, screen, "Remove duplicate lines",
+            "dedupe");
+        transformButton(act, st, screen, "Add line numbers",
+            "numberAdd");
+        transformButton(act, st, screen, "Remove line numbers",
+            "numberRemove");
+
+        screen.subheading("Find and replace");
+        screen.hint("Find a word and replace every place it appears.");
+        final EditText findField = screen.field("Find text",
+            Ui.INPUT_TEXT);
+        final EditText replaceField = screen.field("Replace with",
+            Ui.INPUT_TEXT);
+        screen.button("Replace all", new Ui.Action() {
+            public void run() {
+                if (!requireNoteText(st)) return;
+                String find = findField.getText().toString();
+                if (find.isEmpty()) {
+                    screen.err("Type the text to find first.");
+                    return;
+                }
+                String old = noteBody(st);
+                int count = 0;
+                int at = 0;
+                while ((at = old.indexOf(find, at)) >= 0) {
+                    count++;
+                    at += find.length();
+                }
+                if (count == 0) {
+                    screen.info("Not found. " + find
+                        + " does not appear in this note.");
+                    return;
+                }
+                String result = old.replace(find,
+                    replaceField.getText().toString());
+                setNoteBody(st, result, "Replaced " + count
+                    + (count == 1 ? " place." : " places."));
+            }
+        });
+    }
+
+    /** Insert at the cursor (or at the end), keeping Undo. */
+    private static void insertSnippet(NotepadState st, String snippet,
+                                      String message, int cursorBack) {
+        insertSnippet(st, snippet, message, cursorBack, false);
+    }
+
+    private static void insertSnippet(NotepadState st, String snippet,
+                                      String message, int cursorBack,
+                                      boolean replaceSelection) {
+        String old = noteBody(st);
+        int start = st.body.getSelectionStart();
+        int end = replaceSelection ? st.body.getSelectionEnd() : start;
+        if (start < 0) { start = old.length(); end = start; }
+        if (end < start) end = start;
+        st.undoText = old;
+        String next = old.substring(0, start) + snippet
+            + old.substring(end);
+        st.body.setText(next);
+        int cursor = start + snippet.length() - cursorBack;
+        if (cursor < 0) cursor = 0;
+        if (cursor > next.length()) cursor = next.length();
+        st.body.setSelection(cursor);
+        st.body.requestFocus();
+        updateNoteCounts(st);
+        disarmNoteDelete(st);
+        st.screen.ok(message);
+    }
+
+    /** Insert a line-start marker, starting a new line if needed. */
+    private static void insertLineMarker(NotepadState st, String marker,
+                                         String message) {
+        String old = noteBody(st);
+        int start = st.body.getSelectionStart();
+        if (start < 0) start = old.length();
+        boolean atLineStart = start == 0
+            || old.charAt(start - 1) == '\n';
+        insertSnippet(st, (atLineStart ? "" : "\n") + marker,
+            message, 0);
+    }
+
+    private static String todayWords() {
+        return new SimpleDateFormat("d MMMM yyyy", Locale.ENGLISH)
+            .format(new Date());
+    }
+
+    private static void insertTemplate(NotepadState st, String template,
+                                       String titleIfEmpty,
+                                       String message) {
+        String old = noteBody(st);
+        if (trimmed(st.title).isEmpty() && titleIfEmpty != null) {
+            st.title.setText(titleIfEmpty);
+        }
+        if (old.trim().isEmpty()) {
+            setNoteBody(st, template, message);
+        } else {
+            setNoteBody(st, old + "\n\n" + template, message);
+        }
+        st.body.requestFocus();
+    }
+
+    private static void addNoteFormatting(final MainActivity act,
+                                          final NotepadState st,
+                                          final Ui.Screen screen) {
+        screen.subheading("Formatting helpers");
+        screen.hint("These insert marks at the cursor, or at the end "
+            + "of the note. They also work in PDF, Word and other "
+            + "exported files.");
+        screen.button("Insert heading", new Ui.Action() {
+            public void run() {
+                insertLineMarker(st, "# ",
+                    "Heading mark inserted. Type the heading now.");
+            }
+        });
+        screen.button("Insert bullet list item", new Ui.Action() {
+            public void run() {
+                insertLineMarker(st, "- ",
+                    "Bullet item inserted. Type the item now.");
+            }
+        });
+        screen.button("Insert numbered list item", new Ui.Action() {
+            public void run() {
+                String old = noteBody(st);
+                int start = st.body.getSelectionStart();
+                if (start < 0) start = old.length();
+                String before = old.substring(0, start);
+                int lineStart = before.lastIndexOf('\n') + 1;
+                String thisLine = before.substring(lineStart).trim();
+                int number = 1;
+                java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("^(\\d+)[.)]").matcher(thisLine);
+                if (m.find()) {
+                    try {
+                        number = Integer.parseInt(m.group(1)) + 1;
+                    } catch (Exception ignored) {}
+                }
+                insertLineMarker(st, number + ". ",
+                    "Numbered item " + number
+                        + " inserted. Type the item now.");
+            }
+        });
+        screen.button("Insert bold markers", new Ui.Action() {
+            public void run() {
+                int start = st.body.getSelectionStart();
+                int end = st.body.getSelectionEnd();
+                String old = noteBody(st);
+                if (start >= 0 && end > start && end <= old.length()) {
+                    String selected = old.substring(start, end);
+                    insertSnippet(st, "**" + selected + "**",
+                        "Selected text is now bold.", 0, true);
+                } else {
+                    insertSnippet(st, "****",
+                        "Bold markers inserted. Type the bold words now.",
+                        2);
+                }
+            }
+        });
+        screen.button("Insert quote", new Ui.Action() {
+            public void run() {
+                insertLineMarker(st, "> ",
+                    "Quote mark inserted. Type the quote now.");
+            }
+        });
+        screen.button("Insert horizontal line", new Ui.Action() {
+            public void run() {
+                insertLineMarker(st, "---\n",
+                    "Horizontal line inserted.");
+            }
+        });
+        screen.button("Insert date and time", new Ui.Action() {
+            public void run() {
+                String now = new SimpleDateFormat(
+                    "d MMMM yyyy, h:mm a", Locale.ENGLISH)
+                    .format(new Date())
+                    .replace("AM", "am").replace("PM", "pm");
+                insertSnippet(st, now, "Date and time inserted, "
+                    + now + ".", 0);
+            }
+        });
+
+        screen.subheading("Templates");
+        screen.hint("Ready-made skeletons you fill in.");
+        screen.button("Insert assignment template", new Ui.Action() {
+            public void run() {
+                insertTemplate(st,
+                    "# Assignment\n"
+                    + "Title: \n"
+                    + "Name: \n"
+                    + "Class: \n"
+                    + "Subject: \n"
+                    + "Date: " + todayWords() + "\n\n"
+                    + "## Introduction\n"
+                    + "Write the introduction here.\n\n"
+                    + "## Main points\n"
+                    + "- First point\n"
+                    + "- Second point\n"
+                    + "- Third point\n\n"
+                    + "## Conclusion\n"
+                    + "Write the conclusion here.",
+                    "Assignment",
+                    "Assignment template inserted. Fill in title, "
+                        + "name, class and each section.");
+            }
+        });
+        screen.button("Insert letter template", new Ui.Action() {
+            public void run() {
+                insertTemplate(st,
+                    "Date: " + todayWords() + "\n\n"
+                    + "Dear ,\n\n"
+                    + "Assalam-o-Alaikum,\n\n"
+                    + "Write your letter here.\n\n"
+                    + "Yours sincerely,\n"
+                    + "Your name",
+                    "Letter",
+                    "Letter template inserted. Fill in the name "
+                        + "and your letter.");
+            }
+        });
+    }
+
+    private static void addNoteExport(final MainActivity act,
+                                      final NotepadState st,
+                                      final Ui.Screen screen) {
+        screen.subheading("Export note");
+        screen.hint("Save this note as a real file in Downloads. "
+            + "The title is included. In Excel and CSV each line "
+            + "is one row, and Tab makes a new column.");
+        String[][] formats = {
+            {"txt", "Export note as TXT text file"},
+            {"pdf", "Export note as PDF file"},
+            {"docx", "Export note as Word file, docx"},
+            {"xlsx", "Export note as Excel file, xlsx"},
+            {"pptx", "Export note as PowerPoint file, pptx"},
+            {"rtf", "Export note as RTF file"},
+            {"html", "Export note as HTML web page file"},
+            {"md", "Export note as Markdown file"},
+            {"csv", "Export note as CSV file"},
+        };
+        for (final String[] format : formats) {
+            screen.button(format[1], new Ui.Action() {
+                public void run() {
+                    exportNote(act, st, format[0], format[1]);
+                }
+            });
+        }
+    }
+
+    private static void exportNote(final MainActivity act,
+                                   final NotepadState st,
+                                   final String format,
+                                   final String label) {
+        final String title = trimmed(st.title);
+        final String body = noteBody(st);
+        if (body.trim().isEmpty() && title.isEmpty()) {
+            st.screen.err("Write something first.");
+            return;
+        }
+        String base = title.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", " ")
+            .replaceAll(" +", " ").trim();
+        if (base.length() > 60) base = base.substring(0, 60).trim();
+        if (base.isEmpty()) base = "note";
+        final String baseName = base;
+        st.screen.info("Preparing file, please wait");
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    final NoteExport.Result result =
+                        NoteExport.export(format, title, body);
+                    act.runOnUiThread(new Runnable() {
+                        public void run() {
+                            if (act.isFinishing()) return;
+                            saveToDownloads(act, st.screen,
+                                baseName + "." + result.ext,
+                                result.mime, new ByteSource() {
+                                    InputStream open() {
+                                        return new ByteArrayInputStream(
+                                            result.bytes);
+                                    }
+                                });
+                        }
+                    });
+                } catch (Exception e) {
+                    act.runOnUiThread(new Runnable() {
+                        public void run() {
+                            if (!act.isFinishing()) {
+                                st.screen.err("That file could not be "
+                                    + "made. Please try another format.");
+                            }
+                        }
+                    });
+                }
+            }
+        }, "bcw-note-export").start();
     }
 
     // Device notes: body in filesDir/notes/<id>.txt (large text never
@@ -635,115 +1157,143 @@ public final class NativeTools2 {
         st.body.requestFocus();
     }
 
-    private static void refreshNoteList(final MainActivity act,
-                                        final NotepadState st) {
-        final LinearLayout box = st.listBox;
+    private static boolean noteMatches(NotepadState st, String title) {
+        if (st.searchQuery == null || st.searchQuery.isEmpty()) return true;
+        String t = title == null || title.isEmpty() ? "Untitled" : title;
+        return t.toLowerCase(Locale.ENGLISH).contains(st.searchQuery);
+    }
+
+    /**
+     * Draw the saved-notes list from device notes plus the last account
+     * list loaded, filtered by the search text. Returns how many notes
+     * are shown. Searching never refetches: it re-renders this cache.
+     */
+    private static int renderNoteList(final MainActivity act,
+                                      final NotepadState st) {
+        LinearLayout box = st.listBox;
         box.removeAllViews();
         dynSubheading(act, box, "Saved notes");
+        boolean searching = st.searchQuery != null
+            && !st.searchQuery.isEmpty();
+        int shown = 0;
+
         JSONArray local = localNoteMeta(act);
-        boolean any = false;
+        int localShown = 0;
+        for (int i = 0; i < local.length(); i++) {
+            JSONObject entry = local.optJSONObject(i);
+            if (entry != null
+                    && noteMatches(st, ApiClient.s(entry, "title"))) {
+                localShown++;
+            }
+        }
         if (local.length() > 0) {
-            any = true;
-            dynHint(act, box, "On this device, " + local.length());
+            dynHint(act, box, searching
+                ? "On this device, " + localShown + " of "
+                    + local.length() + " match your search"
+                : "On this device, " + local.length());
             for (int i = 0; i < local.length(); i++) {
                 final JSONObject entry = local.optJSONObject(i);
                 if (entry == null) continue;
                 final String id = ApiClient.s(entry, "id");
                 final String title = ApiClient.s(entry, "title");
-                String label = (title.isEmpty() ? "Untitled" : title)
-                    + ", on this device, "
-                    + ApiClient.fmtDate(ApiClient.s(entry, "updatedAt"));
-                dynButton(act, box, label, new Ui.Action() {
-                    public void run() {
-                        String body = readDeviceNoteBody(act, entry);
-                        if (body == null) {
-                            st.screen.err("That note could not be opened. "
-                                + "It may have been removed.");
-                            refreshNoteList(act, st);
-                            return;
+                if (!noteMatches(st, title)) continue;
+                shown++;
+                dynButton(act, box,
+                    (title.isEmpty() ? "Untitled" : title)
+                        + ", on this device, "
+                        + ApiClient.fmtDate(ApiClient.s(entry, "updatedAt")),
+                    new Ui.Action() {
+                        public void run() {
+                            String body = readDeviceNoteBody(act, entry);
+                            if (body == null) {
+                                st.screen.err("That note could not be "
+                                    + "opened. It may have been removed.");
+                                refreshNoteList(act, st);
+                                return;
+                            }
+                            openNote(st, title, body, null, id);
                         }
-                        openNote(st, title, body, null, id);
-                    }
-                });
+                    });
             }
         }
+
         if (ApiClient.token(act).isEmpty()) {
-            dynHint(act, box, "Sign in to see notes saved in your account.");
-            if (!any) dynLine(act, box, "No saved notes yet.", 10);
-            return;
+            dynHint(act, box,
+                "Sign in to see notes saved in your account.");
+        } else if (st.accountLoaded && st.accountNotes != null) {
+            JSONArray notes = st.accountNotes;
+            int accountShown = 0;
+            for (int i = 0; i < notes.length(); i++) {
+                JSONObject note = notes.optJSONObject(i);
+                if (note != null
+                        && noteMatches(st, ApiClient.s(note, "title"))) {
+                    accountShown++;
+                }
+            }
+            if (notes.length() > 0) {
+                dynHint(act, box, searching
+                    ? "In your account, " + accountShown + " of "
+                        + notes.length() + " match your search"
+                    : "In your account, " + notes.length());
+                for (int i = 0; i < notes.length(); i++) {
+                    final JSONObject note = notes.optJSONObject(i);
+                    if (note == null) continue;
+                    final String title = ApiClient.s(note, "title");
+                    if (!noteMatches(st, title)) continue;
+                    shown++;
+                    String when = ApiClient.s(note, "updatedAt");
+                    if (when.isEmpty()) when = ApiClient.s(note, "createdAt");
+                    dynButton(act, box,
+                        (title.isEmpty() ? "Untitled" : title)
+                            + ", in your account, "
+                            + ApiClient.fmtDate(when),
+                        new Ui.Action() {
+                            public void run() {
+                                String body = ApiClient.s(note, "body");
+                                if (body.isEmpty()) {
+                                    body = ApiClient.s(note, "text");
+                                }
+                                openNote(st, title, body,
+                                    ApiClient.s(note, "id"), null);
+                            }
+                        });
+                }
+            }
+            if (st.accountLoadFailed) {
+                dynHint(act, box, "Notes in your account could not be "
+                    + "refreshed. Showing the last loaded list.");
+            }
+        } else if (st.accountLoadFailed) {
+            dynHint(act, box, "Notes in your account could not be "
+                + "loaded. Check your internet and open Notepad again.");
+        } else {
+            dynHint(act, box, "Loading notes from your account");
         }
-        final boolean deviceAny = any;
-        dynHint(act, box, "Loading notes from your account");
+
+        if (shown == 0) {
+            dynLine(act, box, searching
+                ? "No saved notes match your search."
+                : "No saved notes yet.", 10);
+        }
+        return shown;
+    }
+
+    private static void refreshNoteList(final MainActivity act,
+                                        final NotepadState st) {
+        renderNoteList(act, st);
+        if (ApiClient.token(act).isEmpty()) return;
         ApiClient.get(act, "/api/notes", true, new ApiClient.Callback() {
             public void onOk(JSONObject data) {
-                // Rebuild from scratch so device + account stay in order.
-                box.removeAllViews();
-                dynSubheading(act, box, "Saved notes");
-                JSONArray localNow = localNoteMeta(act);
-                boolean shown = false;
-                if (localNow.length() > 0) {
-                    shown = true;
-                    dynHint(act, box, "On this device, " + localNow.length());
-                    for (int i = 0; i < localNow.length(); i++) {
-                        final JSONObject entry = localNow.optJSONObject(i);
-                        if (entry == null) continue;
-                        final String id = ApiClient.s(entry, "id");
-                        final String title = ApiClient.s(entry, "title");
-                        dynButton(act, box,
-                            (title.isEmpty() ? "Untitled" : title)
-                                + ", on this device, "
-                                + ApiClient.fmtDate(
-                                    ApiClient.s(entry, "updatedAt")),
-                            new Ui.Action() {
-                                public void run() {
-                                    String body =
-                                        readDeviceNoteBody(act, entry);
-                                    if (body == null) {
-                                        st.screen.err("That note could not "
-                                            + "be opened. It may have been "
-                                            + "removed.");
-                                        refreshNoteList(act, st);
-                                        return;
-                                    }
-                                    openNote(st, title, body, null, id);
-                                }
-                            });
-                    }
-                }
                 JSONArray notes = ApiClient.arr(data, "notes");
                 if (notes.length() == 0) notes = ApiClient.arr(data, "items");
-                if (notes.length() > 0) {
-                    shown = true;
-                    dynHint(act, box, "In your account, " + notes.length());
-                    for (int i = 0; i < notes.length(); i++) {
-                        final JSONObject note = notes.optJSONObject(i);
-                        if (note == null) continue;
-                        final String title = ApiClient.s(note, "title");
-                        String when = ApiClient.s(note, "updatedAt");
-                        if (when.isEmpty()) when = ApiClient.s(note, "createdAt");
-                        dynButton(act, box,
-                            (title.isEmpty() ? "Untitled" : title)
-                                + ", in your account, "
-                                + ApiClient.fmtDate(when),
-                            new Ui.Action() {
-                                public void run() {
-                                    String body = ApiClient.s(note, "body");
-                                    if (body.isEmpty()) {
-                                        body = ApiClient.s(note, "text");
-                                    }
-                                    openNote(st, title, body,
-                                        ApiClient.s(note, "id"), null);
-                                }
-                            });
-                    }
-                }
-                if (!shown) dynLine(act, box, "No saved notes yet.", 10);
+                st.accountNotes = notes;
+                st.accountLoaded = true;
+                st.accountLoadFailed = false;
+                renderNoteList(act, st);
             }
             public void onError(ApiClient.ApiException e) {
-                // Device notes above still work; say so plainly.
-                dynHint(act, box, "Notes in your account could not be "
-                    + "loaded. Check your internet and open Notepad again.");
-                if (!deviceAny) dynLine(act, box, "No saved notes yet.", 10);
+                st.accountLoadFailed = true;
+                renderNoteList(act, st);
             }
         });
     }

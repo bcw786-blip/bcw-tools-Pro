@@ -1,0 +1,728 @@
+// Member profile (2026-12-17, approval flow added same release):
+// qualification, about me, hobbies, city, date of birth, gender and
+// full name, each shareable field with the member's own
+// public/private choice. Registration is unchanged; the profile is
+// filled in later from "My profile" on Home.
+//
+// Profile approval rule: edits to name / gender / qualification /
+// about me / hobbies / date of birth / city do NOT apply and are NOT
+// public until an admin approves them. One bundled pending request
+// per member (profile_change_requests, changes JSON
+// {field: {old, new}}); submitting again replaces the submitted
+// fields in that same request. Approve applies every field at once,
+// reject applies none. Two exceptions apply immediately:
+//  - public/private visibility choices (privacy: making a field
+//    private must never wait for approval), and
+//  - the first-ever gender (registration / one-time gender gate),
+//    which is not a change.
+// Old pending name_change_requests are migrated into the bundled
+// request on read (see migrateLegacyNameChanges); the old
+// /api/me/name-change endpoint now creates/updates the name field of
+// the same bundle (namechange.js).
+//
+// Privacy rules:
+//  - Email and WhatsApp are NEVER public. They have no toggle and are
+//    never included in the other-member profile response.
+//  - Defaults: qualification / about me / hobbies / city public
+//    (shown only when filled), date of birth and gender private. The
+//    member can change every one of those choices; the admin team
+//    sees all fields in BCW Admin regardless of the choice.
+//  - The public city is only the city the member wrote themself
+//    (users.user_city), never the GPS or connection city.
+import { ApiError, ok, readBody, nowIso, pakistanDate } from "./util.js";
+import {
+  all, first, run, publicUser, getUserById, rateLimit,
+  refreshSearchText, ensureUsersProfileColumns, parseProfileVisibility,
+  PROFILE_VISIBILITY_KEYS, normalizeGender, logSecurityEvent,
+  PROFILE_JSON_FIELDS, PROFILE_JSON_TEXT_FIELDS, PROFILE_YES_NO_FIELDS,
+  PROFILE_YES_NO_VALUES, parseProfileFields, stringifyProfileFields,
+  approvalBlockedFor, assertFeatureOn, APPROVAL_BLOCKED_MESSAGE,
+} from "./db.js";
+import { requireApprovedUser } from "./auth.js";
+import { requirePermission, maskUserContact } from "./admin.js";
+
+export const QUALIFICATION_MAX = 120;
+export const ABOUT_ME_MAX = 500;
+export const HOBBIES_MAX = 300;
+export const CITY_MAX = 100;
+export const PROFILE_TEXT_MAX = {
+  occupation: 120, country: 100, languages: 200,
+  favouriteBook: 200, favouriteMusic: 200, favouriteFood: 200,
+  favouriteSport: 200, interests: 300, skills: 300,
+};
+export const PROFILE_FIELD_LABELS = {
+  occupation: "Occupation", country: "Country",
+  languages: "Languages", favouriteBook: "Favourite book",
+  favouriteMusic: "Favourite music", favouriteFood: "Favourite food",
+  favouriteSport: "Favourite sport", interests: "Interests",
+  skills: "Skills", isStudent: "Student", isEmployed: "Employed",
+  availableToHelp: "Available to help others",
+  interestedInVoiceChatRooms: "Interested in voice chat rooms",
+};
+export const NAME_MAX = 80;
+
+// Bundled-approval fields, in display order, with the users column
+// each one writes on approval.
+export const PROFILE_CHANGE_FIELDS = [
+  "name", "gender", "qualification", "aboutMe", "hobbies",
+  ...PROFILE_JSON_FIELDS,
+  "dateOfBirth", "city",
+];
+const FIELD_COLUMNS = {
+  name: "name",
+  gender: "gender",
+  qualification: "qualification",
+  aboutMe: "about_me",
+  hobbies: "hobbies",
+  dateOfBirth: "date_of_birth",
+  city: "user_city",
+};
+
+/** Current (approved) profile values, all as strings. */
+export function currentProfileValues(user) {
+  return {
+    name: user.name || "",
+    gender: user.gender || "",
+    qualification: user.qualification || "",
+    aboutMe: user.about_me || "",
+    hobbies: user.hobbies || "",
+    ...parseProfileFields(user.profile_fields),
+    dateOfBirth: user.date_of_birth || "",
+    city: user.user_city || "",
+  };
+}
+
+/** Own profile: everything, including the private contact fields. */
+function myProfileOut(user, pendingRequest = null) {
+  const visibility = parseProfileVisibility(user.profile_visibility);
+  return {
+    id: user.id,
+    name: user.name,
+    // Shown to the member themself only; never public, no toggle.
+    email: user.email,
+    whatsapp: user.whatsapp,
+    gender: user.gender || "",
+    city: user.user_city || "",
+    qualification: user.qualification || "",
+    aboutMe: user.about_me || "",
+    hobbies: user.hobbies || "",
+    ...parseProfileFields(user.profile_fields),
+    dateOfBirth: user.date_of_birth || "",
+    visibility,
+    profileVisibility: visibility,
+    // Bundled changes waiting for admin approval, or null. The
+    // fields above are the current approved values, not these.
+    pendingRequest,
+  };
+}
+
+/**
+ * What another approved member may see: the name always, plus only
+ * the fields the member marked public AND actually filled in.
+ * Never email or WhatsApp. Pending (unapproved) values never show.
+ */
+function publicProfileOut(user) {
+  const visibility = parseProfileVisibility(user.profile_visibility);
+  const out = { id: user.id, name: user.name, isSelf: false };
+  const fields = {
+    qualification: user.qualification || "",
+    aboutMe: user.about_me || "",
+    hobbies: user.hobbies || "",
+    ...parseProfileFields(user.profile_fields),
+    dateOfBirth: user.date_of_birth || "",
+    city: user.user_city || "",
+    gender: user.gender || "",
+  };
+  for (const key of PROFILE_VISIBILITY_KEYS) {
+    const value = String(fields[key] ?? "").trim();
+    // "Prefer not to say" is an answer for the member/admin, never
+    // something other members are shown.
+    if (visibility[key] === "public" && value
+        && value !== "prefer_not_to_say") {
+      out[key] = fields[key];
+    }
+  }
+  return out;
+}
+
+async function freshUser(env, userId) {
+  await ensureUsersProfileColumns(env);
+  return (await getUserById(env, userId)) || null;
+}
+
+// ---------- Bundled profile change requests ----------
+
+let profileChangeTableReady = false;
+export async function ensureProfileChangeTable(env) {
+  if (profileChangeTableReady) return;
+  await run(env, `CREATE TABLE IF NOT EXISTS profile_change_requests (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    changes TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'pending'
+      CHECK (status IN ('pending', 'approved', 'rejected')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT,
+    decided_at TEXT,
+    decided_by TEXT
+  )`);
+  await run(env, "CREATE INDEX IF NOT EXISTS idx_profile_change_status "
+    + "ON profile_change_requests (status, created_at)");
+  // One bundled pending request per member, enforced by the database.
+  await run(env, "CREATE UNIQUE INDEX IF NOT EXISTS "
+    + "idx_profile_change_one_pending "
+    + "ON profile_change_requests (user_id) WHERE status = 'pending'");
+  profileChangeTableReady = true;
+}
+
+/** Stored changes JSON -> {field: {old, new}} with known fields only. */
+export function parseProfileChanges(raw) {
+  let saved = raw;
+  if (typeof raw === "string") {
+    try { saved = JSON.parse(raw); } catch { saved = null; }
+  }
+  const out = {};
+  if (saved && typeof saved === "object" && !Array.isArray(saved)) {
+    for (const field of PROFILE_CHANGE_FIELDS) {
+      const entry = saved[field];
+      if (entry && typeof entry === "object"
+          && entry.new !== undefined && entry.new !== null) {
+        out[field] = {
+          old: String(entry.old ?? ""),
+          new: String(entry.new),
+        };
+      }
+    }
+  }
+  return out;
+}
+
+function pendingOut(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    userId: row.user_id,
+    status: row.status,
+    changes: parseProfileChanges(row.changes),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at || row.created_at,
+    decidedAt: row.decided_at || null,
+  };
+}
+
+async function rawPendingRow(env, userId) {
+  await ensureProfileChangeTable(env);
+  return first(env,
+    "SELECT * FROM profile_change_requests "
+    + "WHERE user_id = ? AND status = 'pending'", userId);
+}
+
+/**
+ * Migrate old pending name_change_requests into the bundled profile
+ * request (merge the name into any bundle already waiting, newest
+ * name wins), then remove the migrated legacy row. Decided legacy
+ * rows stay as history. Runs on read paths; after migration there
+ * are no pending legacy rows left, so this is one cheap SELECT.
+ */
+export async function migrateLegacyNameChanges(env, onlyUserId = null) {
+  await ensureProfileChangeTable(env);
+  // The legacy table may not exist on a fresh database yet.
+  await run(env, `CREATE TABLE IF NOT EXISTS name_change_requests (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    old_name TEXT NOT NULL,
+    new_name TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending'
+      CHECK (status IN ('pending', 'approved', 'rejected')),
+    created_at TEXT NOT NULL,
+    decided_at TEXT,
+    decided_by TEXT
+  )`);
+  const rows = onlyUserId
+    ? await all(env,
+        `SELECT r.*, u.name AS current_name
+         FROM name_change_requests r JOIN users u ON u.id = r.user_id
+         WHERE r.status = 'pending' AND r.user_id = ?
+         ORDER BY r.created_at ASC`, onlyUserId)
+    : await all(env,
+        `SELECT r.*, u.name AS current_name
+         FROM name_change_requests r JOIN users u ON u.id = r.user_id
+         WHERE r.status = 'pending' ORDER BY r.created_at ASC LIMIT 500`);
+  for (const legacy of rows) {
+    const pending = await rawPendingRow(env, legacy.user_id);
+    const changes = pending ? parseProfileChanges(pending.changes) : {};
+    const bundleAt = pending
+      ? (pending.updated_at || pending.created_at) : "";
+    // Keep whichever name request was submitted later.
+    if (!changes.name || legacy.created_at >= bundleAt) {
+      if (legacy.new_name === legacy.current_name) {
+        delete changes.name;
+      } else {
+        changes.name = { old: legacy.current_name, new: legacy.new_name };
+      }
+    }
+    const now = nowIso();
+    if (Object.keys(changes).length === 0) {
+      if (pending) {
+        await run(env,
+          "DELETE FROM profile_change_requests WHERE id = ?", pending.id);
+      }
+    } else if (pending) {
+      await run(env,
+        "UPDATE profile_change_requests SET changes = ?, updated_at = ? "
+        + "WHERE id = ?",
+        JSON.stringify(changes), now, pending.id);
+    } else {
+      try {
+        await run(env,
+          "INSERT INTO profile_change_requests (id, user_id, changes, "
+          + "status, created_at, updated_at) "
+          + "VALUES (?, ?, ?, 'pending', ?, ?)",
+          crypto.randomUUID(), legacy.user_id, JSON.stringify(changes),
+          legacy.created_at, now);
+      } catch (err) {
+        // Another isolate created the bundle first; merge into it.
+        if (!/unique|constraint/i.test(String(err?.message || err))) throw err;
+        const raced = await rawPendingRow(env, legacy.user_id);
+        if (raced) {
+          const merged = { ...changes, ...parseProfileChanges(raced.changes) };
+          if (changes.name) merged.name = changes.name;
+          await run(env,
+            "UPDATE profile_change_requests SET changes = ?, "
+            + "updated_at = ? WHERE id = ?",
+            JSON.stringify(merged), now, raced.id);
+        }
+      }
+    }
+    await run(env, "DELETE FROM name_change_requests WHERE id = ?",
+      legacy.id);
+  }
+}
+
+/** The member's bundled pending request (migrating legacy first). */
+export async function pendingProfileRequest(env, userId) {
+  await migrateLegacyNameChanges(env, userId);
+  return pendingOut(await rawPendingRow(env, userId));
+}
+
+/**
+ * Create or update the member's one bundled pending request.
+ * `submitted` holds only the fields present in this submission
+ * ({field: newValue}); fields not submitted keep any pending entry
+ * they already had (so the separate name-change send and the My
+ * profile send update the same bundle without wiping each other),
+ * while a submitted field replaces its pending entry, and a field
+ * submitted back at its current value is withdrawn. Returns
+ * { request, withdrew } — request is null when nothing is waiting.
+ */
+export async function submitProfileChanges(env, user, submitted) {
+  await ensureUsersProfileColumns(env);
+  await migrateLegacyNameChanges(env, user.id);
+  const current = currentProfileValues(
+    (await getUserById(env, user.id)) || user);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const pending = await rawPendingRow(env, user.id);
+    const changes = pending ? parseProfileChanges(pending.changes) : {};
+    // Refresh stale entries: old is always the current value, and an
+    // entry whose new value is already current is no longer a change.
+    for (const field of Object.keys(changes)) {
+      if (changes[field].new === current[field]) delete changes[field];
+      else changes[field] = { old: current[field], new: changes[field].new };
+    }
+    for (const [field, value] of Object.entries(submitted)) {
+      if (!PROFILE_CHANGE_FIELDS.includes(field)) continue;
+      const next = String(value ?? "");
+      if (next === current[field]) delete changes[field];
+      else changes[field] = { old: current[field], new: next };
+    }
+    const now = nowIso();
+    if (Object.keys(changes).length === 0) {
+      if (pending) {
+        await run(env,
+          "DELETE FROM profile_change_requests WHERE id = ?", pending.id);
+      }
+      return { request: null, withdrew: Boolean(pending) };
+    }
+    if (pending) {
+      await run(env,
+        "UPDATE profile_change_requests SET changes = ?, updated_at = ? "
+        + "WHERE id = ? AND status = 'pending'",
+        JSON.stringify(changes), now, pending.id);
+      return {
+        request: pendingOut(await rawPendingRow(env, user.id)),
+        withdrew: false,
+      };
+    }
+    try {
+      const id = crypto.randomUUID();
+      await run(env,
+        "INSERT INTO profile_change_requests (id, user_id, changes, "
+        + "status, created_at, updated_at) "
+        + "VALUES (?, ?, ?, 'pending', ?, ?)",
+        id, user.id, JSON.stringify(changes), now, now);
+      return {
+        request: pendingOut(await rawPendingRow(env, user.id)),
+        withdrew: false,
+      };
+    } catch (err) {
+      // Lost a race with the one-pending unique index: retry as update.
+      if (attempt === 0
+          && /unique|constraint/i.test(String(err?.message || err))) {
+        continue;
+      }
+      throw err;
+    }
+  }
+  return { request: pendingOut(await rawPendingRow(env, user.id)),
+    withdrew: false };
+}
+
+/** Pending bundled requests, total and those containing a name change. */
+export async function pendingProfileApprovalCounts(env) {
+  try {
+    await migrateLegacyNameChanges(env);
+    const rows = await all(env,
+      "SELECT changes FROM profile_change_requests "
+      + "WHERE status = 'pending'");
+    return {
+      total: rows.length,
+      withNameChange: rows.filter(
+        (r) => parseProfileChanges(r.changes).name).length,
+    };
+  } catch {
+    return { total: 0, withNameChange: 0 };
+  }
+}
+
+// ---------- Own profile ----------
+
+export async function myProfile(request, env) {
+  const { user } = await requireApprovedUser(request, env);
+  const fresh = await freshUser(env, user.id);
+  const pendingRequest = await pendingProfileRequest(env, user.id);
+  return ok({
+    profile: myProfileOut(fresh, pendingRequest),
+    user: publicUser(fresh),
+    pendingRequest,
+    approvalBlocked: await approvalBlockedFor(env, user.id),
+  });
+}
+
+/** Present text field -> trimmed value, or undefined when absent. */
+function textField(body, names, max, label) {
+  for (const name of names) {
+    if (body[name] !== undefined && body[name] !== null) {
+      const value = String(body[name]).trim();
+      if (value.length > max) {
+        throw new ApiError(400, "profile_field_too_long",
+          `${label} is too long. Keep it under ${max} characters.`);
+      }
+      return value; // empty string clears the field (on approval)
+    }
+  }
+  return undefined;
+}
+
+/** Present DOB -> "YYYY-MM-DD" or "" (clear), undefined when absent. */
+function dateOfBirthField(body) {
+  let raw;
+  for (const name of ["dateOfBirth", "date_of_birth", "dob"]) {
+    if (body[name] !== undefined && body[name] !== null) {
+      raw = String(body[name]).trim();
+      break;
+    }
+  }
+  if (raw === undefined) return undefined;
+  if (!raw) return ""; // optional: empty clears it (on approval)
+  const bad = () => new ApiError(400, "date_of_birth_invalid",
+    "Date of birth must be written like 1990-05-17 "
+    + "(year, month, day), and must be a real date in the past. "
+    + "Leave it empty if you do not want to add it.");
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+  if (!m) throw bad();
+  const year = Number(m[1]), month = Number(m[2]), day = Number(m[3]);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (year < 1900
+      || date.getUTCFullYear() !== year
+      || date.getUTCMonth() !== month - 1
+      || date.getUTCDate() !== day
+      || raw >= pakistanDate()) {
+    throw bad();
+  }
+  return raw;
+}
+
+function visibilityField(body, currentRaw) {
+  const saved = body.visibility !== undefined
+    ? body.visibility : body.profileVisibility;
+  const out = parseProfileVisibility(currentRaw);
+  if (saved === undefined || saved === null) return out;
+  if (typeof saved !== "object" || Array.isArray(saved)) {
+    throw new ApiError(400, "visibility_invalid",
+      "Profile privacy choices could not be read. Please try again.");
+  }
+  const alias = { about: "aboutMe", about_me: "aboutMe",
+    date_of_birth: "dateOfBirth", dob: "dateOfBirth" };
+  for (const [key, value] of Object.entries(saved)) {
+    const k = alias[key] || key;
+    if (!PROFILE_VISIBILITY_KEYS.includes(k)) continue;
+    // Accept "public"/"private" and plain true/false (true = public).
+    const v = value === true ? "public"
+      : value === false ? "private"
+      : String(value ?? "").trim().toLowerCase();
+    if (v !== "public" && v !== "private") {
+      throw new ApiError(400, "visibility_invalid",
+        "Each profile field must be public or private.");
+    }
+    out[k] = v;
+  }
+  return out;
+}
+
+/**
+ * Send own profile for approval (PUT or POST). Only the fields
+ * present in the body are submitted; they replace those fields in
+ * the one bundled pending request and apply only after admin
+ * approval. Visibility choices in the same body apply immediately.
+ * A first-ever gender also applies immediately (not a change).
+ */
+export async function saveMyProfile(request, env) {
+  const { user } = await requireApprovedUser(request, env);
+  await rateLimit(env, `profile:${user.id}`, 60, 3600);
+  const current = await freshUser(env, user.id);
+  const body = await readBody(request, 16384);
+  const currentValues = currentProfileValues(current);
+
+  const submitted = {};
+  const qualification = textField(body, ["qualification"],
+    QUALIFICATION_MAX, "Qualification");
+  if (qualification !== undefined) submitted.qualification = qualification;
+  const aboutMe = textField(body, ["aboutMe", "about_me", "about"],
+    ABOUT_ME_MAX, "About me");
+  if (aboutMe !== undefined) submitted.aboutMe = aboutMe;
+  const hobbies = textField(body, ["hobbies"], HOBBIES_MAX, "Hobbies");
+  if (hobbies !== undefined) submitted.hobbies = hobbies;
+  for (const field of PROFILE_JSON_TEXT_FIELDS) {
+    const value = textField(body, [field], PROFILE_TEXT_MAX[field],
+      PROFILE_FIELD_LABELS[field]);
+    if (value !== undefined) submitted[field] = value;
+  }
+  for (const field of PROFILE_YES_NO_FIELDS) {
+    if (body[field] === undefined || body[field] === null) continue;
+    const raw = String(body[field]).trim().toLowerCase()
+      .replace(/[\s-]+/g, "_");
+    const value = raw === "true" ? "yes" : raw === "false" ? "no" : raw;
+    if (value && !PROFILE_YES_NO_VALUES.includes(value)) {
+      throw new ApiError(400, "profile_yes_no_invalid",
+        `${PROFILE_FIELD_LABELS[field]} must be Yes, No or `
+        + "Prefer not to say.");
+    }
+    submitted[field] = value; // empty clears the answer, on approval
+  }
+  const city = textField(body, ["city", "userCity", "user_city"],
+    CITY_MAX, "City");
+  if (city !== undefined) submitted.city = city;
+  const dateOfBirth = dateOfBirthField(body);
+  if (dateOfBirth !== undefined) submitted.dateOfBirth = dateOfBirth;
+
+  // Name is part of the same bundled request when sent here; the
+  // separate POST /api/me/name-change updates the same bundle.
+  const name = textField(body, ["name", "newName"], NAME_MAX, "Name");
+  if (name !== undefined) {
+    if (name.length < 2) {
+      throw new ApiError(400, "name_required",
+        "Write your full name first.");
+    }
+    submitted.name = name;
+  }
+
+  // Gender: an absent/empty value keeps the current one (it is
+  // required at registration, so it is never cleared back to empty).
+  let initialGender = "";
+  if (body.gender !== undefined && body.gender !== null
+      && String(body.gender).trim()) {
+    const gender = normalizeGender(body.gender);
+    if (!gender) {
+      throw new ApiError(400, "gender_invalid",
+        "Please select your gender: Male, Female or Other.");
+    }
+    if (!currentValues.gender) initialGender = gender; // first set: now
+    else submitted.gender = gender; // a change: needs approval
+  }
+
+  const visibility = visibilityField(body, current.profile_visibility);
+  const hasChanges = Object.entries(submitted)
+    .some(([field, value]) => value !== currentValues[field]);
+
+  // Name changes follow the name-change feature switch, and any
+  // profile change follows the approval-request block. Visibility
+  // (privacy) is saved first either way, so making a field private
+  // is never held up by either gate.
+  const applyImmediate = async () => {
+    await run(env,
+      `UPDATE users SET profile_visibility = ?,
+         gender = COALESCE(NULLIF(?, ''), gender), updated_at = ?
+       WHERE id = ?`,
+      JSON.stringify(visibility), initialGender, nowIso(), user.id);
+  };
+  if (submitted.name !== undefined
+      && submitted.name !== currentValues.name) {
+    try {
+      await assertFeatureOn(env, "name-change", "Name change");
+    } catch (err) {
+      await applyImmediate();
+      throw err;
+    }
+  }
+  if (hasChanges && await approvalBlockedFor(env, user.id)) {
+    await applyImmediate();
+    throw new ApiError(403, "approval_blocked",
+      APPROVAL_BLOCKED_MESSAGE
+      + " Your public/private choices were saved.");
+  }
+
+  await applyImmediate();
+  const { request: pendingRequest, withdrew } =
+    await submitProfileChanges(env, current, submitted);
+  const fresh = await getUserById(env, user.id);
+  if (initialGender) await refreshSearchText(env, fresh);
+  const message = pendingRequest
+    ? "Profile sent for approval. Your changes will show only after "
+      + "the admin approves them. Your public/private choices are "
+      + "saved now. پروفائل منظوری کے لیے بھیج دی گئی ہے۔ تبدیلیاں "
+      + "ایڈمن کی منظوری کے بعد نظر آئیں گی۔"
+    : withdrew
+      ? "Pending profile changes withdrawn. Your profile stays as "
+        + "it was, and your public/private choices are saved now."
+      : "Profile saved. No changes are waiting for approval. "
+        + "Your public/private choices are saved now. "
+        + "پروفائل محفوظ ہو گئی۔";
+  return ok({
+    profile: myProfileOut(fresh, pendingRequest),
+    user: publicUser(fresh),
+    pendingRequest,
+    message,
+  });
+}
+
+// ---------- Another member's public profile ----------
+
+export async function memberProfile(request, env, userId) {
+  const { user } = await requireApprovedUser(request, env);
+  const target = await freshUser(env, userId);
+  // Only approved members have a public profile; anything else is
+  // reported the same as "not found" so account state is not leaked.
+  if (!target || target.status !== "approved") {
+    throw new ApiError(404, "user_not_found", "Member not found.");
+  }
+  const profile = publicProfileOut(target);
+  profile.isSelf = target.id === user.id;
+  return ok({ profile });
+}
+
+// ---------- Admin: profile approvals (approveUsers right) ----------
+
+export async function adminProfileApprovals(request, env) {
+  const admin = await requirePermission(request, env, "approveUsers");
+  await ensureUsersProfileColumns(env);
+  await migrateLegacyNameChanges(env);
+  const rows = await all(env,
+    `SELECT r.*, u.name AS current_name, u.email AS email,
+       u.whatsapp AS whatsapp
+     FROM profile_change_requests r JOIN users u ON u.id = r.user_id
+     WHERE r.status = 'pending' ORDER BY r.created_at ASC LIMIT 200`);
+  return ok({
+    // Email/WhatsApp masked unless the admin holds viewEmail/viewPhone.
+    requests: rows.map((r) => maskUserContact({
+      ...pendingOut(r),
+      name: r.current_name,
+      currentName: r.current_name,
+      email: r.email,
+      whatsapp: r.whatsapp,
+    }, admin)),
+    pendingCount: rows.length,
+  });
+}
+
+async function decideProfileApproval(request, env, id, approve) {
+  const admin = await requirePermission(request, env, "approveUsers");
+  await ensureUsersProfileColumns(env);
+  await migrateLegacyNameChanges(env);
+  const row = await first(env,
+    "SELECT * FROM profile_change_requests WHERE id = ?", id);
+  if (!row) {
+    throw new ApiError(404, "not_found", "This request was not found.");
+  }
+  if (row.status !== "pending") {
+    throw new ApiError(409, "already_decided",
+      "This request was already " + row.status + ".");
+  }
+  const target = await getUserById(env, row.user_id);
+  if (!target) {
+    throw new ApiError(404, "user_not_found", "Member not found.");
+  }
+  const changes = parseProfileChanges(row.changes);
+  const now = nowIso();
+  if (approve) {
+    // Apply every bundled field at once; reject applies none.
+    const sets = [];
+    const values = [];
+    const jsonFields = parseProfileFields(target.profile_fields);
+    let jsonChanged = false;
+    for (const field of PROFILE_CHANGE_FIELDS) {
+      const entry = changes[field];
+      if (!entry) continue;
+      if (PROFILE_JSON_FIELDS.includes(field)) {
+        let value = entry.new.trim();
+        if (PROFILE_YES_NO_FIELDS.includes(field)
+            && value && !PROFILE_YES_NO_VALUES.includes(value)) {
+          continue;
+        }
+        if (PROFILE_TEXT_MAX[field]) {
+          value = value.slice(0, PROFILE_TEXT_MAX[field]);
+        }
+        jsonFields[field] = value;
+        jsonChanged = true;
+        continue;
+      }
+      let value = entry.new;
+      if (field === "name") value = value.trim().slice(0, NAME_MAX);
+      if (field === "gender") value = normalizeGender(value);
+      if ((field === "name" && value.length < 2)
+          || (field === "gender" && !value)) continue;
+      sets.push(`${FIELD_COLUMNS[field]} = ?`);
+      values.push(field === "dateOfBirth" && !value ? null : value);
+    }
+    if (jsonChanged) {
+      sets.push("profile_fields = ?");
+      values.push(stringifyProfileFields(jsonFields));
+    }
+    if (sets.length) {
+      await run(env,
+        `UPDATE users SET ${sets.join(", ")}, updated_at = ? WHERE id = ?`,
+        ...values, now, row.user_id);
+      await refreshSearchText(env, await getUserById(env, row.user_id));
+    }
+  }
+  await run(env,
+    "UPDATE profile_change_requests SET status = ?, decided_at = ?, "
+    + "decided_by = ? WHERE id = ? AND status = 'pending'",
+    approve ? "approved" : "rejected", now, admin.email, id);
+  const fields = Object.keys(changes).join(", ") || "none";
+  await logSecurityEvent(env,
+    approve ? "profile_approval_approved" : "profile_approval_rejected",
+    `${target.name} (${fields}) by ${admin.email}`, "", row.user_id);
+  return ok({
+    message: approve
+      ? `Profile approved for ${changes.name ? changes.name.new : target.name}. `
+        + "All the changes now show on the profile."
+      : `Profile request rejected for ${target.name}. `
+        + "The profile stays as it was.",
+  });
+}
+export function adminApproveProfileApproval(request, env, id) {
+  return decideProfileApproval(request, env, id, true);
+}
+export function adminRejectProfileApproval(request, env, id) {
+  return decideProfileApproval(request, env, id, false);
+}

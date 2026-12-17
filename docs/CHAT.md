@@ -1,53 +1,136 @@
-# BCW Tools Pro — text chat
+# BCW Tools Pro — chat (public, Message Admin team, voice notes)
 
-Added 2026-12-17, delivered by OTA 1.4.0 (no new APK; text only, voice
-notes are a later phase).
+Text chat added 2026-12-17 (OTA 1.4.0). Voice notes, long-press
+message options, delete/clear semantics and message reports added
+in native v2.2.4 (versionCode 19, unpublished at time of writing).
 
 ## Public app (approved users only)
 
 Home → **Chat** → **Public chat** or **Message Admin team**.
 
-- Public chat: every approved member reads/writes under their registration
-  name. Each message is one screen-reader swipe stop
-  ("Name, date time Pakistan time: text"; own messages start with "You").
-  Last 50 messages load first, **Load older messages** pages back, new
-  messages poll in every 8 seconds and append without moving focus.
-- Message Admin team: private thread between the user and the admin team.
-  Unread admin replies add a count to the Home **Chat** button and to
-  **Message Admin team**. Opening the thread marks replies read.
-- A muted user sees a clear notice in public chat and cannot send there,
-  but can still message the admin team.
-- Labels in English, Urdu, Arabic and Hindi.
+- Public chat: every approved member reads/writes under their
+  registration name. Each message is ONE screen-reader swipe stop
+  ("Name, date time Pakistan time: text. Long press for options.";
+  own messages start with "You"). There are no per-message Reply /
+  View profile / Delete buttons to swipe past. Long press
+  (double-tap-and-hold) opens options: **Reply**, **View profile**,
+  **Report message** (other members' messages only), **Copy
+  message**, **Delete for me**, **Clear chat for me**.
+  Last 50 messages load first, **Load older messages** pages back,
+  new messages poll in every 8 seconds and append without moving
+  focus.
+- Delete for me / clear for me are stored ONLY on the phone
+  (prefs: hidden message ids, max 500 per scope, plus the public
+  cleared-before seq, scoped to the signed-in email). Zero hosting
+  cost, no backend table. Other members still see everything, and
+  the messages return on a reinstall or another phone. Members
+  have no delete-for-everyone.
+- Message Admin team: private thread between the user and the
+  admin team. Unread admin replies add a count to the Home **Chat**
+  button and to **Message Admin team**. Opening the thread marks
+  replies read. Long press a message for **Copy message** and, on
+  your own text/voice messages, **Delete for me** (phone only;
+  the admin team still sees it). The user cannot clear the thread.
+- Voice notes (Message Admin team only, never public chat): tap
+  **Record voice note** (microphone permission is asked at that
+  moment), focus moves straight to **Send voice note** with
+  **Cancel recording** as the next swipe. Send stops the recording
+  and uploads at once — recorded at about 24 kbps AAC mono
+  (roughly 180 KB per minute, 360 KB for the 2 minute maximum),
+  so there is no compress step. The recording time is in the
+  status line (updated every second) and announced every
+  15 seconds. **Stop recording and preview** remains for anyone
+  who wants to listen, re-record or delete before sending. A
+  failed send keeps the recording for retry. Received voice notes
+  have a **Play** button; delete is in the long-press options.
+  Limits: 2 minutes / about 1 MB per note, 20 notes and about
+  10 MB per member per Pakistan day.
+- A muted user sees a clear notice in public chat and cannot send
+  there, but can still message the admin team. A member blocked
+  from messaging the admin team cannot send text or voice there;
+  admin replies still work.
+- Report message: long press another member's public message ->
+  **Report message by <name>** opens a screen with the quoted
+  reported message + author, a **Reason for report** field, **Send
+  report to admin team**, and an optional voice note section (same
+  record flow; while recording focus is on Send report and Cancel
+  recording is the next swipe). At least one of a written reason /
+  a voice note is required. The report lands in the reporter's own
+  Message Admin team thread as a `kind='report'` message with the
+  quoted snapshot (copied at report time, so it survives the
+  original being deleted), the reason and the optional voice
+  attachment; it is never shown in public chat. One report per
+  member per message (a repeat answers "already reported"), max
+  5 reports per member per hour, and a voice attachment counts
+  toward the daily voice cap. Reporting stays allowed for muted
+  members and members blocked from messaging the admin team; only
+  a blocked account is rejected.
 
 ## BCW Admin (chatModeration right; owner always)
 
 Dashboard → **Chat** (unread count in the label) →
 **Admin team messages** or **Public chat moderation**.
 
-- Admin team messages: one swipe per user thread (name, last message
-  time, unread count, muted state); tap opens the thread (marks read),
-  reply box **Reply to <name>** + **Send reply**, plus
-  **Mute/Unmute in public chat, <name>**.
-- Public chat moderation: every message with **Delete message from
-  <name>** (tap twice to confirm) and **Mute/Unmute in public chat,
-  <name>**. Mute is also on the user detail screen.
-- The right is **Chat: read admin team messages, reply, delete public
-  messages, mute users** in Admin team → Rights. Default OFF for team
-  admins; the owner always has it. Server enforces it on every endpoint.
+- Admin team messages: one swipe per user thread (name, last
+  message time, unread count including any message reports,
+  muted/blocked state); tap opens the
+  thread (marks read). Reply box + **Send reply**, voice reply
+  (same record → Send/Cancel flow), **Block/Unblock … for
+  messaging admin team**, **Mute/Unmute in public chat, <name>**,
+  and **Clear chat, <name>** (confirm twice). Each message is one
+  swipe stop; long press for **Copy message** or **Delete message
+  / voice note for everyone**. Voice notes keep a Play button.
+- Public chat moderation: each message is one swipe stop; long
+  press for **Copy message**, **Delete message for everyone**, or
+  **Mute/Unmute in public chat, <name>**. **Clear public chat**
+  button (confirm twice). Mute is also on the user detail screen.
+- Admin delete/clear removes messages FOR EVERYONE and
+  hard-deletes the rows from hosting, including voice audio
+  blobs. The right is **Chat: read admin team messages, reply,
+  delete and clear chat messages, mute users** in Admin team →
+  Rights. Default OFF for team admins; the owner always has it.
+  Server enforces it on every endpoint.
 
 ## Backend
 
 Tables (created additively by `backend/src/chat.js`, also in
-`backend/schema.sql`): `chat_messages` (soft delete), `chat_mutes`,
-`admin_thread_messages` (per-user thread, read markers both ways).
+`backend/schema.sql`): `chat_messages`, `chat_mutes`,
+`admin_thread_messages` (per-user thread, read markers both ways,
+voice audio base64 columns, message-report snapshot columns),
+`admin_thread_blocks`. No table for delete-for-me/clear-for-me
+(phone prefs only).
 
-Endpoints: `GET/POST /api/chat/public`, `GET/POST /api/chat/admin-thread`,
+Voice audio retention: blobs older than 90 days are removed when
+the thread is opened (initial load / load older, not polls; at
+most once an hour per thread per isolate). The message row stays
+as a text note ("Voice note (audio deleted after 90 days)", caption
+kept). Size math at 24 kbps: 24,000 / 8 = 3,000 bytes/second =
+180 KB/minute, 360 KB per 2 minute note; stored base64 in D1 is
+about a third larger again (~240 KB/minute, ~480 KB per note),
+plus small container overhead.
+
+Endpoints: `GET/POST /api/chat/public`,
+`POST /api/chat/public/:messageId/report`, `GET/POST
+/api/chat/admin-thread`, `POST /api/chat/admin-thread/voice`,
+`GET /api/chat/admin-thread/messages/:id/audio`,
 `GET /api/chat/summary`, `GET /api/admin/chat/threads`,
 `GET /api/admin/chat/threads/:userId`,
-`POST /api/admin/chat/threads/:userId/reply`,
+`POST /api/admin/chat/threads/:userId/reply|voice|clear`,
+`GET /api/admin/chat/threads/:userId/messages/:id/audio`,
+`POST /api/admin/chat/threads/:userId/messages/:id/delete`,
 `GET /api/admin/chat/public`,
 `POST /api/admin/chat/public/:messageId/delete`,
-`POST /api/admin/chat/users/:userId/mute|unmute`.
+`POST /api/admin/chat/public/clear`,
+`POST /api/admin/chat/users/:userId/mute|unmute|thread-block|thread-unblock`.
+There is deliberately no member delete/clear endpoint and no
+public-chat voice endpoint.
 Cursor paging with `?after=<seq>` / `?before=<seq>`, page size 50.
 Limits: 1000 characters per message, 15 messages/minute per user
-(60/minute for admin replies).
+(60/minute for admin replies), 5 message reports/hour per user.
+`GET /api/admin/chat/threads` also returns `unreadReports` and
+`unreadChatMessages` (plain unread excluding reports), and
+`GET /api/admin/stats` returns `unreadMessageReports`; BCW Admin
+posts a separate "new message report" notification kind (own
+notification ID/baseline in `AdminNotify`), so one report alerts
+once as a report, not again as a chat message. Opening the
+reporter's thread marks the report read.

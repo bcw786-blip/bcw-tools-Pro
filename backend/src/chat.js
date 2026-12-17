@@ -1,15 +1,55 @@
-// Text chat (2026-12-17): public chat for APPROVED users under their
+// Chat (2026-12-17): public chat for APPROVED users under their
 // registration name + a private "Message Admin team" thread per user.
-// Admin moderation (delete public message, mute/unmute) is gated by the
-// chatModeration per-admin right; owner always passes. Text only for now
-// (voice notes are a later phase). Tables are created additively on first
-// use, like the admins table, so the live D1 needs no manual migration.
-import { ApiError, ok, readBody, cleanString, pick, nowIso } from "./util.js";
+// Voice notes live ONLY in the Message Admin team thread (never in
+// public chat): m4a/AAC audio (recorded at about 24 kbps, roughly
+// 180 KB per minute) stored base64 in D1 on the thread message row,
+// max 2 minutes / about 1 MB, downloaded through an authenticated
+// endpoint (own thread, or admin chatModeration). Audio older than
+// 90 days is cleaned up when the thread is opened (the message row
+// stays as a text note); deleting a message or clearing a chat
+// hard-deletes the row, so its audio blob leaves D1 with it.
+// Admin moderation (delete public message, mute/unmute) is gated by
+// the chatModeration per-admin right; owner always passes. Tables
+// and audio columns are created additively on first use, so the
+// live D1 needs no manual migration.
+// Message reports (2026-12-17): long press another member's public
+// message -> Report. The report lands in the REPORTER's own Message
+// Admin team thread as a kind='report' message carrying a quoted
+// snapshot of the reported message + author (copied at report time,
+// so it survives the original being deleted), the written reason
+// and/or an optional voice-note attachment (same audio columns and
+// limits as thread voice notes). It is never shown in public chat.
+// Reporting stays allowed for muted members and for members blocked
+// from messaging the admin team (a safety report must not be
+// silenced by those); only a blocked ACCOUNT is rejected, by
+// requireApprovedUser. Admins get a separate 'message report'
+// notification kind from the unread-report count (threads/stats).
+import {
+  ApiError, ok, readBody, cleanString, pick, nowIso, pakistanDate,
+} from "./util.js";
 import { all, first, run, rateLimit, logSecurityEvent, getUserById, assertFeatureOn } from "./db.js";
 import { requireApprovedUser } from "./auth.js";
 import { requirePermission } from "./admin.js";
 
 export const CHAT_MAX_LENGTH = 1000;
+export const VOICE_MAX_DURATION_MS = 120_000; // 2 minutes
+export const VOICE_MAX_BYTES = 1024 * 1024; // about 1 MB decoded
+// Hosting protection: per member per Pakistan day, voice notes to
+// the admin team are capped by count and by total stored size.
+export const VOICE_DAILY_MAX_COUNT = 20;
+export const VOICE_DAILY_MAX_BYTES = 10 * 1024 * 1024; // 10 MB/day
+// Voice audio retention: blobs older than this are removed on
+// thread access (see cleanupOldVoiceAudio).
+export const VOICE_RETENTION_DAYS = 90;
+// Hosting / spam protection for reports: per member per hour
+// (one report per message per member is also enforced below).
+export const REPORT_HOURLY_MAX = 5;
+export const ADMIN_THREAD_BLOCKED_MESSAGE =
+  "You cannot message the admin team right now. "
+  + "آپ ابھی ایڈمن ٹیم کو پیغام نہیں بھیج سکتے۔";
+const VOICE_MIME_TYPES = [
+  "audio/mp4", "audio/m4a", "audio/x-m4a", "audio/aac",
+];
 const PAGE = 50;
 
 let chatTablesReady = false;
@@ -22,8 +62,29 @@ export async function ensureChatTables(env) {
     body TEXT NOT NULL,
     created_at TEXT NOT NULL,
     deleted_at TEXT,
-    deleted_by TEXT
+    deleted_by TEXT,
+    reply_to_id TEXT,
+    reply_to_name TEXT NOT NULL DEFAULT '',
+    reply_to_body TEXT NOT NULL DEFAULT ''
   )`);
+  // Reply snapshot columns (2026-12-17), additive on live tables:
+  // the quoted name/text are copied at send time, so the quote still
+  // reads correctly if the original message is later deleted.
+  const chatCols = await all(env, "PRAGMA table_info(chat_messages)");
+  for (const [name, def] of Object.entries({
+    reply_to_id: "TEXT",
+    reply_to_name: "TEXT NOT NULL DEFAULT ''",
+    reply_to_body: "TEXT NOT NULL DEFAULT ''",
+  })) {
+    if (chatCols.length && !chatCols.some((c) => c.name === name)) {
+      try {
+        await run(env,
+          `ALTER TABLE chat_messages ADD COLUMN ${name} ${def}`);
+      } catch (err) {
+        if (!/duplicate column/i.test(String(err?.message || err))) throw err;
+      }
+    }
+  }
   await run(env, "CREATE INDEX IF NOT EXISTS idx_chat_messages_user ON chat_messages (user_id, seq)");
   await run(env, `CREATE TABLE IF NOT EXISTS chat_mutes (
     user_id TEXT PRIMARY KEY,
@@ -40,10 +101,68 @@ export async function ensureChatTables(env) {
     body TEXT NOT NULL,
     created_at TEXT NOT NULL,
     read_by_admin_at TEXT,
-    read_by_user_at TEXT
+    read_by_user_at TEXT,
+    kind TEXT NOT NULL DEFAULT '',
+    report_message_id TEXT,
+    report_author_id TEXT,
+    report_author_name TEXT NOT NULL DEFAULT '',
+    report_body TEXT NOT NULL DEFAULT '',
+    report_message_at TEXT NOT NULL DEFAULT ''
   )`);
   await run(env, "CREATE INDEX IF NOT EXISTS idx_admin_thread_user ON admin_thread_messages (user_id, seq)");
+  // Block from messaging the admin team: separate from the public
+  // chat mute and from the account block. The member cannot send
+  // text or voice notes; admin replies are still allowed.
+  await run(env, `CREATE TABLE IF NOT EXISTS admin_thread_blocks (
+    user_id TEXT PRIMARY KEY,
+    blocked_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+  )`);
+  // Voice note audio + message-report snapshot columns, additive
+  // on live tables.
+  const threadCols = await all(env,
+    "PRAGMA table_info(admin_thread_messages)");
+  for (const [name, def] of Object.entries({
+    audio_base64: "TEXT",
+    audio_mime: "TEXT NOT NULL DEFAULT ''",
+    audio_duration_ms: "INTEGER",
+    audio_size_bytes: "INTEGER",
+    kind: "TEXT NOT NULL DEFAULT ''",
+    report_message_id: "TEXT",
+    report_author_id: "TEXT",
+    report_author_name: "TEXT NOT NULL DEFAULT ''",
+    report_body: "TEXT NOT NULL DEFAULT ''",
+    report_message_at: "TEXT NOT NULL DEFAULT ''",
+  })) {
+    if (threadCols.length && !threadCols.some((c) => c.name === name)) {
+      try {
+        await run(env,
+          `ALTER TABLE admin_thread_messages ADD COLUMN ${name} ${def}`);
+      } catch (err) {
+        if (!/duplicate column/i.test(String(err?.message || err))) throw err;
+      }
+    }
+  }
+  // One report per member per public message (duplicate reports
+  // return the already-reported answer instead of stacking rows).
+  await run(env, `CREATE UNIQUE INDEX IF NOT EXISTS
+    idx_admin_thread_report_once
+    ON admin_thread_messages (user_id, report_message_id)
+    WHERE kind = 'report' AND report_message_id IS NOT NULL`);
   chatTablesReady = true;
+}
+
+async function isAdminThreadBlocked(env, userId) {
+  const row = await first(env,
+    "SELECT user_id FROM admin_thread_blocks WHERE user_id = ?", userId);
+  return Boolean(row);
+}
+
+async function assertAdminThreadNotBlocked(env, userId) {
+  if (await isAdminThreadBlocked(env, userId)) {
+    throw new ApiError(403, "admin_thread_blocked",
+      ADMIN_THREAD_BLOCKED_MESSAGE);
+  }
 }
 
 async function isMuted(env, userId) {
@@ -62,15 +181,26 @@ function cleanBody(body) {
 }
 
 function publicOut(row, meId) {
+  const replyToId = row.reply_to_id || "";
   return {
     id: row.id, seq: row.seq, userId: row.user_id,
     name: row.name || "Member", body: row.body,
     createdAt: row.created_at, mine: row.user_id === meId,
     muted: Boolean(row.muted),
+    // Reply quote snapshot (empty strings when not a reply).
+    replyToId,
+    replyToName: row.reply_to_name || "",
+    replyToBody: row.reply_to_body || "",
+    replyTo: replyToId ? {
+      id: replyToId,
+      name: row.reply_to_name || "",
+      body: row.reply_to_body || "",
+    } : null,
   };
 }
 
 const PUBLIC_SELECT = `SELECT m.seq, m.id, m.user_id, m.body, m.created_at,
+    m.reply_to_id, m.reply_to_name, m.reply_to_body,
     u.name AS name, (mu.user_id IS NOT NULL) AS muted
   FROM chat_messages m
   JOIN users u ON u.id = m.user_id
@@ -114,27 +244,319 @@ export async function publicChatSend(request, env) {
   await ensureChatTables(env);
   if (await isMuted(env, user.id)) {
     throw new ApiError(403, "chat_muted",
-      "You are muted in public chat by the admin team. You can still message the admin team.");
+      "You are muted in public chat by the admin team. You can "
+      + "still message the admin team. آپ Public chat میں خاموش "
+      + "کر دیے گئے ہیں، مگر ایڈمن ٹیم کو پیغام بھیج سکتے ہیں۔");
   }
   await rateLimit(env, `chat-public:${user.id}`, 15, 60);
-  const text = cleanBody(await readBody(request, 8192));
+  const body = await readBody(request, 8192);
+  const text = cleanBody(body);
+  // Optional reply: the target must be a live public message; its
+  // author name and text are snapshotted onto the reply.
+  const replyToId = cleanString(
+    pick(body, "replyToId", "reply_to_id", "replyTo"), 100);
+  let replyToName = "", replyToBody = "";
+  if (replyToId) {
+    const target = await first(env,
+      `SELECT m.id, m.body, u.name AS name FROM chat_messages m
+       JOIN users u ON u.id = m.user_id
+       WHERE m.id = ? AND m.deleted_at IS NULL`, replyToId);
+    if (!target) {
+      throw new ApiError(400, "reply_not_found",
+        "The message you are replying to was not found. "
+        + "Cancel the reply and send your message again.");
+    }
+    replyToName = target.name || "Member";
+    replyToBody = String(target.body || "").slice(0, 300);
+  }
   const id = crypto.randomUUID();
   const now = nowIso();
   await run(env,
-    "INSERT INTO chat_messages (id, user_id, body, created_at) VALUES (?, ?, ?, ?)",
-    id, user.id, text, now);
+    `INSERT INTO chat_messages
+       (id, user_id, body, created_at, reply_to_id, reply_to_name,
+        reply_to_body)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    id, user.id, text, now, replyToId || null, replyToName, replyToBody);
   const row = await first(env, `${PUBLIC_SELECT} AND m.id = ?`, id);
   return ok({ message: publicOut(row, user.id) }, 201);
 }
 
+// ---------- Report a public message to the admin team ----------
+
+/** "17 Dec 2026, 3:49 pm Pakistan time" for the report snapshot. */
+function pakistanDateTime(iso) {
+  const d = new Date(iso || "");
+  if (Number.isNaN(d.getTime())) return "";
+  try {
+    const parts = new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Asia/Karachi", day: "numeric", month: "short",
+      year: "numeric", hour: "numeric", minute: "2-digit",
+      hour12: true,
+    }).formatToParts(d);
+    const get = (type) =>
+      parts.find((x) => x.type === type)?.value || "";
+    return `${get("day")} ${get("month")} ${get("year")}, `
+      + `${get("hour")}:${get("minute")} `
+      + `${get("dayPeriod").toLowerCase()} Pakistan time`;
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Report one public message. Lands in the reporter's own Message
+ * Admin team thread as a kind='report' message: quoted snapshot of
+ * the reported message + author, the reason, and an optional voice
+ * attachment. Deliberately NO public-chat mute check, NO
+ * admin-thread block check and NO feature toggle check: a muted or
+ * thread-blocked member can still report abuse. Only a blocked
+ * account is rejected (requireApprovedUser). One report per member
+ * per message; REPORT_HOURLY_MAX per hour; a voice attachment
+ * counts toward the same daily voice cap as thread voice notes.
+ * At least one of a written reason / a voice note is required.
+ */
+export async function publicChatReport(request, env, messageId) {
+  const { user } = await requireApprovedUser(request, env);
+  await ensureChatTables(env);
+  const target = await first(env,
+    `SELECT m.id, m.user_id, m.body, m.created_at, u.name AS name
+     FROM chat_messages m JOIN users u ON u.id = m.user_id
+     WHERE m.id = ?`, messageId);
+  if (!target) {
+    throw new ApiError(404, "report_message_not_found",
+      "That message is no longer available. It may already have "
+      + "been removed by the admin team. یہ پیغام اب موجود نہیں۔ "
+      + "ممکن ہے ایڈمن ٹیم نے اسے پہلے ہی ہٹا دیا ہو۔");
+  }
+  if (target.user_id === user.id) {
+    throw new ApiError(400, "report_own_message",
+      "You cannot report your own message. Long press it and "
+      + "choose Delete for me if you do not want to see it. "
+      + "آپ اپنے پیغام کی رپورٹ نہیں کر سکتے۔");
+  }
+  const already = await first(env,
+    `SELECT id FROM admin_thread_messages
+     WHERE user_id = ? AND kind = 'report' AND report_message_id = ?
+     LIMIT 1`, user.id, messageId);
+  if (already) {
+    return ok({
+      reported: true, alreadyReported: true,
+      message: "You already reported this message. The admin team "
+        + "can see your report in Message Admin team. آپ اس پیغام "
+        + "کی رپورٹ پہلے ہی کر چکے ہیں۔",
+    });
+  }
+  const body = await readBody(request, 1_700_000);
+  const reason = cleanString(
+    pick(body, "reason", "body", "text", "message"),
+    CHAT_MAX_LENGTH + 1);
+  if (reason.length > CHAT_MAX_LENGTH) {
+    throw new ApiError(400, "message_too_long",
+      `Reason is too long. Keep it under ${CHAT_MAX_LENGTH} characters.`);
+  }
+  const hasVoice = Boolean(String(
+    pick(body, "audioBase64", "audio_base64", "audio") ?? "").trim());
+  if (!reason && !hasVoice) {
+    throw new ApiError(400, "report_reason_required",
+      "Write a reason or record a voice note first, then tap "
+      + "Send report to admin team. پہلے وجہ لکھیں یا وائس نوٹ "
+      + "ریکارڈ کریں، پھر Send report to admin team پر ٹیپ کریں۔");
+  }
+  // Reuse the voice-note validation (format, 2 minutes, about
+  // 1 MB); the reason rides along as its caption.
+  const voice = hasVoice
+    ? cleanVoice({ ...body, body: reason }) : null;
+  await rateLimit(env, `chat-report:${user.id}`,
+    REPORT_HOURLY_MAX, 3600);
+  if (voice) {
+    await assertVoiceDailyLimit(env, user.id, voice.sizeBytes);
+  }
+  const authorName = target.name || "Member";
+  const when = pakistanDateTime(target.created_at);
+  const reportText = "Message report. Reported message by "
+    + authorName + (when ? ", " + when : "") + ": \""
+    + String(target.body || "") + "\" Reason: "
+    + (reason || "given in the attached voice note.")
+    + (voice && reason ? " Voice note attached." : "");
+  const id = crypto.randomUUID();
+  const now = nowIso();
+  try {
+    await run(env,
+      `INSERT INTO admin_thread_messages
+         (id, user_id, sender_type, sender_name, body, created_at,
+          read_by_user_at, kind, report_message_id, report_author_id,
+          report_author_name, report_body, report_message_at,
+          audio_base64, audio_mime, audio_duration_ms,
+          audio_size_bytes)
+       VALUES (?, ?, 'user', ?, ?, ?, ?, 'report', ?, ?, ?, ?, ?,
+         ?, ?, ?, ?)`,
+      id, user.id, user.name, reportText, now, now, target.id,
+      target.user_id, authorName, String(target.body || ""),
+      target.created_at || "",
+      voice ? voice.audioBase64 : null,
+      voice ? voice.mime : "",
+      voice ? voice.durationMs : null,
+      voice ? voice.sizeBytes : null);
+  } catch (err) {
+    // Concurrent duplicate: the unique report index caught it.
+    if (/unique|constraint/i.test(String(err?.message || err))) {
+      return ok({
+        reported: true, alreadyReported: true,
+        message: "You already reported this message. The admin "
+          + "team can see your report in Message Admin team. آپ اس "
+          + "پیغام کی رپورٹ پہلے ہی کر چکے ہیں۔",
+      });
+    }
+    throw err;
+  }
+  await logSecurityEvent(env, "message_reported", target.id, "",
+    user.id);
+  const row = await first(env,
+    `SELECT ${THREAD_COLS} FROM admin_thread_messages WHERE id = ?`,
+    id);
+  return ok({
+    reported: true, alreadyReported: false,
+    message: "Report sent to the admin team. You can see it in "
+      + "Message Admin team, and their reply will appear there. "
+      + "رپورٹ ایڈمن ٹیم کو بھیج دی گئی ہے۔ یہ آپ کے Message "
+      + "Admin team میں نظر آئے گی۔",
+    report: threadOut(row),
+  }, 201);
+}
+
 // ---------- Private thread with the admin team (approved users) ----------
 
+// List selects never carry the base64 audio itself.
+const THREAD_COLS = "seq, id, user_id, sender_type, sender_admin_id, "
+  + "sender_name, body, created_at, read_by_admin_at, read_by_user_at, "
+  + "audio_mime, audio_duration_ms, audio_size_bytes, "
+  + "kind, report_message_id, report_author_id, report_author_name, "
+  + "report_body, report_message_at, "
+  + "(audio_base64 IS NOT NULL AND audio_base64 != '') AS has_audio";
+
 function threadOut(row) {
+  const hasAudio = Boolean(row.has_audio)
+    || Boolean(row.audio_base64);
   return {
     id: row.id, seq: row.seq, senderType: row.sender_type,
     senderName: row.sender_name || (row.sender_type === "admin" ? "Admin team" : ""),
     body: row.body, createdAt: row.created_at,
+    type: hasAudio ? "voice" : "text",
+    hasAudio,
+    audioMime: row.audio_mime || "",
+    audioDurationMs: row.audio_duration_ms || 0,
+    durationMs: row.audio_duration_ms || 0,
+    audioSizeBytes: row.audio_size_bytes || 0,
+    // Message report snapshot (kind '' / isReport false normally).
+    // The readable report text is in body; these fields carry the
+    // quoted original separately for any client that wants it.
+    kind: row.kind || "",
+    isReport: row.kind === "report",
+    reportMessageId: row.report_message_id || "",
+    reportAuthorId: row.report_author_id || "",
+    reportAuthorName: row.report_author_name || "",
+    reportBody: row.report_body || "",
+    reportMessageAt: row.report_message_at || "",
   };
+}
+
+/** Unread message reports for the admin team (notification kind). */
+export async function unreadReportCount(env) {
+  await ensureChatTables(env);
+  const row = await first(env,
+    `SELECT COUNT(*) AS n FROM admin_thread_messages
+     WHERE kind = 'report' AND sender_type = 'user'
+       AND read_by_admin_at IS NULL`);
+  return Number(row?.n) || 0;
+}
+
+/** Validate a voice-note upload body; plain errors over the limits. */
+function cleanVoice(body) {
+  const audioBase64 = String(
+    pick(body, "audioBase64", "audio_base64", "audio") ?? "")
+    .replace(/\s+/g, "");
+  if (!audioBase64) {
+    throw new ApiError(400, "voice_required",
+      "Record a voice note first, then send it. "
+      + "پہلے وائس نوٹ ریکارڈ کریں، پھر بھیجیں۔");
+  }
+  const durationMs = Math.round(Number(
+    pick(body, "durationMs", "duration_ms") ?? 0));
+  if (!Number.isFinite(durationMs) || durationMs <= 0) {
+    throw new ApiError(400, "voice_duration_invalid",
+      "Voice note length could not be read. Please record it again.");
+  }
+  if (durationMs > VOICE_MAX_DURATION_MS + 2000) {
+    throw new ApiError(400, "voice_too_long",
+      "Voice note is too long. Maximum 2 minutes. "
+      + "Please record a shorter voice note. وائس نوٹ بہت لمبا "
+      + "ہے۔ زیادہ سے زیادہ 2 منٹ کا وائس نوٹ ریکارڈ کریں۔");
+  }
+  let mime = cleanString(
+    pick(body, "mimeType", "audioMime", "mime") ?? "audio/mp4", 60)
+    .toLowerCase();
+  if (!VOICE_MIME_TYPES.includes(mime)) {
+    throw new ApiError(400, "voice_type_invalid",
+      "Voice note format is not supported. Please record it in the app.");
+  }
+  if (mime === "audio/x-m4a" || mime === "audio/m4a") mime = "audio/mp4";
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(audioBase64)
+      || audioBase64.length % 4 !== 0) {
+    throw new ApiError(400, "voice_invalid",
+      "Voice note could not be read. Please record it again.");
+  }
+  const padding = audioBase64.endsWith("==") ? 2
+    : audioBase64.endsWith("=") ? 1 : 0;
+  const sizeBytes = (audioBase64.length / 4) * 3 - padding;
+  if (sizeBytes > VOICE_MAX_BYTES) {
+    throw new ApiError(400, "voice_too_large",
+      "Voice note is too large. Maximum about 1 MB, "
+      + "up to 2 minutes. Please record a shorter voice note. "
+      + "وائس نوٹ بہت بڑا ہے۔ چھوٹا وائس نوٹ ریکارڈ کریں۔");
+  }
+  // Optional caption text, same limit as a text message.
+  let caption = "";
+  const rawCaption = pick(body, "body", "text", "message");
+  if (rawCaption !== undefined) {
+    caption = cleanString(rawCaption, CHAT_MAX_LENGTH + 1);
+    if (caption.length > CHAT_MAX_LENGTH) {
+      throw new ApiError(400, "message_too_long",
+        `Message is too long. Keep it under ${CHAT_MAX_LENGTH} characters.`);
+    }
+  }
+  return { audioBase64, mime, durationMs, sizeBytes, caption };
+}
+
+// Last 90-day cleanup per thread in this isolate, so opening or
+// paging a thread does not run the UPDATE on every poll.
+const voiceCleanupAt = new Map();
+
+/**
+ * Remove voice audio blobs older than VOICE_RETENTION_DAYS from one
+ * thread. The message row stays as a readable text note (caption
+ * kept, with a plain note that the audio was deleted); only the
+ * base64 audio, mime and size leave D1. Runs on thread access
+ * (initial open / load older, not on `after` polls), at most once
+ * an hour per thread per isolate.
+ */
+export async function cleanupOldVoiceAudio(env, userId) {
+  const last = voiceCleanupAt.get(userId) || 0;
+  if (Date.now() - last < 60 * 60 * 1000) return;
+  voiceCleanupAt.set(userId, Date.now());
+  const cutoff = new Date(
+    Date.now() - VOICE_RETENTION_DAYS * 24 * 60 * 60 * 1000,
+  ).toISOString();
+  await run(env,
+    `UPDATE admin_thread_messages
+     SET audio_base64 = NULL, audio_mime = '', audio_size_bytes = NULL,
+       body = CASE
+         WHEN TRIM(body) = ''
+           THEN 'Voice note (audio deleted after 90 days)'
+         ELSE body || ' (voice note audio deleted after 90 days)'
+       END
+     WHERE user_id = ? AND audio_base64 IS NOT NULL
+       AND audio_base64 != '' AND created_at < ?`,
+    userId, cutoff);
 }
 
 export async function adminThreadList(request, env, url) {
@@ -142,19 +564,22 @@ export async function adminThreadList(request, env, url) {
   await ensureChatTables(env);
   const after = Number.parseInt(url.searchParams.get("after") || "", 10);
   const before = Number.parseInt(url.searchParams.get("before") || "", 10);
+  if (!(Number.isFinite(after) && after > 0)) {
+    await cleanupOldVoiceAudio(env, user.id);
+  }
   let rows;
   if (Number.isFinite(after) && after > 0) {
     rows = await all(env,
-      `SELECT * FROM admin_thread_messages WHERE user_id = ? AND seq > ?
+      `SELECT ${THREAD_COLS} FROM admin_thread_messages WHERE user_id = ? AND seq > ?
        ORDER BY seq ASC LIMIT 100`, user.id, after);
   } else if (Number.isFinite(before) && before > 0) {
     rows = await all(env,
-      `SELECT * FROM admin_thread_messages WHERE user_id = ? AND seq < ?
+      `SELECT ${THREAD_COLS} FROM admin_thread_messages WHERE user_id = ? AND seq < ?
        ORDER BY seq DESC LIMIT ?`, user.id, before, PAGE);
     rows.reverse();
   } else {
     rows = await all(env,
-      `SELECT * FROM admin_thread_messages WHERE user_id = ?
+      `SELECT ${THREAD_COLS} FROM admin_thread_messages WHERE user_id = ?
        ORDER BY seq DESC LIMIT ?`, user.id, PAGE);
     rows.reverse();
   }
@@ -170,14 +595,22 @@ export async function adminThreadList(request, env, url) {
       user.id, rows[0].seq);
     hasOlder = Boolean(older);
   }
-  return ok({ messages: rows.map(threadOut), hasOlder, maxLength: CHAT_MAX_LENGTH });
+  const blocked = await isAdminThreadBlocked(env, user.id);
+  return ok({
+    messages: rows.map(threadOut), hasOlder,
+    maxLength: CHAT_MAX_LENGTH,
+    adminThreadBlocked: blocked,
+    ...(blocked ? { notice: ADMIN_THREAD_BLOCKED_MESSAGE } : {}),
+  });
 }
 
 export async function adminThreadSend(request, env) {
   const { user } = await requireApprovedUser(request, env);
   await assertFeatureOn(env, "message-admin-team", "Message Admin team");
   await ensureChatTables(env);
-  // Muted users may still message the admin team (by design).
+  // Muted users may still message the admin team (by design), but a
+  // member blocked from the admin thread cannot send text or voice.
+  await assertAdminThreadNotBlocked(env, user.id);
   await rateLimit(env, `chat-admin-thread:${user.id}`, 15, 60);
   const text = cleanBody(await readBody(request, 8192));
   const id = crypto.randomUUID();
@@ -186,7 +619,7 @@ export async function adminThreadSend(request, env) {
        (id, user_id, sender_type, sender_name, body, created_at, read_by_user_at)
      VALUES (?, ?, 'user', ?, ?, ?, ?)`,
     id, user.id, user.name, text, nowIso(), nowIso());
-  const row = await first(env, "SELECT * FROM admin_thread_messages WHERE id = ?", id);
+  const row = await first(env, `SELECT ${THREAD_COLS} FROM admin_thread_messages WHERE id = ?`, id);
   return ok({ message: threadOut(row) }, 201);
 }
 
@@ -197,7 +630,13 @@ export async function chatSummary(request, env) {
   const row = await first(env,
     `SELECT COUNT(*) AS n FROM admin_thread_messages
      WHERE user_id = ? AND sender_type = 'admin' AND read_by_user_at IS NULL`, user.id);
-  return ok({ unreadAdminReplies: row?.n || 0, muted: await isMuted(env, user.id) });
+  const blocked = await isAdminThreadBlocked(env, user.id);
+  return ok({
+    unreadAdminReplies: row?.n || 0,
+    muted: await isMuted(env, user.id),
+    adminThreadBlocked: blocked,
+    ...(blocked ? { notice: ADMIN_THREAD_BLOCKED_MESSAGE } : {}),
+  });
 }
 
 // ---------- Admin side (chatModeration right; owner always) ----------
@@ -218,20 +657,31 @@ export async function adminChatThreads(request, env) {
     `SELECT u.id AS user_id, u.name AS name, u.status AS status,
        MAX(m.seq) AS last_seq, MAX(m.created_at) AS last_at,
        SUM(CASE WHEN m.sender_type = 'user' AND m.read_by_admin_at IS NULL THEN 1 ELSE 0 END) AS unread,
-       (mu.user_id IS NOT NULL) AS muted
+       SUM(CASE WHEN m.kind = 'report' AND m.sender_type = 'user' AND m.read_by_admin_at IS NULL THEN 1 ELSE 0 END) AS unread_reports,
+       (mu.user_id IS NOT NULL) AS muted,
+       (tb.user_id IS NOT NULL) AS thread_blocked
      FROM admin_thread_messages m
      JOIN users u ON u.id = m.user_id
      LEFT JOIN chat_mutes mu ON mu.user_id = m.user_id
-     GROUP BY u.id, u.name, u.status, mu.user_id
+     LEFT JOIN admin_thread_blocks tb ON tb.user_id = m.user_id
+     GROUP BY u.id, u.name, u.status, mu.user_id, tb.user_id
      ORDER BY last_seq DESC LIMIT 200`);
   const unreadTotal = rows.reduce((a, r) => a + (Number(r.unread) || 0), 0);
+  // Separate 'message report' count for the admin notification
+  // kind: unread reports are a subset of unreadTotal, so the plain
+  // chat count excludes them and one report never alerts twice.
+  const unreadReports = await unreadReportCount(env);
   return ok({
     threads: rows.map((r) => ({
       userId: r.user_id, name: r.name, status: r.status,
       lastMessageAt: r.last_at, unread: Number(r.unread) || 0,
+      unreadReports: Number(r.unread_reports) || 0,
       muted: Boolean(r.muted),
+      adminThreadBlocked: Boolean(r.thread_blocked),
     })),
     unreadTotal,
+    unreadReports,
+    unreadChatMessages: Math.max(0, unreadTotal - unreadReports),
   });
 }
 
@@ -241,19 +691,22 @@ export async function adminChatThread(request, env, url, userId) {
   if (!target) throw new ApiError(404, "user_not_found", "User not found.");
   const after = Number.parseInt(url.searchParams.get("after") || "", 10);
   const before = Number.parseInt(url.searchParams.get("before") || "", 10);
+  if (!(Number.isFinite(after) && after > 0)) {
+    await cleanupOldVoiceAudio(env, userId);
+  }
   let rows;
   if (Number.isFinite(after) && after > 0) {
     rows = await all(env,
-      `SELECT * FROM admin_thread_messages WHERE user_id = ? AND seq > ?
+      `SELECT ${THREAD_COLS} FROM admin_thread_messages WHERE user_id = ? AND seq > ?
        ORDER BY seq ASC LIMIT 100`, userId, after);
   } else if (Number.isFinite(before) && before > 0) {
     rows = await all(env,
-      `SELECT * FROM admin_thread_messages WHERE user_id = ? AND seq < ?
+      `SELECT ${THREAD_COLS} FROM admin_thread_messages WHERE user_id = ? AND seq < ?
        ORDER BY seq DESC LIMIT ?`, userId, before, PAGE);
     rows.reverse();
   } else {
     rows = await all(env,
-      `SELECT * FROM admin_thread_messages WHERE user_id = ?
+      `SELECT ${THREAD_COLS} FROM admin_thread_messages WHERE user_id = ?
        ORDER BY seq DESC LIMIT ?`, userId, PAGE);
     rows.reverse();
   }
@@ -271,6 +724,7 @@ export async function adminChatThread(request, env, url, userId) {
   return ok({
     user: { id: target.id, name: target.name, status: target.status },
     muted: await isMuted(env, userId),
+    adminThreadBlocked: await isAdminThreadBlocked(env, userId),
     messages: rows.map(threadOut), hasOlder, maxLength: CHAT_MAX_LENGTH,
   });
 }
@@ -288,7 +742,7 @@ export async function adminChatReply(request, env, userId) {
        (id, user_id, sender_type, sender_admin_id, sender_name, body, created_at, read_by_admin_at)
      VALUES (?, ?, 'admin', ?, 'Admin team', ?, ?, ?)`,
     id, userId, admin.id, text, now, now);
-  const row = await first(env, "SELECT * FROM admin_thread_messages WHERE id = ?", id);
+  const row = await first(env, `SELECT ${THREAD_COLS} FROM admin_thread_messages WHERE id = ?`, id);
   return ok({ message: threadOut(row) }, 201);
 }
 
@@ -316,16 +770,41 @@ export async function adminPublicChatList(request, env, url) {
   return ok({ messages: rows.map((r) => publicOut(r, "")), hasOlder });
 }
 
+/**
+ * Admin deletes one public message FOR EVERYONE: the row is
+ * hard-deleted from hosting. Reply quotes keep their copied
+ * name/text snapshot, so replies still read fine. Members have no
+ * delete-for-everyone; their delete-for-me/clear-for-me is
+ * stored only on their phone (prefs), with no backend table.
+ */
 export async function adminDeletePublicMessage(request, env, messageId) {
-  const admin = await requireChatAdmin(request, env);
+  await requireChatAdmin(request, env);
   const row = await first(env,
-    "SELECT id, user_id FROM chat_messages WHERE id = ? AND deleted_at IS NULL", messageId);
+    "SELECT id, user_id FROM chat_messages WHERE id = ?", messageId);
   if (!row) throw new ApiError(404, "message_not_found", "Message not found.");
-  await run(env,
-    "UPDATE chat_messages SET deleted_at = ?, deleted_by = ? WHERE id = ?",
-    nowIso(), admin.id, messageId);
+  await run(env, "DELETE FROM chat_messages WHERE id = ?", messageId);
   await logSecurityEvent(env, "chat_message_deleted", messageId, "", row.user_id);
   return ok({ deleted: true, message: "Message deleted." });
+}
+
+/**
+ * Clear public chat FOR EVERYONE (admin, chatModeration):
+ * hard-delete every public message row from hosting. Mutes and
+ * (Members' delete-for-me/clear-for-me marks live only in
+ * phone prefs, never on hosting.)
+ */
+export async function adminClearPublicChat(request, env) {
+  await requireChatAdmin(request, env);
+  const count = await first(env,
+    "SELECT COUNT(*) AS n FROM chat_messages");
+  await run(env, "DELETE FROM chat_messages");
+  const deleted = Number(count?.n) || 0;
+  await logSecurityEvent(env, "chat_public_cleared",
+    `${deleted} messages`, "", null);
+  return ok({
+    cleared: true, deletedMessages: deleted,
+    message: "Public chat cleared. All messages deleted.",
+  });
 }
 
 export async function adminSetMute(request, env, userId, muted) {
@@ -347,5 +826,204 @@ export async function adminSetMute(request, env, userId, muted) {
     message: muted
       ? `${target.name} is muted in public chat. They can still message the admin team.`
       : `${target.name} can write in public chat again.`,
+  });
+}
+
+// ---------- Voice notes (Message Admin team thread ONLY) ----------
+// No public-chat voice endpoint exists on purpose.
+
+async function insertVoice(env, userId, senderType, senderAdminId,
+                           senderName, voice, readColumn) {
+  const id = crypto.randomUUID();
+  const now = nowIso();
+  await run(env,
+    `INSERT INTO admin_thread_messages
+       (id, user_id, sender_type, sender_admin_id, sender_name, body,
+        created_at, ${readColumn}, audio_base64, audio_mime,
+        audio_duration_ms, audio_size_bytes)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    id, userId, senderType, senderAdminId, senderName, voice.caption,
+    now, now, voice.audioBase64, voice.mime, voice.durationMs,
+    voice.sizeBytes);
+  const row = await first(env,
+    `SELECT ${THREAD_COLS} FROM admin_thread_messages WHERE id = ?`, id);
+  return ok({ message: threadOut(row) }, 201);
+}
+
+/**
+ * Per-member daily voice hosting cap, shared by thread voice notes
+ * and report voice attachments (both store audio on thread rows
+ * sent by the member, so one query covers both).
+ */
+async function assertVoiceDailyLimit(env, userId, sizeBytes) {
+  const today = await first(env,
+    `SELECT COUNT(*) AS n,
+       COALESCE(SUM(audio_size_bytes), 0) AS bytes
+     FROM admin_thread_messages
+     WHERE user_id = ? AND sender_type = 'user'
+       AND audio_base64 IS NOT NULL
+       AND date(created_at, '+5 hours') = ?`,
+    userId, pakistanDate());
+  if ((today?.n || 0) >= VOICE_DAILY_MAX_COUNT
+      || (today?.bytes || 0) + sizeBytes > VOICE_DAILY_MAX_BYTES) {
+    throw new ApiError(429, "voice_daily_limit",
+      "You have reached today's voice note limit for the admin "
+      + "team (20 voice notes, about 10 MB in one day). "
+      + "Please write a text message, or send a voice note "
+      + "tomorrow. آج کی وائس نوٹ حد مکمل ہو گئی ہے۔");
+  }
+}
+
+/** Member sends a voice note to the admin team. */
+export async function adminThreadVoiceSend(request, env) {
+  const { user } = await requireApprovedUser(request, env);
+  await assertFeatureOn(env, "message-admin-team", "Message Admin team");
+  await ensureChatTables(env);
+  // Muted users may still message the admin team (by design), but a
+  // member blocked from the admin thread cannot send voice either.
+  await assertAdminThreadNotBlocked(env, user.id);
+  await rateLimit(env, `chat-admin-voice:${user.id}`, 15, 60);
+  const voice = cleanVoice(await readBody(request, 1_700_000));
+  await assertVoiceDailyLimit(env, user.id, voice.sizeBytes);
+  return insertVoice(env, user.id, "user", null, user.name, voice,
+    "read_by_user_at");
+}
+
+/** Admin replies with a voice note in one member's thread. */
+export async function adminChatVoiceReply(request, env, userId) {
+  const admin = await requireChatAdmin(request, env);
+  const target = await getUserById(env, userId);
+  if (!target) throw new ApiError(404, "user_not_found", "User not found.");
+  await rateLimit(env, `chat-admin-voice-reply:${admin.id}`, 60, 60);
+  const voice = cleanVoice(await readBody(request, 1_700_000));
+  return insertVoice(env, userId, "admin", admin.id, "Admin team",
+    voice, "read_by_admin_at");
+}
+
+function audioOut(row) {
+  return ok({
+    id: row.id,
+    audioBase64: row.audio_base64,
+    mimeType: row.audio_mime || "audio/mp4",
+    audioMime: row.audio_mime || "audio/mp4",
+    durationMs: row.audio_duration_ms || 0,
+    sizeBytes: row.audio_size_bytes || 0,
+  });
+}
+
+/** Member downloads voice audio from their OWN thread only. */
+export async function adminThreadVoiceAudio(request, env, messageId) {
+  const { user } = await requireApprovedUser(request, env);
+  await ensureChatTables(env);
+  const row = await first(env,
+    `SELECT id, audio_base64, audio_mime, audio_duration_ms,
+       audio_size_bytes
+     FROM admin_thread_messages
+     WHERE id = ? AND user_id = ?
+       AND audio_base64 IS NOT NULL AND audio_base64 != ''`,
+    messageId, user.id);
+  if (!row) {
+    throw new ApiError(404, "voice_not_found", "Voice note not found.");
+  }
+  return audioOut(row);
+}
+
+/** Admin downloads voice audio (chatModeration right). */
+export async function adminChatVoiceAudio(request, env, userId,
+                                          messageId) {
+  await requireChatAdmin(request, env);
+  const row = await first(env,
+    `SELECT id, audio_base64, audio_mime, audio_duration_ms,
+       audio_size_bytes
+     FROM admin_thread_messages
+     WHERE id = ? AND user_id = ?
+       AND audio_base64 IS NOT NULL AND audio_base64 != ''`,
+    messageId, userId);
+  if (!row) {
+    throw new ApiError(404, "voice_not_found", "Voice note not found.");
+  }
+  return audioOut(row);
+}
+
+export async function adminChatDeleteThreadMessage(request, env,
+                                                   userId, messageId) {
+  await requireChatAdmin(request, env);
+  const row = await first(env,
+    "SELECT id, (audio_base64 IS NOT NULL AND audio_base64 != '') "
+    + "AS has_audio FROM admin_thread_messages "
+    + "WHERE id = ? AND user_id = ?",
+    messageId, userId);
+  if (!row) {
+    throw new ApiError(404, "message_not_found", "Message not found.");
+  }
+  await run(env, "DELETE FROM admin_thread_messages WHERE id = ?",
+    messageId);
+  await logSecurityEvent(env, "chat_thread_message_deleted",
+    messageId, "", userId);
+  return ok({
+    deleted: true, audioDeleted: Boolean(row.has_audio),
+    message: "Message deleted.",
+  });
+}
+
+/**
+ * Clear one member's admin thread (admin only, chatModeration):
+ * hard-delete every message row in the thread, including all voice
+ * note audio blobs, so the hosting space is freed at once. The
+ * member cannot clear their own thread.
+ */
+export async function adminClearThread(request, env, userId) {
+  await requireChatAdmin(request, env);
+  const target = await getUserById(env, userId);
+  if (!target) throw new ApiError(404, "user_not_found", "User not found.");
+  const count = await first(env,
+    `SELECT COUNT(*) AS n,
+       SUM(CASE WHEN audio_base64 IS NOT NULL AND audio_base64 != ''
+         THEN 1 ELSE 0 END) AS voice
+     FROM admin_thread_messages WHERE user_id = ?`, userId);
+  await run(env,
+    "DELETE FROM admin_thread_messages WHERE user_id = ?", userId);
+  const deleted = Number(count?.n) || 0;
+  const voice = Number(count?.voice) || 0;
+  await logSecurityEvent(env, "chat_thread_cleared",
+    `${deleted} messages, ${voice} voice notes`, "", userId);
+  return ok({
+    cleared: true, deletedMessages: deleted, deletedVoiceNotes: voice,
+    message: "Chat cleared. All messages and voice notes deleted.",
+  });
+}
+
+/**
+ * Block/unblock a member from messaging the admin team (thread
+ * button in BCW Admin). Separate from the public chat mute and from
+ * the account block: the member's text and voice sends are rejected
+ * with a plain notice, while admin replies remain allowed.
+ */
+export async function adminSetAdminThreadBlock(request, env, userId,
+                                               blocked) {
+  const admin = await requireChatAdmin(request, env);
+  const target = await getUserById(env, userId);
+  if (!target) throw new ApiError(404, "user_not_found", "User not found.");
+  if (blocked) {
+    await run(env,
+      `INSERT INTO admin_thread_blocks (user_id, blocked_by, created_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         blocked_by = excluded.blocked_by,
+         created_at = excluded.created_at`,
+      userId, admin.id, nowIso());
+  } else {
+    await run(env, "DELETE FROM admin_thread_blocks WHERE user_id = ?",
+      userId);
+  }
+  await logSecurityEvent(env,
+    blocked ? "admin_thread_blocked" : "admin_thread_unblocked",
+    "", "", userId);
+  return ok({
+    adminThreadBlocked: blocked, userId,
+    message: blocked
+      ? `${target.name} is blocked from messaging the admin team. `
+        + "You can still reply to them."
+      : `${target.name} can message the admin team again.`,
   });
 }

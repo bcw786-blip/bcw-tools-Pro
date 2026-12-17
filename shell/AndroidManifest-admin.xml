@@ -50,6 +50,9 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Voice note replies in Message Admin team threads; asked
+         only when the admin taps Record voice note. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- Admin alerts job reschedule after reboot (AdminNotify). -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 </manifest>

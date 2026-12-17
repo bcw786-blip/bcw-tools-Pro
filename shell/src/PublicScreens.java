@@ -15,6 +15,9 @@ import android.telephony.TelephonyManager;
 import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -58,6 +61,10 @@ public final class PublicScreens {
         }
         ApiClient.putPref(act, "bcw_user_name", ApiClient.s(user, "name"));
         ApiClient.putPref(act, "bcw_user_email", email);
+        String whatsapp = ApiClient.s(user, "whatsapp");
+        if (!whatsapp.isEmpty()) {
+            ApiClient.putPref(act, "bcw_user_whatsapp", whatsapp);
+        }
         ApiClient.putPref(act, "bcw_user_city", ApiClient.s(user, "userCity"));
         String gender = ApiClient.s(user, "gender")
             .trim().toLowerCase(Locale.ENGLISH);
@@ -68,7 +75,7 @@ public final class PublicScreens {
         // is the source once POST /api/me/gender has succeeded).
     }
 
-    // ---------- gender (register, one-time gate, account) ----------
+    // ---------- gender (register and one-time gate only) ----------
     static final String[][] GENDERS = {
         {"male", "Male, \u0645\u0631\u062f"},
         {"female", "Female, \u0639\u0648\u0631\u062a"},
@@ -120,7 +127,7 @@ public final class PublicScreens {
      */
     public static Ui.Screen genderGate(final MainActivity act,
                                        final String status) {
-        final Ui.Screen screen = new Ui.Screen(act, "Gender / \u062c\u0646\u0633");
+        final Ui.Screen screen = new Ui.Screen(act, "Gender, \u062c\u0646\u0633");
         screen.line("Please select your gender. This is asked only once. "
             + "\u0628\u0631\u0627\u06c1 \u06a9\u0631\u0645 \u0627\u067e\u0646\u06cc "
             + "\u062c\u0646\u0633 \u0645\u0646\u062a\u062e\u0628 \u06a9\u0631\u06cc\u06ba\u06d4 "
@@ -271,8 +278,9 @@ public final class PublicScreens {
             act.navReset(new Ui.Factory() {
                 public Ui.Screen create() { return login(act); }
             });
-            act.announceCurrent(
-                "Your account is blocked. Please contact Blind Communication World.");
+            act.announceCurrent("Your account is blocked. Please "
+                + "contact Blind Communication World. "
+                + "\u0622\u067e \u06a9\u0627 \u0627\u06a9\u0627\u0624\u0646\u0679 \u0628\u0644\u0627\u06a9 \u06c1\u06d2\u06d4 \u0628\u0631\u0627\u06c1 \u06a9\u0631\u0645 Blind Communication World \u0633\u06d2 \u0631\u0627\u0628\u0637\u06c1 \u06a9\u0631\u06cc\u06ba\u06d4");
         } else if (status.equals("unverified")) {
             String email = ApiClient.s(user, "email");
             if (!email.isEmpty()) ApiClient.putPref(act, "bcw_pending_email", email);
@@ -346,19 +354,29 @@ public final class PublicScreens {
 
     // ---------- login / register / verify / waiting / forgot ----------
     public static Ui.Screen login(final MainActivity act) {
-        final Ui.Screen screen = new Ui.Screen(act, "Log in");
-        screen.hint("Log in with your email or WhatsApp number and your password.");
+        final Ui.Screen screen = new Ui.Screen(act, Lang.t(act, "login"));
+        screen.hint("Log in with your email or WhatsApp number and "
+            + "your password. If you have no account yet, tap No "
+            + "account yet? Register. If you forgot your password, "
+            + "tap Forgot password. "
+            + "\u0627\u067e\u0646\u06d2 \u0627\u06cc \u0645\u06cc\u0644 \u06cc\u0627 WhatsApp \u0646\u0645\u0628\u0631 \u0627\u0648\u0631 \u067e\u0627\u0633 \u0648\u0631\u0688 \u0633\u06d2 \u0644\u0627\u06af \u0627\u0646 \u06a9\u0631\u06cc\u06ba\u06d4 \u0627\u06af\u0631 \u0627\u06a9\u0627\u0624\u0646\u0679 \u0646\u06c1\u06cc\u06ba \u06c1\u06d2 \u062a\u0648 No account yet? Register \u067e\u0631 \u0679\u06cc\u067e \u06a9\u0631\u06cc\u06ba\u06d4 \u067e\u0627\u0633 \u0648\u0631\u0688 \u0628\u06be\u0648\u0644 \u06af\u0626\u06d2 \u06c1\u06cc\u06ba \u062a\u0648 Forgot password \u0627\u0633\u062a\u0639\u0645\u0627\u0644 \u06a9\u0631\u06cc\u06ba\u06d4");
+        Lang.addButton(screen, new Ui.Factory() {
+            public Ui.Screen create() { return login(act); }
+        });
         final EditText identifier = screen.field(
-            "Email or WhatsApp number", Ui.INPUT_EMAIL);
-        final EditText password = screen.field("Password", Ui.INPUT_PASSWORD);
+            Lang.t(act, "emailOrWhatsapp"), Ui.INPUT_EMAIL);
+        final EditText password = screen.field(
+            Lang.t(act, "password"), Ui.INPUT_PASSWORD);
         screen.placeStatus();
         final Button[] loginBtn = new Button[1];
-        loginBtn[0] = screen.button("Log in", new Ui.Action() {
+        loginBtn[0] = screen.button(Lang.t(act, "login"), new Ui.Action() {
             public void run() {
                 final String id = identifier.getText().toString().trim();
                 String pass = password.getText().toString();
                 if (id.isEmpty() || pass.isEmpty()) {
-                    screen.err("Email or WhatsApp number. Password.");
+                    screen.err("Write your email or WhatsApp number "
+                        + "and your password. "
+                        + "\u0627\u067e\u0646\u0627 \u0627\u06cc \u0645\u06cc\u0644 \u06cc\u0627 WhatsApp \u0646\u0645\u0628\u0631 \u0627\u0648\u0631 \u067e\u0627\u0633 \u0648\u0631\u0688 \u0644\u06a9\u06be\u06cc\u06ba\u06d4");
                     return;
                 }
                 if (id.contains("@")) ApiClient.putPref(act, "bcw_pending_email", id);
@@ -370,14 +388,14 @@ public final class PublicScreens {
                 });
             }
         });
-        screen.button("Forgot password", new Ui.Action() {
+        screen.button(Lang.t(act, "forgotPassword"), new Ui.Action() {
             public void run() {
                 act.navShow(new Ui.Factory() {
                     public Ui.Screen create() { return forgot(act); }
                 });
             }
         });
-        screen.button("No account yet? Register", new Ui.Action() {
+        screen.button(Lang.t(act, "noAccount"), new Ui.Action() {
             public void run() {
                 act.navShow(new Ui.Factory() {
                     public Ui.Screen create() { return register(act); }
@@ -415,38 +433,68 @@ public final class PublicScreens {
             });
     }
     public static Ui.Screen register(final MainActivity act) {
-        final Ui.Screen screen = new Ui.Screen(act, "Register");
-        final EditText name = screen.field("Full name", Ui.INPUT_TEXT);
-        final EditText email = screen.field("Email", Ui.INPUT_EMAIL,
-            "Use a Gmail address ending in @gmail.com. "
+        final Ui.Screen screen = new Ui.Screen(act, Lang.t(act, "register"));
+        screen.hint("Create your account. After registering, a "
+            + "verification code will be sent to your email. Then "
+            + "your account waits for admin approval before the app "
+            + "opens. "
+            + "\u0627\u067e\u0646\u0627 \u0627\u06a9\u0627\u0624\u0646\u0679 \u0628\u0646\u0627\u0626\u06cc\u06ba\u06d4 \u0631\u062c\u0633\u0679\u0631\u06cc\u0634\u0646 \u06a9\u06d2 \u0628\u0639\u062f \u0622\u067e \u06a9\u06d2 \u0627\u06cc \u0645\u06cc\u0644 \u067e\u0631 \u062a\u0635\u062f\u06cc\u0642\u06cc \u06a9\u0648\u0688 \u0628\u06be\u06cc\u062c\u0627 \u062c\u0627\u0626\u06d2 \u06af\u0627\u06d4 \u067e\u06be\u0631 \u0627\u06cc\u067e \u06a9\u06be\u0644\u0646\u06d2 \u0633\u06d2 \u067e\u06c1\u0644\u06d2 \u0627\u06a9\u0627\u0624\u0646\u0679 \u0627\u06cc\u0688\u0645\u0646 \u06a9\u06cc \u0645\u0646\u0638\u0648\u0631\u06cc \u06a9\u0627 \u0627\u0646\u062a\u0638\u0627\u0631 \u06a9\u0631\u06d2 \u06af\u0627\u06d4");
+        Lang.addButton(screen, new Ui.Factory() {
+            public Ui.Screen create() { return register(act); }
+        });
+        final EditText name = screen.field(
+            Lang.t(act, "fullName"), Ui.INPUT_TEXT,
+            "Write your real full name. This name is shown in "
+                + "public chat. "
+                + "\u0627\u067e\u0646\u0627 \u0627\u0635\u0644 \u0645\u06a9\u0645\u0644 \u0646\u0627\u0645 \u0644\u06a9\u06be\u06cc\u06ba\u06d4 \u06cc\u06c1\u06cc \u0646\u0627\u0645 Public chat \u0645\u06cc\u06ba \u0646\u0638\u0631 \u0622\u0626\u06d2 \u06af\u0627\u06d4");
+        final EditText email = screen.field(
+            Lang.t(act, "email"), Ui.INPUT_EMAIL,
+            "Use a Gmail address ending in @gmail.com. The "
+                + "verification code will be sent to this email. "
                 + "\u0635\u0631\u0641 Gmail \u0627\u06cc\u0688\u0631\u06cc\u0633 "
-                + "\u0627\u0633\u062a\u0639\u0645\u0627\u0644 \u06a9\u0631\u06cc\u06ba\u06d4");
+                + "\u0627\u0633\u062a\u0639\u0645\u0627\u0644 \u06a9\u0631\u06cc\u06ba\u06d4 "
+                + "\u0627\u0633 \u0627\u06cc \u0645\u06cc\u0644 \u067e\u0631 \u062a\u0635\u062f\u06cc\u0642\u06cc \u06a9\u0648\u0688 \u0628\u06be\u06cc\u062c\u0627 \u062c\u0627\u0626\u06d2 \u06af\u0627\u06d4");
         final String[] dial = dialFor(detectCountryIso(act));
         final String whatsappExample = "+" + dial[0] + " " + dial[1];
         final EditText whatsapp = screen.field(
-            "WhatsApp number", Ui.INPUT_PHONE,
+            Lang.t(act, "whatsappNumber"), Ui.INPUT_PHONE,
             "Write full number with country code, for example "
-                + whatsappExample);
+                + whatsappExample + ". Your WhatsApp number is "
+                + "never shown to other members. "
+                + "\u0627\u067e\u0646\u0627 \u0645\u06a9\u0645\u0644 \u0646\u0645\u0628\u0631 \u0645\u0644\u06a9 \u06a9\u06d2 \u06a9\u0648\u0688 \u06a9\u06d2 \u0633\u0627\u062a\u06be \u0644\u06a9\u06be\u06cc\u06ba\u06d4 \u0622\u067e \u06a9\u0627 WhatsApp \u0646\u0645\u0628\u0631 \u062f\u0648\u0633\u0631\u06d2 \u0645\u0645\u0628\u0631\u0632 \u06a9\u0648 \u06a9\u0628\u06be\u06cc \u0646\u06c1\u06cc\u06ba \u062f\u06a9\u06be\u0627\u06cc\u0627 \u062c\u0627\u062a\u0627\u06d4");
         whatsapp.setText("+" + dial[0]);
         whatsapp.setSelection(whatsapp.getText().length());
-        screen.subheading("Gender, \u062c\u0646\u0633");
+        screen.subheading(Lang.t(act, "gender"));
+        screen.hint("Choose your gender: Male, Female or Other. "
+            + "This is asked only once. "
+            + "\u0627\u067e\u0646\u06cc \u062c\u0646\u0633 \u0645\u0646\u062a\u062e\u0628 \u06a9\u0631\u06cc\u06ba: \u0645\u0631\u062f\u060c \u0639\u0648\u0631\u062a \u06cc\u0627 \u062f\u06cc\u06af\u0631\u06d4 \u06cc\u06c1 \u0635\u0631\u0641 \u0627\u06cc\u06a9 \u0628\u0627\u0631 \u067e\u0648\u0686\u06be\u0627 \u062c\u0627\u062a\u0627 \u06c1\u06d2\u06d4");
         final String[] selectedGender = {""};
         addGenderButtons(screen, selectedGender, null);
-        final EditText city = screen.field("Your city (optional)", Ui.INPUT_TEXT);
-        final EditText password = screen.field("Password", Ui.INPUT_PASSWORD,
-            "Password must be at least 8 characters long.");
+        final EditText city = screen.field(Lang.t(act, "yourCity"),
+            Ui.INPUT_TEXT,
+            "Optional. You can leave it empty. "
+                + "\u0627\u062e\u062a\u06cc\u0627\u0631\u06cc \u06c1\u06d2\u06d4 \u062e\u0627\u0644\u06cc \u0628\u06be\u06cc \u0686\u06be\u0648\u0691 \u0633\u06a9\u062a\u06d2 \u06c1\u06cc\u06ba\u06d4");
+        final EditText password = screen.field(
+            Lang.t(act, "password"), Ui.INPUT_PASSWORD,
+            "Password must be at least 8 characters long. Do not "
+                + "tell your password to anyone. "
+                + "\u067e\u0627\u0633 \u0648\u0631\u0688 \u06a9\u0645 \u0627\u0632 \u06a9\u0645 8 \u062d\u0631\u0648\u0641 \u06a9\u0627 \u06c1\u0648\u0646\u0627 \u0686\u0627\u06c1\u06cc\u06d2\u06d4 \u067e\u0627\u0633 \u0648\u0631\u0688 \u06a9\u0633\u06cc \u06a9\u0648 \u0646\u06c1 \u0628\u062a\u0627\u0626\u06cc\u06ba\u06d4");
         final EditText password2 = screen.field(
-            "Repeat password", Ui.INPUT_PASSWORD);
+            Lang.t(act, "repeatPassword"), Ui.INPUT_PASSWORD,
+            "Type the same password again. "
+                + "\u0648\u06c1\u06cc \u067e\u0627\u0633 \u0648\u0631\u0688 \u062f\u0648\u0628\u0627\u0631\u06c1 \u0644\u06a9\u06be\u06cc\u06ba\u06d4");
         screen.placeStatus();
         final Button[] btn = new Button[1];
-        btn[0] = screen.button("Create account", new Ui.Action() {
+        btn[0] = screen.button(Lang.t(act, "createAccount"), new Ui.Action() {
             public void run() {
                 String n = name.getText().toString().trim();
                 final String em = email.getText().toString().trim();
                 String wa = whatsapp.getText().toString().trim();
                 String pass = password.getText().toString();
                 if (n.isEmpty() || em.isEmpty() || wa.isEmpty() || pass.isEmpty()) {
-                    screen.err("Full name. Email. WhatsApp number. Password.");
+                    screen.err("Write your full name, email, WhatsApp "
+                        + "number and password. "
+                        + "\u0627\u067e\u0646\u0627 \u0645\u06a9\u0645\u0644 \u0646\u0627\u0645\u060c \u0627\u06cc \u0645\u06cc\u0644\u060c WhatsApp \u0646\u0645\u0628\u0631 \u0627\u0648\u0631 \u067e\u0627\u0633 \u0648\u0631\u0688 \u0644\u06a9\u06be\u06cc\u06ba\u06d4");
                     return;
                 }
                 if (!isGmail(em)) {
@@ -478,13 +526,16 @@ public final class PublicScreens {
                     return;
                 }
                 if (pass.length() < 8) {
-                    screen.err("Password must be at least 8 characters long. "
-                        + "Please make it longer.");
+                    screen.err("Password must be at least 8 characters "
+                        + "long. Please make it longer. "
+                        + "\u067e\u0627\u0633 \u0648\u0631\u0688 \u06a9\u0645 \u0627\u0632 \u06a9\u0645 8 \u062d\u0631\u0648\u0641 \u06a9\u0627 \u06c1\u0648\u0646\u0627 \u0686\u0627\u06c1\u06cc\u06d2\u06d4 \u0627\u0633\u06d2 \u0644\u0645\u0628\u0627 \u06a9\u0631\u06cc\u06ba\u06d4");
                     password.requestFocus();
                     return;
                 }
                 if (!pass.equals(password2.getText().toString())) {
-                    screen.err("The two passwords do not match. Please type them again.");
+                    screen.err("The two passwords do not match. "
+                        + "Please type them again. "
+                        + "\u062f\u0648\u0646\u0648\u06ba \u067e\u0627\u0633 \u0648\u0631\u0688 \u0627\u06cc\u06a9 \u062c\u06cc\u0633\u06d2 \u0646\u06c1\u06cc\u06ba \u06c1\u06cc\u06ba\u06d4 \u062f\u0648\u0628\u0627\u0631\u06c1 \u0644\u06a9\u06be\u06cc\u06ba\u06d4");
                     return;
                 }
                 final JSONObject payload = ApiClient.withDevice(act,
@@ -525,7 +576,7 @@ public final class PublicScreens {
                 });
             }
         });
-        screen.button("Already have an account? Log in", new Ui.Action() {
+        screen.button(Lang.t(act, "haveAccount"), new Ui.Action() {
             public void run() {
                 act.navReset(new Ui.Factory() {
                     public Ui.Screen create() { return login(act); }
@@ -537,19 +588,26 @@ public final class PublicScreens {
 
     /** Code only + Verify + Send a new code. Nothing else asked again. */
     public static Ui.Screen verify(final MainActivity act, String initialMessage) {
-        final Ui.Screen screen = new Ui.Screen(act, "Enter verification code");
-        screen.line("We sent a code to your email. Enter the code, then tap Verify.");
-        final EditText code = screen.field("Verification code", Ui.INPUT_NUMBER);
+        final Ui.Screen screen = new Ui.Screen(act, Lang.t(act, "verifyTitle"));
+        screen.line("We sent a 6-digit code to your email. Enter "
+            + "the code, then tap Verify. If you cannot find the "
+            + "email, check your Spam or Junk folder, or tap Send "
+            + "a new code. "
+            + "\u06c1\u0645 \u0646\u06d2 \u0622\u067e \u06a9\u06d2 \u0627\u06cc \u0645\u06cc\u0644 \u067e\u0631 6 \u06c1\u0646\u062f\u0633\u0648\u06ba \u06a9\u0627 \u06a9\u0648\u0688 \u0628\u06be\u06cc\u062c\u0627 \u06c1\u06d2\u06d4 \u06a9\u0648\u0688 \u0644\u06a9\u06be \u06a9\u0631 Verify \u067e\u0631 \u0679\u06cc\u067e \u06a9\u0631\u06cc\u06ba\u06d4 \u0627\u06cc \u0645\u06cc\u0644 \u0646\u06c1 \u0645\u0644\u06d2 \u062a\u0648 Spam \u06cc\u0627 Junk \u0641\u0648\u0644\u0688\u0631 \u0628\u06be\u06cc \u062f\u06cc\u06a9\u06be\u06cc\u06ba\u060c \u06cc\u0627 Send a new code \u067e\u0631 \u0679\u06cc\u067e \u06a9\u0631\u06cc\u06ba\u06d4");
+        final EditText code = screen.field(
+            Lang.t(act, "code"), Ui.INPUT_NUMBER);
         screen.placeStatus();
         if (initialMessage != null && !initialMessage.isEmpty()) {
             screen.err(initialMessage);
         }
         final Button[] verifyBtn = new Button[1];
-        verifyBtn[0] = screen.button("Verify", new Ui.Action() {
+        verifyBtn[0] = screen.button(Lang.t(act, "verify"), new Ui.Action() {
             public void run() {
                 String value = code.getText().toString().trim();
                 if (value.isEmpty()) {
-                    screen.err("Verification code");
+                    screen.err("Write the verification code from "
+                        + "your email. "
+                        + "\u0627\u067e\u0646\u06d2 \u0627\u06cc \u0645\u06cc\u0644 \u0633\u06d2 \u0622\u06cc\u0627 \u06c1\u0648\u0627 \u062a\u0635\u062f\u06cc\u0642\u06cc \u06a9\u0648\u0688 \u0644\u06a9\u06be\u06cc\u06ba\u06d4");
                     code.requestFocus();
                     return;
                 }
@@ -567,7 +625,7 @@ public final class PublicScreens {
             }
         });
         final Button[] resendBtn = new Button[1];
-        resendBtn[0] = screen.button("Send a new code", new Ui.Action() {
+        resendBtn[0] = screen.button(Lang.t(act, "resendCode"), new Ui.Action() {
             public void run() {
                 screen.busy(resendBtn[0], true);
                 screen.info("Sending a new code, please wait");
@@ -578,7 +636,10 @@ public final class PublicScreens {
                         screen.busy(resendBtn[0], false);
                         String msg = ApiClient.s(data, "message");
                         screen.ok(msg.isEmpty()
-                            ? "A new 6-digit code was sent to your email." : msg);
+                            ? "A new 6-digit code was sent to your "
+                                + "email. "
+                                + "\u0646\u06cc\u0627 6 \u06c1\u0646\u062f\u0633\u0648\u06ba \u06a9\u0627 \u06a9\u0648\u0688 \u0622\u067e \u06a9\u06d2 \u0627\u06cc \u0645\u06cc\u0644 \u067e\u0631 \u0628\u06be\u06cc\u062c\u0627 \u06af\u06cc\u0627 \u06c1\u06d2\u06d4"
+                            : msg);
                     }
                     public void onError(ApiClient.ApiException e) {
                         screen.busy(resendBtn[0], false);
@@ -587,7 +648,7 @@ public final class PublicScreens {
                 });
             }
         });
-        screen.button("Back to log in", new Ui.Action() {
+        screen.button(Lang.t(act, "backToLogin"), new Ui.Action() {
             public void run() {
                 ApiClient.setToken(act, "");
                 ApiClient.putPref(act, "bcw_user_status", "");
@@ -600,10 +661,12 @@ public final class PublicScreens {
     }
 
     public static Ui.Screen waiting(final MainActivity act) {
-        final Ui.Screen screen = new Ui.Screen(act, "Waiting for approval");
-        screen.line("Your email is verified. Your account is waiting for approval. "
-            + "This page checks automatically and will open the app as soon as "
-            + "you are approved.");
+        final Ui.Screen screen = new Ui.Screen(act, Lang.t(act, "waitingTitle"));
+        screen.line("Your email is verified. Your account is "
+            + "waiting for admin approval. This page checks "
+            + "automatically and will open the app as soon as you "
+            + "are approved. You do not need to register again. "
+            + "\u0622\u067e \u06a9\u0627 \u0627\u06cc \u0645\u06cc\u0644 \u062a\u0635\u062f\u06cc\u0642 \u0634\u062f\u06c1 \u06c1\u06d2\u06d4 \u0627\u06a9\u0627\u0624\u0646\u0679 \u0627\u06cc\u0688\u0645\u0646 \u06a9\u06cc \u0645\u0646\u0638\u0648\u0631\u06cc \u06a9\u0627 \u0627\u0646\u062a\u0638\u0627\u0631 \u06a9\u0631 \u0631\u06c1\u0627 \u06c1\u06d2\u06d4 \u06cc\u06c1 \u0635\u0641\u062d\u06c1 \u062e\u0648\u062f \u0686\u06cc\u06a9 \u06a9\u0631\u062a\u0627 \u06c1\u06d2 \u0627\u0648\u0631 \u0645\u0646\u0638\u0648\u0631\u06cc \u0645\u0644\u062a\u06d2 \u06c1\u06cc \u0627\u06cc\u067e \u06a9\u06be\u0644 \u062c\u0627\u0626\u06d2 \u06af\u06cc\u06d4 \u0622\u067e \u06a9\u0648 \u062f\u0648\u0628\u0627\u0631\u06c1 \u0631\u062c\u0633\u0679\u0631 \u06a9\u0631\u0646\u06d2 \u06a9\u06cc \u0636\u0631\u0648\u0631\u062a \u0646\u06c1\u06cc\u06ba\u06d4");
         screen.placeStatus();
         final Handler handler = new Handler(Looper.getMainLooper());
         final boolean[] stopped = {false};
@@ -618,13 +681,13 @@ public final class PublicScreens {
                 handler.postDelayed(poll[0], 5000);
             }
         };
-        screen.button("Check again", new Ui.Action() {
+        screen.button(Lang.t(act, "checkAgain"), new Ui.Action() {
             public void run() {
                 screen.info("Checking approval, please wait");
                 check.run();
             }
         });
-        screen.button("Log out", new Ui.Action() {
+        screen.button(Lang.t(act, "logout"), new Ui.Action() {
             public void run() {
                 ApiClient.setToken(act, "");
                 ApiClient.putPref(act, "bcw_user_status", "");
@@ -651,13 +714,17 @@ public final class PublicScreens {
                 if (stopped[0] || !act.isCurrent(screen)) return;
                 String status = statusOf(ApiClient.obj(data, "user"));
                 if (status.equals("approved")) {
-                    screen.announce("Approved. Opening BCW Tools Pro.");
+                    screen.announce("Approved. Opening BCW Tools "
+                        + "Pro. "
+                        + "\u0645\u0646\u0638\u0648\u0631\u06cc \u0645\u0644 \u06af\u0626\u06cc\u06d4 BCW Tools Pro \u06a9\u06be\u0644 \u0631\u06c1\u0627 \u06c1\u06d2\u06d4");
                     routeAfterAuth(act, data);
                 } else if (status.equals("blocked")) {
-                    screen.err("Your account is blocked. "
-                        + "Please contact Blind Communication World.");
+                    screen.err("Your account is blocked. Please "
+                        + "contact Blind Communication World. "
+                        + "\u0622\u067e \u06a9\u0627 \u0627\u06a9\u0627\u0624\u0646\u0679 \u0628\u0644\u0627\u06a9 \u06c1\u06d2\u06d4 \u0628\u0631\u0627\u06c1 \u06a9\u0631\u0645 Blind Communication World \u0633\u06d2 \u0631\u0627\u0628\u0637\u06c1 \u06a9\u0631\u06cc\u06ba\u06d4");
                 } else if (!silent) {
-                    screen.info("Waiting for approval");
+                    screen.info("Waiting for approval. "
+                        + "\u0645\u0646\u0638\u0648\u0631\u06cc \u06a9\u0627 \u0627\u0646\u062a\u0638\u0627\u0631 \u06c1\u06d2\u06d4");
                 }
             }
             public void onError(ApiClient.ApiException e) {
@@ -676,12 +743,16 @@ public final class PublicScreens {
     }
 
     public static Ui.Screen forgot(final MainActivity act) {
-        final Ui.Screen screen = new Ui.Screen(act, "Forgot password");
-        screen.line("Enter your email. We will send a code to set a new password.");
-        final EditText email = screen.field("Email", Ui.INPUT_EMAIL);
+        final Ui.Screen screen = new Ui.Screen(act, Lang.t(act, "forgotPassword"));
+        screen.line("Enter your email. We will send a code to "
+            + "set a new password. "
+            + "\u0627\u067e\u0646\u0627 \u0627\u06cc \u0645\u06cc\u0644 \u0644\u06a9\u06be\u06cc\u06ba\u06d4 \u06c1\u0645 \u0646\u06cc\u0627 \u067e\u0627\u0633 \u0648\u0631\u0688 \u0628\u0646\u0627\u0646\u06d2 \u06a9\u06d2 \u0644\u06cc\u06d2 \u06a9\u0648\u0688 \u0628\u06be\u06cc\u062c\u06cc\u06ba \u06af\u06d2\u06d4");
+        final EditText email = screen.field(
+            Lang.t(act, "email"), Ui.INPUT_EMAIL);
         screen.placeStatus();
         final Button[] btn = new Button[1];
-        btn[0] = screen.button("Send reset code", new Ui.Action() {
+        btn[0] = screen.button(Lang.t(act, "sendResetCode"),
+                new Ui.Action() {
             public void run() {
                 final String em = email.getText().toString().trim();
                 if (em.isEmpty()) { screen.err("Email"); return; }
@@ -702,22 +773,31 @@ public final class PublicScreens {
                     });
             }
         });
-        screen.button("Back", new Ui.Action() {
+        screen.button(Lang.t(act, "back"), new Ui.Action() {
             public void run() { act.navBack(); }
         });
         return screen;
     }
 
     public static Ui.Screen reset(final MainActivity act) {
-        final Ui.Screen screen = new Ui.Screen(act, "Set a new password");
-        screen.line("Enter the code from your email and your new password.");
-        final EditText code = screen.field("Verification code", Ui.INPUT_NUMBER);
-        final EditText password = screen.field("New password", Ui.INPUT_PASSWORD,
-            "Password must be at least 8 characters long.");
-        final EditText password2 = screen.field("Repeat new password", Ui.INPUT_PASSWORD);
+        final Ui.Screen screen = new Ui.Screen(act, Lang.t(act, "resetTitle"));
+        screen.line("Enter the code from your email and your new "
+            + "password. "
+            + "\u0627\u06cc \u0645\u06cc\u0644 \u0633\u06d2 \u0622\u06cc\u0627 \u06c1\u0648\u0627 \u06a9\u0648\u0688 \u0627\u0648\u0631 \u0627\u067e\u0646\u0627 \u0646\u06cc\u0627 \u067e\u0627\u0633 \u0648\u0631\u0688 \u0644\u06a9\u06be\u06cc\u06ba\u06d4");
+        final EditText code = screen.field(
+            Lang.t(act, "code"), Ui.INPUT_NUMBER);
+        final EditText password = screen.field(
+            Lang.t(act, "newPassword"), Ui.INPUT_PASSWORD,
+            "Password must be at least 8 characters long. "
+                + "\u067e\u0627\u0633 \u0648\u0631\u0688 \u06a9\u0645 \u0627\u0632 \u06a9\u0645 8 \u062d\u0631\u0648\u0641 \u06a9\u0627 \u06c1\u0648\u0646\u0627 \u0686\u0627\u06c1\u06cc\u06d2\u06d4");
+        final EditText password2 = screen.field(
+            Lang.t(act, "repeatNewPassword"),
+            Ui.INPUT_PASSWORD,
+            "Type the same new password again. "
+                + "\u0648\u06c1\u06cc \u0646\u06cc\u0627 \u067e\u0627\u0633 \u0648\u0631\u0688 \u062f\u0648\u0628\u0627\u0631\u06c1 \u0644\u06a9\u06be\u06cc\u06ba\u06d4");
         screen.placeStatus();
         final Button[] btn = new Button[1];
-        btn[0] = screen.button("Set new password", new Ui.Action() {
+        btn[0] = screen.button(Lang.t(act, "setNewPassword"), new Ui.Action() {
             public void run() {
                 String value = code.getText().toString().trim();
                 String pass = password.getText().toString();
@@ -726,12 +806,15 @@ public final class PublicScreens {
                     return;
                 }
                 if (pass.length() < 8) {
-                    screen.err("Password must be at least 8 characters long. "
-                        + "Please make it longer.");
+                    screen.err("Password must be at least 8 characters "
+                        + "long. Please make it longer. "
+                        + "\u067e\u0627\u0633 \u0648\u0631\u0688 \u06a9\u0645 \u0627\u0632 \u06a9\u0645 8 \u062d\u0631\u0648\u0641 \u06a9\u0627 \u06c1\u0648\u0646\u0627 \u0686\u0627\u06c1\u06cc\u06d2\u06d4 \u0627\u0633\u06d2 \u0644\u0645\u0628\u0627 \u06a9\u0631\u06cc\u06ba\u06d4");
                     return;
                 }
                 if (!pass.equals(password2.getText().toString())) {
-                    screen.err("The two passwords do not match. Please type them again.");
+                    screen.err("The two passwords do not match. "
+                        + "Please type them again. "
+                        + "\u062f\u0648\u0646\u0648\u06ba \u067e\u0627\u0633 \u0648\u0631\u0688 \u0627\u06cc\u06a9 \u062c\u06cc\u0633\u06d2 \u0646\u06c1\u06cc\u06ba \u06c1\u06cc\u06ba\u06d4 \u062f\u0648\u0628\u0627\u0631\u06c1 \u0644\u06a9\u06be\u06cc\u06ba\u06d4");
                     return;
                 }
                 screen.busy(btn[0], true);
@@ -756,7 +839,7 @@ public final class PublicScreens {
             }
         });
         final Button[] resendBtn = new Button[1];
-        resendBtn[0] = screen.button("Send a new code", new Ui.Action() {
+        resendBtn[0] = screen.button(Lang.t(act, "resendCode"), new Ui.Action() {
             public void run() {
                 screen.busy(resendBtn[0], true);
                 ApiClient.postNoAuth(act, "/api/auth/forgot",
@@ -773,7 +856,7 @@ public final class PublicScreens {
                     });
             }
         });
-        screen.button("Back", new Ui.Action() {
+        screen.button(Lang.t(act, "back"), new Ui.Action() {
             public void run() { act.navBack(); }
         });
         return screen;
@@ -783,7 +866,7 @@ public final class PublicScreens {
     public static Ui.Screen home(final MainActivity act) {
         return home(act, false);
     }
-    static Ui.Screen home(final MainActivity act, boolean offline) {
+    static Ui.Screen home(final MainActivity act, final boolean offline) {
         final Ui.Screen screen = new Ui.Screen(act, "BCW Tools Pro");
         if (offline) {
             screen.line("You are offline. Tools and File Manager work "
@@ -801,7 +884,7 @@ public final class PublicScreens {
         }
         String announcement = ApiClient.pref(act, "bcw_announcement");
         if (!announcement.isEmpty()) {
-            screen.subheading("Announcement");
+            screen.subheading(Lang.t(act, "announcement"));
             screen.line(announcement);
         }
         FeatureStates.refresh(act, new Runnable() {
@@ -823,7 +906,9 @@ public final class PublicScreens {
             chatBtn = null;
         } else {
             chatBtn = screen.button(
-                chatComingSoon ? "Chat, coming soon" : "Chat",
+                chatComingSoon
+                    ? Lang.t(act, "chat") + Lang.t(act, "comingSoon")
+                    : Lang.t(act, "chat"),
                 new Ui.Action() {
                 public void run() {
                     if (chatComingSoon) {
@@ -845,10 +930,9 @@ public final class PublicScreens {
                             if (act.isCurrent(screen) && chatBtn != null
                                     && !chatComingSoon) {
                                 chatBtn.setText(n > 0
-                                    ? "Chat, " + n + (n == 1
-                                        ? " unread message"
-                                        : " unread messages")
-                                    : "Chat");
+                                    ? Lang.t(act, "chat") + ", "
+                                        + Lang.unread(act, n)
+                                    : Lang.t(act, "chat"));
                             }
                         }
                         public void onError(ApiClient.ApiException e) {
@@ -863,9 +947,9 @@ public final class PublicScreens {
         };
 
         int toolCount = NativeTools.toolCount(act);
-        screen.button("Tools, total " + toolCount
-                + (toolCount == 1 ? " tool" : " tools")
-                + ". Opens the tool categories.", new Ui.Action() {
+        screen.button(Lang.fmt(act, toolCount == 1
+                ? "toolsButtonOne" : "toolsButtonMany", toolCount),
+                new Ui.Action() {
             public void run() {
                 act.navShow(new Ui.Factory() {
                     public Ui.Screen create() { return NativeTools.list(act); }
@@ -874,43 +958,53 @@ public final class PublicScreens {
         });
         screen.hint("Document Reader, notepad, calculator, voice recorder, "
             + "file manager, audio and video editors, and more.");
+        screen.button(Lang.t(act, "myProfileButton"), new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() { return myProfile(act); }
+                });
+            }
+        });
+
+        Lang.addButton(screen, new Ui.Factory() {
+            public Ui.Screen create() { return home(act, offline); }
+        });
 
         final boolean joinHidden =
             FeatureStates.isHidden(act, "join-section");
         final boolean joinComingSoon =
             !FeatureStates.isOn(act, "join-section");
         if (!joinHidden) {
-        screen.subheading("Join Blind Communication World");
+        screen.subheading(Lang.t(act, "joinHeading"));
         if (joinComingSoon) {
             screen.line(FeatureStates.comingSoonNotice(
                 "Join Blind Communication World"));
         } else {
-        screen.line("YouTube channel: Blind Communication World, "
-            + "@blindcommunicationworld");
-        screen.button("Open YouTube channel, Blind Communication World",
+        screen.line(Lang.t(act, "youtubeChannel")
+            + ": Blind Communication World, @blindcommunicationworld");
+        screen.button(Lang.t(act, "openYoutube"),
             new Ui.Action() {
             public void run() { openExternal(act, CHANNEL_URL); }
         });
-        screen.button("Subscribe to Blind Communication World on YouTube",
+        screen.button(Lang.t(act, "subscribeYoutube"),
             new Ui.Action() {
             public void run() { openExternal(act, CHANNEL_URL + "?sub_confirmation=1"); }
         });
-        screen.button("Join WhatsApp Channel, Blind Communication World",
+        screen.button(Lang.t(act, "joinWhatsappChannel"),
             new Ui.Action() {
             public void run() {
                 openExternal(act,
                     "https://whatsapp.com/channel/0029VaC4LCD4dTnG7AWQlS2a");
             }
         });
-        screen.button("Join WhatsApp Community, Blind Communication World",
+        screen.button(Lang.t(act, "joinWhatsappCommunity"),
             new Ui.Action() {
             public void run() {
                 openExternal(act,
                     "https://chat.whatsapp.com/GdiPEZUJaSeK3O4hQbQaeU");
             }
         });
-        screen.hint("Facebook group, mailing list and Google Groups "
-            + "links will be added here in a later update.");
+        screen.hint(Lang.t(act, "joinHintLater"));
         }
         }
 
@@ -921,13 +1015,15 @@ public final class PublicScreens {
         final boolean channelsHidden = FeatureStates.isHidden(
             act, "community-youtube-channels");
         if (!groupsHidden || !channelsHidden) {
-            screen.subheading("Community groups and channels");
+            screen.subheading(Lang.t(act, "communityHeading"));
             if (!groupsHidden) {
                 final boolean off = !FeatureStates.isOn(
                     act, "community-whatsapp-groups");
                 screen.button(off
-                        ? "Public WhatsApp Groups, coming soon"
-                        : "Public WhatsApp Groups", new Ui.Action() {
+                        ? Lang.t(act, "publicWhatsappGroups")
+                            + Lang.t(act, "comingSoon")
+                        : Lang.t(act, "publicWhatsappGroups"),
+                        new Ui.Action() {
                     public void run() {
                         act.navShow(new Ui.Factory() {
                             public Ui.Screen create() {
@@ -941,8 +1037,10 @@ public final class PublicScreens {
                 final boolean off = !FeatureStates.isOn(
                     act, "community-youtube-channels");
                 screen.button(off
-                        ? "YouTube Channels, coming soon"
-                        : "YouTube Channels", new Ui.Action() {
+                        ? Lang.t(act, "youtubeChannels")
+                            + Lang.t(act, "comingSoon")
+                        : Lang.t(act, "youtubeChannels"),
+                        new Ui.Action() {
                     public void run() {
                         act.navShow(new Ui.Factory() {
                             public Ui.Screen create() {
@@ -959,7 +1057,7 @@ public final class PublicScreens {
         final boolean videosComingSoon =
             !FeatureStates.isOn(act, "latest-videos");
         if (!videosHidden) {
-        screen.subheading("Latest videos");
+        screen.subheading(Lang.t(act, "latestVideos"));
         if (videosComingSoon) {
             screen.line(FeatureStates.comingSoonNotice("Latest videos"));
         } else {
@@ -968,7 +1066,7 @@ public final class PublicScreens {
         videosBox.setOrientation(android.widget.LinearLayout.VERTICAL);
         screen.add(videosBox);
         final android.widget.TextView loading =
-            Ui.lineText(act, "Loading. Please wait.");
+            Ui.lineText(act, Lang.t(act, "loading"));
         videosBox.addView(loading);
         ApiClient.get(act, "/api/videos", false, new ApiClient.Callback() {
             public void onOk(JSONObject data) {
@@ -977,7 +1075,8 @@ public final class PublicScreens {
                 JSONArray videos = ApiClient.arr(data, "videos");
                 if (videos.length() == 0) videos = ApiClient.arr(data, "items");
                 if (videos.length() == 0) {
-                    addVideoFallback(act, screen, videosBox);
+                    videosBox.addView(Ui.lineText(act,
+                        Lang.t(act, "noVideos")));
                     return;
                 }
                 for (int idx = 0; idx < Math.min(10, videos.length()); idx++) {
@@ -1026,88 +1125,683 @@ public final class PublicScreens {
                 videosBox.removeAllViews();
                 if (e.status == 0) {
                     videosBox.addView(Ui.lineText(act,
-                        "Latest videos need internet. You are offline "
-                        + "now; videos will load when you are back online."));
+                        Lang.t(act, "videosOffline")));
+                } else {
+                    videosBox.addView(Ui.lineText(act,
+                        Lang.t(act, "videosLoadFail")));
                 }
-                addVideoFallback(act, screen, videosBox);
             }
         });
 
         }
         }
-        screen.subheading("Account");
-        screen.line("Version " + ApiClient.installedVersionName(act));
-        screen.button(Changelog.BUTTON_LABEL, new Ui.Action() {
+        screen.subheading(Lang.t(act, "account"));
+        screen.line(Lang.t(act, "version") + " "
+            + ApiClient.installedVersionName(act));
+        screen.button(Lang.t(act, "whatsNew"), new Ui.Action() {
             public void run() { Changelog.open(act); }
         });
         String name = ApiClient.pref(act, "bcw_user_name");
         String email = ApiClient.pref(act, "bcw_user_email");
         if (!name.isEmpty() || !email.isEmpty()) {
-            screen.line("Logged in as: " + name
+            screen.line(Lang.t(act, "loggedInAs") + ": " + name
                 + (email.isEmpty() ? "" : ", " + email));
         }
-        screen.subheading("Gender, \u062c\u0646\u0633");
-        final String[] homeGender = {
-            genderLabel(ApiClient.pref(act, "bcw_user_gender")).isEmpty()
-                ? "" : ApiClient.pref(act, "bcw_user_gender")};
-        final android.widget.TextView genderLine = Ui.lineText(act,
-            homeGender[0].isEmpty() ? "Gender: not set"
-                : "Gender: " + genderLabel(homeGender[0]));
-        screen.add(genderLine);
-        final Button[][] genderBtns = new Button[1][];
-        genderBtns[0] = addGenderButtons(screen, homeGender,
-            new GenderPick() {
-                public void pick(final String value) {
-                    final String previous =
-                        ApiClient.pref(act, "bcw_user_gender");
-                    for (Button b : genderBtns[0]) b.setEnabled(false);
-                    ApiClient.post(act, "/api/me/gender",
-                        ApiClient.body("gender", value),
-                        new ApiClient.Callback() {
-                            public void onOk(JSONObject data) {
-                                for (Button b : genderBtns[0]) {
-                                    b.setEnabled(true);
-                                }
-                                ApiClient.putPref(act, "bcw_user_gender",
-                                    value);
-                                genderLine.setText("Gender: "
-                                    + genderLabel(value));
-                                screen.ok("Gender saved: "
-                                    + genderLabel(value) + ". "
-                                    + "\u062c\u0646\u0633 \u0645\u062d\u0641\u0648\u0638 "
-                                    + "\u06c1\u0648 \u06af\u0626\u06cc \u06c1\u06d2\u06d4");
-                            }
-                            public void onError(ApiClient.ApiException e) {
-                                for (Button b : genderBtns[0]) {
-                                    b.setEnabled(true);
-                                }
-                                homeGender[0] = previous;
-                                paintGenderButtons(genderBtns[0],
-                                    homeGender[0]);
-                                screen.err(e.getMessage());
-                            }
-                        });
+        screen.hint(Lang.t(act, "accountHint"));
+        screen.button(Lang.t(act, "logout"), new Ui.Action() {
+            public void run() {
+                ApiClient.setToken(act, "");
+                ApiClient.putPref(act, "bcw_user_status", "");
+                ApiClient.putPref(act, "bcw_user_gender", "");
+                act.navReset(new Ui.Factory() {
+                    public Ui.Screen create() { return login(act); }
+                });
+                act.announceCurrent(Lang.t(act, "loggedOut"));
+            }
+        });
+        return screen;
+    }
+    static void openExternal(MainActivity act, String url) {
+        try {
+            act.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (Exception e) {
+            act.announceCurrent("No app found to open this link.");
+        }
+    }
+
+    // ---------- community: WhatsApp groups / YouTube channels ----------
+    // ---------- profile (My profile + member profile) ----------
+    // Profile fields in visibility order. Defaults match the server:
+    // optional text fields public (shown only when filled), date of
+    // birth / gender / student / employed private, available to help
+    // and voice chat rooms public. Email and WhatsApp are always
+    // private, never shown to other members, and have NO toggle.
+    // Field edits apply only after admin approval; public/private
+    // choices apply immediately when sent.
+    private static final String[] PROFILE_KEYS = {
+        "qualification", "aboutMe", "hobbies", "occupation", "country",
+        "languages", "favouriteBook", "favouriteMusic", "favouriteFood",
+        "favouriteSport", "interests", "skills",
+        "isStudent", "isEmployed", "availableToHelp",
+        "interestedInVoiceChatRooms",
+        "dateOfBirth", "city", "gender"};
+    private static final String[] PROFILE_LABELS = {
+        "Qualification", "About me", "Hobbies", "Occupation", "Country",
+        "Languages", "Favourite book", "Favourite music",
+        "Favourite food", "Favourite sport", "Interests", "Skills",
+        "Student", "Employed", "Available to help others",
+        "Interested in voice chat rooms",
+        "Date of birth", "City", "Gender"};
+    private static final boolean[] PROFILE_PUBLIC_DEFAULTS = {
+        true, true, true, true, true, true, true, true, true, true,
+        true, true, false, false, true, true, false, true, false};
+    // Free-text fields: {key, label, hint, max, multiline 1/0}.
+    private static final String[][] PROFILE_TEXT_FIELDS = {
+        {"qualification", "Qualification (optional)",
+            "For example, Matric, FA, BA, MA, or your course name. "
+                + "Maximum 120 characters.", "120", "0"},
+        {"occupation", "Occupation (optional)",
+            "Your job or work, if you want to share it. "
+                + "Maximum 120 characters.", "120", "0"},
+        {"aboutMe", "About me (optional)",
+            "Write a little about yourself. Maximum 500 characters.",
+            "500", "1"},
+        {"hobbies", "Hobbies (optional)",
+            "For example, cricket, reading, music. "
+                + "Maximum 300 characters.", "300", "1"},
+        {"interests", "Interests (optional)",
+            "Things you are interested in. Maximum 300 characters.",
+            "300", "1"},
+        {"skills", "Skills (optional)",
+            "For example, typing, teaching, computer skills. "
+                + "Maximum 300 characters.", "300", "1"},
+        {"languages", "Languages (optional)",
+            "Languages you speak, for example Urdu, English, Punjabi. "
+                + "Maximum 200 characters.", "200", "0"},
+    };
+    private static final String[][] PROFILE_FAVOURITE_FIELDS = {
+        {"favouriteBook", "Favourite book (optional)",
+            "Maximum 200 characters.", "200", "0"},
+        {"favouriteMusic", "Favourite music (optional)",
+            "Maximum 200 characters.", "200", "0"},
+        {"favouriteFood", "Favourite food (optional)",
+            "Maximum 200 characters.", "200", "0"},
+        {"favouriteSport", "Favourite sport (optional)",
+            "Maximum 200 characters.", "200", "0"},
+    };
+    // Yes / No / Prefer not to say questions: {key, label}.
+    private static final String[][] PROFILE_YES_NO_FIELDS = {
+        {"isStudent", "Student"},
+        {"isEmployed", "Employed"},
+        {"availableToHelp", "Available to help others"},
+        {"interestedInVoiceChatRooms",
+            "Interested in voice chat rooms"},
+    };
+    private static final String[][] YES_NO_VALUES = {
+        {"yes", "Yes"}, {"no", "No"},
+        {"prefer_not_to_say", "Prefer not to say"},
+    };
+
+    private static int profileKeyIndex(String key) {
+        for (int i = 0; i < PROFILE_KEYS.length; i++) {
+            if (PROFILE_KEYS[i].equals(key)) return i;
+        }
+        return -1;
+    }
+    private static String profileLabel(String key) {
+        int i = profileKeyIndex(key);
+        return i < 0 ? key : PROFILE_LABELS[i];
+    }
+    private static String visibilityLabel(String label, boolean isPublic) {
+        return label + (isPublic
+            ? ", public. Tap to make private"
+            : ", private. Tap to make public");
+    }
+    /** One-swipe public/private toggle; applied immediately when
+     *  the profile is sent (privacy never waits for approval). */
+    private static Button addVisibilityToggle(final Ui.Screen screen,
+            final String label, final boolean[] state, final int index) {
+        final Button[] btn = new Button[1];
+        btn[0] = screen.button(visibilityLabel(label, state[index]),
+                new Ui.Action() {
+            public void run() {
+                state[index] = !state[index];
+                btn[0].setText(visibilityLabel(label, state[index]));
+                screen.announce(label + (state[index]
+                    ? " is now public. " : " is now private. ")
+                    + "Tap Send profile for approval to save this "
+                    + "choice. Public/private choices apply "
+                    + "immediately; profile changes wait for admin "
+                    + "approval.");
+            }
+        });
+        return btn[0];
+    }
+    private static void addProfileToggle(Ui.Screen screen, String key,
+            boolean[] visibility, Button[] toggles) {
+        int i = profileKeyIndex(key);
+        if (i >= 0) {
+            toggles[i] = addVisibilityToggle(
+                screen, PROFILE_LABELS[i], visibility, i);
+        }
+    }
+    /** One free-text profile field plus its public/private toggle. */
+    private static void addProfileTextField(Ui.Screen screen,
+            String[] spec, boolean[] visibility, Button[] toggles,
+            java.util.Map<String, EditText> fields) {
+        EditText field = screen.field(spec[1],
+            "1".equals(spec[4]) ? Ui.INPUT_MULTILINE : Ui.INPUT_TEXT,
+            spec[2]);
+        fields.put(spec[0], field);
+        addProfileToggle(screen, spec[0], visibility, toggles);
+    }
+    private static void paintYesNoButtons(Button[] btns, String label,
+                                           String selected) {
+        for (int i = 0; i < YES_NO_VALUES.length && i < btns.length; i++) {
+            if (btns[i] == null) continue;
+            btns[i].setText(label + ": " + YES_NO_VALUES[i][1]
+                + (YES_NO_VALUES[i][0].equals(selected)
+                    ? ", selected" : ""));
+        }
+    }
+    /** Yes / No / Prefer not to say selector, one swipe per choice. */
+    private static void addYesNoField(final Ui.Screen screen,
+            final String[] spec, boolean[] visibility, Button[] toggles,
+            java.util.Map<String, String[]> answers,
+            java.util.Map<String, Button[]> answerBtns) {
+        final String label = spec[1];
+        final String[] selected = {""};
+        answers.put(spec[0], selected);
+        final Button[] btns = new Button[YES_NO_VALUES.length];
+        answerBtns.put(spec[0], btns);
+        for (int i = 0; i < YES_NO_VALUES.length; i++) {
+            final String value = YES_NO_VALUES[i][0];
+            final String valueLabel = YES_NO_VALUES[i][1];
+            btns[i] = screen.button(label + ": " + valueLabel,
+                    new Ui.Action() {
+                public void run() {
+                    selected[0] = value;
+                    paintYesNoButtons(btns, label, selected[0]);
+                    screen.announce(label + ": " + valueLabel
+                        + ", selected");
                 }
             });
-        // Full-name change request follows Feature control.
-        if (!FeatureStates.isHidden(act, "name-change")) {
-        screen.subheading("Name change");
+        }
+        addProfileToggle(screen, spec[0], visibility, toggles);
+    }
+
+    private static boolean validDateOfBirth(String value) {
+        if (!value.matches("\\d{4}-\\d{2}-\\d{2}")) return false;
+        try {
+            SimpleDateFormat f =
+                new SimpleDateFormat("yyyy-MM-dd", Locale.ENGLISH);
+            f.setLenient(false);
+            Date d = f.parse(value);
+            if (d == null || !f.format(d).equals(value)) return false;
+            int year = Integer.parseInt(value.substring(0, 4));
+            String today = f.format(new Date());
+            return year >= 1900 && value.compareTo(today) < 0;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+    /** "1990-05-17" -> "17 May 1990" for speaking; raw value if odd. */
+    static String dateOfBirthText(String value) {
+        if (value == null || value.trim().isEmpty()) return "";
+        try {
+            SimpleDateFormat in =
+                new SimpleDateFormat("yyyy-MM-dd", Locale.ENGLISH);
+            in.setLenient(false);
+            Date d = in.parse(value.trim());
+            if (d == null) return value;
+            return new SimpleDateFormat("d MMMM yyyy", Locale.ENGLISH)
+                .format(d);
+        } catch (Exception e) {
+            return value;
+        }
+    }
+
+    private static android.widget.LinearLayout.LayoutParams bodyLineParams(
+            MainActivity act) {
+        android.widget.LinearLayout.LayoutParams p =
+            new android.widget.LinearLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+        p.topMargin = Math.round(12
+            * act.getResources().getDisplayMetrics().density);
+        return p;
+    }
+
+    /** Plain submitted-changes list for the pending banner. */
+    private static String profileChangeValue(String field, String value) {
+        if (value == null || value.trim().isEmpty()) return "not given";
+        if ("gender".equals(field)) {
+            String label = genderLabel(value);
+            return label.isEmpty() ? value : label;
+        }
+        if ("dateOfBirth".equals(field)) return dateOfBirthText(value);
+        if ("yes".equals(value)) return "Yes";
+        if ("no".equals(value)) return "No";
+        if ("prefer_not_to_say".equals(value)) {
+            return "Prefer not to say";
+        }
+        return value;
+    }
+    private static String pendingProfileText(JSONObject pending) {
+        JSONObject changes = ApiClient.obj(pending, "changes");
+        if (changes.length() == 0) return "";
+        StringBuilder sb = new StringBuilder(
+            "Profile approval pending. Waiting for admin approval. "
+            + "Submitted changes:");
+        JSONObject nameChange = ApiClient.obj(changes, "name");
+        if (nameChange.length() > 0) {
+            sb.append(" Name: ")
+                .append(profileChangeValue("name",
+                    ApiClient.s(nameChange, "old")))
+                .append(" to ")
+                .append(profileChangeValue("name",
+                    ApiClient.s(nameChange, "new")))
+                .append(".");
+        }
+        for (int i = 0; i < PROFILE_KEYS.length; i++) {
+            JSONObject change = ApiClient.obj(changes, PROFILE_KEYS[i]);
+            if (change.length() == 0) continue;
+            sb.append(" ").append(PROFILE_LABELS[i]).append(": ")
+                .append(profileChangeValue(PROFILE_KEYS[i],
+                    ApiClient.s(change, "old")))
+                .append(" to ")
+                .append(profileChangeValue(PROFILE_KEYS[i],
+                    ApiClient.s(change, "new")))
+                .append(".");
+        }
+        sb.append(" These changes will show only after the admin ")
+            .append("approves them. Your current profile is shown ")
+            .append("below. Sending again replaces the waiting ")
+            .append("changes. ")
+            .append("\u06cc\u06c1 \u062a\u0628\u062f\u06cc\u0644\u06cc\u0627\u06ba \u0627\u06cc\u0688\u0645\u0646 \u06a9\u06cc \u0645\u0646\u0638\u0648\u0631\u06cc \u06a9\u06d2 \u0628\u0639\u062f \u0646\u0638\u0631 \u0622\u0626\u06cc\u06ba \u06af\u06cc\u06d4 \u062f\u0648\u0628\u0627\u0631\u06c1 \u0628\u06be\u06cc\u062c\u0646\u06d2 \u0633\u06d2 \u0627\u0646\u062a\u0638\u0627\u0631 \u0648\u0627\u0644\u06cc \u062a\u0628\u062f\u06cc\u0644\u06cc\u0627\u06ba \u0628\u062f\u0644 \u062c\u0627\u0626\u06cc\u06ba \u06af\u06cc\u06d4");
+        return sb.toString();
+    }
+    private static void paintPendingProfile(
+            android.widget.TextView pendingLine, JSONObject data) {
+        JSONObject pending = ApiClient.obj(data, "pendingRequest");
+        if (pending.length() == 0) {
+            pending = ApiClient.obj(
+                ApiClient.obj(data, "profile"), "pendingRequest");
+        }
+        String text = pendingProfileText(pending);
+        pendingLine.setText(text);
+        pendingLine.setVisibility(
+            text.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
+    /**
+     * My profile: name, private email/WhatsApp (no public option,
+     * ever), rich optional categories each with a public/private
+     * toggle, yes/no questions, Send profile for approval, then the
+     * name-change request (same bundled approval). Fields show
+     * current approved values; a banner lists submitted changes
+     * waiting for approval.
+     */
+    public static Ui.Screen myProfile(final MainActivity act) {
+        final Ui.Screen screen =
+            new Ui.Screen(act, Lang.t(act, "myProfile"));
+        screen.hint("All profile details are optional. Changes show "
+            + "only after admin approval. Public/private choices "
+            + "apply immediately when you send them, so making "
+            + "something private never waits. Public means other "
+            + "approved members can see it on your profile. Private "
+            + "means only you and the admin team can see it. Your "
+            + "email and WhatsApp are always private, have no public "
+            + "option, and are never shown to other members. "
+            + "\u067e\u0631\u0648\u0641\u0627\u0626\u0644 \u06a9\u06cc \u062a\u0645\u0627\u0645 \u062a\u0641\u0635\u06cc\u0644\u0627\u062a \u0627\u062e\u062a\u06cc\u0627\u0631\u06cc \u06c1\u06cc\u06ba\u06d4 \u062a\u0628\u062f\u06cc\u0644\u06cc\u0627\u06ba \u0627\u06cc\u0688\u0645\u0646 \u06a9\u06cc \u0645\u0646\u0638\u0648\u0631\u06cc \u06a9\u06d2 \u0628\u0639\u062f \u0646\u0638\u0631 \u0622\u0626\u06cc\u06ba \u06af\u06cc\u06d4 Public \u06cc\u0627 private \u06a9\u0627 \u0627\u0646\u062a\u062e\u0627\u0628 \u0641\u0648\u0631\u0627\u064b \u0644\u0627\u06af\u0648 \u06c1\u0648\u062a\u0627 \u06c1\u06d2\u06d4 Public \u06a9\u0627 \u0645\u0637\u0644\u0628 \u06c1\u06d2 \u062f\u0648\u0633\u0631\u06d2 \u0645\u0646\u0638\u0648\u0631 \u0634\u062f\u06c1 \u0645\u0645\u0628\u0631\u0632 \u062f\u06cc\u06a9\u06be \u0633\u06a9\u062a\u06d2 \u06c1\u06cc\u06ba\u060c private \u06a9\u0627 \u0645\u0637\u0644\u0628 \u06c1\u06d2 \u0635\u0631\u0641 \u0622\u067e \u0627\u0648\u0631 \u0627\u06cc\u0688\u0645\u0646 \u0679\u06cc\u0645\u06d4 \u0622\u067e \u06a9\u0627 \u0627\u06cc \u0645\u06cc\u0644 \u0627\u0648\u0631 WhatsApp \u06c1\u0645\u06cc\u0634\u06c1 private \u06c1\u06cc\u06ba \u0627\u0648\u0631 \u062f\u0648\u0633\u0631\u06d2 \u0645\u0645\u0628\u0631\u0632 \u06a9\u0648 \u06a9\u0628\u06be\u06cc \u0646\u06c1\u06cc\u06ba \u062f\u06a9\u06be\u0627\u0626\u06d2 \u062c\u0627\u062a\u06d2\u06d4");
+        Lang.addButton(screen, new Ui.Factory() {
+            public Ui.Screen create() { return myProfile(act); }
+        });
+        String savedName = ApiClient.pref(act, "bcw_user_name");
+        final android.widget.TextView nameLine = screen.line(
+            Lang.t(act, "name") + ": "
+            + (savedName.isEmpty() ? Lang.t(act, "loading") : savedName));
+        String savedEmail = ApiClient.pref(act, "bcw_user_email");
+        final android.widget.TextView emailLine = screen.line(
+            Lang.t(act, "email") + ": "
+            + (savedEmail.isEmpty() ? Lang.t(act, "loading") : savedEmail)
+            + ". " + Lang.t(act, "privateNeverShown"));
+        String savedWhatsapp = ApiClient.pref(act, "bcw_user_whatsapp");
+        final android.widget.TextView whatsappLine = screen.line(
+            Lang.t(act, "whatsappShort") + ": "
+            + (savedWhatsapp.isEmpty()
+                ? Lang.t(act, "loading") : savedWhatsapp)
+            + ". " + Lang.t(act, "privateNeverShown"));
+        final android.widget.TextView pendingLine = screen.line("");
+        pendingLine.setVisibility(View.GONE);
+
+        final boolean[] visibility = PROFILE_PUBLIC_DEFAULTS.clone();
+        final Button[] toggles = new Button[PROFILE_KEYS.length];
+        final java.util.Map<String, EditText> fields =
+            new java.util.HashMap<String, EditText>();
+        final java.util.Map<String, String[]> answers =
+            new java.util.HashMap<String, String[]>();
+        final java.util.Map<String, Button[]> answerBtns =
+            new java.util.HashMap<String, Button[]>();
+
+        screen.subheading(Lang.t(act, "profileDetails"));
+        for (String[] spec : PROFILE_TEXT_FIELDS) {
+            addProfileTextField(screen, spec, visibility, toggles,
+                fields);
+        }
+        screen.subheading(Lang.t(act, "favourites"));
+        for (String[] spec : PROFILE_FAVOURITE_FIELDS) {
+            addProfileTextField(screen, spec, visibility, toggles,
+                fields);
+        }
+        screen.subheading(Lang.t(act, "place"));
+        final EditText city = screen.field("City (optional)",
+            Ui.INPUT_TEXT,
+            "The city you write here. Your phone location city is "
+                + "never shown on your profile. Maximum 100 "
+                + "characters. "
+                + "\u06cc\u06c1\u0627\u06ba \u0648\u06c1 \u0634\u06c1\u0631 \u0644\u06a9\u06be\u06cc\u06ba \u062c\u0648 \u0622\u067e \u0686\u0627\u06c1\u062a\u06d2 \u06c1\u06cc\u06ba\u06d4 \u0641\u0648\u0646 \u06a9\u06d2 \u0645\u0642\u0627\u0645 \u0648\u0627\u0644\u0627 \u0634\u06c1\u0631 \u0622\u067e \u06a9\u06cc \u067e\u0631\u0648\u0641\u0627\u0626\u0644 \u067e\u0631 \u06a9\u0628\u06be\u06cc \u0646\u06c1\u06cc\u06ba \u062f\u06a9\u06be\u0627\u06cc\u0627 \u062c\u0627\u062a\u0627\u06d4");
+        city.setText(ApiClient.pref(act, "bcw_user_city"));
+        fields.put("city", city);
+        addProfileToggle(screen, "city", visibility, toggles);
+        addProfileTextField(screen,
+            new String[]{"country", "Country (optional)",
+                "Maximum 100 characters.", "100", "0"},
+            visibility, toggles, fields);
+        screen.subheading(Lang.t(act, "dobGender"));
+        final EditText dateOfBirth = screen.field(
+            "Date of birth (optional)", Ui.INPUT_TEXT,
+            "Write year, month, day like 1990-05-17. Leave empty if "
+                + "you do not want to add it. "
+                + "\u0633\u0627\u0644\u060c \u0645\u06c1\u06cc\u0646\u06c1\u060c \u062f\u0646 \u0627\u0633 \u0637\u0631\u062d \u0644\u06a9\u06be\u06cc\u06ba: 1990-05-17\u06d4 \u0646\u06c1 \u0634\u0627\u0645\u0644 \u06a9\u0631\u0646\u0627 \u0686\u0627\u06c1\u06cc\u06ba \u062a\u0648 \u062e\u0627\u0644\u06cc \u0686\u06be\u0648\u0691 \u062f\u06cc\u06ba\u06d4");
+        fields.put("dateOfBirth", dateOfBirth);
+        addProfileToggle(screen, "dateOfBirth", visibility, toggles);
+        screen.hint("Gender: choose Male, Female or Other. A gender "
+            + "change is part of the approval request. "
+            + "\u062c\u0646\u0633: \u0645\u0631\u062f\u060c \u0639\u0648\u0631\u062a \u06cc\u0627 \u062f\u06cc\u06af\u0631 \u0645\u0646\u062a\u062e\u0628 \u06a9\u0631\u06cc\u06ba\u06d4 \u062c\u0646\u0633 \u06a9\u06cc \u062a\u0628\u062f\u06cc\u0644\u06cc \u0628\u06be\u06cc \u0645\u0646\u0638\u0648\u0631\u06cc \u06a9\u06cc \u062f\u0631\u062e\u0648\u0627\u0633\u062a \u06a9\u0627 \u062d\u0635\u06c1 \u06c1\u06d2\u06d4");
+        final String[] selectedGender = {
+            ApiClient.pref(act, "bcw_user_gender")};
+        final Button[] genderBtns =
+            addGenderButtons(screen, selectedGender, null);
+        addProfileToggle(screen, "gender", visibility, toggles);
+        screen.subheading(Lang.t(act, "yesNoQuestions"));
+        screen.hint("For each question choose Yes, No or Prefer not "
+            + "to say. All are optional. "
+            + "\u06c1\u0631 \u0633\u0648\u0627\u0644 \u06a9\u06d2 \u0644\u06cc\u06d2 Yes\u060c No \u06cc\u0627 Prefer not to say \u0645\u0646\u062a\u062e\u0628 \u06a9\u0631\u06cc\u06ba\u06d4 \u0633\u0628 \u0627\u062e\u062a\u06cc\u0627\u0631\u06cc \u06c1\u06cc\u06ba\u06d4");
+        for (String[] spec : PROFILE_YES_NO_FIELDS) {
+            addYesNoField(screen, spec, visibility, toggles,
+                answers, answerBtns);
+        }
+        screen.hint("Tap Send profile for approval when you are "
+            + "ready. Your changes will show only after the admin "
+            + "approves them. Public/private choices apply "
+            + "immediately. "
+            + "\u062a\u06cc\u0627\u0631 \u06c1\u0648\u06ba \u062a\u0648 Send profile for approval \u067e\u0631 \u0679\u06cc\u067e \u06a9\u0631\u06cc\u06ba\u06d4 \u062a\u0628\u062f\u06cc\u0644\u06cc\u0627\u06ba \u0627\u06cc\u0688\u0645\u0646 \u06a9\u06cc \u0645\u0646\u0638\u0648\u0631\u06cc \u06a9\u06d2 \u0628\u0639\u062f \u0646\u0638\u0631 \u0622\u0626\u06cc\u06ba \u06af\u06cc\u060c public \u06cc\u0627 private \u06a9\u0627 \u0627\u0646\u062a\u062e\u0627\u0628 \u0641\u0648\u0631\u0627\u064b \u0644\u0627\u06af\u0648 \u06c1\u0648\u06af\u0627\u06d4");
+        screen.placeStatus();
+        final boolean[] loaded = {false};
+        final Button[] saveBtn = new Button[1];
+        saveBtn[0] = screen.button(Lang.t(act, "sendProfile"),
+                new Ui.Action() {
+            public void run() {
+                if (!loaded[0]) {
+                    screen.err("Your profile is still loading. "
+                        + "Please wait, then tap Send profile for "
+                        + "approval again.");
+                    return;
+                }
+                JSONObject payload = new JSONObject();
+                try {
+                    String[][] allText = new String[
+                        PROFILE_TEXT_FIELDS.length
+                        + PROFILE_FAVOURITE_FIELDS.length + 1][];
+                    int n = 0;
+                    for (String[] spec : PROFILE_TEXT_FIELDS) {
+                        allText[n++] = spec;
+                    }
+                    for (String[] spec : PROFILE_FAVOURITE_FIELDS) {
+                        allText[n++] = spec;
+                    }
+                    allText[n] = new String[]{"country", "Country",
+                        "", "100", "0"};
+                    for (String[] spec : allText) {
+                        EditText field = fields.get(spec[0]);
+                        String value = field == null ? ""
+                            : field.getText().toString().trim();
+                        int max = Integer.parseInt(spec[3]);
+                        if (value.length() > max) {
+                            screen.err(profileLabel(spec[0])
+                                + " is too long. Keep it under " + max
+                                + " characters.");
+                            if (field != null) field.requestFocus();
+                            return;
+                        }
+                        payload.put(spec[0], value);
+                    }
+                    String cityValue = city.getText().toString().trim();
+                    if (cityValue.length() > 100) {
+                        screen.err("City is too long. "
+                            + "Keep it under 100 characters.");
+                        city.requestFocus();
+                        return;
+                    }
+                    payload.put("city", cityValue);
+                    String dobValue =
+                        dateOfBirth.getText().toString().trim();
+                    if (!dobValue.isEmpty()
+                            && !validDateOfBirth(dobValue)) {
+                        screen.err("Date of birth must be written like "
+                            + "1990-05-17, year, month, day, and must "
+                            + "be a real date in the past. Leave it "
+                            + "empty if you do not want to add it.");
+                        dateOfBirth.requestFocus();
+                        return;
+                    }
+                    payload.put("dateOfBirth", dobValue);
+                    if (genderLabel(selectedGender[0]).isEmpty()) {
+                        screen.err("Please choose your gender: Male, "
+                            + "Female or Other.");
+                        return;
+                    }
+                    payload.put("gender", selectedGender[0]);
+                    for (String[] spec : PROFILE_YES_NO_FIELDS) {
+                        String[] answer = answers.get(spec[0]);
+                        payload.put(spec[0],
+                            answer == null ? "" : answer[0]);
+                    }
+                    JSONObject vis = new JSONObject();
+                    for (int i = 0; i < PROFILE_KEYS.length; i++) {
+                        vis.put(PROFILE_KEYS[i],
+                            visibility[i] ? "public" : "private");
+                    }
+                    payload.put("visibility", vis);
+                } catch (Exception e) {
+                    screen.err("Profile could not be sent. "
+                        + "Please try again.");
+                    return;
+                }
+                screen.busy(saveBtn[0], true);
+                screen.info("Sending profile for approval, please wait");
+                ApiClient.post(act, "/api/me/profile", payload,
+                    new ApiClient.Callback() {
+                        public void onOk(JSONObject data) {
+                            screen.busy(saveBtn[0], false);
+                            JSONObject profile =
+                                ApiClient.obj(data, "profile");
+                            if (profile.length() > 0) {
+                                applyMyProfile(act, profile, nameLine,
+                                    emailLine, whatsappLine, fields,
+                                    answers, answerBtns,
+                                    selectedGender, genderBtns,
+                                    visibility, toggles);
+                            }
+                            paintPendingProfile(pendingLine, data);
+                            String msg = ApiClient.s(data, "message");
+                            screen.ok(msg.isEmpty()
+                                ? "Profile sent for approval. "
+                                    + "\u067e\u0631\u0648\u0641\u0627\u0626\u0644 \u0645\u0646\u0638\u0648\u0631\u06cc \u06a9\u06d2 \u0644\u06cc\u06d2 \u0628\u06be\u06cc\u062c \u062f\u06cc \u06af\u0626\u06cc \u06c1\u06d2\u06d4"
+                                : msg);
+                        }
+                        public void onError(ApiClient.ApiException e) {
+                            screen.busy(saveBtn[0], false);
+                            screen.err(e.status == 0
+                                ? "Profile not sent. My profile needs "
+                                    + "internet and you are offline now. "
+                                    + "Your writing is still on this "
+                                    + "screen. "
+                                    + "\u067e\u0631\u0648\u0641\u0627\u0626\u0644 \u0646\u06c1\u06cc\u06ba \u0628\u06be\u06cc\u062c\u06cc \u06af\u0626\u06cc\u06d4 \u0627\u0646\u0679\u0631\u0646\u06cc\u0679 \u0686\u0627\u06c1\u06cc\u06d2 \u0627\u0648\u0631 \u0622\u067e \u0622\u0641 \u0644\u0627\u0626\u0646 \u06c1\u06cc\u06ba\u06d4 \u0622\u067e \u06a9\u06cc \u0644\u06a9\u06be\u0627\u0626\u06cc \u0627\u0633\u06cc \u0627\u0633\u06a9\u0631\u06cc\u0646 \u067e\u0631 \u0645\u0648\u062c\u0648\u062f \u06c1\u06d2\u06d4"
+                                : e.getMessage());
+                        }
+                    });
+            }
+        });
+        saveBtn[0].setEnabled(false);
+        final Button[] retryBtn = new Button[1];
+        final Runnable[] load = new Runnable[1];
+        retryBtn[0] = screen.button(Lang.t(act, "loadProfileAgain"),
+                new Ui.Action() {
+            public void run() { load[0].run(); }
+        });
+        retryBtn[0].setVisibility(View.GONE);
+        load[0] = new Runnable() {
+            public void run() {
+                retryBtn[0].setVisibility(View.GONE);
+                screen.info("Loading your profile. Please wait.");
+                ApiClient.get(act, "/api/me/profile", true,
+                    new ApiClient.Callback() {
+                        public void onOk(JSONObject data) {
+                            if (!act.isCurrent(screen)) return;
+                            JSONObject profile =
+                                ApiClient.obj(data, "profile");
+                            if (profile.length() > 0) {
+                                applyMyProfile(act, profile, nameLine,
+                                    emailLine, whatsappLine, fields,
+                                    answers, answerBtns,
+                                    selectedGender, genderBtns,
+                                    visibility, toggles);
+                            }
+                            paintPendingProfile(pendingLine, data);
+                            loaded[0] = true;
+                            saveBtn[0].setEnabled(true);
+                            screen.info("");
+                        }
+                        public void onError(ApiClient.ApiException e) {
+                            if (!act.isCurrent(screen)) return;
+                            retryBtn[0].setVisibility(View.VISIBLE);
+                            screen.err(e.status == 0
+                                ? "My profile needs internet. You are "
+                                    + "offline now. Tap Load my profile "
+                                    + "again when you are back online."
+                                : e.getMessage()
+                                    + " Tap Load my profile again.");
+                        }
+                    });
+            }
+        };
+        load[0].run();
+        addNameChangeSection(act, screen, nameLine);
+        screen.button(Lang.t(act, "back"), new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        return screen;
+    }
+
+    /** Fill the My profile screen (and prefs) from the server profile.
+     *  Fields show current approved values, never pending ones. */
+    private static void applyMyProfile(MainActivity act, JSONObject profile,
+            android.widget.TextView nameLine,
+            android.widget.TextView emailLine,
+            android.widget.TextView whatsappLine,
+            java.util.Map<String, EditText> fields,
+            java.util.Map<String, String[]> answers,
+            java.util.Map<String, Button[]> answerBtns,
+            String[] selectedGender, Button[] genderBtns,
+            boolean[] visibility, Button[] toggles) {
+        String name = ApiClient.s(profile, "name");
+        if (!name.isEmpty()) {
+            nameLine.setText(Lang.t(act, "name") + ": " + name);
+            ApiClient.putPref(act, "bcw_user_name", name);
+        }
+        String email = ApiClient.s(profile, "email");
+        if (!email.isEmpty()) {
+            emailLine.setText(Lang.t(act, "email") + ": " + email
+                + ". " + Lang.t(act, "privateNeverShown"));
+            ApiClient.putPref(act, "bcw_user_email", email);
+        }
+        String whatsapp = ApiClient.s(profile, "whatsapp");
+        if (!whatsapp.isEmpty()) {
+            whatsappLine.setText(Lang.t(act, "whatsappShort")
+                + ": " + whatsapp
+                + ". " + Lang.t(act, "privateNeverShown"));
+            ApiClient.putPref(act, "bcw_user_whatsapp", whatsapp);
+        }
+        for (java.util.Map.Entry<String, EditText> e
+                : fields.entrySet()) {
+            e.getValue().setText(ApiClient.s(profile, e.getKey()));
+        }
+        ApiClient.putPref(act, "bcw_user_city",
+            ApiClient.s(profile, "city"));
+        for (String[] spec : PROFILE_YES_NO_FIELDS) {
+            String[] answer = answers.get(spec[0]);
+            if (answer != null) {
+                answer[0] = ApiClient.s(profile, spec[0]);
+                Button[] btns = answerBtns.get(spec[0]);
+                if (btns != null) {
+                    paintYesNoButtons(btns, spec[1], answer[0]);
+                }
+            }
+        }
+        String gender = ApiClient.s(profile, "gender")
+            .trim().toLowerCase(Locale.ENGLISH);
+        if (!genderLabel(gender).isEmpty()) {
+            selectedGender[0] = gender;
+            paintGenderButtons(genderBtns, selectedGender[0]);
+            ApiClient.putPref(act, "bcw_user_gender", gender);
+        }
+        JSONObject vis = ApiClient.obj(profile, "visibility");
+        if (vis.length() == 0) {
+            vis = ApiClient.obj(profile, "profileVisibility");
+        }
+        for (int i = 0; i < PROFILE_KEYS.length; i++) {
+            String v = ApiClient.s(vis, PROFILE_KEYS[i]);
+            if ("public".equals(v)) visibility[i] = true;
+            else if ("private".equals(v)) visibility[i] = false;
+            if (toggles[i] != null) {
+                toggles[i].setText(
+                    visibilityLabel(PROFILE_LABELS[i], visibility[i]));
+            }
+        }
+    }
+
+    /**
+     * Full-name change inside My profile: part of the same bundled
+     * profile approval request; the name changes only after admin
+     * approval. Follows Feature control, same as before on Home.
+     */
+    private static void addNameChangeSection(final MainActivity act,
+            final Ui.Screen screen,
+            final android.widget.TextView nameLine) {
+        if (FeatureStates.isHidden(act, "name-change")) return;
+        screen.subheading(Lang.t(act, "nameChange"));
         if (!FeatureStates.isOn(act, "name-change")) {
             screen.line(FeatureStates.comingSoonNotice("Name change"));
-        } else {
-        // Full-name change request: admin must approve before it changes.
+            return;
+        }
         final android.widget.TextView nameStatus =
-            Ui.lineText(act, "Name change: checking, please wait");
+            Ui.lineText(act, "Name change, profile approval: checking, please wait");
         screen.add(nameStatus);
         final android.widget.TextView approvalNotice =
             Ui.lineText(act, APPROVAL_BLOCKED_NOTICE);
         approvalNotice.setVisibility(View.GONE);
         screen.add(approvalNotice);
-        final EditText newName = screen.field("New full name", Ui.INPUT_TEXT,
-            "Your name changes only after the admin approves your request.");
-        screen.placeStatus();
+        final EditText newName = screen.field(
+            Lang.t(act, "newFullName"),
+            Ui.INPUT_TEXT,
+            "Your name changes only after the admin approves your "
+                + "profile approval request. "
+                + "\u0622\u067e \u06a9\u0627 \u0646\u0627\u0645 \u0627\u06cc\u0688\u0645\u0646 \u06a9\u06cc \u0645\u0646\u0638\u0648\u0631\u06cc \u06a9\u06d2 \u0628\u0639\u062f \u06c1\u06cc \u0628\u062f\u0644\u06d2 \u06af\u0627\u06d4");
         final Button[] nameBtn = new Button[1];
-        nameBtn[0] = screen.button("Send name change request", new Ui.Action() {
+        nameBtn[0] = screen.button(Lang.t(act, "sendNameChange"),
+                new Ui.Action() {
             public void run() {
                 final String value = newName.getText().toString().trim();
                 if (value.length() < 2) {
@@ -1116,12 +1810,15 @@ public final class PublicScreens {
                 }
                 screen.busy(nameBtn[0], true);
                 ApiClient.post(act, "/api/me/name-change",
-                    ApiClient.body("newName", value), new ApiClient.Callback() {
+                    ApiClient.body("newName", value),
+                    new ApiClient.Callback() {
                         public void onOk(JSONObject data) {
                             screen.busy(nameBtn[0], false);
-                            nameStatus.setText("Name change request: pending. "
-                                + "Waiting for admin approval to become "
-                                + value + ".");
+                            nameStatus.setText(
+                                "Profile approval pending for name "
+                                + "change. Waiting for admin approval "
+                                + "to become " + value + ". "
+                                + "\u0646\u0627\u0645 \u06a9\u06cc \u062a\u0628\u062f\u06cc\u0644\u06cc \u0627\u06cc\u0688\u0645\u0646 \u06a9\u06cc \u0645\u0646\u0638\u0648\u0631\u06cc \u06a9\u0627 \u0627\u0646\u062a\u0638\u0627\u0631 \u06a9\u0631 \u0631\u06c1\u06cc \u06c1\u06d2\u06d4");
                             screen.ok(ApiClient.s(data, "message"));
                         }
                         public void onError(ApiClient.ApiException e) {
@@ -1136,109 +1833,120 @@ public final class PublicScreens {
                     });
             }
         });
-        ApiClient.get(act, "/api/me/name-change", true, new ApiClient.Callback() {
+        ApiClient.get(act, "/api/me/name-change", true,
+            new ApiClient.Callback() {
+                public void onOk(JSONObject data) {
+                    if (!act.isCurrent(screen)) return;
+                    if (ApiClient.b(data, "approvalBlocked")) {
+                        approvalNotice.setVisibility(View.VISIBLE);
+                        newName.setEnabled(false);
+                        nameBtn[0].setEnabled(false);
+                    }
+                    JSONObject req = ApiClient.obj(data, "request");
+                    String status = ApiClient.s(req, "status");
+                    String currentName =
+                        ApiClient.s(data, "currentName");
+                    if (status.isEmpty()) {
+                        nameStatus.setText("Name change: no profile approval request sent.");
+                    } else if (status.equals("pending")) {
+                        nameStatus.setText(
+                            "Profile approval pending for name change. "
+                            + "Waiting for admin approval to become "
+                            + ApiClient.s(req, "newName") + ".");
+                    } else if (status.equals("approved")) {
+                        nameStatus.setText(
+                            "Name change profile approval: approved. "
+                            + "Your name is now " + currentName + ".");
+                        if (!currentName.isEmpty()) {
+                            ApiClient.putPref(act, "bcw_user_name",
+                                currentName);
+                            nameLine.setText(Lang.t(act, "name") + ": " + currentName);
+                        }
+                    } else {
+                        nameStatus.setText(
+                            "Name change profile approval: rejected. "
+                            + "Your name stays " + currentName
+                            + ". You can send a new request.");
+                    }
+                }
+                public void onError(ApiClient.ApiException e) {
+                    if (act.isCurrent(screen)) {
+                        nameStatus.setText(e.status == 0
+                            ? "Name change: needs internet to check. "
+                                + "You are offline now."
+                            : "Name change: could not check now.");
+                    }
+                }
+            });
+    }
+
+    /**
+     * Another member's public profile (from Public chat): only the
+     * fields that member marked public and filled in. Email and
+     * WhatsApp are never shown.
+     */
+    public static Ui.Screen memberProfile(final MainActivity act,
+            final String userId, String knownName) {
+        final String titleName = knownName == null
+            || knownName.trim().isEmpty() ? "Member" : knownName.trim();
+        final Ui.Screen screen =
+            new Ui.Screen(act, "Profile, " + titleName);
+        screen.hint("Only the details this member chose to make "
+            + "public are shown. Email and WhatsApp are never shown.");
+        final android.widget.LinearLayout body =
+            new android.widget.LinearLayout(act);
+        body.setOrientation(android.widget.LinearLayout.VERTICAL);
+        screen.add(body);
+        body.addView(Ui.lineText(act, "Loading. Please wait."),
+            bodyLineParams(act));
+        screen.placeStatus();
+        screen.button("Back", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        ApiClient.get(act, "/api/users/" + ApiClient.enc(userId)
+                + "/profile", true, new ApiClient.Callback() {
             public void onOk(JSONObject data) {
                 if (!act.isCurrent(screen)) return;
-                if (ApiClient.b(data, "approvalBlocked")) {
-                    approvalNotice.setVisibility(View.VISIBLE);
-                    newName.setEnabled(false);
-                    nameBtn[0].setEnabled(false);
+                JSONObject profile = ApiClient.obj(data, "profile");
+                body.removeAllViews();
+                String name = ApiClient.s(profile, "name");
+                if (name.isEmpty()) name = titleName;
+                body.addView(Ui.lineText(act, "Name: " + name),
+                    bodyLineParams(act));
+                int shown = 0;
+                // Server already filtered to public + filled fields;
+                // email/WhatsApp are never in this response.
+                for (int i = 0; i < PROFILE_KEYS.length; i++) {
+                    String value = ApiClient.s(profile, PROFILE_KEYS[i]);
+                    if (value.trim().isEmpty()
+                            || "prefer_not_to_say".equals(value)) {
+                        continue;
+                    }
+                    body.addView(Ui.lineText(act, PROFILE_LABELS[i]
+                        + ": " + profileChangeValue(
+                            PROFILE_KEYS[i], value)),
+                        bodyLineParams(act));
+                    shown++;
                 }
-                JSONObject req = ApiClient.obj(data, "request");
-                String status = ApiClient.s(req, "status");
-                if (status.isEmpty()) {
-                    nameStatus.setText("Name change: no request sent.");
-                } else if (status.equals("pending")) {
-                    nameStatus.setText("Name change request: pending. "
-                        + "Waiting for admin approval to become "
-                        + ApiClient.s(req, "newName") + ".");
-                } else if (status.equals("approved")) {
-                    nameStatus.setText("Name change request: approved. "
-                        + "Your name is now " + ApiClient.s(data, "currentName")
-                        + ".");
-                    ApiClient.putPref(act, "bcw_user_name",
-                        ApiClient.s(data, "currentName"));
-                } else {
-                    nameStatus.setText("Name change request: rejected. "
-                        + "Your name stays " + ApiClient.s(data, "currentName")
-                        + ". You can send a new request.");
+                if (shown == 0) {
+                    body.addView(Ui.lineText(act, name
+                        + " has not shared more profile details."),
+                        bodyLineParams(act));
                 }
             }
             public void onError(ApiClient.ApiException e) {
-                if (act.isCurrent(screen)) {
-                    nameStatus.setText(e.status == 0
-                        ? "Name change: needs internet to check. "
-                            + "You are offline now."
-                        : "Name change: could not check now.");
-                }
-            }
-        });
-        }
-        }
-        final EditText city = screen.field("Your city (optional)", Ui.INPUT_TEXT);
-        city.setText(ApiClient.pref(act, "bcw_user_city"));
-        screen.placeStatus();
-        final Button[] saveBtn = new Button[1];
-        saveBtn[0] = screen.button("Save city", new Ui.Action() {
-            public void run() {
-                final String value = city.getText().toString().trim();
-                screen.busy(saveBtn[0], true);
-                ApiClient.post(act, "/api/me/city",
-                    ApiClient.body("city", value), new ApiClient.Callback() {
-                        public void onOk(JSONObject data) {
-                            screen.busy(saveBtn[0], false);
-                            ApiClient.putPref(act, "bcw_user_city", value);
-                            screen.ok("City saved.");
-                        }
-                        public void onError(ApiClient.ApiException e) {
-                            screen.busy(saveBtn[0], false);
-                            screen.err(e.getMessage());
-                        }
-                    });
-            }
-        });
-        screen.button("Log out", new Ui.Action() {
-            public void run() {
-                ApiClient.setToken(act, "");
-                ApiClient.putPref(act, "bcw_user_status", "");
-                ApiClient.putPref(act, "bcw_user_gender", "");
-                act.navReset(new Ui.Factory() {
-                    public Ui.Screen create() { return login(act); }
-                });
-                act.announceCurrent("Logged out.");
+                if (!act.isCurrent(screen)) return;
+                body.removeAllViews();
+                String msg = e.status == 0
+                    ? "Profile needs internet. You are offline now."
+                    : e.getMessage();
+                body.addView(Ui.lineText(act, msg), bodyLineParams(act));
+                screen.err(msg);
             }
         });
         return screen;
     }
-    private static void addVideoFallback(final MainActivity act, Ui.Screen screen,
-                                         android.widget.LinearLayout box) {
-        Button btn = new Button(act);
-        btn.setText("Watch videos on YouTube");
-        btn.setAllCaps(false);
-        btn.setTextSize(17);
-        btn.setGravity(android.view.Gravity.START | android.view.Gravity.CENTER_VERTICAL);
-        btn.setMinHeight(Math.round(56 * act.getResources().getDisplayMetrics().density));
-        btn.setSoundEffectsEnabled(true);
-        btn.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                Ui.activate(v, new Ui.Action() {
-                    public void run() {
-                        openExternal(act, CHANNEL_URL + "/videos");
-                    }
-                });
-            }
-        });
-        box.addView(btn);
-    }
-    static void openExternal(MainActivity act, String url) {
-        try {
-            act.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
-        } catch (Exception e) {
-            act.announceCurrent("No app found to open this link.");
-        }
-    }
 
-    // ---------- community: WhatsApp groups / YouTube channels ----------
     private static boolean isWhatsappCommunity(String type) {
         return "whatsapp_group".equals(type);
     }
@@ -1353,10 +2061,10 @@ public final class PublicScreens {
         }
         boolean on = "on".equals(mode);
         if (!on) {
-            screen.line("Coming soon. Very soon this will open for you. "
-                + "You will be able to add your own WhatsApp group/channel "
-                + "here after admin approval. "
-                + "\u062c\u0644\u062f \u0622 \u0631\u06c1\u0627 \u06c1\u06d2\u06d4");
+            screen.line("Coming soon. Very soon this will open for "
+                + "you. You will be able to add your own WhatsApp "
+                + "group/channel here after admin approval. "
+                + "\u062c\u0644\u062f \u0622 \u0631\u06c1\u0627 \u06c1\u06d2\u06d4 \u0628\u06c1\u062a \u062c\u0644\u062f \u06cc\u06c1 \u0622\u067e \u06a9\u06d2 \u0644\u06cc\u06d2 \u06a9\u06be\u0644\u06d2 \u06af\u0627\u06d4 \u067e\u06be\u0631 \u0622\u067e \u0627\u067e\u0646\u0627 WhatsApp \u06af\u0631\u0648\u067e \u06cc\u0627 \u0686\u06cc\u0646\u0644 \u0627\u06cc\u0688\u0645\u0646 \u06a9\u06cc \u0645\u0646\u0638\u0648\u0631\u06cc \u06a9\u06d2 \u0628\u0639\u062f \u06cc\u06c1\u0627\u06ba \u0634\u0627\u0645\u0644 \u06a9\u0631 \u0633\u06a9\u06cc\u06ba \u06af\u06d2\u06d4");
         }
         // Approved list (in "off" mode only when there is one to show).
         if (items.length() > 0 || on) {
@@ -1583,11 +2291,15 @@ public final class PublicScreens {
 
     // ---------- chat ----------
     public static Ui.Screen chatHub(final MainActivity act) {
-        final Ui.Screen screen = new Ui.Screen(act, "Chat");
-        screen.hint("Talk with other members, or message the admin team privately.");
+        final Ui.Screen screen =
+            new Ui.Screen(act, Lang.t(act, "chat"));
+        screen.hint(Lang.t(act, "chatHint"));
         if (!FeatureStates.isHidden(act, "public-chat")) {
             final boolean off = !FeatureStates.isOn(act, "public-chat");
-            screen.button(off ? "Public chat, coming soon" : "Public chat",
+            screen.button(off
+                    ? Lang.t(act, "publicChat")
+                        + Lang.t(act, "comingSoon")
+                    : Lang.t(act, "publicChat"),
                 new Ui.Action() {
                 public void run() {
                     if (off) {
@@ -1608,8 +2320,10 @@ public final class PublicScreens {
             final boolean off =
                 !FeatureStates.isOn(act, "message-admin-team");
             adminBtn = screen.button(
-                off ? "Message Admin team, coming soon"
-                    : "Message Admin team", new Ui.Action() {
+                off ? Lang.t(act, "messageAdminTeam")
+                        + Lang.t(act, "comingSoon")
+                    : Lang.t(act, "messageAdminTeam"),
+                    new Ui.Action() {
                 public void run() {
                     if (off) {
                         screen.info(FeatureStates.comingSoonNotice(
@@ -1628,8 +2342,8 @@ public final class PublicScreens {
                 int n = ApiClient.i(data, "unreadAdminReplies");
                 if (n > 0 && act.isCurrent(screen) && adminBtn != null
                         && FeatureStates.isOn(act, "message-admin-team")) {
-                    adminBtn.setText("Message Admin team, " + n
-                        + (n == 1 ? " unread message" : " unread messages"));
+                    adminBtn.setText(Lang.t(act, "messageAdminTeam")
+                        + ", " + Lang.unread(act, n));
                 }
             }
             public void onError(ApiClient.ApiException e) {
@@ -1639,7 +2353,7 @@ public final class PublicScreens {
                 }
             }
         });
-        screen.button("Back", new Ui.Action() {
+        screen.button(Lang.t(act, "back"), new Ui.Action() {
             public void run() { act.navBack(); }
         });
         return screen;
@@ -1648,13 +2362,19 @@ public final class PublicScreens {
     public static Ui.Screen publicChat(MainActivity act) {
         return chatRoom(act, "Public chat",
             "All approved members can read and write here. "
-                + "Your registration name is shown.",
+                + "Your registration name is shown. Long press a "
+                + "message for options: reply, view profile, "
+                + "report message, copy, delete for me, or clear "
+                + "chat for me.",
             "No messages yet. Write the first message.",
             "Write a public message", "/api/chat/public", true);
     }
     public static Ui.Screen adminThread(MainActivity act) {
         return chatRoom(act, "Message Admin team",
-            "Only you and the admin team can read this. Replies will appear here.",
+            "Only you and the admin team can read this. You can write "
+                + "or send a voice note. Replies will appear here. "
+                + "Long press your own message to copy it or delete "
+                + "it for you.",
             "No messages yet. Write to the admin team and their reply will appear here.",
             "Write a message to the admin team", "/api/chat/admin-thread", false);
     }
@@ -1680,8 +2400,31 @@ public final class PublicScreens {
                 + "here, but you can still use Message Admin team.");
         notice.setVisibility(View.GONE);
         screen.add(notice);
+        final android.widget.TextView threadBlockedNotice =
+            Ui.lineText(act, "You cannot message the admin team "
+                + "right now. \u0622\u067E \u0627\u0628\u06BE\u06CC "
+                + "\u0627\u06CC\u0688\u0645\u0646 \u0679\u06CC\u0645 "
+                + "\u06A9\u0648 \u067E\u06CC\u063A\u0627\u0645 "
+                + "\u0646\u06C1\u06CC\u06BA \u0628\u06BE\u06CC\u062C "
+                + "\u0633\u06A9\u062A\u06D2\u06D4");
+        threadBlockedNotice.setVisibility(View.GONE);
+        if (!publicRoom) screen.add(threadBlockedNotice);
         final EditText compose = screen.field(composeLabel, Ui.INPUT_MULTILINE,
             "Maximum 1000 characters.");
+        // Reply state (public chat only): a "Replying to ..." line and
+        // a Cancel reply button sit between the compose field and Send.
+        final android.widget.TextView replyNotice = publicRoom
+            ? Ui.lineText(act, "") : null;
+        final Button[] cancelReplyBtn = new Button[1];
+        if (publicRoom) {
+            replyNotice.setVisibility(View.GONE);
+            screen.add(replyNotice);
+            cancelReplyBtn[0] = screen.button("Cancel reply",
+                    new Ui.Action() {
+                public void run() { clearReply(screen, true); }
+            });
+            cancelReplyBtn[0].setVisibility(View.GONE);
+        }
         screen.placeStatus();
         final Button[] sendBtn = new Button[1];
         sendBtn[0] = screen.button("Send message", new Ui.Action() {
@@ -1693,10 +2436,19 @@ public final class PublicScreens {
                     return;
                 }
                 screen.busy(sendBtn[0], true);
-                ApiClient.post(act, path, ApiClient.body("body", text),
+                JSONObject payload = ApiClient.body("body", text);
+                if (publicRoom) {
+                    ChatState st = screenState.get(screen);
+                    if (st != null && !st.replyToId.isEmpty()) {
+                        try { payload.put("replyToId", st.replyToId); }
+                        catch (Exception ignored) {}
+                    }
+                }
+                ApiClient.post(act, path, payload,
                     new ApiClient.Callback() {
                         public void onOk(JSONObject data) {
                             compose.setText("");
+                            if (publicRoom) clearReply(screen, false);
                             JSONObject msg = ApiClient.obj(data, "message");
                             if (msg.length() > 0) {
                                 appendMessages(act, screen, notice, publicRoom,
@@ -1714,7 +2466,11 @@ public final class PublicScreens {
                                     + "and you are offline now. Your text "
                                     + "is still written above."
                                 : e.getMessage());
-                            if ("chat_muted".equals(e.code) && publicRoom) {
+                            if ("admin_thread_blocked".equals(e.code)
+                                    && !publicRoom) {
+                                applyThreadBlocked(screen, true);
+                            } else if ("chat_muted".equals(e.code)
+                                    && publicRoom) {
                                 setMuted(screen, notice, compose, sendBtn[0]);
                             } else {
                                 screen.busy(sendBtn[0], false);
@@ -1723,66 +2479,114 @@ public final class PublicScreens {
                     });
             }
         });
+        // Voice notes: Message Admin team ONLY, never public chat.
+        final VoiceNote[] voiceHolder = new VoiceNote[1];
+        if (!publicRoom) {
+            voiceHolder[0] = VoiceNote.addTo(act, screen,
+                "/api/chat/admin-thread/voice",
+                new VoiceNote.SentListener() {
+                    public void onSent(JSONObject message) {
+                        if (message != null && message.length() > 0) {
+                            appendMessages(act, screen, notice, false,
+                                single(message), false);
+                        }
+                    }
+                });
+        }
         screen.button("Back", new Ui.Action() {
             public void run() { act.navBack(); }
         });
 
         ChatState state = new ChatState();
+        state.emptyText = emptyText;
+        state.voice = voiceHolder[0];
+        state.threadBlockedNotice = threadBlockedNotice;
         state.notice = notice;
         state.compose = compose;
+        state.composeLabel = composeLabel;
+        state.replyNotice = replyNotice;
+        state.cancelReplyBtn = cancelReplyBtn[0];
         state.sendBtn = sendBtn[0];
         state.olderBtn = olderBtn[0];
         screenState.put(screen, state);
 
-        screen.info("Loading. Please wait.");
-        ApiClient.get(act, path, true, new ApiClient.Callback() {
-            public void onOk(JSONObject data) {
-                if (!act.isCurrent(screen)) return;
-                appendMessages(act, screen, notice, publicRoom,
-                    ApiClient.arr(data, "messages"), false);
-                state.hasOlder = ApiClient.b(data, "hasOlder");
-                olderBtn[0].setVisibility(state.hasOlder ? View.VISIBLE : View.GONE);
-                if (ApiClient.b(data, "muted") && publicRoom) {
-                    setMuted(screen, notice, compose, sendBtn[0]);
-                }
-                if (state.seen.isEmpty()) {
-                    android.widget.TextView empty = Ui.lineText(act, emptyText);
-                    state.emptyView = empty;
-                    screen.insertAt(screen.root.indexOfChild(notice), empty);
-                }
-                screen.info("");
+        // Initial load and poll fetch are runnables so Back from a
+        // sub-screen (View profile, Report message) can resume this
+        // same chat screen: onHide stops polling, onResume restarts
+        // it and catches up, instead of leaving a dead screen.
+        final Runnable loadInitial = new Runnable() {
+            public void run() {
+                screen.info("Loading. Please wait.");
+                ApiClient.get(act, path, true, new ApiClient.Callback() {
+                    public void onOk(JSONObject data) {
+                        if (!act.isCurrent(screen)) return;
+                        state.loaded = true;
+                        appendMessages(act, screen, notice, publicRoom,
+                            ApiClient.arr(data, "messages"), false);
+                        state.hasOlder = ApiClient.b(data, "hasOlder")
+                            && !(publicRoom && state.firstSeq >= 0
+                                && state.firstSeq
+                                    <= ChatOptions.clearedPublicSeq(act) + 1);
+                        olderBtn[0].setVisibility(state.hasOlder ? View.VISIBLE : View.GONE);
+                        if (ApiClient.b(data, "muted") && publicRoom) {
+                            setMuted(screen, notice, compose, sendBtn[0]);
+                        }
+                        if (!publicRoom) {
+                            applyThreadBlocked(screen,
+                                ApiClient.b(data, "adminThreadBlocked"));
+                        }
+                        if (state.messageViews.isEmpty()
+                                && state.emptyView == null) {
+                            android.widget.TextView empty = Ui.lineText(act, emptyText);
+                            state.emptyView = empty;
+                            screen.insertAt(screen.root.indexOfChild(notice), empty);
+                        }
+                        screen.info("");
+                    }
+                    public void onError(ApiClient.ApiException e) {
+                        if (act.isCurrent(screen)) {
+                            screen.err(e.status == 0
+                                ? "Chat needs internet. You are offline now. "
+                                    + "Messages will load when you are back online."
+                                : e.getMessage());
+                        }
+                    }
+                });
             }
-            public void onError(ApiClient.ApiException e) {
-                if (act.isCurrent(screen)) {
-                    screen.err(e.status == 0
-                        ? "Chat needs internet. You are offline now. "
-                            + "Messages will load when you are back online."
-                        : e.getMessage());
-                }
-            }
-        });
+        };
+        loadInitial.run();
 
+        final Runnable fetchNew = new Runnable() {
+            public void run() {
+                if (state.stopped || state.lastSeq <= 0
+                        || !act.isCurrent(screen)) return;
+                ApiClient.get(act, path + "?after=" + state.lastSeq, true,
+                    new ApiClient.Callback() {
+                        public void onOk(JSONObject data) {
+                            if (state.stopped || !act.isCurrent(screen)) return;
+                            appendMessages(act, screen, notice, publicRoom,
+                                ApiClient.arr(data, "messages"), true);
+                            if (ApiClient.b(data, "muted") && publicRoom) {
+                                setMuted(screen, notice, compose, sendBtn[0]);
+                            }
+                            if (!publicRoom) {
+                                applyThreadBlocked(screen,
+                                    ApiClient.b(data,
+                                        "adminThreadBlocked"));
+                            }
+                        }
+                        public void onError(ApiClient.ApiException e) {
+                            /* silent: next poll retries, focus never moves */
+                        }
+                    });
+            }
+        };
         final Handler handler = new Handler(Looper.getMainLooper());
         final Runnable[] poll = new Runnable[1];
         poll[0] = new Runnable() {
             public void run() {
                 if (state.stopped) return;
-                if (state.lastSeq > 0 && act.isCurrent(screen)) {
-                    ApiClient.get(act, path + "?after=" + state.lastSeq, true,
-                        new ApiClient.Callback() {
-                            public void onOk(JSONObject data) {
-                                if (state.stopped || !act.isCurrent(screen)) return;
-                                appendMessages(act, screen, notice, publicRoom,
-                                    ApiClient.arr(data, "messages"), true);
-                                if (ApiClient.b(data, "muted") && publicRoom) {
-                                    setMuted(screen, notice, compose, sendBtn[0]);
-                                }
-                            }
-                            public void onError(ApiClient.ApiException e) {
-                                /* silent: next poll retries, focus never moves */
-                            }
-                        });
-                }
+                fetchNew.run();
                 handler.postDelayed(poll[0], 8000);
             }
         };
@@ -1791,7 +2595,19 @@ public final class PublicScreens {
             public void run() {
                 state.stopped = true;
                 handler.removeCallbacks(poll[0]);
+                if (state.voice != null) state.voice.cleanup();
                 screenState.remove(screen);
+            }
+        };
+        screen.onResume = new Runnable() {
+            public void run() {
+                state.stopped = false;
+                screenState.put(screen, state);
+                if (state.voice != null) state.voice.refresh();
+                handler.removeCallbacks(poll[0]);
+                handler.postDelayed(poll[0], 8000);
+                if (state.loaded) fetchNew.run();
+                else loadInitial.run();
             }
         };
         return screen;
@@ -1803,12 +2619,42 @@ public final class PublicScreens {
         long lastSeq = 0;
         boolean hasOlder;
         boolean stopped;
+        boolean loaded;
         View notice;
         View emptyView;
         View firstMessageView;
         EditText compose;
         Button sendBtn;
         Button olderBtn;
+        String composeLabel = "";
+        android.widget.TextView replyNotice;
+        Button cancelReplyBtn;
+        String replyToId = "";
+        String replyToName = "";
+        String replyToBody = "";
+        VoiceNote voice;
+        android.widget.TextView threadBlockedNotice;
+        boolean threadBlocked;
+        String emptyText = "";
+        final java.util.List<View> messageViews =
+            new ArrayList<View>();
+    }
+    private static void applyThreadBlocked(Ui.Screen screen,
+                                           boolean blocked) {
+        ChatState state = screenState.get(screen);
+        if (state == null || state.threadBlocked == blocked) return;
+        state.threadBlocked = blocked;
+        if (state.threadBlockedNotice != null) {
+            state.threadBlockedNotice.setVisibility(
+                blocked ? View.VISIBLE : View.GONE);
+        }
+        if (state.compose != null) state.compose.setEnabled(!blocked);
+        if (state.sendBtn != null) state.sendBtn.setEnabled(!blocked);
+        if (state.voice != null) state.voice.setBlocked(blocked);
+        if (blocked) {
+            screen.announce("You cannot message the admin team "
+                + "right now.");
+        }
     }
     private static final java.util.Map<Ui.Screen, ChatState> screenState =
         new java.util.WeakHashMap<Ui.Screen, ChatState>();
@@ -1818,6 +2664,14 @@ public final class PublicScreens {
         a.put(msg);
         return a;
     }
+    private static String quoteText(String text) {
+        String t = text == null ? "" : text.trim();
+        return t.length() > 160 ? t.substring(0, 160) + "..." : t;
+    }
+    /**
+     * One swipe stop per message. A reply reads:
+     * "Name, date: Reply to X: \"quoted text\". Message: text".
+     */
     private static String messageLabel(JSONObject m, boolean publicRoom) {
         String who;
         if (publicRoom) {
@@ -1827,9 +2681,431 @@ public final class PublicScreens {
         } else {
             who = "admin".equals(ApiClient.s(m, "senderType")) ? "Admin team" : "You";
         }
-        return who + ", " + ApiClient.fmtDate(ApiClient.s(m, "createdAt"))
-            + ": " + ApiClient.s(m, "body");
+        String base = who + ", "
+            + ApiClient.fmtDate(ApiClient.s(m, "createdAt")) + ": ";
+        if (!publicRoom && VoiceNote.isVoice(m)) {
+            String caption = ApiClient.s(m, "body").trim();
+            return base + "Voice note, "
+                + VoiceNote.durationText(
+                    m.optLong("audioDurationMs",
+                        m.optLong("durationMs", 0)))
+                + (caption.isEmpty() ? "." : ". " + caption);
+        }
+        String replyBody = ApiClient.s(m, "replyToBody");
+        if (publicRoom && !replyBody.trim().isEmpty()) {
+            String replyName = ApiClient.s(m, "replyToName");
+            if (replyName.isEmpty()) replyName = "Member";
+            return base + "Reply to " + replyName + ": \""
+                + quoteText(replyBody) + "\". Message: "
+                + ApiClient.s(m, "body");
+        }
+        return base + ApiClient.s(m, "body");
     }
+
+    /** Start replying to one public message (compose keeps its text). */
+    private static void setReply(Ui.Screen screen, String messageId,
+                                 String name, String body) {
+        ChatState state = screenState.get(screen);
+        if (state == null) return;
+        state.replyToId = messageId == null ? "" : messageId;
+        state.replyToName = name == null || name.isEmpty() ? "Member" : name;
+        state.replyToBody = body == null ? "" : body;
+        String notice = "Replying to " + state.replyToName + ": \""
+            + quoteText(state.replyToBody)
+            + "\" Write your reply and tap Send message, "
+            + "or tap Cancel reply.";
+        if (state.replyNotice != null) {
+            state.replyNotice.setText(notice);
+            state.replyNotice.setVisibility(View.VISIBLE);
+        }
+        if (state.cancelReplyBtn != null) {
+            state.cancelReplyBtn.setVisibility(View.VISIBLE);
+        }
+        if (state.compose != null) {
+            state.compose.setContentDescription(state.composeLabel
+                + ". Replying to " + state.replyToName + ": "
+                + quoteText(state.replyToBody));
+            state.compose.requestFocus();
+        }
+        screen.announce(notice);
+    }
+    private static void clearReply(Ui.Screen screen, boolean announce) {
+        ChatState state = screenState.get(screen);
+        if (state == null) return;
+        state.replyToId = "";
+        state.replyToName = "";
+        state.replyToBody = "";
+        if (state.replyNotice != null) {
+            state.replyNotice.setText("");
+            state.replyNotice.setVisibility(View.GONE);
+        }
+        if (state.cancelReplyBtn != null) {
+            state.cancelReplyBtn.setVisibility(View.GONE);
+        }
+        if (state.compose != null) {
+            state.compose.setContentDescription(state.composeLabel);
+            if (announce) state.compose.requestFocus();
+        }
+        if (announce) screen.announce("Reply cancelled.");
+    }
+
+    /**
+     * One message view = one swipe stop, long press for options
+     * (no per-message Reply / View profile / Delete buttons).
+     * Public chat options: Reply, View profile, Report message
+     * (other members' messages only), Copy message, Delete for
+     * me, Clear chat for me (the last two are stored only on
+     * this phone; other members still see everything).
+     * Message Admin team options: Copy message, and for your own
+     * messages Delete for me (phone only; the admin team still
+     * sees it). Voice notes keep their Play button as one extra
+     * swipe; delete is in the long-press options.
+     */
+    private static View messageView(final MainActivity act,
+            final Ui.Screen screen, JSONObject m, boolean publicRoom) {
+        final String messageId = ApiClient.s(m, "id");
+        final String body = ApiClient.s(m, "body");
+        if (!publicRoom) {
+            final boolean mine = !"admin".equals(
+                ApiClient.s(m, "senderType"));
+            final boolean voice = VoiceNote.isVoice(m);
+            String who = mine ? "You" : "Admin team";
+            final String copyText = voice
+                ? (body.trim().isEmpty()
+                    ? "Voice note, " + VoiceNote.durationText(
+                        m.optLong("audioDurationMs",
+                            m.optLong("durationMs", 0)))
+                        + " from " + who
+                    : body)
+                : body;
+            final android.widget.TextView line = Ui.lineText(act,
+                ChatOptions.hint(messageLabel(m, false)));
+            final View[] viewHolder = new View[1];
+            ChatOptions.attach(line, new Ui.Action() {
+                public void run() {
+                    java.util.List<String> labels =
+                        new ArrayList<String>();
+                    java.util.List<Ui.Action> actions =
+                        new ArrayList<Ui.Action>();
+                    labels.add("Copy message");
+                    actions.add(new Ui.Action() {
+                        public void run() {
+                            ChatOptions.copy(act, screen, copyText);
+                        }
+                    });
+                    if (mine) {
+                        labels.add(voice
+                            ? "Delete voice note for me"
+                            : "Delete message for me");
+                        actions.add(new Ui.Action() {
+                            public void run() {
+                                ChatOptions.confirmDelete(act,
+                                    voice
+                                        ? "Delete voice note for me?"
+                                        : "Delete message for me?",
+                                    "It will be hidden on your "
+                                        + "phone only. The admin "
+                                        + "team can still see it.",
+                                    "Delete for me",
+                                    new Ui.Action() {
+                                        public void run() {
+                                            ChatOptions.hide(act,
+                                                ChatOptions
+                                                    .SCOPE_THREAD,
+                                                messageId);
+                                            VoiceNote.stopPlaying();
+                                            if (viewHolder[0] != null) {
+                                                screen.remove(
+                                                    viewHolder[0]);
+                                            }
+                                            screen.ok("Deleted for "
+                                                + "you. The admin "
+                                                + "team can still "
+                                                + "see it.");
+                                        }
+                                    });
+                            }
+                        });
+                    }
+                    ChatOptions.show(act, "Message options",
+                        labels.toArray(new String[0]),
+                        actions.toArray(new Ui.Action[0]));
+                }
+            });
+            if (!voice) {
+                viewHolder[0] = line;
+                return line;
+            }
+            final android.widget.LinearLayout block =
+                new android.widget.LinearLayout(act);
+            block.setOrientation(android.widget.LinearLayout.VERTICAL);
+            block.addView(line, bodyLineParams(act));
+            String label = "voice note from " + who + ", "
+                + ApiClient.fmtDate(ApiClient.s(m, "createdAt"))
+                + ", " + VoiceNote.durationText(
+                    m.optLong("audioDurationMs",
+                        m.optLong("durationMs", 0)));
+            VoiceNote.addMessageButtons(act, screen, block, label,
+                "/api/chat/admin-thread/messages/"
+                    + ApiClient.enc(messageId) + "/audio");
+            viewHolder[0] = block;
+            return block;
+        }
+        final String userId = ApiClient.s(m, "userId");
+        String rawName = ApiClient.s(m, "name");
+        final String name = rawName.isEmpty() ? "Member" : rawName;
+        final boolean mine = ApiClient.b(m, "mine");
+        final String createdAt = ApiClient.s(m, "createdAt");
+        final android.widget.TextView line = Ui.lineText(act,
+            ChatOptions.hint(messageLabel(m, true)));
+        ChatOptions.attach(line, new Ui.Action() {
+            public void run() {
+                java.util.List<String> labels =
+                    new ArrayList<String>();
+                java.util.List<Ui.Action> actions =
+                    new ArrayList<Ui.Action>();
+                labels.add(mine ? "Reply to your own message"
+                    : "Reply to " + name);
+                actions.add(new Ui.Action() {
+                    public void run() {
+                        setReply(screen, messageId, name, body);
+                    }
+                });
+                labels.add(mine ? "View my profile"
+                    : "View profile of " + name);
+                actions.add(new Ui.Action() {
+                    public void run() {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return mine ? myProfile(act)
+                                    : memberProfile(act, userId,
+                                        name);
+                            }
+                        });
+                    }
+                });
+                if (!mine) {
+                    labels.add("Report message by " + name);
+                    actions.add(new Ui.Action() {
+                        public void run() {
+                            act.navShow(new Ui.Factory() {
+                                public Ui.Screen create() {
+                                    return reportMessage(act,
+                                        messageId, name, body,
+                                        createdAt);
+                                }
+                            });
+                        }
+                    });
+                }
+                labels.add("Copy message");
+                actions.add(new Ui.Action() {
+                    public void run() {
+                        ChatOptions.copy(act, screen, body);
+                    }
+                });
+                labels.add("Delete for me");
+                actions.add(new Ui.Action() {
+                    public void run() {
+                        ChatOptions.confirmDelete(act,
+                            "Delete for me?",
+                            "This message will be hidden "
+                                + "on your phone only. Other "
+                                + "members can still see it.",
+                            "Delete for me",
+                            new Ui.Action() {
+                                public void run() {
+                                    ChatOptions.hide(act,
+                                        ChatOptions.SCOPE_PUBLIC,
+                                        messageId);
+                                    screen.remove(line);
+                                    screen.ok("Deleted for "
+                                        + "you. Other members "
+                                        + "can still see it.");
+                                }
+                            });
+                    }
+                });
+                labels.add("Clear chat for me");
+                actions.add(new Ui.Action() {
+                    public void run() {
+                        ChatOptions.confirmDelete(act,
+                            "Clear chat for me?",
+                            "All messages up to now will "
+                                + "be hidden on your phone "
+                                + "only. Other members can "
+                                + "still see them. New "
+                                + "messages will appear.",
+                            "Clear chat for me",
+                            new Ui.Action() {
+                                public void run() {
+                                    clearPublicForMe(act, screen);
+                                }
+                            });
+                    }
+                });
+                ChatOptions.show(act, "Message options",
+                    labels.toArray(new String[0]),
+                    actions.toArray(new Ui.Action[0]));
+            }
+        });
+        return line;
+    }
+
+    /**
+     * Report one public message to the admin team. The quoted
+     * message + author are shown first, then a reason field, the
+     * Send report button, and the optional voice note section
+     * (same order as Message Admin team: send before the voice
+     * section, so while recording focus is on Send report and
+     * Cancel recording is the next swipe). The report lands in
+     * the reporter's own Message Admin team thread; it is never
+     * shown in public chat. Reporting works even if the member
+     * is muted or blocked from messaging the admin team; only a
+     * blocked account is rejected by the server.
+     */
+    private static Ui.Screen reportMessage(final MainActivity act,
+            final String messageId, final String authorName,
+            final String body, final String createdAt) {
+        final Ui.Screen screen = new Ui.Screen(act, "Report message");
+        screen.hint("This report goes privately to the admin team. "
+            + "It will appear in your Message Admin team thread, "
+            + "and the admin team reply will appear there. It is "
+            + "not shown in public chat. "
+            + "\u06cc\u06c1 \u0631\u067e\u0648\u0631\u0679 \u0646\u062c\u06cc \u0637\u0648\u0631 \u067e\u0631 \u0627\u06cc\u0688\u0645\u0646 \u0679\u06cc\u0645 \u06a9\u0648 \u062c\u0627\u0626\u06d2 \u06af\u06cc\u06d4 \u06cc\u06c1 \u0622\u067e \u06a9\u06d2 Message Admin team \u0645\u06cc\u06ba \u0646\u0638\u0631 \u0622\u0626\u06d2 \u06af\u06cc \u0627\u0648\u0631 \u0627\u06cc\u0688\u0645\u0646 \u0679\u06cc\u0645 \u06a9\u0627 \u062c\u0648\u0627\u0628 \u0628\u06be\u06cc \u0648\u06c1\u06cc\u06ba \u0622\u0626\u06d2 \u06af\u0627\u06d4 \u06cc\u06c1 Public chat \u0645\u06cc\u06ba \u0646\u06c1\u06cc\u06ba \u062f\u06a9\u06be\u0627\u0626\u06cc \u062c\u0627\u0626\u06d2 \u06af\u06cc\u06d4");
+        String when = ApiClient.fmtDate(createdAt);
+        screen.line("Reported message by " + authorName
+            + (when.isEmpty() ? "" : ", " + when)
+            + ": \"" + body + "\"");
+        final EditText reason = screen.field("Reason for report",
+            Ui.INPUT_MULTILINE,
+            "Write why you are reporting this message, or record "
+                + "a voice note below, or do both. Maximum 1000 "
+                + "characters. "
+                + "\u0648\u062c\u06c1 \u0644\u06a9\u06be\u06cc\u06ba \u06a9\u06c1 \u0622\u067e \u0627\u0633 \u067e\u06cc\u063a\u0627\u0645 \u06a9\u06cc \u0631\u067e\u0648\u0631\u0679 \u06a9\u06cc\u0648\u06ba \u06a9\u0631 \u0631\u06c1\u06d2 \u06c1\u06cc\u06ba\u060c \u06cc\u0627 \u0646\u06cc\u0686\u06d2 \u0648\u0627\u0626\u0633 \u0646\u0648\u0679 \u0631\u06cc\u06a9\u0627\u0631\u0688 \u06a9\u0631\u06cc\u06ba\u060c \u06cc\u0627 \u062f\u0648\u0646\u0648\u06ba \u06a9\u0631\u06cc\u06ba\u06d4");
+        screen.placeStatus();
+        final VoiceNote[] voiceHolder = new VoiceNote[1];
+        final Button[] sendBtn = new Button[1];
+        sendBtn[0] = screen.button("Send report to admin team",
+                new Ui.Action() {
+            public void run() {
+                final VoiceNote voice = voiceHolder[0];
+                final String text =
+                    reason.getText().toString().trim();
+                if (voice != null && !voice.prepareAttachment()) {
+                    return;
+                }
+                if (text.isEmpty()
+                        && (voice == null || !voice.hasAttachment())) {
+                    screen.err("Write a reason or record a voice "
+                        + "note first, then tap Send report to "
+                        + "admin team. "
+                        + "\u067e\u06c1\u0644\u06d2 \u0648\u062c\u06c1 \u0644\u06a9\u06be\u06cc\u06ba \u06cc\u0627 \u0648\u0627\u0626\u0633 \u0646\u0648\u0679 \u0631\u06cc\u06a9\u0627\u0631\u0688 \u06a9\u0631\u06cc\u06ba\u060c \u067e\u06be\u0631 Send report to admin team \u067e\u0631 \u0679\u06cc\u067e \u06a9\u0631\u06cc\u06ba\u06d4");
+                    reason.requestFocus();
+                    return;
+                }
+                final JSONObject payload =
+                    ApiClient.body("reason", text);
+                if (voice != null && !voice.putAttachment(payload)) {
+                    return;
+                }
+                screen.busy(sendBtn[0], true);
+                screen.info("Sending report, please wait");
+                ApiClient.post(act,
+                    "/api/chat/public/"
+                        + ApiClient.enc(messageId) + "/report",
+                    payload, new ApiClient.Callback() {
+                        public void onOk(JSONObject data) {
+                            if (voice != null) {
+                                voice.clearAttachment();
+                            }
+                            String msg = ApiClient.s(data, "message");
+                            act.navBack();
+                            act.announceCurrent(msg.isEmpty()
+                                ? "Report sent to the admin team. "
+                                    + "You can see it in Message "
+                                    + "Admin team."
+                                : msg);
+                        }
+                        public void onError(ApiClient.ApiException e) {
+                            screen.busy(sendBtn[0], false);
+                            screen.err(e.status == 0
+                                ? "Report not sent. Chat needs "
+                                    + "internet and you are offline "
+                                    + "now. Your reason and voice "
+                                    + "note are still here; tap Send "
+                                    + "report to admin team again "
+                                    + "when you are back online. "
+                                    + "\u0631\u067e\u0648\u0631\u0679 \u0646\u06c1\u06cc\u06ba \u0628\u06be\u06cc\u062c\u06cc \u06af\u0626\u06cc\u06d4 \u0627\u0646\u0679\u0631\u0646\u06cc\u0679 \u0686\u0627\u06c1\u06cc\u06d2 \u0627\u0648\u0631 \u0622\u067e \u0622\u0641 \u0644\u0627\u0626\u0646 \u06c1\u06cc\u06ba\u06d4 \u0622\u067e \u06a9\u06cc \u0648\u062c\u06c1 \u0627\u0648\u0631 \u0648\u0627\u0626\u0633 \u0646\u0648\u0679 \u06cc\u06c1\u06cc\u06ba \u0645\u0648\u062c\u0648\u062f \u06c1\u06cc\u06ba\u06d4"
+                                : e.getMessage());
+                        }
+                    });
+            }
+        });
+        voiceHolder[0] = VoiceNote.addOptionalAttachment(act, screen);
+        voiceHolder[0].setExternalSendButton(sendBtn[0]);
+        screen.button("Back", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        screen.onHide = new Runnable() {
+            public void run() {
+                if (voiceHolder[0] != null) {
+                    voiceHolder[0].cleanup();
+                }
+            }
+        };
+        return screen;
+    }
+
+    /**
+     * Clear chat for me (public chat): remember the cleared-before
+     * seq in phone prefs and remove the shown messages. Hosting
+     * and other members are unaffected; polling continues from
+     * lastSeq, so only newer messages appear.
+     */
+    private static void clearPublicForMe(MainActivity act,
+                                         Ui.Screen screen) {
+        ChatState state = screenState.get(screen);
+        if (state == null) return;
+        ChatOptions.clearPublicForMe(act, state.lastSeq);
+        for (View v : state.messageViews) screen.remove(v);
+        state.messageViews.clear();
+        state.firstMessageView = null;
+        state.firstSeq = state.lastSeq + 1;
+        state.hasOlder = false;
+        if (state.olderBtn != null) {
+            state.olderBtn.setVisibility(View.GONE);
+        }
+        if (state.emptyView == null) {
+            android.widget.TextView empty =
+                Ui.lineText(act, state.emptyText);
+            state.emptyView = empty;
+            screen.insertAt(
+                screen.root.indexOfChild(state.notice), empty);
+        }
+        screen.ok("Chat cleared for you. Other members can still "
+            + "see the messages. New messages will appear here.");
+    }
+    /**
+     * Delete-for-me / clear-for-me filter (phone prefs only):
+     * hidden ids, plus public messages up to the cleared seq,
+     * never show on this phone. Seq tracking still advances so
+     * polling and load-older keep working.
+     */
+    private static boolean hiddenForMe(MainActivity act,
+                                       boolean publicRoom,
+                                       JSONObject m) {
+        if (ChatOptions.isHidden(act,
+                publicRoom ? ChatOptions.SCOPE_PUBLIC
+                    : ChatOptions.SCOPE_THREAD,
+                ApiClient.s(m, "id"))) {
+            return true;
+        }
+        return publicRoom
+            && m.optLong("seq", 0)
+                <= ChatOptions.clearedPublicSeq(act);
+    }
+
     private static int appendMessages(MainActivity act, Ui.Screen screen, View notice,
                                       boolean publicRoom, JSONArray messages,
                                       boolean announceNew) {
@@ -1846,7 +3122,9 @@ public final class PublicScreens {
             long seq = m.optLong("seq", 0);
             if (state.firstSeq < 0 || seq < state.firstSeq) state.firstSeq = seq;
             if (seq > state.lastSeq) state.lastSeq = seq;
-            android.widget.TextView line = Ui.lineText(act, messageLabel(m, publicRoom));
+            if (hiddenForMe(act, publicRoom, m)) continue;
+            View line = messageView(act, screen, m, publicRoom);
+            state.messageViews.add(line);
             screen.insertAt(screen.root.indexOfChild(notice), line);
             if (state.firstMessageView == null) state.firstMessageView = line;
             lastWho = publicRoom
@@ -1886,8 +3164,9 @@ public final class PublicScreens {
                         if (!id.isEmpty()) state.seen.add(id);
                         long seq = m.optLong("seq", 0);
                         if (seq < state.firstSeq) state.firstSeq = seq;
-                        android.widget.TextView line =
-                            Ui.lineText(act, messageLabel(m, publicRoom));
+                        if (hiddenForMe(act, publicRoom, m)) continue;
+                        View line = messageView(act, screen, m, publicRoom);
+                        state.messageViews.add(line);
                         int at = state.firstMessageView == null
                             ? screen.root.indexOfChild(state.notice)
                             : screen.root.indexOfChild(state.firstMessageView);
@@ -1895,7 +3174,11 @@ public final class PublicScreens {
                         if (added == 0) state.firstMessageView = line;
                         added++;
                     }
-                    state.hasOlder = ApiClient.b(data, "hasOlder");
+                    state.hasOlder = ApiClient.b(data, "hasOlder")
+                        && !(publicRoom
+                            && state.firstSeq
+                                <= ChatOptions.clearedPublicSeq(act)
+                                    + 1);
                     state.olderBtn.setVisibility(
                         state.hasOlder ? View.VISIBLE : View.GONE);
                     screen.announce(added + " older messages loaded.");
@@ -1928,8 +3211,10 @@ public final class PublicScreens {
         screen.line("مقام (اختیاری): اگر آپ ایک بار اجازت دیں تو ہمیں معلوم ہوگا "
             + "کہ ہمارے ممبر کس شہر سے شامل ہوتے ہیں۔ آپ انکار بھی کر سکتے ہیں، "
             + "ایپ معمول کے مطابق چلتی رہے گی۔");
-        screen.hint("Only your city is saved, never your exact address. "
-            + "You can change this later in Permission Centre inside Tools.");
+        screen.hint("Only your city is saved, never your exact "
+            + "address. You can change this later in Permission "
+            + "Centre inside Tools. "
+            + "\u0635\u0631\u0641 \u0622\u067e \u06a9\u0627 \u0634\u06c1\u0631 \u0645\u062d\u0641\u0648\u0638 \u06c1\u0648\u062a\u0627 \u06c1\u06d2\u060c \u0645\u06a9\u0645\u0644 \u067e\u062a\u06c1 \u06a9\u0628\u06be\u06cc \u0646\u06c1\u06cc\u06ba\u06d4 \u0628\u0639\u062f \u0645\u06cc\u06ba Tools \u06a9\u06d2 \u0627\u0646\u062f\u0631 Permission Centre \u0633\u06d2 \u0627\u0633\u06d2 \u0628\u062f\u0644 \u0633\u06a9\u062a\u06d2 \u06c1\u06cc\u06ba\u06d4");
         screen.placeStatus();
         screen.button("Allow location", new Ui.Action() {
             public void run() {
@@ -1944,7 +3229,9 @@ public final class PublicScreens {
                 ApiClient.putPrefBool(act, "bcw_location_asked", true);
                 ApiClient.putPref(act, "bcw_location_choice", "declined");
                 act.continueBoot();
-                act.announceCurrent("No problem. The app will work normally.");
+                act.announceCurrent("No problem. The app will work "
+                    + "normally. "
+                    + "\u06a9\u0648\u0626\u06cc \u0628\u0627\u062a \u0646\u06c1\u06cc\u06ba\u06d4 \u0627\u06cc\u067e \u0645\u0639\u0645\u0648\u0644 \u06a9\u06d2 \u0645\u0637\u0627\u0628\u0642 \u0686\u0644\u06d2 \u06af\u06cc\u06d4");
             }
         };
         screen.button("Not now", decline);

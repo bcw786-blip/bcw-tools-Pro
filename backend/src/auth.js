@@ -35,21 +35,22 @@ export const MAX_ACCOUNTS_PER_DEVICE = 2;
 export async function requireUser(request, env) {
   const session = await getSession(env, bearerToken(request));
   if (!session || session.role !== "user") {
-    throw new ApiError(401, "not_logged_in", "Please log in again.");
+    throw new ApiError(401, "not_logged_in", "Please log in again. براہ کرم دوبارہ لاگ ان کریں۔");
   }
   const user = await getUserById(env, session.user_id);
-  if (!user) throw new ApiError(401, "not_logged_in", "Please log in again.");
+  if (!user) throw new ApiError(401, "not_logged_in", "Please log in again. براہ کرم دوبارہ لاگ ان کریں۔");
   return { session, user };
 }
 
 export async function requireApprovedUser(request, env) {
   const { session, user } = await requireUser(request, env);
   if (user.status === "blocked") {
-    throw new ApiError(403, "blocked", "This account is blocked.", { status: user.status });
+    throw new ApiError(403, "blocked", "This account is blocked. یہ اکاؤنٹ بلاک ہے۔", { status: user.status });
   }
   if (user.status !== "approved") {
     throw new ApiError(403, "not_approved",
-      "Your account is waiting for admin approval.", { status: user.status });
+      "Your account is waiting for admin approval. "
+      + "آپ کا اکاؤنٹ ایڈمن کی منظوری کا انتظار کر رہا ہے۔", { status: user.status });
   }
   return { session, user };
 }
@@ -103,7 +104,8 @@ async function checkCooldown(env, table, userId) {
   const wait = RESEND_COOLDOWN_SECONDS - Math.floor((Date.now() - Date.parse(last.sent_at)) / 1000);
   if (wait > 0) {
     throw new ApiError(429, "resend_cooldown",
-      `Please wait ${wait} seconds before asking for a new code.`,
+      `Please wait ${wait} seconds before asking for a new code. `
+        + "نیا کوڈ مانگنے سے پہلے تھوڑا انتظار کریں۔",
       { retryAfterSeconds: wait });
   }
 }
@@ -112,7 +114,9 @@ async function checkCooldown(env, table, userId) {
 async function verifyCode(env, table, user, code) {
   const clean = String(code ?? "").replace(/\D/g, "");
   if (clean.length !== 6) {
-    throw new ApiError(400, "code_required", "Enter the 6-digit code from your email.");
+    throw new ApiError(400, "code_required",
+      "Enter the 6-digit code from your email. "
+      + "اپنے ای میل سے آیا ہوا 6 ہندسوں کا کوڈ لکھیں۔");
   }
   const row = await first(
     env,
@@ -122,15 +126,20 @@ async function verifyCode(env, table, user, code) {
   );
   if (!row) {
     throw new ApiError(400, "code_not_found",
-      "No active code. Tap “Send a new code” to get one.");
+      "No active code. Tap “Send a new code” to get one. "
+      + "کوئی کوڈ موجود نہیں۔ نیا کوڈ لینے کے لیے Send a new code پر ٹیپ کریں۔");
   }
   if (row.expires_at <= nowIso()) {
     throw new ApiError(400, "code_expired",
-      "This code has expired. Tap “Send a new code” to get a new one.");
+      "This code has expired. Tap “Send a new code” to get a "
+      + "new one. یہ کوڈ ختم ہو گیا ہے۔ نیا کوڈ لینے کے لیے "
+      + "Send a new code پر ٹیپ کریں۔");
   }
   if (row.attempts >= MAX_CODE_ATTEMPTS) {
     throw new ApiError(429, "too_many_attempts",
-      "Too many wrong codes. Tap “Send a new code” to get a new one.");
+      "Too many wrong codes. Tap “Send a new code” to get a "
+      + "new one. بہت زیادہ غلط کوڈ لکھے گئے۔ نیا کوڈ لینے کے "
+      + "لیے Send a new code پر ٹیپ کریں۔");
   }
   const expected = await hashCode(env, `${table}:${user.id}`, clean);
   if (!timingSafeEqual(expected, row.code_hash)) {
@@ -139,8 +148,11 @@ async function verifyCode(env, table, user, code) {
     const left = Math.max(0, MAX_CODE_ATTEMPTS - attempts);
     throw new ApiError(400, "code_wrong",
       left > 0
-        ? `Wrong code. ${left} ${left === 1 ? "try" : "tries"} left.`
-        : "Wrong code. Tap “Send a new code” to get a new one.",
+        ? `Wrong code. ${left} ${left === 1 ? "try" : "tries"} `
+          + "left. کوڈ غلط ہے۔ ای میل والا کوڈ دوبارہ دیکھ کر لکھیں۔"
+        : "Wrong code. Tap “Send a new code” to get a new one. "
+          + "کوڈ غلط ہے۔ نیا کوڈ لینے کے لیے Send a new code پر "
+          + "ٹیپ کریں۔",
       { attemptsLeft: left });
   }
   await run(env, `UPDATE ${table} SET consumed_at = ? WHERE id = ?`, nowIso(), row.id);
@@ -164,8 +176,10 @@ export async function register(request, env) {
   const password = pick(body, "password");
   const device = deviceFields(body);
 
-  if (name.length < 2) throw new ApiError(400, "name_required", "Enter your full name.");
-  if (!isValidEmail(email)) throw new ApiError(400, "email_invalid", "Enter a valid email address.");
+  if (name.length < 2) throw new ApiError(400, "name_required",
+    "Enter your full name. اپنا مکمل نام لکھیں۔");
+  if (!isValidEmail(email)) throw new ApiError(400, "email_invalid",
+    "Enter a valid email address. درست ای میل ایڈریس لکھیں۔");
   // Registration is Gmail-only (owner rule, 2026-12-17). Existing
   // accounts and login are unaffected; this check is register-only.
   if (!email.endsWith("@gmail.com")) {
@@ -175,7 +189,9 @@ export async function register(request, env) {
     throw new ApiError(400, "gender_required", GENDER_REQUIRED_MESSAGE);
   }
   if (!isValidWhatsapp(whatsapp)) {
-    throw new ApiError(400, "whatsapp_invalid", "Enter a valid WhatsApp number with country code.");
+    throw new ApiError(400, "whatsapp_invalid",
+      "Enter a valid WhatsApp number with country code. "
+      + "ملک کے کوڈ کے ساتھ درست WhatsApp نمبر لکھیں۔");
   }
   validatePassword(password);
 
@@ -183,14 +199,20 @@ export async function register(request, env) {
   if (emailTaken) {
     throw new ApiError(409, "email_taken",
       emailTaken.status === "unverified"
-        ? "This email is already registered but not verified. Use “Send a new code” on the verification page, or log in."
-        : "This email is already registered. Please log in.",
+        ? "This email is already registered but not verified. "
+          + "Use “Send a new code” on the verification page, or "
+          + "log in. یہ ای میل پہلے سے رجسٹرڈ ہے مگر تصدیق نہیں "
+          + "ہوئی۔ نیا کوڈ مانگیں یا لاگ ان کریں۔"
+        : "This email is already registered. Please log in. "
+          + "یہ ای میل پہلے سے رجسٹرڈ ہے۔ براہ کرم لاگ ان کریں۔",
       { status: emailTaken.status });
   }
   const whatsappTaken = await first(env, "SELECT id, status FROM users WHERE whatsapp = ?", whatsapp);
   if (whatsappTaken) {
     throw new ApiError(409, "whatsapp_taken",
-      "This WhatsApp number is already registered. Please log in.",
+      "This WhatsApp number is already registered. Please log "
+      + "in. یہ WhatsApp نمبر پہلے سے رجسٹرڈ ہے۔ براہ کرم لاگ "
+      + "ان کریں۔",
       { status: whatsappTaken.status });
   }
 
@@ -200,7 +222,10 @@ export async function register(request, env) {
     if (rows[0] && rows[0].n >= MAX_ACCOUNTS_PER_DEVICE) {
       await logSecurityEvent(env, "device_limit", device.deviceId, ip);
       throw new ApiError(403, "device_limit",
-        "The maximum of 2 accounts on this device has been reached. Please log in with an existing account.");
+        "The maximum of 2 accounts on this device has been "
+        + "reached. Please log in with an existing account. "
+        + "اس فون پر زیادہ سے زیادہ 2 اکاؤنٹس بن سکتے ہیں۔ "
+        + "موجودہ اکاؤنٹ سے لاگ ان کریں۔");
     }
   }
 
@@ -247,8 +272,13 @@ export async function register(request, env) {
     emailSent,
     ...(emailError ? { emailError } : {}),
     message: emailSent
-      ? "We sent a 6-digit code to your email. Enter it to verify your account."
-      : "Account created, but the verification email could not be sent. Tap “Send a new code” to try again.",
+      ? "We sent a 6-digit code to your email. Enter it to "
+        + "verify your account. ہم نے آپ کے ای میل پر 6 ہندسوں "
+        + "کا کوڈ بھیجا ہے۔ اکاؤنٹ کی تصدیق کے لیے وہ کوڈ لکھیں۔"
+      : "Account created, but the verification email could not "
+        + "be sent. Tap “Send a new code” to try again. اکاؤنٹ "
+        + "بن گیا مگر تصدیقی ای میل نہیں بھیجی جا سکی۔ دوبارہ "
+        + "کوشش کے لیے Send a new code پر ٹیپ کریں۔",
     ...devCodeField(env, code),
   }, 201);
 }
@@ -264,13 +294,15 @@ export async function verify(request, env) {
     if (session && session.role === "user") user = await getUserById(env, session.user_id);
   }
   if (!user && email) user = await findUserByEmail(env, email);
-  if (!user) throw new ApiError(404, "user_not_found", "Account not found. Please register first.");
+  if (!user) throw new ApiError(404, "user_not_found", "Account not found. Please register first. "
+      + "اکاؤنٹ نہیں ملا۔ پہلے رجسٹر کریں۔");
   if (user.status === "blocked") {
-    throw new ApiError(403, "blocked", "This account is blocked.", { status: "blocked" });
+    throw new ApiError(403, "blocked", "This account is blocked. یہ اکاؤنٹ بلاک ہے۔", { status: "blocked" });
   }
   if (user.email_verified_at && user.status !== "unverified") {
     return ok({ user: publicUser(user), status: user.status,
-      message: "Your email is already verified." });
+      message: "Your email is already verified. "
+        + "آپ کے ای میل کی تصدیق پہلے سے ہو چکی ہے۔" });
   }
   await verifyCode(env, "email_verifications", user, pick(body, "code"));
   const now = nowIso();
@@ -287,7 +319,9 @@ export async function verify(request, env) {
     token: sessionToken,
     user: publicUser(fresh),
     status: fresh.status,
-    message: "Email verified. Your account is waiting for admin approval.",
+    message: "Email verified. Your account is waiting for admin "
+      + "approval. ای میل کی تصدیق ہو گئی۔ اکاؤنٹ ایڈمن کی "
+      + "منظوری کا انتظار کر رہا ہے۔",
   });
 }
 
@@ -302,9 +336,11 @@ export async function resend(request, env) {
     if (session && session.role === "user") user = await getUserById(env, session.user_id);
   }
   if (!user && email) user = await findUserByEmail(env, email);
-  if (!user) throw new ApiError(404, "user_not_found", "Account not found. Please register first.");
+  if (!user) throw new ApiError(404, "user_not_found", "Account not found. Please register first. "
+      + "اکاؤنٹ نہیں ملا۔ پہلے رجسٹر کریں۔");
   if (user.email_verified_at && user.status !== "unverified") {
-    return ok({ status: user.status, message: "Your email is already verified." });
+    return ok({ status: user.status, message: "Your email is already verified. "
+        + "آپ کے ای میل کی تصدیق پہلے سے ہو چکی ہے۔" });
   }
   await checkCooldown(env, "email_verifications", user.id);
   const { code, emailSent, emailError } = await issueCode(
@@ -316,7 +352,8 @@ export async function resend(request, env) {
   return ok({
     status: user.status,
     emailSent: true,
-    message: "A new 6-digit code was sent to your email.",
+    message: "A new 6-digit code was sent to your email. "
+      + "نیا 6 ہندسوں کا کوڈ آپ کے ای میل پر بھیجا گیا ہے۔",
     ...devCodeField(env, code),
   });
 }
@@ -328,7 +365,9 @@ export async function login(request, env) {
   const password = pick(body, "password");
   await rateLimit(env, `login:${clientIp(request)}:${identifier.toLowerCase()}`, 20, 900);
   if (!identifier || !password) {
-    throw new ApiError(400, "login_required", "Enter your email or WhatsApp number and your password.");
+    throw new ApiError(400, "login_required",
+      "Enter your email or WhatsApp number and your password. "
+      + "اپنا ای میل یا WhatsApp نمبر اور پاس ورڈ لکھیں۔");
   }
   let user = null;
   if (identifier.includes("@")) {
@@ -339,15 +378,22 @@ export async function login(request, env) {
   // Same message whether the account or the password is wrong.
   if (!user || !(await verifyPassword(password, user.password_hash))) {
     await logSecurityEvent(env, "login_failed", identifier, clientIp(request), user?.id || null);
-    throw new ApiError(401, "login_failed", "Email/WhatsApp number or password is wrong.");
+    throw new ApiError(401, "login_failed",
+      "Email/WhatsApp number or password is wrong. "
+      + "ای میل یا WhatsApp نمبر یا پاس ورڈ غلط ہے۔");
   }
   if (user.status === "blocked") {
     throw new ApiError(403, "blocked",
-      "This account is blocked. Please contact the admin.", { status: "blocked" });
+      "This account is blocked. Please contact the admin. "
+      + "یہ اکاؤنٹ بلاک ہے۔ براہ کرم ایڈمن سے رابطہ کریں۔",
+      { status: "blocked" });
   }
   if (user.status === "unverified") {
     throw new ApiError(403, "email_not_verified",
-      "Your email is not verified yet. Enter the code sent to your email, or ask for a new code.",
+      "Your email is not verified yet. Enter the code sent to "
+      + "your email, or ask for a new code. آپ کے ای میل کی "
+      + "تصدیق ابھی نہیں ہوئی۔ ای میل پر آیا ہوا کوڈ لکھیں یا "
+      + "نیا کوڈ مانگیں۔",
       { status: "unverified", email: user.email });
   }
 
@@ -371,14 +417,13 @@ export async function login(request, env) {
        os_version = COALESCE(NULLIF(?, ''), os_version),
        app_version = COALESCE(NULLIF(?, ''), app_version),
        language = COALESCE(NULLIF(?, ''), language),
-       user_city = COALESCE(NULLIF(?, ''), user_city),
        gps_city = COALESCE(NULLIF(?, ''), gps_city),
        gps_lat = COALESCE(?, gps_lat), gps_lng = COALESCE(?, gps_lng)
      WHERE id = ?`,
     now, now, loc.city, loc.region, loc.country, loc.timezone, now,
     device.deviceId, device.deviceName, device.deviceCompany,
     device.os, device.osVersion, device.appVersion, device.language,
-    gps.userCity, gps.gpsCity, gps.gpsLat, gps.gpsLng, user.id,
+    gps.gpsCity, gps.gpsLat, gps.gpsLng, user.id,
   );
   const fresh = await getUserById(env, user.id);
   await run(env, "UPDATE users SET search_text = ? WHERE id = ?",
@@ -391,7 +436,8 @@ export async function login(request, env) {
     ...(await publicSettings(env)),
     message: fresh.status === "approved"
       ? "Welcome to BCW Tools Pro."
-      : "Your account is waiting for admin approval.",
+      : "Your account is waiting for admin approval. "
+        + "آپ کا اکاؤنٹ ایڈمن کی منظوری کا انتظار کر رہا ہے۔",
   });
 }
 
@@ -400,7 +446,9 @@ export async function forgot(request, env) {
   const body = await readBody(request);
   const email = normalizeEmail(pick(body, "email", "identifier"));
   const generic = ok({
-    message: "If an account exists for this email, a 6-digit reset code has been sent to it.",
+    message: "If an account exists for this email, a 6-digit "
+      + "reset code has been sent to it. اگر اس ای میل کا اکاؤنٹ "
+      + "موجود ہے تو نیا پاس ورڈ بنانے کا کوڈ بھیج دیا گیا ہے۔",
   });
   if (!isValidEmail(email)) return generic;
   const user = await findUserByEmail(env, email);
@@ -413,7 +461,9 @@ export async function forgot(request, env) {
   const { code } = await issueCode(env, "password_resets", user, sendPasswordResetCode);
   if (env.DEV_RETURN_CODES === "true") {
     return ok({
-      message: "If an account exists for this email, a 6-digit reset code has been sent to it.",
+      message: "If an account exists for this email, a 6-digit "
+        + "reset code has been sent to it. اگر اس ای میل کا اکاؤنٹ "
+        + "موجود ہے تو نیا پاس ورڈ بنانے کا کوڈ بھیج دیا گیا ہے۔",
       devCode: code,
     });
   }
@@ -427,16 +477,20 @@ export async function reset(request, env) {
   const newPassword = pick(body, "newPassword", "new_password", "password");
   validatePassword(newPassword, "New password");
   const user = email ? await findUserByEmail(env, email) : null;
-  if (!user) throw new ApiError(400, "code_wrong", "Wrong or expired code. Ask for a new code.");
+  if (!user) throw new ApiError(400, "code_wrong",
+    "Wrong or expired code. Ask for a new code. "
+    + "کوڈ غلط ہے یا ختم ہو گیا ہے۔ نیا کوڈ مانگیں۔");
   if (user.status === "blocked") {
-    throw new ApiError(403, "blocked", "This account is blocked.", { status: "blocked" });
+    throw new ApiError(403, "blocked", "This account is blocked. یہ اکاؤنٹ بلاک ہے۔", { status: "blocked" });
   }
   await verifyCode(env, "password_resets", user, pick(body, "code"));
   await run(env, "UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?",
     await hashPassword(newPassword), nowIso(), user.id);
   await deleteUserSessions(env, user.id); // old logins no longer work
   await logSecurityEvent(env, "password_reset", user.email, clientIp(request), user.id);
-  return ok({ status: user.status, message: "Password changed. Please log in with your new password." });
+  return ok({ status: user.status,
+    message: "Password changed. Please log in with your new "
+      + "password. پاس ورڈ بدل گیا ہے۔ نئے پاس ورڈ سے لاگ ان کریں۔" });
 }
 
 export async function me(request, env) {
@@ -448,11 +502,16 @@ export async function me(request, env) {
   });
 }
 
-/** Existing users (registered before gender was required) set their own. */
+/**
+ * One-time gender gate for existing users (registered before gender
+ * was required): the first set applies immediately, it is not a
+ * change. Changing an already-set gender goes into the bundled
+ * profile approval request instead (profile.js), like My profile.
+ */
 export async function updateGender(request, env) {
   const { user } = await requireUser(request, env);
   if (user.status === "blocked") {
-    throw new ApiError(403, "blocked", "This account is blocked.", { status: "blocked" });
+    throw new ApiError(403, "blocked", "This account is blocked. یہ اکاؤنٹ بلاک ہے۔", { status: "blocked" });
   }
   await rateLimit(env, `gender:${user.id}`, 30, 3600);
   const body = await readBody(request);
@@ -461,6 +520,25 @@ export async function updateGender(request, env) {
     throw new ApiError(400, "gender_required", GENDER_REQUIRED_MESSAGE);
   }
   await ensureUsersGenderColumn(env);
+  const current = normalizeGender(user.gender);
+  if (current && current !== gender) {
+    if (user.status !== "approved") {
+      throw new ApiError(403, "not_approved",
+        "Your account is waiting for admin approval. "
+      + "آپ کا اکاؤنٹ ایڈمن کی منظوری کا انتظار کر رہا ہے۔",
+        { status: user.status });
+    }
+    const { submitProfileChanges } = await import("./profile.js");
+    const { request: pendingRequest } =
+      await submitProfileChanges(env, user, { gender });
+    return ok({
+      user: publicUser(user),
+      status: user.status,
+      pendingRequest,
+      message: "Gender change sent for profile approval. It will "
+        + "change only after the admin approves it.",
+    });
+  }
   await run(env, "UPDATE users SET gender = ?, updated_at = ? WHERE id = ?",
     gender, nowIso(), user.id);
   const fresh = await getUserById(env, user.id);
@@ -477,12 +555,13 @@ export async function updateCity(request, env) {
   const { user } = await requireUser(request, env);
   const body = await readBody(request);
   const gps = gpsFields(body);
+  // GPS city only. The profile city the member wrote (user_city)
+  // changes only through My profile + admin approval, never here.
   await run(env,
-    `UPDATE users SET user_city = COALESCE(NULLIF(?, ''), user_city),
-       gps_city = COALESCE(NULLIF(?, ''), gps_city),
+    `UPDATE users SET gps_city = COALESCE(NULLIF(?, ''), gps_city),
        gps_lat = COALESCE(?, gps_lat), gps_lng = COALESCE(?, gps_lng),
        updated_at = ? WHERE id = ?`,
-    gps.userCity, gps.gpsCity, gps.gpsLat, gps.gpsLng, nowIso(), user.id);
+    gps.gpsCity, gps.gpsLat, gps.gpsLng, nowIso(), user.id);
   const fresh = await getUserById(env, user.id);
   return ok({ user: publicUser(fresh), message: "City saved." });
 }

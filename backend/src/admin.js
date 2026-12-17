@@ -16,7 +16,7 @@ import {
   all, first, run, publicUser, getUserById, createSession, getSession,
   deleteUserSessions, rateLimit, logSecurityEvent, getSetting, setSetting,
   getJsonSetting, getBoolSetting, ensureUsersGenderColumn,
-  ensureUsersApprovalBlockedColumn,
+  ensureUsersApprovalBlockedColumn, ensureUsersProfileColumns,
   getCommunityModes, normalizeCommunityMode, COMMUNITY_MODES,
   getFeatureStates, setFeatureStates, FEATURE_KEYS, FEATURE_STATES,
   ADMIN_USER_ID, ADMIN_SESSION_DAYS, userSearchFields,
@@ -624,12 +624,23 @@ export async function adminStats(request, env) {
   const registeredToday = (await first(env,
     "SELECT COUNT(*) AS n FROM users WHERE date(created_at, '+5 hours') = ?",
     today))?.n || 0;
-  // Approvals hub: everything waiting for an admin decision in one
-  // total (waiting users + name changes + community submissions).
-  const pendingNameChanges = await (await import("./namechange.js"))
-    .pendingNameChangeCount(env);
+  // Approvals hub total: profile approvals + community submissions.
+  // Waiting new users are NOT in the hub; they stay in their own
+  // Users / Waiting for approval section (categories.waiting).
+  const profileCounts = await (await import("./profile.js"))
+    .pendingProfileApprovalCounts(env);
+  const pendingProfileApprovals = profileCounts.total;
+  // Compatibility: bundled requests that contain a name change.
+  const pendingNameChanges = profileCounts.withNameChange;
   const pendingCommunity = await (await import("./community.js"))
     .pendingCommunityCounts(env);
+  // Unread message reports (separate admin notification kind).
+  // Dynamic import: chat.js imports requirePermission from here.
+  let unreadMessageReports = 0;
+  try {
+    unreadMessageReports = await (await import("./chat.js"))
+      .unreadReportCount(env);
+  } catch { /* chat tables unavailable: count stays 0 */ }
   return ok({
     totalUsers: total,
     registeredUsers: total,
@@ -654,12 +665,21 @@ export async function adminStats(request, env) {
     guestVisitsToday: guestVisits?.today || 0,
     todayPk: today,
     toolUsage: tools.map((t) => ({ tool: t.tool, count: t.n })),
+    pendingProfileApprovals,
     pendingNameChanges,
+    unreadMessageReports,
     pendingCommunityWhatsapp: pendingCommunity.whatsapp_group,
     pendingCommunityYoutube: pendingCommunity.youtube_channel,
     pendingCommunity: pendingCommunity.total,
-    pendingApprovalsTotal: waiting + pendingNameChanges
+    // Hub total excludes waiting new users (own Users section).
+    pendingApprovalsTotal: pendingProfileApprovals
       + pendingCommunity.total,
+    approvalsHub: {
+      profileApprovals: pendingProfileApprovals,
+      whatsappGroups: pendingCommunity.whatsapp_group,
+      youtubeChannels: pendingCommunity.youtube_channel,
+      total: pendingProfileApprovals + pendingCommunity.total,
+    },
     email: hasPermission(me, "emailSettings") ? await emailStatus(env) : null,
   });
 }
@@ -732,6 +752,7 @@ export async function adminUserDetail(request, env, userId) {
   // Detail carries approvalBlocked (via publicUser); make sure the
   // column exists so the value is the real stored state.
   await ensureUsersApprovalBlockedColumn(env);
+  await ensureUsersProfileColumns(env);
   const user = await getUserById(env, userId);
   if (!user) throw new ApiError(404, "user_not_found", "User not found.");
   const [full] = await enrichUsers(env, [user], admin);
@@ -744,8 +765,10 @@ export async function adminUsers(request, env, url) {
   // The search below names users.gender; add the column first on
   // live databases created before it existed.
   await ensureUsersGenderColumn(env);
-  // List rows feed the user-detail screen, including approvalBlocked.
+  // List rows feed the user-detail screen, including approvalBlocked
+  // and the profile fields (qualification / about me / hobbies).
   await ensureUsersApprovalBlockedColumn(env);
+  await ensureUsersProfileColumns(env);
   const category = (url.searchParams.get("category") || "all").toLowerCase();
   if (!(category in CATEGORIES)) {
     throw new ApiError(400, "category_invalid",
@@ -785,7 +808,8 @@ export async function adminUsers(request, env, url) {
       "id", "name",
       ...(perms.viewEmail ? ["email"] : []),
       ...(perms.viewPhone ? ["whatsapp"] : []),
-      "status", "gender",
+      "status", "gender", "qualification", "about_me", "hobbies",
+      "user_city", "profile_fields",
       `CASE gender WHEN 'male' THEN 'مرد' WHEN 'female' THEN 'عورت'
          WHEN 'other' THEN 'دیگر' ELSE '' END`,
       "device_id", "device_name", "device_company", "os", "os_version",
@@ -899,7 +923,8 @@ export async function adminMarkEmailVerified(request, env, userId) {
 
 /**
  * Approval-request block: stop (or re-allow) one user sending
- * approval requests -- name-change requests and community
+ * approval requests -- profile approvals (including name
+ * changes) and community
  * group/channel submissions. The account itself keeps working.
  * POST /api/admin/users/:id/approval-block { blocked: true|false }
  * Either the approveUsers OR the communityModeration right is

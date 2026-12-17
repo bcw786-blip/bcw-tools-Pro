@@ -1,4 +1,6 @@
-// registry.js - the 16 tools, in Home order. Each tool is its own file;
+// registry.js - the web tools, in Home order. (Text tools live
+// inside Notepad now; no separate Text Tools entry.)
+// Each tool is its own file;
 // add a tool by adding one file and one entry here.
 // Names/descriptions: en + ur + ar + hi (missing text falls back to English).
 import { notepadTool } from "./notepad.js";
@@ -13,7 +15,6 @@ import { tasbihTool } from "./tasbih.js";
 import { converterTool } from "./converter.js";
 import { zakatTool } from "./zakat.js";
 import { ageTool } from "./age.js";
-import { textToolsTool } from "./text-tools.js";
 import { passwordGeneratorTool } from "./password-generator.js";
 import { stopwatchTool } from "./stopwatch.js";
 
@@ -66,10 +67,6 @@ export const TOOLS = [
     name: { en: "Age Calculator", ur: "عمر کیلکولیٹر", ar: "حاسبة العمر", hi: "आयु कैलकुलेटर" },
     desc: { en: "Age and next birthday", ur: "عمر اور اگلی سالگرہ",
             ar: "العمر وعيد الميلاد القادم", hi: "आयु और अगला जन्मदिन" } },
-  { id: "text-tools", render: textToolsTool,
-    name: { en: "Text Tools", ur: "متن ٹولز", ar: "أدوات النص", hi: "पाठ टूल्स" },
-    desc: { en: "Count, case and clean text", ur: "گنتی، کیس اور متن صاف کریں",
-            ar: "العدّ والحالة وتنظيف النص", hi: "गिनती, केस और पाठ साफ़ करें" } },
   { id: "password-generator", render: passwordGeneratorTool,
     name: { en: "Password Generator", ur: "پاس ورڈ جنریٹر", ar: "مولّد كلمات المرور", hi: "पासवर्ड जनरेटर" },
     desc: { en: "Strong passwords on this device", ur: "اسی ڈیوائس پر مضبوط پاس ورڈ",

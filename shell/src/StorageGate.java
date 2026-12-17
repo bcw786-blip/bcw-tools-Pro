@@ -186,7 +186,8 @@ public final class StorageGate {
             + "\u0628\u0691\u06be \u0633\u06a9\u062a\u06cc\u06d4");
         screen.hint("When Android asks, tap Allow. On Android 13 and "
             + "newer, allow Photos and videos and Music and audio, "
-            + "and choose Allow all, not selected photos only.");
+            + "and choose Allow all, not selected photos only. "
+            + "\u062c\u0628 Android \u067e\u0648\u0686\u06be\u06d2 \u062a\u0648 Allow \u067e\u0631 \u0679\u06cc\u067e \u06a9\u0631\u06cc\u06ba\u06d4 Android 13 \u06cc\u0627 \u0646\u0626\u06d2 \u067e\u0631 Photos and videos \u0627\u0648\u0631 Music and audio \u06a9\u06cc \u0627\u062c\u0627\u0632\u062a \u062f\u06cc\u06ba \u0627\u0648\u0631 Allow all \u0645\u0646\u062a\u062e\u0628 \u06a9\u0631\u06cc\u06ba\u060c \u0635\u0631\u0641 \u0645\u0646\u062a\u062e\u0628 \u062a\u0635\u0627\u0648\u06cc\u0631 \u0646\u06c1\u06cc\u06ba\u06d4");
         screen.placeStatus();
         screen.button("Allow storage permission",
             android.R.drawable.stat_notify_sdcard, new Ui.Action() {
@@ -204,9 +205,10 @@ public final class StorageGate {
                             Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                             Uri.parse("package:" + act.getPackageName()));
                         act.startActivity(intent);
-                        screen.info("In Settings, open Permissions and "
-                            + "allow storage, photos, videos and audio. "
-                            + "Then come back to BCW Tools Pro.");
+                        screen.info("In Settings, open Permissions "
+                            + "and allow storage, photos, videos and "
+                            + "audio. Then come back to BCW Tools Pro. "
+                            + "Settings \u0645\u06cc\u06ba Permissions \u06a9\u06be\u0648\u0644 \u06a9\u0631 \u0627\u0633\u0679\u0648\u0631\u06cc\u062c\u060c \u062a\u0635\u0627\u0648\u06cc\u0631\u060c \u0648\u06cc\u0688\u06cc\u0648\u0632 \u0627\u0648\u0631 \u0622\u0688\u06cc\u0648 \u06a9\u06cc \u0627\u062c\u0627\u0632\u062a \u062f\u06cc\u06ba\u06d4 \u067e\u06be\u0631 BCW Tools Pro \u0645\u06cc\u06ba \u0648\u0627\u067e\u0633 \u0622\u0626\u06cc\u06ba\u06d4");
                     } catch (Exception e) {
                         screen.err("Could not open app settings on this "
                             + "phone. Please open Settings, Apps, "
@@ -216,9 +218,10 @@ public final class StorageGate {
             });
         if (Build.VERSION.SDK_INT >= 30) {
             screen.hint("Optional extra: Allow all files access lets "
-                + "File Manager reach every folder. It is not required; "
-                + "the Allow storage permission button above is enough "
-                + "to continue.");
+                + "File Manager reach every folder. It is not "
+                + "required; the Allow storage permission button "
+                + "above is enough to continue. "
+                + "\u0627\u062e\u062a\u06cc\u0627\u0631\u06cc \u0627\u0636\u0627\u0641\u06cc \u0627\u062c\u0627\u0632\u062a: Allow all files access \u0633\u06d2 File Manager \u06c1\u0631 \u0641\u0648\u0644\u0688\u0631 \u062a\u06a9 \u067e\u06c1\u0646\u0686 \u0633\u06a9\u062a\u0627 \u06c1\u06d2\u06d4 \u06cc\u06c1 \u0636\u0631\u0648\u0631\u06cc \u0646\u06c1\u06cc\u06ba\u061b \u0627\u0648\u067e\u0631 \u0648\u0627\u0644\u0627 Allow storage permission \u0628\u0679\u0646 \u06a9\u0627\u0641\u06cc \u06c1\u06d2\u06d4");
             screen.button("Allow all files access (optional)",
                 android.R.drawable.ic_menu_myplaces, new Ui.Action() {
                     public void run() {
@@ -252,7 +255,8 @@ public final class StorageGate {
                     if (hasStorage(act)) proceedNow(act);
                     else screen.err("Storage permission is still not "
                         + "allowed yet. Tap Allow storage permission "
-                        + "and tap Allow when Android asks.");
+                        + "and tap Allow when Android asks. "
+                        + "\u0627\u0633\u0679\u0648\u0631\u06cc\u062c \u06a9\u06cc \u0627\u062c\u0627\u0632\u062a \u0627\u0628\u06be\u06cc \u0646\u06c1\u06cc\u06ba \u0645\u0644\u06cc\u06d4 Allow storage permission \u067e\u0631 \u0679\u06cc\u067e \u06a9\u0631\u06cc\u06ba \u0627\u0648\u0631 \u062c\u0628 Android \u067e\u0648\u0686\u06be\u06d2 \u062a\u0648 Allow \u067e\u0631 \u0679\u06cc\u067e \u06a9\u0631\u06cc\u06ba\u06d4");
                 }
             });
         screen.onBack = new Runnable() {

@@ -150,6 +150,150 @@ export async function assertApprovalRequestsAllowed(env, user) {
   }
 }
 
+// ---------- Profile (2026-12-17) ----------
+// Optional member profile: qualification, about me, date of birth and
+// a per-field public/private choice (profile_visibility JSON). City is
+// the existing user_city (written by the user) and gender the existing
+// gender column. Email and WhatsApp are NEVER public: they have no
+// visibility toggle and are never returned by the public profile
+// endpoint (profile.js). Defaults: qualification / about me / city
+// public (only shown when filled), date of birth and gender private.
+// Every shareable profile field has its own public/private toggle.
+// Email and WhatsApp are NEVER in this list: no toggle, never public.
+// Defaults: optional text fields public (shown only when filled),
+// date of birth / gender / student / employed private, and the two
+// opt-in signals (available to help, voice chat rooms) public.
+export const PROFILE_VISIBILITY_KEYS = [
+  "qualification", "aboutMe", "hobbies", "occupation", "country",
+  "languages", "favouriteBook", "favouriteMusic", "favouriteFood",
+  "favouriteSport", "interests", "skills",
+  "isStudent", "isEmployed", "availableToHelp",
+  "interestedInVoiceChatRooms",
+  "dateOfBirth", "city", "gender",
+];
+export const PROFILE_VISIBILITY_DEFAULTS = {
+  qualification: "public",
+  aboutMe: "public",
+  hobbies: "public",
+  occupation: "public",
+  country: "public",
+  languages: "public",
+  favouriteBook: "public",
+  favouriteMusic: "public",
+  favouriteFood: "public",
+  favouriteSport: "public",
+  interests: "public",
+  skills: "public",
+  isStudent: "private",
+  isEmployed: "private",
+  availableToHelp: "public",
+  interestedInVoiceChatRooms: "public",
+  dateOfBirth: "private",
+  city: "public",
+  gender: "private",
+};
+
+// Rich profile categories stored extensibly as JSON in
+// users.profile_fields ({key: value}, non-empty entries only), so
+// future categories need no new column. Text fields are free text;
+// the four yes/no fields store "yes" / "no" / "prefer_not_to_say".
+export const PROFILE_JSON_TEXT_FIELDS = [
+  "occupation", "country", "languages", "favouriteBook",
+  "favouriteMusic", "favouriteFood", "favouriteSport",
+  "interests", "skills",
+];
+export const PROFILE_YES_NO_FIELDS = [
+  "isStudent", "isEmployed", "availableToHelp",
+  "interestedInVoiceChatRooms",
+];
+export const PROFILE_JSON_FIELDS = [
+  ...PROFILE_JSON_TEXT_FIELDS, ...PROFILE_YES_NO_FIELDS,
+];
+export const PROFILE_YES_NO_VALUES = ["yes", "no", "prefer_not_to_say"];
+
+/** Stored profile_fields JSON (or object) -> full {key: value} map. */
+export function parseProfileFields(raw) {
+  let saved = raw;
+  if (typeof raw === "string") {
+    try { saved = JSON.parse(raw); } catch { saved = null; }
+  }
+  const out = Object.fromEntries(PROFILE_JSON_FIELDS.map((k) => [k, ""]));
+  if (saved && typeof saved === "object" && !Array.isArray(saved)) {
+    for (const key of PROFILE_JSON_FIELDS) {
+      if (saved[key] !== undefined && saved[key] !== null) {
+        out[key] = String(saved[key]);
+      }
+    }
+  }
+  return out;
+}
+
+/** Full map -> stored JSON with empty entries dropped. */
+export function stringifyProfileFields(fields) {
+  const out = {};
+  for (const key of PROFILE_JSON_FIELDS) {
+    const value = String(fields?.[key] ?? "").trim();
+    if (value) out[key] = value;
+  }
+  return JSON.stringify(out);
+}
+
+/** Stored JSON (or object) -> full { key: "public"|"private" } map. */
+export function parseProfileVisibility(raw) {
+  let saved = raw;
+  if (typeof raw === "string") {
+    try { saved = JSON.parse(raw); } catch { saved = null; }
+  }
+  const out = { ...PROFILE_VISIBILITY_DEFAULTS };
+  if (saved && typeof saved === "object" && !Array.isArray(saved)) {
+    // Accept the snake_case / short aliases older clients might send.
+    const alias = { about: "aboutMe", about_me: "aboutMe",
+      date_of_birth: "dateOfBirth", dob: "dateOfBirth" };
+    for (const [key, value] of Object.entries(saved)) {
+      const k = alias[key] || key;
+      const v = String(value ?? "").trim().toLowerCase();
+      if (PROFILE_VISIBILITY_KEYS.includes(k)
+          && (v === "public" || v === "private")) out[k] = v;
+    }
+  }
+  return out;
+}
+
+const PROFILE_COLUMNS = {
+  qualification: "TEXT NOT NULL DEFAULT ''",
+  about_me: "TEXT NOT NULL DEFAULT ''",
+  hobbies: "TEXT NOT NULL DEFAULT ''",
+  profile_fields: "TEXT",
+  date_of_birth: "TEXT",
+  profile_visibility: "TEXT",
+};
+
+let usersProfileReady = false;
+/**
+ * Additive migration, same pattern as users.gender: add the profile
+ * columns once on live databases created before they existed. Must
+ * run before any INSERT/UPDATE/SELECT that names them. (SELECT * and
+ * publicUser tolerate the columns being absent.)
+ */
+export async function ensureUsersProfileColumns(env) {
+  if (usersProfileReady) return;
+  await ensureUsersGenderColumn(env);
+  const cols = await all(env, "PRAGMA table_info(users)");
+  if (cols.length) {
+    for (const [name, def] of Object.entries(PROFILE_COLUMNS)) {
+      if (!cols.some((c) => c.name === name)) {
+        try {
+          await run(env, `ALTER TABLE users ADD COLUMN ${name} ${def}`);
+        } catch (err) {
+          // Another isolate may have added it first; that is fine.
+          if (!/duplicate column/i.test(String(err?.message || err))) throw err;
+        }
+      }
+    }
+  }
+  usersProfileReady = true;
+}
+
 export function userSearchFields(u,
     { includeEmail = true, includeWhatsapp = true } = {}) {
   return [
@@ -163,6 +307,10 @@ export function userSearchFields(u,
     // Gender in English + Urdu, so admin search finds مرد / عورت / دیگر
     // as well as male / female / other.
     u.gender, GENDER_URDU[u.gender] || "",
+    // Profile text, so admin search finds a qualification or words
+    // from About me (and the city the user wrote on their profile).
+    u.qualification, u.about_me, u.hobbies, u.user_city,
+    ...Object.values(parseProfileFields(u.profile_fields)),
     u.device_id, u.device_name, u.device_company, u.os, u.os_version,
     u.app_version, u.language, u.last_city, u.last_region, u.last_country,
   ];
@@ -182,6 +330,25 @@ export function publicUser(u) {
     email: u.email,
     whatsapp: u.whatsapp,
     gender: u.gender || "",
+    // Profile fields. publicUser is only ever returned to the user
+    // themself or to an admin (contact masking still applies there);
+    // other members get the filtered shape from profile.js instead.
+    qualification: u.qualification || "",
+    aboutMe: u.about_me || "",
+    hobbies: u.hobbies || "",
+    ...parseProfileFields(u.profile_fields),
+    dateOfBirth: u.date_of_birth || "",
+    profileVisibility: parseProfileVisibility(u.profile_visibility),
+    profile: {
+      qualification: u.qualification || "",
+      aboutMe: u.about_me || "",
+      hobbies: u.hobbies || "",
+      ...parseProfileFields(u.profile_fields),
+      dateOfBirth: u.date_of_birth || "",
+      city: u.user_city || "",
+      gender: u.gender || "",
+      visibility: parseProfileVisibility(u.profile_visibility),
+    },
     status: u.status,
     // True when the admin team blocked this user from sending
     // approval requests (name change / community submissions).
@@ -355,7 +522,7 @@ export const FEATURE_KEYS = [
   "tool:voice-recorder", "tool:permission-centre", "tool:reader",
   "tool:tasbih-counter", "tool:unit-currency-converter",
   "tool:zakat-percent-calculator", "tool:age-calculator",
-  "tool:text-tools", "tool:password-generator", "tool:stopwatch",
+  "tool:password-generator", "tool:stopwatch",
   "public-chat", "message-admin-team", "community-whatsapp-groups",
   "community-youtube-channels", "join-section", "latest-videos",
   "name-change",
@@ -397,6 +564,11 @@ export async function setFeatureStates(env, partial) {
   const saved = await getJsonSetting(env, "feature_states", {});
   const next = (saved && typeof saved === "object" && !Array.isArray(saved))
     ? { ...saved } : {};
+  // Drop keys for removed features (e.g. tool:text-tools): reads
+  // already ignore unknown keys, this cleans the stored map too.
+  for (const key of Object.keys(next)) {
+    if (!FEATURE_KEYS.includes(key)) delete next[key];
+  }
   for (const [key, value] of Object.entries(partial || {})) {
     if (!FEATURE_KEYS.includes(key)) continue;
     next[key] = normalizeFeatureState(value, FEATURE_DEFAULTS[key]);
