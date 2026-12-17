@@ -367,6 +367,29 @@ async function appApkInfo(env, request) {
 
 async function appApkFile(env, request) {
   const app = otaApp(request);
+  // Large public APKs may be hosted as base64 text parts in the
+  // public GitHub repo (info.partsBase + info.parts); fetch and
+  // reassemble here so publishing needs no hundred D1 writes.
+  const info = await getJsonSetting(env,
+    app === "admin" ? "apk_info_admin" : "apk_info_public", null);
+  if (info && info.partsBase && Number(info.parts) > 0) {
+    let b64 = "";
+    for (let i = 0; i < Number(info.parts); i++) {
+      const name = "part" + String(i).padStart(2, "0") + ".txt";
+      const r = await fetch(info.partsBase + name);
+      if (!r.ok) throw new ApiError(500, "apk_corrupt",
+        "The published APK could not be read. Please try again later.");
+      b64 += (await r.text()).trim();
+    }
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new Response(bytes, { headers: {
+      "content-type": "application/vnd.android.package-archive",
+      "content-length": String(bytes.length),
+      "content-disposition": `attachment; filename="${app === "admin" ? "bcw-admin.apk" : "bcw-tools-pro.apk"}"`,
+    }});
+  }
   // Large APKs (OCR libraries) are stored in chunks:
   // apk_b64_<app>_0 .. _N with apk_chunks_<app> = N. Older small
   // APKs used one apk_b64_<app> value; both still work.
