@@ -12,6 +12,20 @@
 
 export const CHANGELOG = [
   {
+    version: "2.1.4",
+    versionCode: 14,
+    seq: 11,
+    date: "17 Dec 2026",
+    changes:
+      "Click sound fixed: every button and clickable thing in both " +
+      "apps now reports the click properly, so your screen reader " +
+      "plays its own click sound and you can hear the click happened.",
+    changesUr:
+      "کلک کی آواز ٹھیک کی گئی: دونوں ایپس میں ہر بٹن اور کلک ہونے " +
+      "والی چیز دبانے پر اب معیاری Android کلک آواز آئے گی، تاکہ " +
+      "پتا چلے کہ کلک ہو گیا ہے۔",
+  },
+  {
     version: "2.1.3",
     versionCode: 13,
     seq: 10,
@@ -167,7 +181,7 @@ export const CHANGELOG = [
 // build. OTA-era entries (1.4.0 chat, 1.4.1 visitors) shipped between
 // shell vc6 and vc7, so a vc6 user updating straight to latest must
 // still see them: vc6 maps to seq 1 (only 1.3 included).
-const INSTALLED_SEQ = { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10 };
+const INSTALLED_SEQ = { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11 };
 
 /** Entries newer than an installed versionCode, newest first. */
 export function changesSince(installedVersionCode) {

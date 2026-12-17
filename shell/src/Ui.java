@@ -31,6 +31,34 @@ public final class Ui {
         "Our thinking, your future \u00b7 \u06c1\u0645\u0627\u0631\u06cc \u0633\u0648\u0686\u060c \u0622\u067e \u06a9\u0627 \u0645\u0633\u062a\u0642\u0628\u0644";
 
     public interface Action { void run(); }
+
+    /**
+     * Run a click action AFTER Android reports the click.
+     *
+     * Root cause of the missing screen-reader click sound: Android's
+     * View.performClick() runs the OnClickListener FIRST and only then
+     * sends the TYPE_VIEW_CLICKED accessibility event. Our listeners
+     * usually swap the whole screen immediately, removing the clicked
+     * button from the window, so that click event was sent from a
+     * detached view and dropped - the screen reader never learned a
+     * click happened and never played its own click sound. Focus /
+     * identification sounds were fine because those events fire while
+     * the view is still attached.
+     *
+     * Posting the action to the next frame lets performClick() finish
+     * and deliver TYPE_VIEW_CLICKED while the button is still attached;
+     * the screen reader then plays its OWN click sound. No sound of
+     * our own is added. soundEffectsEnabled stays true (the Android
+     * default) so the system click preference is respected as usual.
+     */
+    public static void activate(final View v, final Action action) {
+        if (!v.post(new Runnable() {
+            public void run() { action.run(); }
+        })) {
+            action.run();
+        }
+    }
+
     public interface Factory { Screen create(); }
 
     public static final int INPUT_TEXT = InputType.TYPE_CLASS_TEXT;
@@ -72,6 +100,7 @@ public final class Ui {
             this.act = act;
             root = new LinearLayout(act);
             root.setOrientation(LinearLayout.VERTICAL);
+            root.setSoundEffectsEnabled(true);
             int pad = dp(act, 20);
             root.setPadding(pad, pad, pad, dp(act, 40));
             headingView = headingText(act, title, 26);
@@ -128,8 +157,9 @@ public final class Ui {
             btn.setMinHeight(dp(act, 56));
             int pad = dp(act, 16);
             btn.setPadding(pad, dp(act, 10), pad, dp(act, 10));
+            btn.setSoundEffectsEnabled(true);
             btn.setOnClickListener(new View.OnClickListener() {
-                public void onClick(View v) { action.run(); }
+                public void onClick(View v) { activate(v, action); }
             });
             add(btn, 12);
             return btn;
@@ -149,6 +179,7 @@ public final class Ui {
             input.setTextSize(18);
             input.setMinHeight(dp(act, 56));
             input.setContentDescription(label);
+            input.setSoundEffectsEnabled(true);
             input.setSingleLine(inputType != INPUT_MULTILINE);
             if (inputType == INPUT_MULTILINE) input.setMinLines(3);
             add(input, 4);
@@ -164,6 +195,7 @@ public final class Ui {
             box.setText(label);
             box.setTextSize(17);
             box.setChecked(checked);
+            box.setSoundEffectsEnabled(true);
             box.setMinHeight(dp(act, 52));
             add(box, 6);
             return box;

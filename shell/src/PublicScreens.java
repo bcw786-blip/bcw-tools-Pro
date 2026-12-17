@@ -656,9 +656,14 @@ public final class PublicScreens {
                         | android.view.Gravity.CENTER_VERTICAL);
                     btn.setMinHeight(Math.round(56
                         * act.getResources().getDisplayMetrics().density));
+                    btn.setSoundEffectsEnabled(true);
                     btn.setOnClickListener(new View.OnClickListener() {
-                        public void onClick(View view) {
-                            openExternal(act, videoUrl);
+                        public void onClick(final View view) {
+                            Ui.activate(view, new Ui.Action() {
+                                public void run() {
+                                    openExternal(act, videoUrl);
+                                }
+                            });
                         }
                     });
                     android.widget.LinearLayout.LayoutParams p =
@@ -790,8 +795,15 @@ public final class PublicScreens {
         btn.setTextSize(17);
         btn.setGravity(android.view.Gravity.START | android.view.Gravity.CENTER_VERTICAL);
         btn.setMinHeight(Math.round(56 * act.getResources().getDisplayMetrics().density));
+        btn.setSoundEffectsEnabled(true);
         btn.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { openExternal(act, CHANNEL_URL + "/videos"); }
+            public void onClick(View v) {
+                Ui.activate(v, new Ui.Action() {
+                    public void run() {
+                        openExternal(act, CHANNEL_URL + "/videos");
+                    }
+                });
+            }
         });
         box.addView(btn);
     }

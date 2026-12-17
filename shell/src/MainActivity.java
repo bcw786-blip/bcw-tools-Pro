@@ -118,6 +118,7 @@ public class MainActivity extends Activity {
     private void start() {
         scrollView = new ScrollView(this);
         scrollView.setFillViewport(true);
+        scrollView.setSoundEffectsEnabled(true);
         String appName = ApiClient.isAdmin() ? "BCW Admin" : "BCW Tools Pro";
         Ui.Screen splash = new Ui.Screen(this, appName);
         splash.line("Updating, please wait");
@@ -485,6 +486,7 @@ public class MainActivity extends Activity {
         webView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
         webView.setFocusable(true);
         webView.setFocusableInTouchMode(true);
+        webView.setSoundEffectsEnabled(true);
         webView.setLayoutParams(new ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         WebSettings s = webView.getSettings();
@@ -624,6 +626,24 @@ public class MainActivity extends Activity {
             });
         }
 
+        /**
+         * Report a tools (WebView) click to accessibility BEFORE the
+         * page changes, so the screen reader plays its own click
+         * sound. No sound of our own is played.
+         */
+        @JavascriptInterface
+        public void reportClick() {
+            runOnUiThread(new Runnable() {
+                public void run() {
+                    if (webView != null) {
+                        webView.sendAccessibilityEvent(
+                            android.view.accessibility.AccessibilityEvent
+                                .TYPE_VIEW_CLICKED);
+                    }
+                }
+            });
+        }
+
         @JavascriptInterface
         public String shellInfo() {
             return "{\"shell\":\"native\",\"versionCode\":"
@@ -647,6 +667,24 @@ public class MainActivity extends Activity {
         @Override
         public void onPageFinished(WebView view, String url) {
             if (!webOpen) return;
+            // Report every clickable thing's click to accessibility
+            // in the capture phase, before the page reacts, so the
+            // screen reader plays its own click sound. Focus /
+            // identification sounds are untouched.
+            view.evaluateJavascript(
+                "(function(){if(window.__bcwReportClick)return;"
+                + "window.__bcwReportClick=1;"
+                + "document.addEventListener('click',function(e){"
+                + "var t=e.target;"
+                + "while(t&&t!==document.body){"
+                + "var tag=(t.tagName||'').toLowerCase();"
+                + "if(tag==='button'||tag==='a'||tag==='input'||tag==='select'"
+                + "||tag==='label'||tag==='summary'"
+                + "||t.getAttribute&&t.getAttribute('role')==='button'"
+                + "||t.onclick){"
+                + "try{BCWNative.reportClick()}catch(x){}return;}"
+                + "t=t.parentElement;}},true);})()",
+                null);
             if (!webTokenInjected && !ApiClient.token(MainActivity.this).isEmpty()) {
                 webTokenInjected = true;
                 injectTokenAndReload();

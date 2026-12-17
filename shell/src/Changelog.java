@@ -99,6 +99,11 @@ public final class Changelog {
     static JSONArray bundled() {
         JSONArray a = new JSONArray();
         try {
+            a.put(entry("2.1.4", "17 Dec 2026",
+                "Click sound fixed: every button and clickable thing "
+                + "in both apps now gives the standard Android click "
+                + "sound when you activate it.",
+                "کلک کی آواز ٹھیک کی گئی: ہر بٹن دبانے پر اب کلک آواز آئے گی۔"));
             a.put(entry("2.1.3", "17 Dec 2026",
                 "Document Reader wording made clear with a book example: "
                 + "type one or more page numbers from anywhere in the "

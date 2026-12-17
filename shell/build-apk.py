@@ -22,8 +22,8 @@ KEYSTORE = Path(os.environ.get("BCW_KEYSTORE", HOME / "workspace/android-toolcha
 BT = SDK / "build-tools/35.0.0"
 ANDROID_JAR = SDK / "platforms/android-35/android.jar"
 OUT_DIR = HOME / "workspace/your_files"
-VERSION_CODE = 13
-VERSION_NAME = "2.1.3"
+VERSION_CODE = 14
+VERSION_NAME = "2.1.4"
 
 APPS = {
     "public": dict(package="com.blindcommunicationworld.bcwtoolspro",

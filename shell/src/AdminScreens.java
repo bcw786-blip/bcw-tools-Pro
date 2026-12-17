@@ -589,8 +589,9 @@ public final class AdminScreens {
         int pad = Math.round(16 * act.getResources().getDisplayMetrics().density);
         btn.setPadding(pad, Math.round(10 * act.getResources().getDisplayMetrics().density),
             pad, Math.round(10 * act.getResources().getDisplayMetrics().density));
+        btn.setSoundEffectsEnabled(true);
         btn.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { action.run(); }
+            public void onClick(View v) { Ui.activate(v, action); }
         });
         body.addView(btn, topParams(act, 12));
         return btn;
