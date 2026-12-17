@@ -211,6 +211,19 @@ public class MainActivity extends Activity {
         updateScreen = screen;
         String notes = ApiClient.s(update, "releaseNotes");
         if (!notes.isEmpty()) screen.line(notes);
+        // Cumulative: every change since the installed version, so a
+        // user who skipped 2-3 updates sees them all together here.
+        org.json.JSONArray since = ApiClient.arr(update, "changesSince");
+        if (since.length() > 0) {
+            screen.subheading("Changes for you in this update");
+            screen.hint("All changes since your version "
+                + ApiClient.installedVersionName(this)
+                + ", newest first. آپ کے ورژن کے بعد کی ساری تبدیلیاں۔");
+            for (int i = 0; i < since.length(); i++) {
+                org.json.JSONObject e = since.optJSONObject(i);
+                if (e != null) screen.line(Changelog.entryLine(e));
+            }
+        }
         long size = update.optLong("size", 0);
         if (size > 0) {
             screen.hint("Download size: about "
@@ -224,6 +237,9 @@ public class MainActivity extends Activity {
         final Button[] updateBtn = new Button[1];
         updateBtn[0] = screen.button("Update now", new Ui.Action() {
             public void run() { startUpdate(screen, updateBtn[0]); }
+        });
+        screen.button(Changelog.BUTTON_LABEL, new Ui.Action() {
+            public void run() { Changelog.open(MainActivity.this); }
         });
         screen.button("Later", new Ui.Action() {
             public void run() {

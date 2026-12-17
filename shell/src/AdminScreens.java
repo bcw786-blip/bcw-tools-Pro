@@ -484,6 +484,9 @@ public final class AdminScreens {
         });
         addSub(act, body, "Account");
         addLine(act, body, "Version " + ApiClient.installedVersionName(act));
+        addButton(act, body, Changelog.BUTTON_LABEL, new Ui.Action() {
+            public void run() { Changelog.open(act); }
+        });
         addButton(act, body, "Admin log out", new Ui.Action() {
             public void run() {
                 clearAdmin(act);

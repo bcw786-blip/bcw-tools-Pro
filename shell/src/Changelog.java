@@ -1,0 +1,173 @@
+package __PACKAGE__;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/**
+ * What's new / Previous updates: the permanent version history.
+ * Canonical data lives on the backend (backend/src/changelog.js,
+ * GET /api/app/changelog) so history grows with every release; a
+ * bundled copy below is the offline fallback. Every version is one
+ * swipe stop: "Version X, date. Changes... Urdu..."
+ *
+ * The update screen uses changesSince from /api/app/apk?installed=<vc>
+ * so a user who skipped several updates sees every in-between change
+ * together, newest first. Account opens this full-history screen.
+ */
+public final class Changelog {
+    private Changelog() {}
+
+    public static final String BUTTON_LABEL = "What's new / Previous updates";
+
+    /** Open the full-history screen (Account, update screen). */
+    public static void open(final MainActivity act) {
+        act.navShow(new Ui.Factory() {
+            public Ui.Screen create() { return screen(act); }
+        });
+    }
+
+    public static Ui.Screen screen(final MainActivity act) {
+        final Ui.Screen screen = new Ui.Screen(act, "What's new");
+        screen.line("You have version "
+            + ApiClient.installedVersionName(act) + " now.");
+        screen.hint("Previous updates, newest first. "
+            + "پچھلی اپڈیٹس، نئی پہلے۔");
+        final android.widget.LinearLayout body =
+            new android.widget.LinearLayout(act);
+        body.setOrientation(android.widget.LinearLayout.VERTICAL);
+        screen.add(body);
+        body.addView(Ui.lineText(act, "Loading, please wait"));
+        screen.placeStatus();
+        screen.button("Back", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        ApiClient.get(act, "/api/app/changelog?installed="
+                + ApiClient.installedVersionCode(act), false,
+            new ApiClient.Callback() {
+                public void onOk(JSONObject data) {
+                    if (!act.isCurrent(screen)) return;
+                    JSONArray entries = ApiClient.arr(data, "changelog");
+                    if (entries.length() == 0) entries = bundled();
+                    render(act, body, entries);
+                }
+                public void onError(ApiClient.ApiException e) {
+                    if (!act.isCurrent(screen)) return;
+                    // Offline: bundled history still answers the question.
+                    render(act, body, bundled());
+                    screen.info("Showing the saved list. "
+                        + "Connect to the internet for the latest list.");
+                }
+            });
+        return screen;
+    }
+
+    private static void render(MainActivity act,
+                               android.widget.LinearLayout body,
+                               JSONArray entries) {
+        body.removeAllViews();
+        if (entries.length() == 0) {
+            body.addView(Ui.lineText(act, "No update history yet."));
+            return;
+        }
+        for (int i = 0; i < entries.length(); i++) {
+            JSONObject e = entries.optJSONObject(i);
+            if (e == null) continue;
+            android.widget.TextView tv = Ui.lineText(act, entryLine(e));
+            android.widget.LinearLayout.LayoutParams p =
+                new android.widget.LinearLayout.LayoutParams(
+                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+            p.topMargin = Math.round(14
+                * act.getResources().getDisplayMetrics().density);
+            body.addView(tv, p);
+        }
+    }
+
+    /** One swipe stop per version: version, date, changes, Urdu. */
+    public static String entryLine(JSONObject e) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("Version ").append(ApiClient.s(e, "version"));
+        String date = ApiClient.s(e, "date");
+        if (!date.isEmpty()) sb.append(", ").append(date);
+        sb.append(". ").append(ApiClient.s(e, "changes"));
+        String ur = ApiClient.s(e, "changesUr");
+        if (!ur.isEmpty()) sb.append(" ").append(ur);
+        return sb.toString();
+    }
+
+    /** Offline fallback, mirrors backend/src/changelog.js seed. */
+    static JSONArray bundled() {
+        JSONArray a = new JSONArray();
+        try {
+            a.put(entry("2.1.2", "17 Dec 2026",
+                "What's new: you can now read what changed in this update "
+                + "and in every previous update. If you skipped some "
+                + "updates, the update screen shows all the changes "
+                + "since your version together.",
+                "نیا کیا ہے: اب آپ اس اپڈیٹ اور پچھلی تمام اپڈیٹس کی "
+                + "تبدیلیاں پڑھ سکتے ہیں۔"));
+            a.put(entry("2.1.1", "17 Dec 2026",
+                "Full name change: you can request a new full name from "
+                + "Account. Your name changes only after the admin "
+                + "approves the request.",
+                "پورا نام بدلنا: Account سے نئے نام کی درخواست بھیج سکتے "
+                + "ہیں۔ نام تبھی بدلے گا جب ایڈمن منظور کرے گا۔"));
+            a.put(entry("2.1.0", "17 Dec 2026",
+                "New Document Reader tool: read PDF, Word, Excel, "
+                + "PowerPoint, EPUB and every kind of text file page by "
+                + "page, with next page, previous page, jump to page, "
+                + "and choose pages like 4, 6, 15.",
+                "نیا Document Reader ٹول: PDF، Word، Excel اور ہر طرح کی "
+                + "ٹیکسٹ فائل صفحہ بہ صفحہ پڑھیں۔"));
+            a.put(entry("2.0.2", "17 Dec 2026",
+                "Update fix: after installing an update, the update "
+                + "message does not come again. Your app version is "
+                + "now shown in Account.",
+                "اپڈیٹ کی اصلاح: اپڈیٹ install ہونے کے بعد پیغام دوبارہ "
+                + "نہیں آئے گا۔ ورژن اب Account میں بھی دکھتا ہے۔"));
+            a.put(entry("2.0.1", "17 Dec 2026",
+                "Our thinking, your future. The Blind Communication "
+                + "World tagline is now on every screen of both apps.",
+                "ہماری سوچ، آپ کا مستقبل۔ ٹیگ لائن اب دونوں ایپس کی ہر "
+                + "اسکرین پر ہے۔"));
+            a.put(entry("2.0", "17 Dec 2026",
+                "The app is now a real Android app with native screens. "
+                + "Updates now come inside the app with an Update now "
+                + "button. Location permission is asked once at the "
+                + "start, and it is optional.",
+                "ایپ اب اصل Android ایپ ہے۔ اپڈیٹ اب ایپ کے اندر سے "
+                + "آئے گی۔ لوکیشن کی اجازت شروع میں ایک بار، اختیاری۔"));
+            a.put(entry("1.4.1", "17 Dec 2026",
+                "Admin visitors section made clear: every number now "
+                + "has a word before it, times show am and pm, and "
+                + "visitors can be searched like users.",
+                "ایڈمن کا وزٹر سیکشن صاف کیا گیا: ہر عدد سے پہلے لفظ، "
+                + "وقت am اور pm کے ساتھ۔"));
+            a.put(entry("1.4.0", "17 Dec 2026",
+                "Text chat added: public chat for approved users under "
+                + "their registered name, and Message Admin team for a "
+                + "private message to the admin team.",
+                "ٹیکسٹ چیٹ شامل: پبلک چیٹ اور Message Admin team۔"));
+            a.put(entry("1.3", "16 Dec 2026",
+                "Registration with email code, waiting for admin "
+                + "approval, separate BCW Admin app, user categories "
+                + "with search and copy, visitor details, device and "
+                + "city details, per-admin rights, and updates that "
+                + "arrive on a single open.",
+                "ای میل کوڈ سے رجسٹریشن، ایڈمن کی منظوری، الگ BCW "
+                + "Admin ایپ، اور ایک بار کھولنے پر آنے والی اپڈیٹ۔"));
+        } catch (Exception ignored) {}
+        return a;
+    }
+
+    private static JSONObject entry(String version, String date,
+                                    String changes, String changesUr)
+            throws Exception {
+        JSONObject e = new JSONObject();
+        e.put("version", version);
+        e.put("date", date);
+        e.put("changes", changes);
+        e.put("changesUr", changesUr);
+        return e;
+    }
+}

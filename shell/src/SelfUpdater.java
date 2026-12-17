@@ -50,7 +50,8 @@ public final class SelfUpdater {
     public static JSONObject checkForUpdate(android.content.Context ctx) {
         HttpURLConnection c = null;
         try {
-            String url = ApiClient.BASE + "/api/app/apk?app=" + ApiClient.APP_KIND;
+            String url = ApiClient.BASE + "/api/app/apk?app=" + ApiClient.APP_KIND
+                + "&installed=" + ApiClient.installedVersionCode(ctx);
             c = (HttpURLConnection) new URL(url).openConnection();
             c.setConnectTimeout(3000);
             c.setReadTimeout(4000);

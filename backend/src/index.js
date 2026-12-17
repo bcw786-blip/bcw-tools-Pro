@@ -12,6 +12,7 @@ import * as auth from "./auth.js";
 import * as admin from "./admin.js";
 import * as chat from "./chat.js";
 import * as namechange from "./namechange.js";
+import { CHANGELOG, changesSince } from "./changelog.js";
 
 // ---------- CORS ----------
 // Bearer-token API (no cookies), so a permissive default is safe for the
@@ -333,6 +334,12 @@ async function appApkInfo(env, request) {
     downloadUrl: info.downloadUrl ? String(info.downloadUrl)
       : `https://bcw-tools-pro-api.bcw786.workers.dev/api/app/apk-file?app=${app}`,
     releaseNotes: info.releaseNotes ? String(info.releaseNotes) : "",
+    // Cumulative history: full list, plus only the entries newer than
+    // the caller's installed versionCode (?installed=7) so a user who
+    // skipped updates sees every in-between change on the update screen.
+    changelog: CHANGELOG,
+    changesSince: changesSince(
+      new URL(request.url).searchParams.get("installed")),
     publishedAt: info.publishedAt ? String(info.publishedAt) : null,
     mandatory: Boolean(info.mandatory),
   });
@@ -358,6 +365,17 @@ async function appApkFile(env, request) {
       "content-disposition":
         `attachment; filename="${app === "admin" ? "bcw-admin.apk" : "bcw-tools-pro.apk"}"`,
     },
+  });
+}
+
+// Public changelog: full version history, newest first. ?installed=<vc>
+// also returns changesSince for the cumulative update screen.
+async function appChangelog(request) {
+  const installed = new URL(request.url).searchParams.get("installed");
+  return ok({
+    changelog: CHANGELOG,
+    changesSince: changesSince(installed),
+    latest: CHANGELOG[0] || null,
   });
 }
 
@@ -439,6 +457,7 @@ const routes = [
   ["GET", /^\/api\/app\/bundle$/, (req, env) => appBundle(env, req)],
   ["GET", /^\/api\/app\/bundle-file$/, (req, env) => appBundleFile(env, req)],
   ["GET", /^\/api\/app\/apk$/, (req, env) => appApkInfo(env, req)],
+  ["GET", /^\/api\/app\/changelog$/, (req) => appChangelog(req)],
   ["GET", /^\/api\/app\/apk-file$/, (req, env) => appApkFile(env, req)],
 
   ["GET", /^\/api\/notes$/, (req, env) => notes(req, env, null)],

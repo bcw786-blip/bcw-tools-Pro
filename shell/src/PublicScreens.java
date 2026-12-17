@@ -679,6 +679,9 @@ public final class PublicScreens {
 
         screen.subheading("Account");
         screen.line("Version " + ApiClient.installedVersionName(act));
+        screen.button(Changelog.BUTTON_LABEL, new Ui.Action() {
+            public void run() { Changelog.open(act); }
+        });
         String name = ApiClient.pref(act, "bcw_user_name");
         String email = ApiClient.pref(act, "bcw_user_email");
         if (!name.isEmpty() || !email.isEmpty()) {

@@ -1,0 +1,157 @@
+// BCW changelog — the permanent version history, served from hosting so
+// it grows with every release. Newest first.
+//
+// RULE FOR EVERY FUTURE RELEASE: add one entry at the TOP of this list
+// (version, versionCode, date, plain-language changes in English + Urdu)
+// in the same commit that bumps shell/build-apk.py VERSION_*, then deploy
+// the backend and publish the APK update. The update screen shows every
+// entry with versionCode greater than the user's installed versionCode,
+// so a user who skipped several updates sees all the changes together.
+// The Account "What's new / Previous updates" screen shows this full
+// list. See docs/CHANGELOG.md.
+
+export const CHANGELOG = [
+  {
+    version: "2.1.2",
+    versionCode: 12,
+    seq: 9,
+    date: "17 Dec 2026",
+    changes:
+      "What's new: you can now read what changed in this update and in " +
+      "every previous update. If you skipped some updates, the update " +
+      "screen shows all the changes since your version together.",
+    changesUr:
+      "نیا کیا ہے: اب آپ اس اپڈیٹ اور پچھلی تمام اپڈیٹس کی تبدیلیاں " +
+      "پڑھ سکتے ہیں۔ اگر کچھ اپڈیٹس چھوٹ گئی ہوں تو اپڈیٹ والی اسکرین " +
+      "آپ کے ورژن کے بعد کی ساری تبدیلیاں ایک ساتھ دکھائے گی۔",
+  },
+  {
+    version: "2.1.1",
+    versionCode: 11,
+    seq: 8,
+    date: "17 Dec 2026",
+    changes:
+      "Full name change: you can request a new full name from Account. " +
+      "Your name changes only after the admin approves the request.",
+    changesUr:
+      "پورا نام بدلنا: Account سے نئے نام کی درخواست بھیج سکتے ہیں۔ " +
+      "نام تبھی بدلے گا جب ایڈمن منظور کرے گا۔",
+  },
+  {
+    version: "2.1.0",
+    versionCode: 10,
+    seq: 7,
+    date: "17 Dec 2026",
+    changes:
+      "New Document Reader tool: read PDF, Word, Excel, PowerPoint, " +
+      "EPUB and every kind of text file page by page, with next page, " +
+      "previous page, jump to page, and choose pages like 4, 6, 15. " +
+      "The app also appears when you open or share a document.",
+    changesUr:
+      "نیا Document Reader ٹول: PDF، Word، Excel، PowerPoint، EPUB اور " +
+      "ہر طرح کی ٹیکسٹ فائل صفحہ بہ صفحہ پڑھیں، اگلا صفحہ، پچھلا صفحہ، " +
+      "کسی صفحے پر جانا، اور 4، 6، 15 جیسے صفحے چننا۔ دستاویز کھولنے " +
+      "یا شیئر کرنے پر بھی ایپ آئے گی۔",
+  },
+  {
+    version: "2.0.2",
+    versionCode: 9,
+    seq: 6,
+    date: "17 Dec 2026",
+    changes:
+      "Update fix: after installing an update, the update message " +
+      "does not come again. Your app version is now shown in Account.",
+    changesUr:
+      "اپڈیٹ کی اصلاح: اپڈیٹ install ہونے کے بعد اپڈیٹ کا پیغام " +
+      "دوبارہ نہیں آئے گا۔ آپ کا ورژن اب Account میں بھی دکھتا ہے۔",
+  },
+  {
+    version: "2.0.1",
+    versionCode: 8,
+    seq: 5,
+    date: "17 Dec 2026",
+    changes:
+      "Our thinking, your future. The Blind Communication World " +
+      "tagline is now on every screen of both apps.",
+    changesUr:
+      "ہماری سوچ، آپ کا مستقبل۔ Blind Communication World کی ٹیگ لائن " +
+      "اب دونوں ایپس کی ہر اسکرین پر ہے۔",
+  },
+  {
+    version: "2.0",
+    versionCode: 7,
+    seq: 4,
+    date: "17 Dec 2026",
+    changes:
+      "The app is now a real Android app with native screens, so " +
+      "screen reader gestures feel like other Android apps. Updates " +
+      "now come inside the app with an Update now button. Location " +
+      "permission is asked once at the start, and it is optional.",
+    changesUr:
+      "ایپ اب اصل Android ایپ ہے، اسکرین ریڈر کے اشارے دوسری " +
+      "Android ایپس جیسے لگیں گے۔ اپڈیٹ اب ایپ کے اندر Update now " +
+      "بٹن سے آئے گی۔ لوکیشن کی اجازت شروع میں ایک بار مانگی جائے گی، " +
+      "اور وہ اختیاری ہے۔",
+  },
+  {
+    version: "1.4.1",
+    versionCode: 6,
+    seq: 3,
+    date: "17 Dec 2026",
+    changes:
+      "Admin visitors section made clear: every number now has a word " +
+      "before it, times show am and pm, and visitors can be searched " +
+      "like users.",
+    changesUr:
+      "ایڈمن کا وزٹر سیکشن صاف کیا گیا: ہر عدد سے پہلے لفظ آئے گا، " +
+      "وقت am اور pm کے ساتھ آئے گا، اور وزٹر بھی صارفین کی طرح " +
+      "تلاش کیے جا سکیں گے۔",
+  },
+  {
+    version: "1.4.0",
+    versionCode: 6,
+    seq: 2,
+    date: "17 Dec 2026",
+    changes:
+      "Text chat added: public chat for approved users under their " +
+      "registered name, and Message Admin team for a private message " +
+      "to the admin team.",
+    changesUr:
+      "ٹیکسٹ چیٹ شامل: منظور شدہ صارف اپنے رجسٹریشن والے نام سے " +
+      "پبلک چیٹ کریں گے، اور Message Admin team سے ایڈمن ٹیم کو " +
+      "نجی پیغام بھیج سکیں گے۔",
+  },
+  {
+    version: "1.3",
+    versionCode: 5,
+    seq: 1,
+    date: "16 Dec 2026",
+    changes:
+      "Registration with email code, waiting for admin approval, " +
+      "separate BCW Admin app, user categories with search and copy, " +
+      "visitor details, device and city details, per-admin rights, " +
+      "and updates that arrive on a single open.",
+    changesUr:
+      "ای میل کوڈ سے رجسٹریشن، ایڈمن کی منظوری کا انتظار، الگ " +
+      "BCW Admin ایپ، تلاش اور کاپی کے ساتھ صارفین کے سیکشن، وزٹر " +
+      "کی تفصیل، موبائل اور شہر کی تفصیل، ہر ایڈمن کے الگ اختیارات، " +
+      "اور ایک بار کھولنے پر آنے والی اپڈیٹ۔",
+  },
+];
+
+// Installed APK versionCode -> changelog seq already included in that
+// build. OTA-era entries (1.4.0 chat, 1.4.1 visitors) shipped between
+// shell vc6 and vc7, so a vc6 user updating straight to latest must
+// still see them: vc6 maps to seq 1 (only 1.3 included).
+const INSTALLED_SEQ = { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9 };
+
+/** Entries newer than an installed versionCode, newest first. */
+export function changesSince(installedVersionCode) {
+  const vc = Number(installedVersionCode) || 0;
+  let seq = INSTALLED_SEQ[vc];
+  if (seq === undefined) {
+    // Unknown/future build: fall back to versionCode comparison.
+    return CHANGELOG.filter((e) => e.versionCode > vc);
+  }
+  return CHANGELOG.filter((e) => e.seq > seq);
+}
