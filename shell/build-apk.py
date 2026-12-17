@@ -69,13 +69,9 @@ def assemble_assets(kind, dest):
                     "js/http.js", "js/device.js"]:
             shutil.copy2(ROOT / "frontend" / rel, shared / rel)
     assert (public / "index.html").is_file(), "index.html missing from bundle"
-    if kind == "public":
-        # OCR language models (Urdu + English) for Document Reader.
-        td = dest / "tessdata"
-        td.mkdir(parents=True, exist_ok=True)
-        for lang in ("eng", "urd"):
-            shutil.copy2(VENDOR / "tessdata" / (lang + ".traineddata"),
-                         td / (lang + ".traineddata"))
+    # OCR engine + language models are downloaded free on first
+    # OCR use (see Ocr.java) so the APK and its self-update stay
+    # small; after that one download OCR works offline.
 
 VENDOR = SHELL / "vendor"
 TESS_JAR = VENDOR / "tesseract" / "classes.jar"
@@ -183,12 +179,8 @@ def build(kind):
     with zipfile.ZipFile(final, "a", zipfile.ZIP_DEFLATED) as z:
         for dex in sorted(dexdir.glob("*.dex")):
             z.write(dex, dex.name)
-        if kind == "public":
-            # OCR native libraries (Admin app does not need OCR).
-            for abi in ("arm64-v8a", "armeabi-v7a"):
-                for so in sorted((VENDOR / "tesseract" / "jni" / abi)
-                                 .glob("*.so")):
-                    z.write(so, f"lib/{abi}/{so.name}")
+        # No OCR native libraries in the APK: first OCR use
+        # downloads them free once (see Ocr.java).
     aligned = work / "aligned.apk"
     run([BT / "zipalign", "-f", "-p", "4", final, aligned])
     OUT_DIR.mkdir(parents=True, exist_ok=True)

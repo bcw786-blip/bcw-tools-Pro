@@ -54,8 +54,9 @@ public final class DocReader {
             + "EPUB books, RTF, and every kind of text file: txt, csv, "
             + "html, xml, json, markdown, subtitles and more.");
         screen.hint("Scanned or picture PDF pages are read with OCR "
-            + "in Urdu and English, on your phone, without internet. "
-            + "Clear printed pages read best.");
+            + "in Urdu and English. The first time, OCR downloads "
+            + "free once (internet needed, about 13 MB); after that "
+            + "it works without internet. Clear printed pages read best.");
         screen.hint("You can also open a document from your Files app "
             + "with Open with, or share a document to BCW Tools Pro.");
         screen.hint("Choose any pages: type one or more page numbers from anywhere in this book or document, for example 5, 7, 13. This is only an example. If you read the book before and remember something is on this page and something on that page, open those pages together instead of opening them one by one. Next page and Previous page then move only among your chosen pages, like a small book of chosen pages.");
