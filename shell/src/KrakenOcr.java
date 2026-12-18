@@ -290,7 +290,7 @@ public final class KrakenOcr {
             throws Exception {
         if (!modelReady(ctx)) {
             throw new IllegalStateException(
-                "Kraken model not downloaded yet");
+                "Better reading model not downloaded yet");
         }
         String[] codec = loadCodec(ctx);
         List<int[]> cols = splitWideColumns(page,
@@ -335,12 +335,12 @@ public final class KrakenOcr {
             }
             statusLine = "";
             if (out.isEmpty()) {
-                throw new Exception("Kraken found no readable lines");
+                throw new Exception("No readable lines found");
             }
             return out;
         } catch (OrtException e) {
             statusLine = "";
-            throw new Exception("Kraken recognizer failed", e);
+            throw new Exception("Better reading failed", e);
         } finally {
             try { opts.close(); } catch (Throwable ignored) {}
             if (session != null) {

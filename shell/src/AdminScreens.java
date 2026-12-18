@@ -3180,8 +3180,9 @@ public final class AdminScreens {
     private static View threadMessageView(final MainActivity act,
             final Ui.Screen screen, JSONObject m, String userName,
             String userId) {
+        String senderLabel = ApiClient.s(m, "senderLabel");
         final String who = "admin".equals(ApiClient.s(m, "senderType"))
-            ? "Admin team" : userName;
+            ? (senderLabel.isEmpty() ? "Admin team" : senderLabel) : userName;
         String date = ApiClient.fmtDate(ApiClient.s(m, "createdAt"));
         final boolean voice = VoiceNote.isVoice(m);
         final String body = ApiClient.s(m, "body");
@@ -4087,10 +4088,104 @@ public final class AdminScreens {
         return perms;
     }
     private static String adminRowLabel(JSONObject a) {
+        JSONObject identity = ApiClient.obj(a, "identity");
+        String tag = "";
+        if (ApiClient.b(identity, "linked")) {
+            tag = ApiClient.b(identity, "showAdminTag")
+                ? ", Admin tag on" : ", ordinary member";
+        }
         return ApiClient.s(a, "email") + ", "
             + ("owner".equals(ApiClient.s(a, "role")) ? "owner" : "team admin")
             + ", " + ("disabled".equals(ApiClient.s(a, "status"))
-                ? "disabled" : "active");
+                ? "disabled" : "active") + tag;
+    }
+
+    /**
+     * Public member identity (owner only): link this admin to the
+     * member account with the same verified Gmail, and choose
+     * whether members see an Admin tag or an ordinary member.
+     * Tag on: own profile changes apply at once. Tag off: normal
+     * approval. Server enforces owner-only as well.
+     */
+    private static void identitySection(final MainActivity act,
+            final Ui.Screen screen, final JSONObject admin) {
+        final String email = ApiClient.s(admin, "email");
+        final String adminId = ApiClient.s(admin, "id");
+        screen.subheading("Public member identity");
+        if (!"owner".equals(ApiClient.pref(act, "bcw_admin_role"))) {
+            screen.line("Only the owner can link identities and set "
+                + "the Admin tag.");
+            return;
+        }
+        JSONObject identity = ApiClient.obj(admin, "identity");
+        if (!ApiClient.b(identity, "linked")) {
+            screen.line("Not linked to a public member account.");
+            screen.hint("Linking finds the member account with this "
+                + "same email. That email must be verified in the "
+                + "public app. After linking, the Admin tag turns on: "
+                + "members see Admin with the name, and this admin's "
+                + "own profile changes apply at once, with no approval "
+                + "request. You can turn the tag off any time.");
+            screen.button("Link member account with same email, " + email,
+                new Ui.Action() {
+                    public void run() {
+                        identityAct(act, screen, "/api/admin/admins/"
+                            + ApiClient.enc(adminId) + "/link-identity",
+                            new JSONObject());
+                    }
+                });
+            return;
+        }
+        String memberName = ApiClient.s(identity, "linkedMemberName");
+        String memberStatus = ApiClient.s(identity, "linkedMemberStatus");
+        screen.line("Linked member: "
+            + (memberName.isEmpty() ? email : memberName)
+            + (memberStatus.isEmpty() ? "" : ", " + memberStatus));
+        final boolean tagOn = ApiClient.b(identity, "showAdminTag");
+        screen.line(tagOn
+            ? "Admin tag: on. Members see Admin with this name, and "
+                + "this admin's own profile changes apply at once."
+            : "Admin tag: off. This admin shows as an ordinary "
+                + "member, and profile changes need approval.");
+        screen.button((tagOn ? "Turn Admin tag off, " : "Turn Admin tag on, ")
+                + email, new Ui.Action() {
+            public void run() {
+                identityAct(act, screen, "/api/admin/admins/"
+                    + ApiClient.enc(adminId) + "/admin-tag",
+                    ApiClient.body("showAdminTag", !tagOn));
+            }
+        });
+        final boolean[] confirmUnlink = {false};
+        final Button[] unlinkBtn = new Button[1];
+        unlinkBtn[0] = screen.button("Unlink identity, " + email,
+            new Ui.Action() {
+                public void run() {
+                    if (!confirmUnlink[0]) {
+                        confirmUnlink[0] = true;
+                        unlinkBtn[0].setText(
+                            "Tap again to confirm unlinking identity");
+                        screen.announce(
+                            unlinkBtn[0].getText().toString());
+                        return;
+                    }
+                    identityAct(act, screen, "/api/admin/admins/"
+                        + ApiClient.enc(adminId) + "/unlink-identity",
+                        new JSONObject());
+                }
+            });
+    }
+    private static void identityAct(final MainActivity act,
+            final Ui.Screen screen, String path, JSONObject body) {
+        ApiClient.post(act, path, body, new ApiClient.Callback() {
+            public void onOk(JSONObject data) {
+                String msg = ApiClient.s(data, "message");
+                act.navBack();
+                if (!msg.isEmpty()) act.announceCurrent(msg);
+            }
+            public void onError(ApiClient.ApiException e) {
+                if (!handle401(act, e)) screen.err(e.getMessage());
+            }
+        });
     }
 
     public static Ui.Screen team(final MainActivity act) {
@@ -4202,6 +4297,7 @@ public final class AdminScreens {
         if (!lastLogin.isEmpty()) screen.line("Last login: " + lastLogin);
         screen.placeStatus();
         if ("owner".equals(ApiClient.s(admin, "role"))) {
+            identitySection(act, screen, admin);
             screen.hint("The owner has all rights. The owner admin cannot be "
                 + "removed, disabled, demoted or restricted.");
             screen.button("Back", new Ui.Action() {
@@ -4210,6 +4306,7 @@ public final class AdminScreens {
             return screen;
         }
         final String adminId = ApiClient.s(admin, "id");
+        identitySection(act, screen, admin);
         screen.subheading("Rights");
         screen.hint("Turn each right on or off, then tap Save rights. "
             + "Changes apply at once.");

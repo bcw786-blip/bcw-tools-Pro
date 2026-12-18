@@ -18,7 +18,9 @@ import {
   pendingProfileApprovalCounts, adminProfileApprovals,
   adminApproveProfileApproval, adminRejectProfileApproval,
   migrateLegacyNameChanges, parseProfileChanges,
+  autoApproveOwnProfileChanges,
 } from "./profile.js";
+import { recognizedAdminForUser } from "./admin.js";
 
 let tableReady = false;
 export async function ensureNameChangeTable(env) {
@@ -99,7 +101,9 @@ export async function requestNameChange(request, env) {
   const { user } = await requireApprovedUser(request, env);
   // Approval-request block: plain English + Urdu rejection.
   await assertFeatureOn(env, "name-change", "Name change");
-  await assertApprovalRequestsAllowed(env, user);
+  // Recognized admin (Admin tag ON): no approval block, no loop.
+  const recognizedAdmin = await recognizedAdminForUser(env, user);
+  if (!recognizedAdmin) await assertApprovalRequestsAllowed(env, user);
   const body = await readBody(request);
   const newName = cleanString(pick(body, "newName", "name"), 80);
   if (!newName || newName.length < 2) {
@@ -112,6 +116,17 @@ export async function requestNameChange(request, env) {
   }
   // Same bundled profile request: replaces any pending name field,
   // keeps other pending profile fields waiting with it.
+  if (recognizedAdmin) {
+    await autoApproveOwnProfileChanges(env, user, { name: newName },
+      recognizedAdmin);
+    return ok({
+      message: "Name changed. Your new name is showing now.",
+      request: {
+        id: null, oldName: user.name, newName, status: "approved",
+      },
+      pendingRequest: null,
+    });
+  }
   const { request: pending } =
     await submitProfileChanges(env, user, { name: newName });
   return ok({

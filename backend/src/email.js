@@ -163,13 +163,13 @@ export async function sendEmail(env, { to, subject, text, html }) {
   if (!key) {
     throw new ApiError(
       503, "email_not_configured",
-      "Email sending is not configured yet. Save the Brevo API key in BCW Admin, Email Settings.",
+      "Email sending is not set up yet. Please contact the BCW admin team.",
     );
   }
   if (!status.senderEmail) {
     throw new ApiError(
       503, "email_not_configured",
-      "Email sender is not configured yet (set BREVO_SENDER_EMAIL or ADMIN_EMAIL).",
+      "Email sending is not set up yet. Please contact the BCW admin team.",
     );
   }
 
@@ -187,7 +187,7 @@ export async function sendEmail(env, { to, subject, text, html }) {
 
   if (networkError) {
     throw new ApiError(502, "email_send_failed",
-      "Email could not be sent right now. The server could not reach Brevo. Please try again in a few minutes.");
+      "Email could not be sent right now. Please try again in a few minutes.");
   }
   if (!ok) {
     // Report Brevo's actual refusal (code + message) so the owner can act
@@ -195,7 +195,7 @@ export async function sendEmail(env, { to, subject, text, html }) {
     const detail = brevoErrorDetail(data);
     console.error("brevo_send_failed", httpStatus, detail);
     throw new ApiError(502, "email_send_failed",
-      `Brevo did not accept the email (HTTP ${httpStatus})${detail ? `: ${detail}` : ""}. ` +
+      `The email could not be sent (error ${httpStatus}). ` +
       "Open Email settings and tap Check email delivery for the reason.",
       { brevoStatus: httpStatus, brevoError: detail });
   }

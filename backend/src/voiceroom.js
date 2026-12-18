@@ -43,7 +43,8 @@ import {
   logSecurityEvent, assertFeatureOn, getFeatureStates,
 } from "./db.js";
 import { requireApprovedUser } from "./auth.js";
-import { requireAdmin, requirePermission, effectivePermissions }
+import { requireAdmin, requirePermission, effectivePermissions,
+  ensureAdminsTable }
   from "./admin.js";
 
 export const VOICE_ROOM_ID = "main";
@@ -778,8 +779,7 @@ function rtcStatus(env, room) {
     setupNeeded: !configured,
     message: !configured ? SETUP_NEEDED_MESSAGE
       : !turn
-        ? "Voice is ready. TURN relay is not set up yet, so some "
-          + "networks may not connect."
+        ? "Voice is ready. Some networks may not connect yet."
         : "",
   };
 }
@@ -799,6 +799,17 @@ async function buildState(env, room, actor) {
     `SELECT * FROM voice_room_hosts WHERE room_id = ?
        AND (expires_at IS NULL OR expires_at > ?)`,
     VOICE_ROOM_ID, nowIso());
+  // Admin-tagged members (owner-confirmed identity link, tag ON):
+  // shown as own name plus Admin tag, name never replaced.
+  await ensureAdminsTable(env);
+  const taggedRows = await all(env,
+    `SELECT a.linked_user_id AS user_id FROM admins a
+     JOIN users u ON u.id = a.linked_user_id
+     WHERE a.status = 'active' AND a.show_admin_tag = 1
+       AND a.identity_confirmed_at IS NOT NULL
+       AND lower(a.email) = lower(u.email)
+       AND u.email_verified_at IS NOT NULL`);
+  const taggedUsers = new Set(taggedRows.map((r) => r.user_id));
   const hostByUser = new Map(hosts.map((h) => [h.user_id, h]));
   const presenceByUser = new Map(presences.map((p) => [p.user_id, p]));
   const seatByUser = new Map(seats.map((s) => [s.user_id, s]));
@@ -820,6 +831,7 @@ async function buildState(env, room, actor) {
     return {
       userId: p.user_id, name: p.name || "Member",
       isAdmin: Boolean(p.is_admin),
+      adminTag: taggedUsers.has(p.user_id),
       joinedAt: p.joined_at,
       seatNo: seat ? seat.seat_no : null,
       handRaised: Boolean(p.hand_raised_at),
@@ -849,6 +861,7 @@ async function buildState(env, room, actor) {
       seatNo, occupied: true, userId: seat.user_id,
       name: p?.name || "Member",
       isAdmin: Boolean(p?.is_admin),
+      adminTag: taggedUsers.has(seat.user_id),
       claimedAt: seat.claimed_at,
       speaking: speakingOf(p),
       micMuted: Boolean(seat.mic_muted),
@@ -1640,8 +1653,8 @@ export async function voiceRoomRtcSession(request, env) {
     turnConfigured: ice.turnConfigured,
     ...(ice.turnConfigured ? {} : {
       setupWarning:
-        "TURN relay is not set up yet, so some networks may not "
-        + "connect. Voice still works on most connections.",
+        "Some networks may not connect yet. Voice still works "
+        + "on most connections.",
     }),
   }, 201);
 }

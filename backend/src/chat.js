@@ -29,7 +29,7 @@ import {
 } from "./util.js";
 import { all, first, run, rateLimit, logSecurityEvent, getUserById, assertFeatureOn } from "./db.js";
 import { requireApprovedUser } from "./auth.js";
-import { requirePermission } from "./admin.js";
+import { requirePermission, ensureAdminsTable } from "./admin.js";
 import { resolveCountry, countryFields } from "./country.js";
 
 export const CHAT_MAX_LENGTH = 1000;
@@ -150,6 +150,9 @@ export async function ensureChatTables(env) {
     idx_admin_thread_report_once
     ON admin_thread_messages (user_id, report_message_id)
     WHERE kind = 'report' AND report_message_id IS NOT NULL`);
+  // Public chat joins admins for the Admin tag; make sure the
+  // identity columns exist before any PUBLIC_SELECT runs.
+  await ensureAdminsTable(env);
   chatTablesReady = true;
 }
 
@@ -186,6 +189,7 @@ function publicOut(row, meId) {
   return {
     id: row.id, seq: row.seq, userId: row.user_id,
     name: row.name || "Member", body: row.body,
+    adminTag: Boolean(row.admin_tag),
     createdAt: row.created_at, mine: row.user_id === meId,
     muted: Boolean(row.muted),
     // Reply quote snapshot (empty strings when not a reply).
@@ -200,12 +204,21 @@ function publicOut(row, meId) {
   };
 }
 
+// admin_tag: owner-confirmed identity link with the Admin tag ON.
+// Admin-team thread replies are untouched: they still show only as
+// "Admin team" (owner rule 2026-12-18).
 const PUBLIC_SELECT = `SELECT m.seq, m.id, m.user_id, m.body, m.created_at,
     m.reply_to_id, m.reply_to_name, m.reply_to_body,
-    u.name AS name, (mu.user_id IS NOT NULL) AS muted
+    u.name AS name, (mu.user_id IS NOT NULL) AS muted,
+    (a.id IS NOT NULL) AS admin_tag
   FROM chat_messages m
   JOIN users u ON u.id = m.user_id
   LEFT JOIN chat_mutes mu ON mu.user_id = m.user_id
+  LEFT JOIN admins a ON a.linked_user_id = m.user_id
+    AND a.status = 'active' AND a.show_admin_tag = 1
+    AND a.identity_confirmed_at IS NOT NULL
+    AND lower(a.email) = lower(u.email)
+    AND u.email_verified_at IS NOT NULL
   WHERE m.deleted_at IS NULL`;
 
 // ---------- Public chat (approved users) ----------
@@ -213,6 +226,7 @@ const PUBLIC_SELECT = `SELECT m.seq, m.id, m.user_id, m.body, m.created_at,
 export async function publicChatList(request, env, url) {
   const { user } = await requireApprovedUser(request, env);
   await ensureChatTables(env);
+  await ensureAdminsTable(env);
   const after = Number.parseInt(url.searchParams.get("after") || "", 10);
   const before = Number.parseInt(url.searchParams.get("before") || "", 10);
   let rows;
@@ -430,6 +444,8 @@ export async function publicChatReport(request, env, messageId) {
 // List selects never carry the base64 audio itself.
 const THREAD_COLS = "seq, id, user_id, sender_type, sender_admin_id, "
   + "sender_name, body, created_at, read_by_admin_at, read_by_user_at, "
+  + "(SELECT role FROM admins WHERE id = sender_admin_id) "
+  + "AS sender_admin_role, "
   + "audio_mime, audio_duration_ms, audio_size_bytes, "
   + "kind, report_message_id, report_author_id, report_author_name, "
   + "report_body, report_message_at, "
@@ -440,7 +456,14 @@ function threadOut(row) {
     || Boolean(row.audio_base64);
   return {
     id: row.id, seq: row.seq, senderType: row.sender_type,
-    senderName: row.sender_name || (row.sender_type === "admin" ? "Admin team" : ""),
+    // Owner rule 2026-12-18: the owner's own replies show "Owner";
+    // every other admin reply shows only "Admin team" (never a name).
+    senderLabel: row.sender_type === "admin"
+      ? (row.sender_admin_role === "owner" ? "Owner" : "Admin team")
+      : (row.sender_name || ""),
+    senderName: row.sender_type === "admin"
+      ? (row.sender_admin_role === "owner" ? "Owner" : "Admin team")
+      : (row.sender_name || ""),
     body: row.body, createdAt: row.created_at,
     type: hasAudio ? "voice" : "text",
     hasAudio,

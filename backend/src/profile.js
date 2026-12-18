@@ -39,7 +39,7 @@ import {
   approvalBlockedFor, assertFeatureOn, APPROVAL_BLOCKED_MESSAGE,
 } from "./db.js";
 import { requireApprovedUser } from "./auth.js";
-import { requirePermission, maskUserContact } from "./admin.js";
+import { requirePermission, maskUserContact, recognizedAdminForUser, adminTagForUser } from "./admin.js";
 import { resolveCountry, countryFields } from "./country.js";
 
 export const QUALIFICATION_MAX = 120;
@@ -94,7 +94,7 @@ export function currentProfileValues(user) {
 }
 
 /** Own profile: everything, including the private contact fields. */
-function myProfileOut(user, pendingRequest = null) {
+function myProfileOut(user, pendingRequest = null, adminTag = false) {
   const visibility = parseProfileVisibility(user.profile_visibility);
   return {
     id: user.id,
@@ -111,6 +111,8 @@ function myProfileOut(user, pendingRequest = null) {
     dateOfBirth: user.date_of_birth || "",
     visibility,
     profileVisibility: visibility,
+    // True only while the owner shows this member with an Admin tag.
+    adminTag: Boolean(adminTag),
     // Bundled changes waiting for admin approval, or null. The
     // fields above are the current approved values, not these.
     pendingRequest,
@@ -122,9 +124,10 @@ function myProfileOut(user, pendingRequest = null) {
  * the fields the member marked public AND actually filled in.
  * Never email or WhatsApp. Pending (unapproved) values never show.
  */
-function publicProfileOut(user) {
+function publicProfileOut(user, adminTag = false) {
   const visibility = parseProfileVisibility(user.profile_visibility);
-  const out = { id: user.id, name: user.name, isSelf: false };
+  const out = { id: user.id, name: user.name, isSelf: false,
+    adminTag: Boolean(adminTag) };
   const fields = {
     qualification: user.qualification || "",
     aboutMe: user.about_me || "",
@@ -395,6 +398,84 @@ export async function pendingProfileApprovalCounts(env) {
   }
 }
 
+/**
+ * Apply profile values at once (the approve half of the bundled
+ * flow). `values` is {field: newValue}. Returns fields applied.
+ */
+export async function applyProfileValues(env, target, values) {
+  await ensureUsersProfileColumns(env);
+  const sets = [];
+  const params = [];
+  const jsonFields = parseProfileFields(target.profile_fields);
+  let jsonChanged = false;
+  const applied = [];
+  for (const field of PROFILE_CHANGE_FIELDS) {
+    if (!(field in values)) continue;
+    if (PROFILE_JSON_FIELDS.includes(field)) {
+      let value = String(values[field] ?? "").trim();
+      if (PROFILE_YES_NO_FIELDS.includes(field)
+          && value && !PROFILE_YES_NO_VALUES.includes(value)) continue;
+      if (PROFILE_TEXT_MAX[field]) {
+        value = value.slice(0, PROFILE_TEXT_MAX[field]);
+      }
+      jsonFields[field] = value;
+      jsonChanged = true;
+      applied.push(field);
+      continue;
+    }
+    let value = String(values[field] ?? "");
+    if (field === "name") value = value.trim().slice(0, NAME_MAX);
+    if (field === "gender") value = normalizeGender(value);
+    if ((field === "name" && value.length < 2)
+        || (field === "gender" && !value)) continue;
+    sets.push(`${FIELD_COLUMNS[field]} = ?`);
+    params.push(field === "dateOfBirth" && !value ? null : value);
+    applied.push(field);
+  }
+  if (jsonChanged) {
+    sets.push("profile_fields = ?");
+    params.push(stringifyProfileFields(jsonFields));
+  }
+  if (sets.length) {
+    await run(env,
+      `UPDATE users SET ${sets.join(", ")}, updated_at = ? WHERE id = ?`,
+      ...params, nowIso(), target.id);
+    await refreshSearchText(env, await getUserById(env, target.id));
+  }
+  return applied;
+}
+
+/**
+ * Auto-approve a recognized admin's own changes (Admin tag ON only;
+ * owner rule 2026-12-18). Merges any bundle already waiting so
+ * nothing pending is lost, applies everything at once, clears the
+ * bundle, and writes an audit event. Returns applied field names.
+ */
+export async function autoApproveOwnProfileChanges(env, user, submitted, admin) {
+  await migrateLegacyNameChanges(env, user.id);
+  const pending = await rawPendingRow(env, user.id);
+  const values = {};
+  if (pending) {
+    for (const [field, entry] of
+        Object.entries(parseProfileChanges(pending.changes))) {
+      values[field] = entry.new;
+    }
+  }
+  Object.assign(values, submitted);
+  const target = (await getUserById(env, user.id)) || user;
+  const applied = await applyProfileValues(env, target, values);
+  if (pending) {
+    await run(env,
+      `UPDATE profile_change_requests SET status = 'approved',
+         decided_at = ?, decided_by = ? WHERE id = ?`,
+      nowIso(), `auto:${admin.email}`, pending.id);
+  }
+  await logSecurityEvent(env, "admin_identity_profile_auto_approved",
+    `${user.name} (${applied.join(", ") || "none"}) via Admin tag`,
+    "", user.id);
+  return applied;
+}
+
 // ---------- Own profile ----------
 
 export async function myProfile(request, env) {
@@ -402,7 +483,8 @@ export async function myProfile(request, env) {
   const fresh = await freshUser(env, user.id);
   const pendingRequest = await pendingProfileRequest(env, user.id);
   return ok({
-    profile: myProfileOut(fresh, pendingRequest),
+    profile: myProfileOut(fresh, pendingRequest,
+      await adminTagForUser(env, user.id)),
     user: publicUser(fresh),
     pendingRequest,
     approvalBlocked: await approvalBlockedFor(env, user.id),
@@ -575,7 +657,14 @@ export async function saveMyProfile(request, env) {
       throw err;
     }
   }
-  if (hasChanges && await approvalBlockedFor(env, user.id)) {
+  // Recognized admin (owner-confirmed link + Admin tag ON): own
+  // changes apply at once, no self-approval loop, and the
+  // approval-request block does not hold them. Tag OFF (ordinary
+  // member) means the normal approval flow below, unchanged.
+  const recognizedAdmin = hasChanges
+    ? await recognizedAdminForUser(env, current) : null;
+  if (hasChanges && !recognizedAdmin
+      && await approvalBlockedFor(env, user.id)) {
     await applyImmediate();
     throw new ApiError(403, "approval_blocked",
       APPROVAL_BLOCKED_MESSAGE
@@ -583,11 +672,21 @@ export async function saveMyProfile(request, env) {
   }
 
   await applyImmediate();
-  const { request: pendingRequest, withdrew } =
-    await submitProfileChanges(env, current, submitted);
+  let pendingRequest = null;
+  let withdrew = false;
+  if (recognizedAdmin) {
+    await autoApproveOwnProfileChanges(env, current, submitted,
+      recognizedAdmin);
+  } else {
+    ({ request: pendingRequest, withdrew } =
+      await submitProfileChanges(env, current, submitted));
+  }
   const fresh = await getUserById(env, user.id);
   if (initialGender) await refreshSearchText(env, fresh);
-  const message = pendingRequest
+  const message = recognizedAdmin
+    ? "Profile saved. Your changes are showing now. "
+      + "پروفائل محفوظ ہو گئی اور تبدیلیاں اب نظر آ رہی ہیں۔"
+    : pendingRequest
     ? "Profile sent for approval. Your changes will show only after "
       + "the admin approves them. Your public/private choices are "
       + "saved now. پروفائل منظوری کے لیے بھیج دی گئی ہے۔ تبدیلیاں "
@@ -599,7 +698,8 @@ export async function saveMyProfile(request, env) {
         + "Your public/private choices are saved now. "
         + "پروفائل محفوظ ہو گئی۔";
   return ok({
-    profile: myProfileOut(fresh, pendingRequest),
+    profile: myProfileOut(fresh, pendingRequest,
+      await adminTagForUser(env, user.id)),
     user: publicUser(fresh),
     pendingRequest,
     message,
@@ -616,7 +716,8 @@ export async function memberProfile(request, env, userId) {
   if (!target || target.status !== "approved") {
     throw new ApiError(404, "user_not_found", "Member not found.");
   }
-  const profile = publicProfileOut(target);
+  const profile = publicProfileOut(target,
+    await adminTagForUser(env, target.id));
   profile.isSelf = target.id === user.id;
   return ok({ profile });
 }
@@ -670,44 +771,11 @@ async function decideProfileApproval(request, env, id, approve) {
   const now = nowIso();
   if (approve) {
     // Apply every bundled field at once; reject applies none.
-    const sets = [];
-    const values = [];
-    const jsonFields = parseProfileFields(target.profile_fields);
-    let jsonChanged = false;
-    for (const field of PROFILE_CHANGE_FIELDS) {
-      const entry = changes[field];
-      if (!entry) continue;
-      if (PROFILE_JSON_FIELDS.includes(field)) {
-        let value = entry.new.trim();
-        if (PROFILE_YES_NO_FIELDS.includes(field)
-            && value && !PROFILE_YES_NO_VALUES.includes(value)) {
-          continue;
-        }
-        if (PROFILE_TEXT_MAX[field]) {
-          value = value.slice(0, PROFILE_TEXT_MAX[field]);
-        }
-        jsonFields[field] = value;
-        jsonChanged = true;
-        continue;
-      }
-      let value = entry.new;
-      if (field === "name") value = value.trim().slice(0, NAME_MAX);
-      if (field === "gender") value = normalizeGender(value);
-      if ((field === "name" && value.length < 2)
-          || (field === "gender" && !value)) continue;
-      sets.push(`${FIELD_COLUMNS[field]} = ?`);
-      values.push(field === "dateOfBirth" && !value ? null : value);
+    const values = {};
+    for (const [field, entry] of Object.entries(changes)) {
+      values[field] = entry.new;
     }
-    if (jsonChanged) {
-      sets.push("profile_fields = ?");
-      values.push(stringifyProfileFields(jsonFields));
-    }
-    if (sets.length) {
-      await run(env,
-        `UPDATE users SET ${sets.join(", ")}, updated_at = ? WHERE id = ?`,
-        ...values, now, row.user_id);
-      await refreshSearchText(env, await getUserById(env, row.user_id));
-    }
+    await applyProfileValues(env, target, values);
   }
   await run(env,
     "UPDATE profile_change_requests SET status = ?, decided_at = ?, "

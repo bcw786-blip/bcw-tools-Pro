@@ -51,8 +51,9 @@ public final class VoiceRoom {
 
     public static final String FEATURE = "live-voice-room";
     static final String NOTICE =
-        "Your voice passes through Cloudflare to reach the other "
-        + "people in the room. It is not stored. Nobody can hear "
+        "Your voice passes through BCW's own system to reach "
+        + "the other people in the room. It is not stored. "
+        + "Nobody can hear "
         + "past audio. The only recording possible is when an "
         + "admin starts one, and the room is always told first.";
 
@@ -286,7 +287,10 @@ public final class VoiceRoom {
         if (VoiceEngine.firstBool(p, "isHost")) {
             sb.append(", host");
         }
-        if (VoiceEngine.firstBool(p, "isAdmin")) {
+        if (VoiceEngine.firstBool(p, "adminTag")) {
+            // Own name plus Admin tag; name is never replaced.
+            sb.append(", Admin");
+        } else if (VoiceEngine.firstBool(p, "isAdmin")) {
             sb.append(", admin team");
         }
         if (VoiceEngine.firstBool(p, "handRaised")) {

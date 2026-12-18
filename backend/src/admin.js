@@ -167,6 +167,29 @@ export async function ensureAdminsTable(env) {
   if (!cols.some((c) => c.name === "permissions")) {
     await run(env, "ALTER TABLE admins ADD COLUMN permissions TEXT");
   }
+  // Admin identity linking (owner order 2026-12-18): an admin's
+  // public-app member account (same verified Gmail) can be linked
+  // by the owner. show_admin_tag decides whether other members see
+  // an "Admin" tag; while the tag is on, that admin's own profile
+  // changes auto-approve. Turning the tag off, unlinking, disabling
+  // or removing the admin revokes that at once.
+  for (const [name, def] of Object.entries({
+    linked_user_id: "TEXT",
+    identity_confirmed_at: "TEXT",
+    identity_confirmed_by: "TEXT",
+    show_admin_tag: "INTEGER NOT NULL DEFAULT 0",
+  })) {
+    if (!cols.some((c) => c.name === name)) {
+      try {
+        await run(env, `ALTER TABLE admins ADD COLUMN ${name} ${def}`);
+      } catch (err) {
+        if (!/duplicate column/i.test(String(err?.message || err))) throw err;
+      }
+    }
+  }
+  await run(env, "CREATE UNIQUE INDEX IF NOT EXISTS "
+    + "idx_admins_linked_user ON admins (linked_user_id) "
+    + "WHERE linked_user_id IS NOT NULL");
   await run(env, "CREATE INDEX IF NOT EXISTS idx_admins_role ON admins (role, status)");
   adminsTableReady = true;
 }
@@ -180,7 +203,49 @@ export function publicAdmin(a) {
     createdAt: a.created_at, createdBy: a.created_by || null,
     lastLoginAt: a.last_login_at || null,
     permissions: effectivePermissions(a),
+    // Identity link state (Admin app only; never sent to members).
+    identity: {
+      linked: Boolean(a.linked_user_id && a.identity_confirmed_at),
+      linkedUserId: a.linked_user_id || null,
+      linkedMemberName: a.linked_member_name || "",
+      linkedMemberStatus: a.linked_member_status || "",
+      showAdminTag: Boolean(a.show_admin_tag),
+      confirmedAt: a.identity_confirmed_at || null,
+      confirmedBy: a.identity_confirmed_by || null,
+    },
   };
+}
+
+/**
+ * The recognized admin behind a public member account, or null.
+ * Recognition needs ALL of: owner-confirmed link to this exact
+ * user, admin still active, Admin tag on, admin email still equal
+ * to the member email, and that member email verified. Any change
+ * (tag off, unlink, disable, remove, email mismatch) revokes it.
+ */
+export async function recognizedAdminForUser(env, user) {
+  if (!user || !user.id || !user.email_verified_at) return null;
+  await ensureAdminsTable(env);
+  const row = await first(env,
+    `SELECT * FROM admins
+     WHERE linked_user_id = ? AND status = 'active'
+       AND show_admin_tag = 1 AND identity_confirmed_at IS NOT NULL
+       AND lower(email) = ?`,
+    user.id, normalizeEmail(user.email));
+  return row || null;
+}
+
+/** Whether members see the Admin tag for this member account. */
+export async function adminTagForUser(env, userId) {
+  await ensureAdminsTable(env);
+  const row = await first(env,
+    `SELECT a.id FROM admins a JOIN users u ON u.id = a.linked_user_id
+     WHERE a.linked_user_id = ? AND a.status = 'active'
+       AND a.show_admin_tag = 1 AND a.identity_confirmed_at IS NOT NULL
+       AND lower(a.email) = lower(u.email)
+       AND u.email_verified_at IS NOT NULL`,
+    userId);
+  return Boolean(row);
 }
 
 async function getAdminById(env, id) {
@@ -475,8 +540,11 @@ export async function adminChangePassword(request, env) {
 export async function adminListAdmins(request, env) {
   await requirePermission(request, env, "manageAdmins");
   const rows = await all(env,
-    `SELECT * FROM admins
-     ORDER BY CASE role WHEN 'owner' THEN 0 ELSE 1 END, created_at ASC`);
+    `SELECT a.*, u.name AS linked_member_name,
+       u.status AS linked_member_status
+     FROM admins a LEFT JOIN users u ON u.id = a.linked_user_id
+     ORDER BY CASE a.role WHEN 'owner' THEN 0 ELSE 1 END,
+       a.created_at ASC`);
   return ok({ admins: rows.map(publicAdmin), total: rows.length });
 }
 
@@ -548,7 +616,11 @@ export async function adminSetAdminStatus(request, env, id, status) {
   if (actor.id === target.id) {
     throw new ApiError(403, "self_protected", "You cannot disable or enable yourself.");
   }
-  await run(env, "UPDATE admins SET status = ? WHERE id = ?", status, target.id);
+  await run(env,
+    "UPDATE admins SET status = ?, "
+    + "show_admin_tag = CASE WHEN ? = 'disabled' THEN 0 "
+    + "ELSE show_admin_tag END WHERE id = ?",
+    status, status, target.id);
   if (status === "disabled") await deleteUserSessions(env, target.id);
   await logSecurityEvent(env,
     status === "disabled" ? "admin_disabled" : "admin_enabled",
@@ -612,6 +684,127 @@ export async function adminSetAdminRole(request, env, id) {
     `${target.email} -> ${role}`, clientIp(request));
   return ok({ admin: publicAdmin(await getAdminById(env, target.id)),
     message: `${target.email} is now ${role === "owner" ? "an owner" : "a team admin"}.` });
+}
+
+// ---------- Admin identity linking (OWNER ONLY) ----------
+// The owner confirms that an admin's public member account (same
+// Gmail, email verified) is that admin. The server finds the member
+// by exact email match itself -- no arbitrary user id is accepted,
+// so a link can never point at somebody else's account.
+
+async function adminWithIdentity(env, id) {
+  const row = await first(env,
+    `SELECT a.*, u.name AS linked_member_name,
+       u.status AS linked_member_status
+     FROM admins a LEFT JOIN users u ON u.id = a.linked_user_id
+     WHERE a.id = ?`, id);
+  return publicAdmin(row);
+}
+
+export async function adminLinkIdentity(request, env, id) {
+  const owner = await requireOwner(request, env);
+  await rateLimit(env, `admin-link-identity:${clientIp(request)}`, 30, 3600);
+  const target = await getAdminById(env, id);
+  if (!target) throw new ApiError(404, "admin_not_found", "Admin not found.");
+  if (target.status !== "active") {
+    throw new ApiError(409, "admin_disabled",
+      "This admin is disabled. Enable the admin first, then link.");
+  }
+  const member = await first(env,
+    "SELECT * FROM users WHERE lower(email) = ?",
+    normalizeEmail(target.email));
+  if (!member) {
+    throw new ApiError(404, "member_not_found",
+      "No public member account uses this admin email yet. "
+      + "Ask them to register in BCW Tools Pro with the same Gmail, "
+      + "then link again.");
+  }
+  if (!member.email_verified_at) {
+    throw new ApiError(409, "member_email_unverified",
+      "That member account's email is not verified yet. "
+      + "The link needs a verified email, so it cannot be made now.");
+  }
+  if (member.status === "blocked") {
+    throw new ApiError(409, "member_blocked",
+      "That member account is blocked, so it cannot be linked.");
+  }
+  const other = await first(env,
+    "SELECT id, email FROM admins WHERE linked_user_id = ? AND id != ?",
+    member.id, target.id);
+  if (other) {
+    throw new ApiError(409, "member_already_linked",
+      "That member account is already linked to another admin. "
+      + "Unlink it there first.");
+  }
+  const now = nowIso();
+  await run(env,
+    `UPDATE admins SET linked_user_id = ?, identity_confirmed_at = ?,
+       identity_confirmed_by = ?, show_admin_tag = 1 WHERE id = ?`,
+    member.id, now, owner.email, target.id);
+  // Owner confirmation is approval: a still-waiting member account
+  // for this admin becomes approved (never unblocks a blocked one).
+  let approvedNow = false;
+  if (member.status === "pending") {
+    await run(env,
+      "UPDATE users SET status = 'approved', updated_at = ? WHERE id = ?",
+      now, member.id);
+    approvedNow = true;
+  }
+  await logSecurityEvent(env, "admin_identity_linked",
+    `${target.email} linked to member ${member.name} by ${owner.email}`,
+    clientIp(request), member.id);
+  return ok({
+    admin: await adminWithIdentity(env, target.id),
+    message: `Linked: ${member.name} is now recognized as this admin. `
+      + "The Admin tag is on, so members see Admin with the name and "
+      + "this admin's own profile changes apply at once. Turn the tag "
+      + "off any time to show an ordinary member instead."
+      + (approvedNow ? " The member account was waiting and is now approved." : ""),
+  });
+}
+
+export async function adminSetAdminTag(request, env, id) {
+  const owner = await requireOwner(request, env);
+  const target = await getAdminById(env, id);
+  if (!target) throw new ApiError(404, "admin_not_found", "Admin not found.");
+  if (!target.linked_user_id || !target.identity_confirmed_at) {
+    throw new ApiError(409, "identity_not_linked",
+      "Link this admin to their member account first, then set the tag.");
+  }
+  const body = await readBody(request);
+  const show = Boolean(pick(body, "showAdminTag", "show_admin_tag", "show"));
+  await run(env, "UPDATE admins SET show_admin_tag = ? WHERE id = ?",
+    show ? 1 : 0, target.id);
+  await logSecurityEvent(env,
+    show ? "admin_tag_shown" : "admin_tag_hidden",
+    `${target.email} by ${owner.email}`, clientIp(request),
+    target.linked_user_id);
+  return ok({
+    admin: await adminWithIdentity(env, target.id),
+    message: show
+      ? "Admin tag is on. Members see Admin with this name, and this "
+        + "admin's own profile changes apply at once."
+      : "Admin tag is off. This admin now shows as an ordinary "
+        + "member, and their profile changes need approval again.",
+  });
+}
+
+export async function adminUnlinkIdentity(request, env, id) {
+  const owner = await requireOwner(request, env);
+  const target = await getAdminById(env, id);
+  if (!target) throw new ApiError(404, "admin_not_found", "Admin not found.");
+  await run(env,
+    `UPDATE admins SET linked_user_id = NULL,
+       identity_confirmed_at = NULL, identity_confirmed_by = NULL,
+       show_admin_tag = 0 WHERE id = ?`, target.id);
+  await logSecurityEvent(env, "admin_identity_unlinked",
+    `${target.email} by ${owner.email}`, clientIp(request),
+    target.linked_user_id);
+  return ok({
+    admin: await adminWithIdentity(env, target.id),
+    message: "Identity link removed. The Admin tag is gone and "
+      + "profile changes need approval again.",
+  });
 }
 
 

@@ -2000,7 +2000,9 @@ public final class PublicScreens {
                 body.removeAllViews();
                 String name = ApiClient.s(profile, "name");
                 if (name.isEmpty()) name = titleName;
-                body.addView(Ui.lineText(act, "Name: " + name),
+                body.addView(Ui.lineText(act, "Name: " + name
+                        + (ApiClient.b(profile, "adminTag")
+                            ? ", Admin" : "")),
                     bodyLineParams(act));
                 int shown = 0;
                 // Server already filtered to public + filled fields;
@@ -2767,8 +2769,11 @@ public final class PublicScreens {
             String name = ApiClient.s(m, "name");
             if (name.isEmpty()) name = "Member";
             who = ApiClient.b(m, "mine") ? "You, " + name : name;
+            if (ApiClient.b(m, "adminTag")) who = who + ", Admin";
         } else {
-            who = "admin".equals(ApiClient.s(m, "senderType")) ? "Admin team" : "You";
+            String senderLabel = ApiClient.s(m, "senderLabel");
+            who = "admin".equals(ApiClient.s(m, "senderType"))
+                ? (senderLabel.isEmpty() ? "Admin team" : senderLabel) : "You";
         }
         String base = who + ", "
             + ApiClient.fmtDate(ApiClient.s(m, "createdAt")) + ": ";
@@ -2858,7 +2863,9 @@ public final class PublicScreens {
             final boolean mine = !"admin".equals(
                 ApiClient.s(m, "senderType"));
             final boolean voice = VoiceNote.isVoice(m);
-            String who = mine ? "You" : "Admin team";
+            String senderLabel = ApiClient.s(m, "senderLabel");
+            String who = mine ? "You"
+                : (senderLabel.isEmpty() ? "Admin team" : senderLabel);
             final String copyText = voice
                 ? (body.trim().isEmpty()
                     ? "Voice note, " + VoiceNote.durationText(
@@ -3218,7 +3225,10 @@ public final class PublicScreens {
             if (state.firstMessageView == null) state.firstMessageView = line;
             lastWho = publicRoom
                 ? (ApiClient.b(m, "mine") ? "You" : ApiClient.s(m, "name"))
-                : ("admin".equals(ApiClient.s(m, "senderType")) ? "Admin team" : "You");
+                : ("admin".equals(ApiClient.s(m, "senderType"))
+                    ? (ApiClient.s(m, "senderLabel").isEmpty()
+                        ? "Admin team" : ApiClient.s(m, "senderLabel"))
+                    : "You");
             added++;
         }
         if (added > 0) {
