@@ -71,11 +71,11 @@ public final class VoiceRoom {
                 ? "Live Voice Room, coming soon" : "Live Voice Room",
             new Ui.Action() {
                 public void run() {
-                    if (off) {
-                        screen.info(FeatureStates.comingSoonNotice(
-                            "Live Voice Room"));
-                        return;
-                    }
+                    // Even while Off/Coming soon for the public,
+                    // try to enter: the server lets Admin-panel
+                    // users and Admin-tagged members in (tagged
+                    // members listen-only), and answers ordinary
+                    // members with the plain coming-soon message.
                     act.navShow(new Ui.Factory() {
                         public Ui.Screen create() { return room(act); }
                     });
@@ -271,9 +271,16 @@ public final class VoiceRoom {
             sb.append(", you");
         }
         int seat = personSeat(p);
+        boolean adminMic = VoiceEngine.firstBool(p, "adminMic")
+            || seat >= 1000;
         if (personSpeaking(p)) {
             sb.append(", speaking now");
-            if (seat > 0) sb.append(", mic seat ").append(seat);
+            if (adminMic) sb.append(", admin mic");
+            else if (seat > 0) sb.append(", mic seat ").append(seat);
+        } else if (adminMic) {
+            sb.append(", admin mic");
+            sb.append(VoiceEngine.firstBool(p, "micMuted")
+                ? ", mic muted by admin" : ", mic open");
         } else if (seat > 0) {
             sb.append(", mic seat ").append(seat);
             sb.append(VoiceEngine.firstBool(p, "micMuted")
@@ -740,7 +747,8 @@ public final class VoiceRoom {
                     "Mute my mic. Take a mic seat first");
             } else if (engine.isMicMuted()) {
                 myMicLine.setText("You have a mic seat"
-                    + (state.mySeat() > 0
+                    + (state.mySeat() >= 1000 ? ", admin mic"
+                        : state.mySeat() > 0
                         ? ", seat " + state.mySeat() : "")
                     + ". Your mic is muted. Nobody can hear you.");
                 Ui.relabel(seatBtn, "Release my mic seat");

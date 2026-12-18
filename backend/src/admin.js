@@ -17,6 +17,7 @@ import {
   deleteUserSessions, rateLimit, logSecurityEvent, getSetting, setSetting,
   getJsonSetting, getBoolSetting, ensureUsersGenderColumn,
   ensureUsersApprovalBlockedColumn, ensureUsersProfileColumns,
+  ensureUsersEmailVerifiedColumn,
   getCommunityModes, normalizeCommunityMode, COMMUNITY_MODES,
   getFeatureStates, setFeatureStates, FEATURE_KEYS, FEATURE_STATES,
   ADMIN_USER_ID, ADMIN_SESSION_DAYS, userSearchFields,
@@ -147,6 +148,7 @@ async function storedAdminHash(env) {
 
 let adminsTableReady = false;
 export async function ensureAdminsTable(env) {
+  await ensureUsersEmailVerifiedColumn(env);
   if (adminsTableReady) return;
   await run(env, `CREATE TABLE IF NOT EXISTS admins (
     id TEXT PRIMARY KEY,

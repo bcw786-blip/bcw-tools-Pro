@@ -111,6 +111,23 @@ export const APPROVAL_BLOCKED_MESSAGE =
   "You cannot send approval requests. Please contact the admin team. "
   + "آپ منظوری کی درخواستیں نہیں بھیج سکتے۔ براہ کرم ایڈمن ٹیم سے رابطہ کریں۔";
 
+let usersEmailVerifiedReady = false;
+/** Additive migration: users.email_verified_at (identity linking
+ *  checks it; older databases may not have the column). */
+export async function ensureUsersEmailVerifiedColumn(env) {
+  if (usersEmailVerifiedReady) return;
+  const cols = await all(env, "PRAGMA table_info(users)");
+  if (cols.length && !cols.some((c) => c.name === "email_verified_at")) {
+    try {
+      await run(env,
+        "ALTER TABLE users ADD COLUMN email_verified_at TEXT");
+    } catch (err) {
+      if (!/duplicate column/i.test(String(err?.message || err))) throw err;
+    }
+  }
+  usersEmailVerifiedReady = true;
+}
+
 let usersApprovalBlockedReady = false;
 /**
  * Additive migration, same pattern as users.gender: add

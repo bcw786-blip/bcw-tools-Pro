@@ -44,7 +44,7 @@ import {
 } from "./db.js";
 import { requireApprovedUser } from "./auth.js";
 import { requireAdmin, requirePermission, effectivePermissions,
-  ensureAdminsTable }
+  ensureAdminsTable, adminTagForUser }
   from "./admin.js";
 
 export const VOICE_ROOM_ID = "main";
@@ -288,15 +288,28 @@ async function requireRoomActor(request, env) {
     };
   }
   const { user } = await requireApprovedUser(request, env);
-  return { kind: "user", id: user.id, name: user.name || "Member", user };
+  // Admin-tagged member: own name + Admin tag, and listen access
+  // while the room is closed for the public. NO room admin rights
+  // come with the tag; full rights exist only for an Admin-panel
+  // session (kind "admin" above). The tag's only other right is
+  // auto-approving their own profile changes (profile.js).
+  const adminTag = await adminTagForUser(env, user.id).catch(() => false);
+  return { kind: "user", id: user.id, name: user.name || "Member",
+    user, adminTag };
 }
 
 async function assertRoomOpenFor(env, actor) {
-  // Admin actors bypass the feature gate for setup/testing before
-  // launch; members get the plain coming-soon answer while off.
-  if (actor.kind !== "admin") {
-    await assertFeatureOn(env, VOICE_FEATURE_KEY, "Live Voice Room");
-  }
+  // Admin-panel actors: room always open, full rights.
+  // Admin-tagged members (public app): may enter and listen while
+  // the room is Off/Coming soon for the public, but mic use in
+  // that closed state is Admin-app only (listenOnly, enforced in
+  // assertCanTakeSeat and publish checks).
+  // Ordinary members: plain coming-soon answer while off.
+  if (actor.kind === "admin") return;
+  const states = await getFeatureStates(env);
+  if ((states[VOICE_FEATURE_KEY] || "off") === "on") return;
+  if (actor.adminTag) { actor.listenOnly = true; return; }
+  await assertFeatureOn(env, VOICE_FEATURE_KEY, "Live Voice Room");
 }
 
 // ---------- Bans / hosts ----------
@@ -834,6 +847,7 @@ async function buildState(env, room, actor) {
       adminTag: taggedUsers.has(p.user_id),
       joinedAt: p.joined_at,
       seatNo: seat ? seat.seat_no : null,
+      adminMic: Boolean(seat && seat.seat_no >= 1000),
       handRaised: Boolean(p.hand_raised_at),
       handRaisedAt: p.hand_raised_at || null,
       speaking: speakingOf(p),
@@ -874,6 +888,25 @@ async function buildState(env, room, actor) {
       ...idleOf(seat),
     });
   }
+  // Admin mics (seat_no >= 1000) are listed after member seats so
+  // their audio publishes/subscribes like everyone else, while
+  // member seat counts below exclude them.
+  for (const seat of seats.filter((x) => x.seat_no >= 1000)) {
+    const p = presenceByUser.get(seat.user_id);
+    seatList.push({
+      seatNo: seat.seat_no, adminMic: true, occupied: true,
+      userId: seat.user_id, name: p?.name || "Admin team",
+      isAdmin: true, adminTag: false,
+      claimedAt: seat.claimed_at, speaking: speakingOf(p),
+      micMuted: Boolean(seat.mic_muted),
+      musicOn: Boolean(seat.music_on),
+      publishedMic: Boolean(seat.published_mic),
+      publishedMusic: Boolean(seat.published_music),
+      publisherSessionId: p?.sfu_session_id || null,
+      ...idleOf(seat),
+    });
+  }
+  const memberSeats = seats.filter((x) => x.seat_no < 1000);
   const publishers = seatList
     .filter((s) => s.occupied && s.publisherSessionId
       && (s.publishedMic || s.publishedMusic))
@@ -900,7 +933,7 @@ async function buildState(env, room, actor) {
   const bans = actor.kind === "admin"
     ? {} : await banMap(env, actor.id);
   const micMuted = Boolean(mySeat?.mic_muted) || Boolean(bans.mic_mute);
-  const canMic = !bans.mic && !micMuted
+  const canMic = !actor.listenOnly && !bans.mic && !micMuted
     && (!event.active || standing.isHost);
   const latestChat = await first(env,
     `SELECT COALESCE(MAX(seq), 0) AS seq FROM voice_room_messages
@@ -913,8 +946,8 @@ async function buildState(env, room, actor) {
       provider: room.provider || "cloudflare",
       featureState: featureStates[VOICE_FEATURE_KEY] || "off",
       seatCount: room.seat_count,
-      seatsTaken: seats.length,
-      seatsFree: Math.max(0, room.seat_count - seats.length),
+      seatsTaken: memberSeats.length,
+      seatsFree: Math.max(0, room.seat_count - memberSeats.length),
       idleReleaseSeconds: room.idle_release_seconds,
       idleWarningSeconds: room.idle_warning_seconds,
       audioBitrateKbps: room.audio_bitrate_kbps,
@@ -925,6 +958,8 @@ async function buildState(env, room, actor) {
     },
     me: {
       userId: actor.id, name: actor.name, isAdmin: actor.kind === "admin",
+      adminTag: Boolean(actor.adminTag),
+      listenOnly: Boolean(actor.listenOnly),
       joined: Boolean(myPresence),
       seatNo: mySeat ? mySeat.seat_no : null,
       handRaised: Boolean(myPresence?.hand_raised_at),
@@ -944,6 +979,8 @@ async function buildState(env, room, actor) {
     counts: {
       participants: participants.length,
       seated: seats.length,
+      memberSeated: memberSeats.length,
+      adminMics: seats.length - memberSeats.length,
       listening: Math.max(0, participants.length - seats.length),
       handsRaised: hands.length,
     },
@@ -1177,6 +1214,14 @@ export async function voiceRoomHeartbeat(request, env) {
 }
 
 async function assertCanTakeSeat(env, room, actor) {
+  if (actor.listenOnly) {
+    throw new ApiError(403, "voice_listen_only",
+      "The Live Voice Room is not open for the public yet. "
+      + "With your Admin tag you can enter and listen here; "
+      + "to speak, join from the BCW Admin app. "
+      + "لائیو وائس روم ابھی عوام کے لیے نہیں کھلا۔ Admin ٹیگ کے ساتھ "
+      + "آپ یہاں آ کر سن سکتے ہیں؛ بولنے کے لیے BCW Admin ایپ سے شامل ہوں۔");
+  }
   await assertNotRoomBanned(env, actor);
   const presence = await presenceOf(env, actor.id);
   if (!presence) {
@@ -1220,7 +1265,7 @@ export async function voiceRoomSeatClaim(request, env) {
   const wantedRaw = pick(body, "seatNo", "seat_no", "seat");
   const wanted = wantedRaw === undefined ? null
     : Math.round(Number(wantedRaw));
-  if (wanted !== null
+  if (actor.kind !== "admin" && wanted !== null
       && (!Number.isFinite(wanted) || wanted < 1
         || wanted > room.seat_count)) {
     throw new ApiError(400, "seat_invalid",
@@ -1241,7 +1286,14 @@ export async function voiceRoomSeatClaim(request, env) {
   }
   const micMuted = actor.kind !== "admin"
     && Boolean(await activeBan(env, actor.id, "mic_mute"));
-  const candidates = wanted !== null ? [wanted]
+  // Admin-panel actors always get their own mic OUTSIDE the
+  // member seat count: admin seats live at seat_no >= 1000, so
+  // all member seats stay free for members even when every
+  // admin joins together. A tagged member in the public app is
+  // an ordinary member here and uses a normal member seat.
+  const candidates = actor.kind === "admin"
+    ? Array.from({ length: 100 }, (_, i) => 1000 + i)
+    : wanted !== null ? [wanted]
     : Array.from({ length: room.seat_count }, (_, i) => i + 1);
   for (const seatNo of candidates) {
     const micSessionId = crypto.randomUUID();
