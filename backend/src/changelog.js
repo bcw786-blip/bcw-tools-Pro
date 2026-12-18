@@ -12,6 +12,14 @@
 
 export const CHANGELOG = [
   {
+    version: "2.5.5",
+    versionCode: 33,
+    seq: 30,
+    date: "18 Dec 2026",
+    changes: "Live Voice Room joining rebuilt safer: joining the room or opening the mic could throw some phones out of the app, so the voice engine now starts in its plain, proven way instead of custom audio settings. If anything still goes wrong, the room screen now shows a Voice join check line with the last steps, so the exact fault can be found instead of guessed. Honest note: playing music into the room is paused in this version while voice joining is made stable; speaking, listening, seats and chat work as normal, and music will return in a later update.",
+    changesUr: "Live Voice Room میں شامل ہونا محفوظ طریقے سے دوبارہ بنایا گیا ہے: روم میں شامل ہوتے یا مائیک کھولتے وقت کچھ فون ایپ سے باہر پھینکے جا سکتے تھے، اس لیے آواز کا انجن اب خاص آڈیو ترتیبات کے بجائے اپنے سادہ، آزمودہ طریقے سے شروع ہوگا۔ اگر پھر بھی کچھ خراب ہو تو روم کی اسکرین پر اب Voice join check کی سطر آخری مراحل دکھائے گی، تاکہ اصل خرابی اندازے کے بجائے معلوم ہو سکے۔ سچی بات یہ ہے کہ روم میں موسیقی چلانا اس ورژن میں عارضی طور پر بند ہے جب تک آواز میں شامل ہونا مستحکم نہ ہو جائے؛ بولنا، سننا، سیٹیں اور چیٹ معمول کے مطابق چلیں گی، اور موسیقی بعد کی اپڈیٹ میں واپس آئے گی۔",
+  },
+  {
     version: "2.5.4",
     versionCode: 32,
     seq: 29,

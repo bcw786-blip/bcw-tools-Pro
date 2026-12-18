@@ -448,6 +448,11 @@ public final class VoiceRoom {
             activeRoom = this;
             screen = new Ui.Screen(act, "Live Voice Room");
             screen.line(NOTICE);
+            String diag = VoiceEngine.lastDiag(act);
+            if (!diag.isEmpty()) {
+                screen.line("Voice join check, last steps: "
+                    + diag);
+            }
             statusLine = screen.loading();
             recordingLine = screen.line("");
             recordingLine.setVisibility(android.view.View.GONE);

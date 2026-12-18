@@ -179,6 +179,64 @@ public final class VoiceEngine {
         });
     }
 
+    // ---------- join diagnostics (owner crash 2026-12-18) ----------
+    // Every risky native step is written to a small file in the
+    // app's private storage BEFORE it runs, so if the app ever
+    // vanishes again the room screen can show exactly how far
+    // joining got. Plain words only, no personal data.
+    private static boolean crashHandlerInstalled;
+    static synchronized void diag(Context ctx, String step) {
+        try {
+            if (ctx == null) return;
+            java.io.File f = new java.io.File(ctx.getFilesDir(),
+                "voice-diag.txt");
+            String prev = "";
+            if (f.isFile() && f.length() < 20000) {
+                prev = new String(java.nio.file.Files
+                    .readAllBytes(f.toPath()), "UTF-8");
+            }
+            String line = new SimpleDateFormat("HH:mm:ss",
+                Locale.ENGLISH).format(new Date()) + " " + step + "\n";
+            java.io.FileOutputStream out =
+                new java.io.FileOutputStream(f);
+            out.write((prev + line).getBytes("UTF-8"));
+            out.flush(); out.close();
+        } catch (Throwable ignored) {}
+    }
+    static String lastDiag(Context ctx) {
+        try {
+            java.io.File f = new java.io.File(ctx.getFilesDir(),
+                "voice-diag.txt");
+            if (!f.isFile()) return "";
+            String all = new String(java.nio.file.Files
+                .readAllBytes(f.toPath()), "UTF-8").trim();
+            String[] lines = all.split("\n");
+            StringBuilder sb = new StringBuilder();
+            for (int i = Math.max(0, lines.length - 8);
+                    i < lines.length; i++) {
+                if (sb.length() > 0) sb.append(". ");
+                sb.append(lines[i]);
+            }
+            return sb.toString();
+        } catch (Throwable ignored) { return ""; }
+    }
+    private static void installCrashDiag(final Context ctx) {
+        if (crashHandlerInstalled) return;
+        crashHandlerInstalled = true;
+        final Thread.UncaughtExceptionHandler previous =
+            Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler(
+            new Thread.UncaughtExceptionHandler() {
+                public void uncaughtException(Thread t,
+                        Throwable e) {
+                    diag(ctx, "CRASH " + e);
+                    if (previous != null) {
+                        previous.uncaughtException(t, e);
+                    }
+                }
+            });
+    }
+
     // ---------- join / leave ----------
     public boolean hasRtcSession() { return !sessionId.isEmpty(); }
     public boolean isMusicAudible() {
@@ -225,12 +283,16 @@ public final class VoiceEngine {
         // again after a failed/left join can abort inside the
         // native library, which no Java catch can stop - the
         // app simply vanishes (owner crash 2026-12-18).
+        installCrashDiag(app);
+        diag(app, "join: start");
         if (!nativeInitialised) {
+            diag(app, "join: loading voice engine");
             PeerConnectionFactory.initialize(
                 PeerConnectionFactory.InitializationOptions
                     .builder(app)
                     .createInitializationOptions());
             nativeInitialised = true;
+            diag(app, "join: voice engine loaded");
         }
         if (factory != null && adm != null) {
             // Reuse the process-lifetime factory/audio module:
@@ -239,43 +301,43 @@ public final class VoiceEngine {
             // connection is recreated per join.
             return openPeerConnection(rtcData);
         }
-        externalApm = new ExternalAudioProcessingFactory();
-        externalApm.setCapturePostProcessing(
-            new ExternalAudioProcessingFactory.AudioProcessing() {
-                public void initialize(int sampleRateHz, int channels) {
-                    captureRate = sampleRateHz;
-                    captureChannels = Math.max(1, channels);
-                }
-                public void reset(int newRate) { captureRate = newRate; }
-                public void process(int numBands, int numFrames,
-                                    ByteBuffer buffer) {
-                    processCapture(numFrames, buffer);
-                }
-            });
-        externalApm.setRenderPreProcessing(
-            new ExternalAudioProcessingFactory.AudioProcessing() {
-                public void initialize(int sampleRateHz, int channels) {
-                    renderRate = sampleRateHz;
-                    renderChannels = Math.max(1, channels);
-                }
-                public void reset(int newRate) { renderRate = newRate; }
-                public void process(int numBands, int numFrames,
-                                    ByteBuffer buffer) {
-                    processRender(numFrames, buffer);
-                }
-            });
+        // Safest native configuration (owner crash 2026-12-18,
+        // Admin join vanished after a short delay, twice, even
+        // with Java guards - so the fault is below Java). The
+        // custom external audio-processing tap and forced
+        // 48 kHz / hardware echo settings are REMOVED: the
+        // engine now uses the same plain defaults proven in
+        // other voice apps. Speaking detection and the admin
+        // recording tap use read-only sample copies instead,
+        // which cannot disturb the audio path. Music mixing
+        // into the room is paused until joining is proven on
+        // the owner's phone; it returns after that.
+        diag(app, "join: building audio module");
         adm = JavaAudioDeviceModule.builder(app)
             .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
-            .setSampleRate(SAMPLE_RATE)
-            .setUseHardwareAcousticEchoCanceler(true)
-            .setUseHardwareNoiseSuppressor(true)
             .setUseStereoInput(false)
             .setUseStereoOutput(false)
+            .setSamplesReadyCallback(
+                new JavaAudioDeviceModule.SamplesReadyCallback() {
+                    public void onWebRtcAudioRecordSamplesReady(
+                            JavaAudioDeviceModule.AudioSamples samples) {
+                        onCaptureSamples(samples);
+                    }
+                })
+            .setPlaybackSamplesReadyCallback(
+                new JavaAudioDeviceModule
+                    .PlaybackSamplesReadyCallback() {
+                    public void onWebRtcAudioTrackSamplesReady(
+                            JavaAudioDeviceModule.AudioSamples samples) {
+                        onRenderSamples(samples);
+                    }
+                })
             .createAudioDeviceModule();
+        diag(app, "join: audio module built, building factory");
         factory = PeerConnectionFactory.builder()
             .setAudioDeviceModule(adm)
-            .setAudioProcessingFactory(externalApm)
             .createPeerConnectionFactory();
+        diag(app, "join: factory built");
         return openPeerConnection(rtcData);
     }
 
@@ -289,7 +351,9 @@ public final class VoiceEngine {
         config.bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE;
         config.rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE;
         config.iceCandidatePoolSize = 2;
+        diag(app, "join: opening connection");
         pc = factory.createPeerConnection(config, new PcObserver());
+        diag(app, "join: connection opened");
         // One receive-only audio transceiver so we can hear the
         // room before (and without ever) taking a mic seat.
         RtpTransceiver.RtpTransceiverInit recvInit =
@@ -305,8 +369,10 @@ public final class VoiceEngine {
         micMuted = false;
         pulledTracks.clear();
         requestAudioFocus();
+        diag(app, "join: starting room notification");
         VoiceRoomService.start(app, false,
             "You are listening in the Live Voice Room.");
+        diag(app, "join: joined as listener");
         String warning = rtcData == null ? ""
             : firstStr(rtcData, "setupWarning");
         notifyConnection(sessionId.isEmpty()
@@ -518,6 +584,7 @@ public final class VoiceEngine {
     private synchronized void setMicSeatInner(final boolean seat) {
         if (!joined || factory == null || pc == null) return;
         micSeat = seat;
+        diag(app, seat ? "mic: opening" : "mic: closing");
         if (seat) {
             micMuted = false;
             VoiceRoomService.start(app, true,
@@ -539,7 +606,9 @@ public final class VoiceEngine {
                 constraints.mandatory.add(
                     new MediaConstraints.KeyValuePair(
                         "googTypingNoiseDetection", "true"));
+                diag(app, "mic: creating microphone source");
                 audioSource = factory.createAudioSource(constraints);
+                diag(app, "mic: microphone source created");
                 localTrack = factory.createAudioTrack(
                     "bcw-mic", audioSource);
                 localTrack.setEnabled(true);
@@ -551,6 +620,7 @@ public final class VoiceEngine {
                 micSender = transceiver.getSender();
                 capSenderBitrate();
             }
+            diag(app, "mic: publishing");
             signalQueue.execute(new Runnable() {
                 public void run() { publishLocked(); }
             });
@@ -1090,6 +1160,42 @@ public final class VoiceEngine {
      * is also handled so an SDK change cannot silently corrupt
      * audio. Voice is gated, music is mixed after the gate.
      */
+    private void onCaptureSamples(
+            JavaAudioDeviceModule.AudioSamples samples) {
+        try {
+            short[] mono = samplesToMono(samples);
+            if (mono.length == 0) return;
+            gateAndMix(mono); // speaking detection only
+            recorderTap(true, mono);
+        } catch (Throwable ignored) {}
+    }
+    private void onRenderSamples(
+            JavaAudioDeviceModule.AudioSamples samples) {
+        try {
+            if (!recorder.active) return;
+            short[] mono = samplesToMono(samples);
+            if (mono.length > 0) recorderTap(false, mono);
+        } catch (Throwable ignored) {}
+    }
+    private static short[] samplesToMono(
+            JavaAudioDeviceModule.AudioSamples samples) {
+        byte[] data = samples.getData();
+        int channels = Math.max(1, samples.getChannelCount());
+        if (data == null || data.length < 2) return new short[0];
+        int frames = data.length / (2 * channels);
+        short[] mono = new short[frames];
+        for (int i = 0; i < frames; i++) {
+            int sum = 0;
+            for (int c = 0; c < channels; c++) {
+                int off = (i * channels + c) * 2;
+                sum += (short) ((data[off] & 0xff)
+                    | (data[off + 1] << 8));
+            }
+            mono[i] = (short) (sum / channels);
+        }
+        return mono;
+    }
+
     private void processCapture(int numFrames, ByteBuffer buffer) {
         try {
             int channels = Math.max(1, captureChannels);
@@ -1269,7 +1375,13 @@ public final class VoiceEngine {
     public long musicDurationMs() { return music.durationMs; }
 
     public void playMusic(Uri uri, String title) {
-        music.start(uri, title);
+        // Paused in v2.5.5 while voice joining stability is
+        // proven on real phones (see joinInner). Say so plainly
+        // instead of pretending the room hears it.
+        notifyMusic("Playing music into the room is paused in "
+            + "this version while voice joining is made stable. "
+            + "Speaking and listening work as normal. Music "
+            + "will return in a later update.");
     }
     public void pauseMusic(boolean pause) {
         music.paused = pause;
