@@ -79,12 +79,7 @@ public final class FeatureStates {
 
     /** Plain notice shown when an off, coming-soon item is tapped. */
     public static String comingSoonNotice(String label) {
-        return label + " is coming soon. It is not open yet. "
-            + "\u06cc\u06c1 \u0633\u06c1\u0648\u0644\u062a "
-            + "\u062c\u0644\u062f \u0622 \u0631\u06c1\u06cc "
-            + "\u06c1\u06d2\u060c \u0627\u0628\u06be\u06cc "
-            + "\u06a9\u06be\u0644\u06cc \u0646\u06c1\u06cc\u06ba "
-            + "\u06c1\u06d2\u06d4";
+        return label + " is coming soon. It is not open yet.";
     }
 
     /**

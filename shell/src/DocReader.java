@@ -157,9 +157,7 @@ public final class DocReader {
                             Ui.Screen err = new Ui.Screen(act, "Document Reader");
                             err.line(name);
                             err.err("This document could not be read. "
-                                + "Please try another file. "
-                                + "یہ دستاویز نہیں پڑھی جا سکی۔ "
-                                + "براہ کرم دوسری فائل آزمائیں۔");
+                                + "Please try another file.");
                             err.button("Open another document", new Ui.Action() {
                                 public void run() { act.pickDocument(); }
                             });
@@ -177,9 +175,7 @@ public final class DocReader {
     private static String progressLine() {
         int ready = ocrTotal - ocrNeeded.size();
         return "Pages ready: " + ready + " of " + ocrTotal
-            + ". Loading continues in the background. "
-            + "تیار صفحات: " + ready + " از " + ocrTotal
-            + "۔ لوڈنگ پس منظر میں جاری ہے۔";
+            + ". Loading continues in the background.";
     }
 
     /**
@@ -233,9 +229,7 @@ public final class DocReader {
                                 List<String> ph =
                                     new ArrayList<String>();
                                 ph.add("This page could not be read "
-                                    + "with OCR. Please try again. "
-                                    + "یہ صفحہ نہیں پڑھا جا سکا۔ "
-                                    + "دوبارہ کوشش کریں۔");
+                                    + "with OCR. Please try again.");
                                 doc.pages.set(doneIdx,
                                     new DocParse.Page("", ph));
                                 ocrNeeded.remove(doneIdx);
@@ -281,8 +275,7 @@ public final class DocReader {
         bgStopped = false;
         Ui.Screen loading = new Ui.Screen(act, docName);
         loading.line("Page " + pageNo + " of " + doc.pages.size() + ".");
-        loading.line("Reading this page with OCR, please wait. "
-            + "اس صفحے کو پڑھا جا رہا ہے، براہ کرم انتظار کریں۔");
+        loading.line("Reading this page with OCR, please wait.");
         loading.line(progressLine());
         loading.hint("The whole document loads in the background, "
             + "one page at a time. You can go back and read ready "
@@ -302,8 +295,7 @@ public final class DocReader {
                 bgStopped = true;
                 waitingPage = -1;
                 act.replaceCurrent(readerScreen(act));
-                act.announceCurrent("Background loading stopped. "
-                    + "پس منظر لوڈنگ روک دی گئی۔");
+                act.announceCurrent("Background loading stopped.");
             }
         });
         act.replaceCurrent(loading);
@@ -333,7 +325,7 @@ public final class DocReader {
         if (ocrTotal > 0 && !ocrNeeded.isEmpty()) {
             screen.line(progressLine());
         } else if (ocrTotal > 0) {
-            screen.line("All pages are ready. تمام صفحات تیار ہیں۔");
+            screen.line("All pages are ready.");
         }
         if (selection != null) {
             screen.subheading("Selected pages. Page " + pageNo
@@ -458,8 +450,7 @@ public final class DocReader {
                 public void run() {
                     bgStopped = true;
                     act.replaceCurrent(readerScreen(act));
-                    act.announceCurrent("Background loading stopped. "
-                        + "پس منظر لوڈنگ روک دی گئی۔");
+                    act.announceCurrent("Background loading stopped.");
                 }
             });
         }

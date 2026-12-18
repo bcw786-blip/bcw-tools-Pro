@@ -33,8 +33,13 @@ import java.util.Map;
  *
  * Quality: pages render at about 300 DPI, are cleaned to
  * grayscale with contrast stretch, junk Latin fragments are
- * removed from Arabic-script pages, and multi-column pages are
- * ordered correctly (right column first for Urdu/Arabic script).
+ * removed from Arabic-script pages, and multi-column or
+ * two-page-spread scans are split at their blank gutters and
+ * each column is OCR'd separately, enlarged, in reading order
+ * (right column first for Urdu/Arabic script) so lines from
+ * different columns never mix. Arabic-script letters are
+ * normalised to the Urdu forms (yeh, kaf, heh) so the screen
+ * reader pronounces them as Urdu and copy/search match.
  * Honest limit: clear printed pages read best; very small
  * Nastaliq print, blurry, tilted or handwritten pages can still
  * have mistakes.
@@ -105,7 +110,7 @@ public final class Ocr {
             synchronized (DETECTED) { lang = DETECTED.get(key); }
             Result best;
             if (lang != null) {
-                best = runOcr(ctx, bmp, lang);
+                best = readPage(ctx, bmp, lang);
             } else {
                 best = detectAndRead(ctx, bmp);
                 // Only remember a detection from a page with real
@@ -175,7 +180,7 @@ public final class Ocr {
                 if (r != null && r.score > best.score) best = r;
             }
             if (best.letters < 3) return best;
-            Result full = runOcr(ctx, bmp, best.lang);
+            Result full = readPage(ctx, bmp, best.lang);
             return full == null ? best : full;
         } finally {
             if (small != bmp) small.recycle();
@@ -184,7 +189,14 @@ public final class Ocr {
 
     private static Result runOcr(Context ctx, Bitmap bmp, String lang)
             throws Exception {
+        return runOcr(ctx, bmp, lang,
+            TessBaseAPI.PageSegMode.PSM_AUTO);
+    }
+
+    private static Result runOcr(Context ctx, Bitmap bmp, String lang,
+            int psm) throws Exception {
         TessBaseAPI api = init(ctx, lang);
+        api.setPageSegMode(psm);
         try {
             api.setImage(bmp);
             Result r = new Result();
@@ -198,7 +210,7 @@ public final class Ocr {
             try { r.confidence = api.meanConfidence(); }
             catch (Throwable t) { r.confidence = 0; }
             api.clear();
-            r.text = cleanJunk(r.text, lang);
+            r.text = normalize(cleanJunk(r.text, lang), lang);
             r.letters = countLetters(r.text);
             // Confidence matters most; a probe that finds almost
             // no letters cannot win on confidence alone.
@@ -209,6 +221,209 @@ public final class Ocr {
         } finally {
             try { api.recycle(); } catch (Throwable ignored) {}
         }
+    }
+
+
+    /**
+     * Read a full page column by column when blank gutters show
+     * it is a multi-column page or a two-page spread scan (the
+     * owner's novel: four columns). OCR'ing such a page whole
+     * mixes lines from different columns and scrambles the
+     * order; each column alone, enlarged about 3x from its
+     * printed size, measured best (no binarisation: it breaks
+     * Nastaliq ligatures). Single-column pages read as before.
+     */
+    private static Result readPage(Context ctx, Bitmap bmp, String lang)
+            throws Exception {
+        List<int[]> cols = detectColumns(bmp);
+        if (cols.size() < 2) return runOcr(ctx, bmp, lang);
+        boolean rtl = false;
+        for (String c : ARABIC_SCRIPT) {
+            if (lang.startsWith(c)) rtl = true;
+        }
+        if (rtl) Collections.reverse(cols);
+        StringBuilder text = new StringBuilder();
+        long confSum = 0;
+        int letters = 0;
+        for (int[] col : cols) {
+            int x0 = Math.max(0, col[0] - 4);
+            int x1 = Math.min(bmp.getWidth(), col[1] + 4);
+            Bitmap crop = Bitmap.createBitmap(bmp, x0, 0, x1 - x0,
+                bmp.getHeight());
+            try {
+                double scale = Math.min(3.0,
+                    Math.max(1.0, 1050.0 / crop.getWidth()));
+                if (crop.getHeight() * scale > 3600) {
+                    scale = 3600.0 / crop.getHeight();
+                }
+                Bitmap big = scale > 1.05
+                    ? Bitmap.createScaledBitmap(crop,
+                        (int) (crop.getWidth() * scale),
+                        (int) (crop.getHeight() * scale), true)
+                    : crop;
+                try {
+                    Result r = runOcr(ctx, big, lang,
+                        TessBaseAPI.PageSegMode.PSM_SINGLE_BLOCK);
+                    if (r != null && r.letters >= 3) {
+                        if (text.length() > 0) text.append("\n\n");
+                        text.append(r.text.trim());
+                        confSum += (long) r.confidence * r.letters;
+                        letters += r.letters;
+                    }
+                } finally {
+                    if (big != crop) big.recycle();
+                }
+            } finally {
+                crop.recycle();
+            }
+        }
+        if (letters < 3) return runOcr(ctx, bmp, lang);
+        Result r = new Result();
+        r.lang = lang;
+        r.text = text.toString();
+        r.hocr = "";
+        r.letters = letters;
+        r.confidence = (int) (confSum / Math.max(1, letters));
+        double amount = Math.min(1.0, letters / 600.0);
+        r.score = r.confidence * (0.35 + 0.65 * amount)
+            + Math.min(10, letters / 200.0);
+        return r;
+    }
+
+    /**
+     * Column ranges from the vertical ink projection: a gutter
+     * is a near-blank vertical band. Top/bottom margins are
+     * ignored so a running head cannot bridge the columns.
+     * Returns one range for a single-column page.
+     */
+    static List<int[]> detectColumns(Bitmap bmp) {
+        int w = bmp.getWidth(), h = bmp.getHeight();
+        List<int[]> single = new ArrayList<int[]>();
+        single.add(new int[]{0, w});
+        if (w < 400 || h < 200) return single;
+        int y0 = h / 20, y1 = h - h / 33;
+        int[] px = new int[w];
+        int[] ink = new int[w];
+        int rows = 0;
+        for (int y = y0; y < y1; y += 2) {
+            bmp.getPixels(px, 0, w, 0, y, w, 1);
+            for (int x = 0; x < w; x++) {
+                if (Color.red(px[x]) < 160) ink[x]++;
+            }
+            rows++;
+        }
+        if (rows == 0) return single;
+        List<int[]> merged = segments(ink, rows, w, 250,
+            Math.max(10, w / 120));
+        // A segment far wider than the others is probably two
+        // columns whose gutter is narrow (the novel's right
+        // page): re-examine only that segment more loosely.
+        for (int i = 0; i < merged.size(); i++) {
+            int[] seg = merged.get(i);
+            if (seg[1] - seg[0] <= w * 38 / 100) continue;
+            List<int[]> sub = segments(ink, rows, w, 100,
+                Math.max(6, w / 300));
+            List<int[]> inside = new ArrayList<int[]>();
+            for (int[] c : sub) {
+                if (c[0] >= seg[0] - 2 && c[1] <= seg[1] + 2
+                        && c[1] - c[0] >= w / 10) {
+                    inside.add(c);
+                }
+            }
+            if (inside.size() >= 2) {
+                merged.remove(i);
+                merged.addAll(i, inside);
+                i += inside.size() - 1;
+            }
+        }
+        if (merged.size() >= 2 && merged.size() <= 6
+                && merged.get(0)[1] - merged.get(0)[0] >= w / 10) {
+            return merged;
+        }
+        return single;
+    }
+
+    /** Column segments for one blankness threshold. */
+    private static List<int[]> segments(int[] ink, int rows, int w,
+            int blankDiv, int minGutter) {
+        List<int[]> gutters = new ArrayList<int[]>();
+        int start = -1;
+        for (int x = 0; x <= w; x++) {
+            boolean blank = x < w && ink[x] * blankDiv < rows;
+            if (blank && start < 0) start = x;
+            if (!blank && start >= 0) {
+                if (x - start >= minGutter && start > w / 12
+                        && x < w - w / 12) {
+                    gutters.add(new int[]{start, x});
+                }
+                start = -1;
+            }
+        }
+        List<int[]> cols = new ArrayList<int[]>();
+        int prev = 0;
+        for (int[] g : gutters) {
+            cols.add(new int[]{prev, g[0]});
+            prev = g[1];
+        }
+        cols.add(new int[]{prev, w});
+        List<int[]> merged = new ArrayList<int[]>();
+        for (int[] c : cols) {
+            if (c[1] - c[0] < w / 10 && !merged.isEmpty()) {
+                merged.get(merged.size() - 1)[1] = c[1];
+            } else {
+                merged.add(c);
+            }
+        }
+        return merged;
+    }
+
+    /**
+     * Urdu letter forms + cautious joining of one-letter
+     * fragments that OCR split off a word. Arabic itself keeps
+     * its own forms; only Urdu-family languages are normalised.
+     */
+    static String normalize(String text, String lang) {
+        boolean urduFamily = lang.startsWith("urd")
+            || lang.startsWith("pus") || lang.startsWith("snd");
+        boolean persian = lang.startsWith("fas");
+        if (!urduFamily && !persian) return text;
+        StringBuilder b = new StringBuilder(text.length());
+        for (int i = 0; i < text.length(); i++) {
+            char ch = text.charAt(i);
+            switch (ch) {
+                case '\u064a': ch = '\u06cc'; break;   // arabic yeh -> urdu
+                case '\u0649': ch = '\u06cc'; break;   // alef maksura -> yeh
+                case '\u0643': ch = '\u06a9'; break;   // arabic kaf -> urdu
+                case '\u0647': if (urduFamily) ch = '\u06c1'; break;
+                case '\u0640': continue;           // tatweel
+                default:
+                    if (urduFamily && ch >= '\u0660' && ch <= '\u0669') {
+                        ch = (char) ('\u06f0' + (ch - '\u0660'));
+                    }
+            }
+            b.append(ch);
+        }
+        // Join a lone Arabic-script letter (not the word "و")
+        // back onto the word before it.
+        StringBuilder out = new StringBuilder();
+        for (String line : b.toString().split("\n", -1)) {
+            StringBuilder kept = new StringBuilder();
+            for (String tok : line.split("\\s+")) {
+                if (tok.isEmpty()) continue;
+                boolean lone = tok.length() == 1
+                    && tok.charAt(0) >= 0x0600
+                    && tok.charAt(0) <= 0x06FF
+                    && tok.charAt(0) != '\u0648';
+                if (lone && kept.length() > 0) {
+                    kept.append(tok);
+                } else {
+                    if (kept.length() > 0) kept.append(' ');
+                    kept.append(tok);
+                }
+            }
+            out.append(kept).append('\n');
+        }
+        return out.toString();
     }
 
     private static int countLetters(String s) {
@@ -310,23 +525,39 @@ public final class Ocr {
         for (String c : ARABIC_SCRIPT) {
             if (r.lang.startsWith(c)) rtl = true;
         }
-        // Column of a block = which third of the page its centre
-        // falls in; single-column pages keep natural order.
+        // Cluster block centres into however many columns the
+        // page really has (a fixed three-way split scrambled
+        // four-column spreads); single-column pages keep order.
         final boolean rightFirst = rtl;
         final int width = Math.max(1, pageWidth);
+        List<Integer> centres = new ArrayList<Integer>();
+        for (String[] b : blocks) {
+            centres.add((Integer.parseInt(b[0])
+                + Integer.parseInt(b[2])) / 2);
+        }
+        Collections.sort(centres);
+        final List<Integer> bounds = new ArrayList<Integer>();
+        for (int i = 1; i < centres.size(); i++) {
+            if (centres.get(i) - centres.get(i - 1) > width / 8) {
+                bounds.add((centres.get(i) + centres.get(i - 1)) / 2);
+            }
+        }
         Collections.sort(blocks, new Comparator<String[]>() {
             public int compare(String[] a, String[] b) {
-                int ca = column(a, width), cb = column(b, width);
+                int ca = column(a), cb = column(b);
                 if (ca != cb) {
                     return rightFirst ? cb - ca : ca - cb;
                 }
                 return Integer.parseInt(a[1]) - Integer.parseInt(b[1]);
             }
-            private int column(String[] b, int w) {
+            private int column(String[] b) {
                 int centre = (Integer.parseInt(b[0])
                     + Integer.parseInt(b[2])) / 2;
-                int col = centre * 3 / w;
-                return col > 2 ? 2 : col;
+                int col = 0;
+                for (int bound : bounds) {
+                    if (centre > bound) col++;
+                }
+                return col;
             }
         });
         StringBuilder out = new StringBuilder();
@@ -388,16 +619,7 @@ public final class Ocr {
         List<String> l = new ArrayList<String>();
         l.add("No readable text could be found on this page, even "
             + "with OCR. This may be a cover or a picture-only "
-            + "page. Try the next page. "
-            + "\u0627\u0633 \u0635\u0641\u062d\u06d2 \u067e\u0631 "
-            + "\u067e\u0691\u06be\u0646\u06d2 \u0648\u0627\u0644\u0627 "
-            + "\u0645\u062a\u0646 \u0646\u06c1\u06cc\u06ba \u0645\u0644\u0627\u06d4 "
-            + "\u06cc\u06c1 \u0633\u0631\u0648\u0631\u0642 \u06cc\u0627 "
-            + "\u0635\u0631\u0641 \u062a\u0635\u0648\u06cc\u0631 "
-            + "\u0648\u0627\u0644\u0627 \u0635\u0641\u062d\u06c1 "
-            + "\u06c1\u0648 \u0633\u06a9\u062a\u0627 \u06c1\u06d2\u06d4 "
-            + "\u0627\u06af\u0644\u0627 \u0635\u0641\u062d\u06c1 "
-            + "\u062f\u06cc\u06a9\u06be\u06cc\u06ba\u06d4");
+            + "page. Try the next page.");
         return l;
     }
 

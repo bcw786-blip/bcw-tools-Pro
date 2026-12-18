@@ -12,6 +12,14 @@
 
 export const CHANGELOG = [
   {
+    version: "2.3.1",
+    versionCode: 24,
+    seq: 21,
+    date: "18 Dec 2026",
+    changes: "Document Reader OCR improvement: scanned book pages with columns, and two-page spread scans, are now read column by column in the correct order, so lines from different columns no longer mix together. Urdu letters are written in their proper Urdu forms, so the screen reader pronounces them better. Inside tools, messages are now in English only; Urdu explanation stays on the important screens like registration, login and updates. Honest note: very small Nastaliq print in scanned books can still have mistakes; clear large print and English read best.",
+    changesUr: "Document Reader کے OCR میں بہتری: کالموں والے اسکین شدہ کتابی صفحات اور دو صفحات کے پھیلاؤ والے اسکین اب کالم بہ کالم درست ترتیب میں پڑھے جائیں گے، تاکہ مختلف کالموں کی سطریں آپس میں گڈمڈ نہ ہوں۔ اردو حروف اب اپنی درست اردو شکل میں لکھے جائیں گے، تاکہ اسکرین ریڈر انہیں بہتر بولے۔ ٹولز کے اندر پیغامات اب صرف انگریزی میں ہوں گے؛ اردو وضاحت اہم جگہوں پر رہے گی، جیسے رجسٹریشن، لاگ اِن اور اپڈیٹ۔ سچی بات یہ ہے کہ اسکین شدہ کتابوں کی بہت چھوٹی نستعلیق طباعت میں غلطیاں پھر بھی ہو سکتی ہیں؛ صاف بڑی طباعت اور انگریزی سب سے بہتر پڑھے جائیں گے۔",
+  },
+  {
     version: "2.3.0",
     versionCode: 23,
     seq: 20,
@@ -381,7 +389,7 @@ export const CHANGELOG = [
 // build. OTA-era entries (1.4.0 chat, 1.4.1 visitors) shipped between
 // shell vc6 and vc7, so a vc6 user updating straight to latest must
 // still see them: vc6 maps to seq 1 (only 1.3 included).
-const INSTALLED_SEQ = { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20 };
+const INSTALLED_SEQ = { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21 };
 
 /** Entries newer than an installed versionCode, newest first. */
 export function changesSince(installedVersionCode) {
