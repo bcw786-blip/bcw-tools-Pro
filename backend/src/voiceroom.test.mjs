@@ -478,5 +478,68 @@ r = await call("GET", "/api/voice-room/state", { as: "u2" });
 check("participant count drops after leave",
   !r.json.state.participants.some((p) => p.userId === "u1"));
 
+// 16. Admin mic seat (>= 1000) survives sweep + heartbeat +
+// publish, even with speaking detection off (speaking:false and
+// an old last_spoke_at). Regression: seat-count cleanup used to
+// release admin seats on the very next call, so publish failed
+// with no_mic_seat and the mic never started.
+r = await call("POST", "/api/voice-room/join",
+  { as: "__admin__", body: {} });
+check("admin joins room", r.status === 201 || r.status === 200);
+r = await call("POST", "/api/voice-room/seat/claim",
+  { as: "__admin__", body: {} });
+check("admin seat outside member seats", r.status === 201
+  && r.json.seatNo >= 1000, JSON.stringify(r.json.seatNo));
+sqlite.prepare(`UPDATE voice_room_seats SET last_spoke_at = ?
+  WHERE user_id = '__admin__'`).run(ago(3600));
+r = await call("POST", "/api/voice-room/heartbeat",
+  { as: "__admin__", body: { speaking: false } });
+check("admin seat survives heartbeat sweep + idle",
+  r.json.state.me.seatNo >= 1000
+  && r.json.state.me.idleWarning === false,
+  JSON.stringify(r.json.state.me));
+globalThis.fetch = async (url, opts = {}) => {
+  const jsonRes = (obj, status = 200) => new Response(
+    JSON.stringify(obj), { status,
+      headers: { "content-type": "application/json" } });
+  const u = String(url);
+  if (u.endsWith("/sessions/new")) {
+    return jsonRes({ sessionId: `sess-${++sessionCounter}` });
+  }
+  if (u.includes("/credentials/generate-ice-servers")) {
+    return jsonRes({ iceServers: [
+      { urls: ["stun:stun.cloudflare.com:3478"] }] }, 201);
+  }
+  if (u.endsWith("/tracks/new")) {
+    const body = JSON.parse(opts.body);
+    return jsonRes({
+      sessionDescription: { type: "answer", sdp: "v=0\r\n" },
+      tracks: body.tracks.map((t, i) => ({
+        mid: String(i), trackName: t.trackName, sessionId: "" })),
+    });
+  }
+  return jsonRes({ errorCode: "not_stubbed" }, 404);
+};
+try {
+  r = await call("POST", "/api/voice-room/rtc/session",
+    { as: "__admin__", body: {}, useEnv: rtcEnv });
+  check("admin rtc session", r.status === 201);
+  r = await call("POST", "/api/voice-room/rtc/publish", {
+    as: "__admin__", useEnv: rtcEnv,
+    body: { sessionId: r.json.sessionId,
+      sessionDescription: { type: "offer", sdp: "v=0\r\n" },
+      tracks: [{ mid: "0", kind: "mic" }] },
+  });
+  check("admin publishes mic after heartbeat",
+    r.status === 200 && r.json.published === true,
+    `${r.status} ${JSON.stringify(r.json.error || {})}`);
+  r = await call("GET", "/api/voice-room/state",
+    { as: "__admin__", useEnv: rtcEnv });
+  check("admin seat still held after publish",
+    r.json.state.me.seatNo >= 1000);
+} finally {
+  globalThis.fetch = realFetch;
+}
+
 console.log(failures ? `\n${failures} FAILURES` : "\nALL PASS");
 process.exit(failures ? 1 : 0);

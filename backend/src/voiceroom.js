@@ -470,6 +470,12 @@ async function sweepRoom(env, room) {
     }
   }
   for (const seat of [...seatByUser.values()]) {
+    // Admin mics live at seat_no >= 1000, outside the member seat
+    // count: the seat-count cleanup and the silence auto-release
+    // must never remove them (speaking detection may be off, so
+    // last_spoke_at does not move). Presence TTL above still
+    // cleans up a disconnected admin.
+    if (seat.seat_no >= 1000) continue;
     if (seat.seat_no > room.seat_count) {
       await releaseSeatRow(env, seat, "seat_removed",
         "Your mic seat was removed by the admin team. "
@@ -830,6 +836,9 @@ async function buildState(env, room, actor) {
     && secondsSince(p.last_speaking_at, nowMs)
       <= SPEAKING_FRESH_SECONDS);
   const idleOf = (seat) => {
+    if (seat.seat_no >= 1000) {
+      return { idleSecondsRemaining: null, idleWarning: false };
+    }
     const remaining = Math.max(0, Math.round(
       room.idle_release_seconds
         - secondsSince(seat.last_spoke_at, nowMs)));
