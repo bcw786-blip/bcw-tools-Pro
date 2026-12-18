@@ -174,8 +174,11 @@ public final class DocReader {
 
     private static String progressLine() {
         int ready = ocrTotal - ocrNeeded.size();
-        return "Pages ready: " + ready + " of " + ocrTotal
+        String line = "Pages ready: " + ready + " of " + ocrTotal
             + ". Loading continues in the background.";
+        String model = Ocr.statusLine();
+        if (!model.isEmpty()) line += " " + model;
+        return line;
     }
 
     /**

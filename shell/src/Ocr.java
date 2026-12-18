@@ -23,13 +23,19 @@ import java.util.Map;
  * picture PDF pages and for PDFs whose built-in text layer is
  * broken/garbled. No paid service, works offline.
  *
- * Languages: Urdu, English, Arabic, Persian, Hindi, Bengali and
- * Punjabi models ship inside the app. Pashto, Sindhi and Turkish
- * models download once in the background on first OCR use (data
- * files only, then offline forever). The language is detected
- * automatically from the first page that has real text and then
- * reused for the whole document, so a book is not re-detected on
- * every page.
+ * Languages: only Urdu and English models ship inside the app,
+ * so the reader works immediately and offline and the app stays
+ * small for everyone. Other language models (Arabic, Persian,
+ * Hindi, Bengali, Punjabi, Pashto, Sindhi, Turkish) download
+ * once, in the background on first OCR use, from the public
+ * Tesseract source into this app's own private storage (data
+ * files only, never native libraries), then work offline
+ * forever until the app is uninstalled. When a document's
+ * language is detected, that one language's best-quality model
+ * also downloads once in the background and replaces the small
+ * one for later pages. The language is detected automatically
+ * from the first page that has real text and then reused for
+ * the whole document.
  *
  * Quality: pages render at about 300 DPI, are cleaned to
  * grayscale with contrast stretch, junk Latin fragments are
@@ -47,11 +53,24 @@ import java.util.Map;
 public final class Ocr {
     private Ocr() {}
 
-    /** Models inside the APK assets. */
-    private static final String[] BUNDLED =
-        {"eng", "urd", "ara", "fas", "hin", "ben", "pan"};
-    /** Models fetched once in the background, then offline. */
-    private static final String[] DOWNLOADABLE = {"pus", "snd", "tur"};
+    /** Models inside the APK assets: Urdu + English only. */
+    private static final String[] BUNDLED = {"eng", "urd"};
+    /** Small models fetched once in the background, then offline. */
+    private static final String[] DOWNLOADABLE =
+        {"ara", "fas", "hin", "ben", "pan", "pus", "snd", "tur"};
+    /** Languages whose best-quality model downloads once when a
+     * document in that language is detected. Urdu best was
+     * measured on the owner's novel and was not better than the
+     * bundled model (slower, similar errors), so Urdu and
+     * English keep their bundled models. */
+    private static final String[] BEST_UPGRADE =
+        {"ara", "fas", "hin", "ben", "pan", "pus", "snd", "tur"};
+    private static volatile String statusLine = "";
+    private static final java.util.Set<String> bestStarted =
+        new java.util.HashSet<String>();
+
+    /** English progress line for the reader, or empty. */
+    public static String statusLine() { return statusLine; }
     /** Arabic-script candidates refined after script detection. */
     private static final String[] ARABIC_SCRIPT =
         {"urd", "ara", "fas", "pus", "snd"};
@@ -122,6 +141,7 @@ public final class Ocr {
                     }
                 }
             }
+            if (best != null) downloadBestOnce(ctx, best.lang);
             if (best == null || best.letters < 3) return noText();
             return chunks(orderParagraphs(best, bmp.getWidth()));
         } finally {
@@ -157,9 +177,11 @@ public final class Ocr {
                 * Math.min(1400, bmp.getWidth()) / bmp.getWidth())),
             true);
         try {
-            String[] probes = {"urd", "hin", "ben", "pan", "eng"};
+            String[] probes = {"urd", "hin", "ben", "pan", "eng",
+                "ara", "fas", "pus", "snd", "tur"};
             Result best = null;
             for (String probe : probes) {
+                if (!modelPresent(ctx, probe)) continue;
                 Result r = runOcr(ctx, small, probe);
                 if (r != null && r.score > (best == null ? -1
                         : best.score)) best = r;
@@ -672,12 +694,13 @@ public final class Ocr {
     }
 
     /**
-     * Pashto, Sindhi and Turkish models: download once in the
-     * background on first OCR use (language data files only;
-     * native libraries always stay inside the app). After that
-     * they work offline like the bundled languages. If there is
-     * no internet, bundled languages still work and the download
-     * is retried on a later OCR use.
+     * Other language models: download once in the background on
+     * first OCR use, from the public Tesseract source (language
+     * data files only; native libraries always stay inside the
+     * app), into app-private storage. After that they work
+     * offline like the bundled languages, and uninstalling the
+     * app deletes them. If there is no internet, Urdu and
+     * English still work and the download is retried later.
      */
     private static synchronized void downloadExtraModelsOnce(
             final Context ctx) {
@@ -719,6 +742,93 @@ public final class Ocr {
                 }
             }
         }).start();
+    }
+
+
+    /**
+     * Best-quality model for the detected language, downloaded
+     * once in the background from the public Tesseract source
+     * and stored in app-private storage, replacing the small
+     * model for later pages. Size-checked and renamed into
+     * place only when complete, so a half download never
+     * breaks reading. A marker file stops repeat downloads.
+     */
+    private static void downloadBestOnce(final Context ctx,
+            final String lang) {
+        boolean wanted = false;
+        for (String c : BEST_UPGRADE) if (c.equals(lang)) wanted = true;
+        if (!wanted) return;
+        synchronized (bestStarted) {
+            if (bestStarted.contains(lang)) return;
+            bestStarted.add(lang);
+        }
+        final File marker = new File(tessdataDir(ctx),
+            lang + ".best");
+        if (marker.exists()) return;
+        statusLine = "Downloading the best " + langName(lang)
+            + " OCR language model once for better reading. "
+            + "After this it works offline.";
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    File f = new File(tessdataDir(ctx),
+                        lang + ".traineddata");
+                    File tmp = new File(f.getAbsolutePath() + ".bestpart");
+                    HttpURLConnection conn = (HttpURLConnection)
+                        new URL("https://github.com/tesseract-ocr/"
+                            + "tessdata_best/raw/main/" + lang
+                            + ".traineddata").openConnection();
+                    conn.setConnectTimeout(15000);
+                    conn.setReadTimeout(120000);
+                    InputStream in = conn.getInputStream();
+                    FileOutputStream out = new FileOutputStream(tmp);
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        out.write(buf, 0, n);
+                    }
+                    out.close(); in.close();
+                    if (tmp.length() > 1000000
+                            && tmp.length() > f.length()) {
+                        File old = new File(f.getAbsolutePath() + ".old");
+                        if (f.exists()) f.renameTo(old);
+                        if (tmp.renameTo(f)) {
+                            old.delete();
+                            new FileOutputStream(marker).close();
+                            statusLine = "Best " + langName(lang)
+                                + " OCR language model is ready. "
+                                + "It now works offline.";
+                        } else {
+                            old.renameTo(f);
+                            tmp.delete();
+                            statusLine = "";
+                        }
+                    } else {
+                        tmp.delete();
+                        statusLine = "";
+                    }
+                } catch (Throwable ignored) {
+                    // Offline: small model keeps working; retried
+                    // on a later app start.
+                    statusLine = "";
+                    synchronized (bestStarted) {
+                        bestStarted.remove(lang);
+                    }
+                }
+            }
+        }).start();
+    }
+
+    private static String langName(String lang) {
+        if ("ara".equals(lang)) return "Arabic";
+        if ("fas".equals(lang)) return "Persian";
+        if ("hin".equals(lang)) return "Hindi";
+        if ("ben".equals(lang)) return "Bengali";
+        if ("pan".equals(lang)) return "Punjabi";
+        if ("pus".equals(lang)) return "Pashto";
+        if ("snd".equals(lang)) return "Sindhi";
+        if ("tur".equals(lang)) return "Turkish";
+        return lang;
     }
 
     private static TessBaseAPI init(Context ctx, String lang)

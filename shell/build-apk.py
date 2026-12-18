@@ -81,7 +81,7 @@ def assemble_assets(kind, dest):
     if kind == "public":
         ensure_vendor()
         td = dest / "tessdata"; td.mkdir(parents=True, exist_ok=True)
-        for lang in ("eng", "urd", "ara", "fas", "hin", "ben", "pan"):
+        for lang in ("eng", "urd"):  # others download once in-app
             shutil.copy2(VENDOR / "tessdata" / (lang + ".traineddata"),
                          td / (lang + ".traineddata"))
     # OCR language models ship in assets (copied out on first use);
