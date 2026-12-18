@@ -67,3 +67,16 @@ changed, build only that app, and publish only that app's
 app's versionCode stays where it was, so its users see no update
 prompt and no forced update. Public changelog notes describe public
 changes only; Admin-only internal changes stay out of public notes.
+
+## APK parts size rule (learned 2026-12-18, v2.5.0)
+
+The self-update APK is hosted as base64 text parts in this repo
+(`release-vXXX-p1200/partNN.txt`) and `/api/app/apk-file` fetches
+every part server-side. Cloudflare's free plan allows only 50
+subrequests per request, so the part count must stay well under 50:
+v2.5.0 public at 51 parts of 600,000 chars failed with HTTP 500,
+while 26 parts of 1,200,000 chars works. Use 1,200,000-char parts
+(or larger as the APK grows) and always download-verify the
+published APK hash after publishing. GitHub push batches must stay
+around 2.4 MB total (4 x 600k or 2 x 1.2M); larger pushes fail
+with HTTP 413.
