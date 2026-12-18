@@ -344,6 +344,41 @@ public final class ApiClient {
     public static void post(MainActivity act, String path, JSONObject body, Callback cb) {
         call(act, "POST", path, body == null ? new JSONObject() : body, true, cb);
     }
+    /** Voice-room signalling: the server may wait up to 15s for
+     *  the voice service, so the normal 10s read timeout cut
+     *  healthy joins off (owner 2026-12-18). 35s + one retry on
+     *  a network failure only; server errors are not retried. */
+    public static void postVoice(final MainActivity act,
+            final String path, final JSONObject body,
+            final Callback cb) {
+        new Thread(new Runnable() {
+            public void run() {
+                ApiException last = null;
+                for (int attempt = 0; attempt < 2; attempt++) {
+                    try {
+                        final JSONObject data = request(act, "POST",
+                            path, body == null ? new JSONObject()
+                                : body, true, 35000);
+                        act.runOnUiThread(new Runnable() {
+                            public void run() {
+                                if (!act.isFinishing()) cb.onOk(data);
+                            }
+                        });
+                        return;
+                    } catch (ApiException e) {
+                        last = e;
+                        if (e.status != 0) break;
+                    }
+                }
+                final ApiException err = last;
+                act.runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (!act.isFinishing()) cb.onError(err);
+                    }
+                });
+            }
+        }, "bcw-voice-api").start();
+    }
     public static void postNoAuth(MainActivity act, String path, JSONObject body, Callback cb) {
         call(act, "POST", path, body == null ? new JSONObject() : body, false, cb);
     }
@@ -351,11 +386,16 @@ public final class ApiClient {
     /** Blocking request. Short timeouts so offline never hangs the app. */
     public static JSONObject request(Context ctx, String method, String path,
                                      JSONObject body, boolean auth) throws ApiException {
+        return request(ctx, method, path, body, auth, 10000);
+    }
+    public static JSONObject request(Context ctx, String method, String path,
+                                     JSONObject body, boolean auth,
+                                     int readTimeoutMs) throws ApiException {
         HttpURLConnection c = null;
         try {
             c = (HttpURLConnection) new URL(BASE + path).openConnection();
-            c.setConnectTimeout(5000);
-            c.setReadTimeout(10000);
+            c.setConnectTimeout(8000);
+            c.setReadTimeout(readTimeoutMs);
             c.setRequestMethod(method);
             c.setRequestProperty("Accept", "application/json");
             c.setRequestProperty("X-BCW-Client", APP_KIND + "/" + VERSION_NAME);

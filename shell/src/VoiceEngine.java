@@ -313,25 +313,15 @@ public final class VoiceEngine {
         // into the room is paused until joining is proven on
         // the owner's phone; it returns after that.
         diag(app, "join: building audio module");
+        // Plainest audio module + software echo/noise handling:
+        // no sample callbacks, no forced source/stereo, and the
+        // phone hardware echo/noise effects OFF (Samsung HAL
+        // effects are the native-abort suspect, owner crash
+        // 2026-12-18). Speaking/recording taps paused with music
+        // until joining is proven on the owner's phone.
         adm = JavaAudioDeviceModule.builder(app)
-            .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
-            .setUseStereoInput(false)
-            .setUseStereoOutput(false)
-            .setSamplesReadyCallback(
-                new JavaAudioDeviceModule.SamplesReadyCallback() {
-                    public void onWebRtcAudioRecordSamplesReady(
-                            JavaAudioDeviceModule.AudioSamples samples) {
-                        onCaptureSamples(samples);
-                    }
-                })
-            .setPlaybackSamplesReadyCallback(
-                new JavaAudioDeviceModule
-                    .PlaybackSamplesReadyCallback() {
-                    public void onWebRtcAudioTrackSamplesReady(
-                            JavaAudioDeviceModule.AudioSamples samples) {
-                        onRenderSamples(samples);
-                    }
-                })
+            .setUseHardwareAcousticEchoCanceler(false)
+            .setUseHardwareNoiseSuppressor(false)
             .createAudioDeviceModule();
         diag(app, "join: audio module built, building factory");
         factory = PeerConnectionFactory.builder()
@@ -591,21 +581,6 @@ public final class VoiceEngine {
                 "You are in the Live Voice Room with a mic seat.");
             if (localTrack == null) {
                 MediaConstraints constraints = new MediaConstraints();
-                constraints.mandatory.add(
-                    new MediaConstraints.KeyValuePair(
-                        "googEchoCancellation", "true"));
-                constraints.mandatory.add(
-                    new MediaConstraints.KeyValuePair(
-                        "googNoiseSuppression", "true"));
-                constraints.mandatory.add(
-                    new MediaConstraints.KeyValuePair(
-                        "googAutoGainControl", "true"));
-                constraints.mandatory.add(
-                    new MediaConstraints.KeyValuePair(
-                        "googHighpassFilter", "true"));
-                constraints.mandatory.add(
-                    new MediaConstraints.KeyValuePair(
-                        "googTypingNoiseDetection", "true"));
                 diag(app, "mic: creating microphone source");
                 audioSource = factory.createAudioSource(constraints);
                 diag(app, "mic: microphone source created");
@@ -681,7 +656,7 @@ public final class VoiceEngine {
                 + "Please try again later.", null);
         }
         body.put("sessionId", sessionId);
-        return ApiClient.request(app, "POST", path, body, true);
+        return ApiClient.request(app, "POST", path, body, true, 35000);
     }
 
     private static JSONObject sdpJson(SessionDescription desc)
@@ -935,7 +910,7 @@ public final class VoiceEngine {
             body.put("sessionId", sid);
             body.put("tracks", tracks);
             ApiClient.request(app, "POST",
-                "/api/voice-room/rtc/tracks/close", body, true);
+                "/api/voice-room/rtc/tracks/close", body, true, 35000);
         } catch (Exception ignored) {}
     }
 

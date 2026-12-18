@@ -12,6 +12,14 @@
 
 export const CHANGELOG = [
   {
+    version: "2.5.7",
+    versionCode: 35,
+    seq: 32,
+    date: "18 Dec 2026",
+    changes: "Bug fix: Live Voice Room joining made safer after a real phone test. The server had accepted joining, but the app could close while the voice engine was starting, and joining could also stop with a server error because the app waited only 10 seconds while the server sometimes needs longer. Now the voice engine starts quietly in the background with the plainest audio settings and without the phone hardware echo settings, Admin joining settles microphone permission before the engine starts, and joining waits up to 35 seconds and tries once more by itself if the network fails. If anything still goes wrong you stay in the app with a plain message, and the Voice join check line shows the last steps. Music into the room stays paused until joining is proven stable on a real phone.",
+    changesUr: "خرابی کی درستگی: اصل فون ٹیسٹ کے بعد Live Voice Room میں شامل ہونا محفوظ کیا گیا ہے۔ سرور شامل ہونا قبول کر لیتا تھا، مگر آواز کا انجن شروع ہوتے وقت ایپ بند ہو سکتی تھی، اور شامل ہونا سرور ایرر پر بھی رک سکتا تھا کیونکہ ایپ صرف 10 سیکنڈ انتظار کرتی تھی جبکہ سرور کو کبھی زیادہ وقت چاہیے ہوتا ہے۔ اب آواز کا انجن خاموشی سے پس منظر میں سب سے سادہ آڈیو ترتیبات کے ساتھ شروع ہوگا اور فون کی ہارڈویئر ایکو ترتیبات استعمال نہیں ہوں گی، ایڈمن کے شامل ہونے پر مائیک کی اجازت انجن شروع ہونے سے پہلے طے ہوگی، اور شامل ہونا 35 سیکنڈ تک انتظار کرے گا اور نیٹ ورک ناکام ہو تو خود ایک بار پھر کوشش کرے گا۔ پھر بھی کچھ خراب ہو تو آپ ایپ کے اندر رہیں گے، صاف پیغام آئے گا، اور Voice join check کی سطر آخری مراحل دکھائے گی۔ روم میں موسیقی اصل فون پر شامل ہونا مستحکم ثابت ہونے تک بند رہے گی۔",
+  },
+  {
     version: "2.5.6",
     versionCode: 34,
     seq: 31,
@@ -469,7 +477,7 @@ export const CHANGELOG = [
 // build. OTA-era entries (1.4.0 chat, 1.4.1 visitors) shipped between
 // shell vc6 and vc7, so a vc6 user updating straight to latest must
 // still see them: vc6 maps to seq 1 (only 1.3 included).
-const INSTALLED_SEQ = { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26 };
+const INSTALLED_SEQ = { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31 };
 
 /** Entries newer than an installed versionCode, newest first. */
 export function changesSince(installedVersionCode) {

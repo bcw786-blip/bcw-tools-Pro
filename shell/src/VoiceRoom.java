@@ -925,7 +925,7 @@ public final class VoiceRoom {
             joining = true;
             screen.info("Joining the voice room. Please wait.");
             // 1) Presence: POST /join -> {joined,state}.
-            ApiClient.post(act, "/api/voice-room/join",
+            ApiClient.postVoice(act, "/api/voice-room/join",
                 new JSONObject(), new ApiClient.Callback() {
                     public void onOk(JSONObject data) {
                         final State joinedState = State.parse(data);
@@ -934,7 +934,7 @@ public final class VoiceRoom {
                         // not set up yet this fails with a plain
                         // setup message; presence, seats and chat
                         // still work, so join without sound.
-                        ApiClient.post(act,
+                        ApiClient.postVoice(act,
                             "/api/voice-room/rtc/session",
                             new JSONObject(),
                             new ApiClient.Callback() {
@@ -958,10 +958,46 @@ public final class VoiceRoom {
                 });
         }
 
-        void finishJoin(State joinedState, JSONObject rtcData,
-                        String rtcError) {
+        void finishJoin(final State joinedState,
+                        final JSONObject rtcData,
+                        final String rtcErrorIn) {
+            // Native engine start off the UI thread: loading the
+            // voice library / building the audio module on the
+            // screen thread can freeze or kill the app on some
+            // phones (owner Admin crash 2026-12-18). Admin joins
+            // with a direct mic, so mic permission is settled
+            // BEFORE the audio module is built.
+            if (ApiClient.isAdmin()
+                    && !act.hasPermission(
+                        "android.permission.RECORD_AUDIO")) {
+                act.requestNativePermission(
+                    "android.permission.RECORD_AUDIO",
+                    new Runnable() {
+                        public void run() {
+                            finishJoin(joinedState, rtcData,
+                                rtcErrorIn);
+                        }
+                    });
+                return;
+            }
+            screen.info("Starting live voice. Please wait.");
+            new Thread(new Runnable() {
+                public void run() {
+                    final String voiceError =
+                        VoiceEngine.get().join(act, rtcData);
+                    act.runOnUiThread(new Runnable() {
+                        public void run() {
+                            finishJoinUi(joinedState, rtcErrorIn,
+                                voiceError);
+                        }
+                    });
+                }
+            }, "bcw-voice-join").start();
+        }
+
+        void finishJoinUi(State joinedState, String rtcError,
+                          String voiceError) {
             joining = false;
-            String voiceError = VoiceEngine.get().join(act, rtcData);
             if (!voiceError.isEmpty()) {
                 rtcError = rtcError.isEmpty() ? voiceError
                     : rtcError + " " + voiceError;
@@ -1083,7 +1119,11 @@ public final class VoiceRoom {
 
         void claimSeatLocal() {
             seatClaimedAt = System.currentTimeMillis();
-            VoiceEngine.get().setMicSeat(true);
+            new Thread(new Runnable() {
+                public void run() {
+                    VoiceEngine.get().setMicSeat(true);
+                }
+            }, "bcw-voice-mic").start();
             sendHeartbeat(true);
             screen.ok("You have a mic seat. Your mic is open. "
                 + "Only your speech is sent. "

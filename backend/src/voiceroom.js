@@ -663,7 +663,7 @@ async function providerFetch(env, path, { method = "POST", body } = {}) {
             ? { "content-type": "application/json" } : {}),
         },
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-        signal: AbortSignal.timeout(15_000),
+        signal: AbortSignal.timeout(8_000),
       });
   } catch {
     throw new ApiError(502, "voice_provider_error",
@@ -743,7 +743,7 @@ const PROVIDERS = {
               customIdentifier: String(actor.id)
                 .replace(/[^A-Za-z0-9_-]/g, "-").slice(0, 32),
             }),
-            signal: AbortSignal.timeout(15_000),
+            signal: AbortSignal.timeout(8_000),
           });
       } catch {
         return { iceServers: stun, turnConfigured: false };
