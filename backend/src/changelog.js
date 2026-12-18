@@ -12,6 +12,14 @@
 
 export const CHANGELOG = [
   {
+    version: "2.5.6",
+    versionCode: 34,
+    seq: 31,
+    date: "18 Dec 2026",
+    changes: "Bug fix: the required update screen truly stays now. In the last versions it could be announced once and then replaced by Home, and Back then did nothing, so the app had to be closed from Recents. That fault is fixed: if an update is required, the update screen stays in front with its Update now button until you update. Without internet the app still opens and offline tools work, as before. If your app is stuck on the old version and the update screen disappears, install this version once from the download link given by the admin team; after that, updates inside the app will work normally again.",
+    changesUr: "خرابی کی درستگی: لازمی اپڈیٹ کی اسکرین اب واقعی سامنے رہے گی۔ پچھلے ورژنوں میں وہ ایک بار سنائی دے کر Home سے بدل سکتی تھی، اور پھر Back بھی کام نہیں کرتا تھا، ایپ Recents سے بند کرنی پڑتی تھی۔ یہ خرابی درست ہو گئی ہے: اگر اپڈیٹ لازمی ہو تو اپڈیٹ کی اسکرین اپنے Update now بٹن کے ساتھ سامنے رہے گی جب تک آپ اپڈیٹ نہ کر لیں۔ انٹرنیٹ نہ ہو تو ایپ پہلے کی طرح کھلے گی اور آف لائن ٹولز چلیں گے۔ اگر آپ کی ایپ پرانے ورژن پر پھنسی ہے اور اپڈیٹ کی اسکرین غائب ہو جاتی ہے تو یہ ورژن ایک بار ایڈمن ٹیم کے دیے ہوئے ڈاؤن لوڈ لنک سے install کر لیں؛ اس کے بعد ایپ کے اندر اپڈیٹ معمول کے مطابق چلے گی۔",
+  },
+  {
     version: "2.5.5",
     versionCode: 33,
     seq: 30,

@@ -106,9 +106,18 @@ public class MainActivity extends Activity {
     // changelog opened from it may show. Offline never sets
     // the gate, so offline tools keep working.
     private boolean updateGate;
+    // One-shot pass for the changelog opened FROM the update
+    // screen; every other navigation is blocked while gate up.
+    private boolean allowUpdateChildNav;
     private boolean navBlockedByUpdate() {
-        return updateGate && updateScreen != null
-            && !isCurrent(updateScreen);
+        // Owner fault 2026-12-18 18:15 (v2.5.4/2.5.5): this used
+        // to also require !isCurrent(updateScreen), so while the
+        // update screen WAS showing, late boot/Home navigation
+        // was allowed and replaced it; then Back was consumed by
+        // the gate on Home and the app could only be closed from
+        // Recents. The gate must block regardless of what is
+        // currently showing.
+        return updateGate;
     }
     // Admin notification tap: section to open once the dashboard is
     // up (or immediately, when the app is already running).
@@ -348,8 +357,8 @@ public class MainActivity extends Activity {
 
     // ---------- self-update screen ----------
     private void showUpdateScreen(final JSONObject update) {
+        if (updateGate && isCurrent(updateScreen)) return;
         pendingUpdate = update;
-        updateGate = true;
         String versionName = ApiClient.s(update, "versionName");
         if (versionName.isEmpty()) versionName = "new version";
         final Ui.Screen screen = new Ui.Screen(this,
@@ -399,7 +408,10 @@ public class MainActivity extends Activity {
             public void run() { startUpdate(screen, updateBtn[0]); }
         });
         screen.button(Changelog.BUTTON_LABEL, new Ui.Action() {
-            public void run() { Changelog.open(MainActivity.this); }
+            public void run() {
+                allowUpdateChildNav = true;
+                Changelog.open(MainActivity.this);
+            }
         });
         screen.button("Check connection and try again", new Ui.Action() {
             public void run() { startUpdate(screen, updateBtn[0]); }
@@ -415,6 +427,11 @@ public class MainActivity extends Activity {
             }
         };
         navResetScreen(screen);
+        // Gate up only after the screen is displayed (same UI
+        // thread, nothing can interleave); navResetScreen itself
+        // is blocked while the gate is up, so VPN/storage gates
+        // arriving late cannot replace the update screen either.
+        updateGate = true;
     }
     private boolean installSettingsShown;
     private void startUpdate(final Ui.Screen screen, final Button updateBtn) {
@@ -483,7 +500,8 @@ public class MainActivity extends Activity {
     }
     void navShow(Ui.Factory factory) {
         // From the update screen only the changelog may open.
-        if (updateGate && !isCurrent(updateScreen)) return;
+        if (updateGate && !allowUpdateChildNav) return;
+        allowUpdateChildNav = false;
         hideCurrent();
         if (current != null) stack.add(current);
         current = new Entry(factory, factory.create());
@@ -497,13 +515,15 @@ public class MainActivity extends Activity {
         display(current.screen);
     }
     void navResetScreen(Ui.Screen screen) {
+        if (navBlockedByUpdate()) return;
         hideCurrent();
         stack.clear();
         current = new Entry(null, screen);
         display(screen);
     }
     void navShowScreen(Ui.Screen screen) {
-        if (updateGate && !isCurrent(updateScreen)) return;
+        if (updateGate && !allowUpdateChildNav) return;
+        allowUpdateChildNav = false;
         hideCurrent();
         if (current != null) stack.add(current);
         current = new Entry(null, screen);
@@ -566,8 +586,20 @@ public class MainActivity extends Activity {
         }
     }
     void navBack() {
-        if (updateGate && stack.isEmpty()
-                && !isCurrent(updateScreen)) return;
+        if (updateGate && !isCurrent(updateScreen)
+                && (stack.isEmpty()
+                    || stack.get(stack.size() - 1).screen
+                        != updateScreen)) {
+            // Should never happen now; if some other screen is
+            // showing under the gate, restore the update screen
+            // instead of leaving Back dead on that screen.
+            if (updateScreen != null) {
+                stack.clear();
+                current = new Entry(null, updateScreen);
+                display(updateScreen);
+            }
+            return;
+        }
         if (webOpen) { closeWeb(); return; }
         if (current != null && current.screen != null
                 && current.screen.onBack != null) {
