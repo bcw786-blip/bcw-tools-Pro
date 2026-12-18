@@ -488,7 +488,19 @@ public final class VoiceEngine {
      * gate, so unmuting is instant.
      */
     public synchronized void setMicSeat(final boolean seat) {
-        if (!joined) return;
+        try {
+            setMicSeatInner(seat);
+        } catch (Throwable th) {
+            android.util.Log.e("BCW-VOICE", "mic seat failed", th);
+            micSeat = false;
+            notifyConnection("Your mic could not start on this "
+                + "phone. You are still in the app and can "
+                + "listen. Please try the mic again.");
+        }
+    }
+
+    private synchronized void setMicSeatInner(final boolean seat) {
+        if (!joined || factory == null || pc == null) return;
         micSeat = seat;
         if (seat) {
             micMuted = false;
