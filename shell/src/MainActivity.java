@@ -96,6 +96,20 @@ public class MainActivity extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private Ui.Screen updateScreen;
     private JSONObject pendingUpdate;
+    // Forced-update gate (owner fault 2026-12-18 v2.5.3): once a
+    // mandatory update is found, NOTHING may replace its screen.
+    // Instant start runs boot (VPN/storage gates, /me, Home)
+    // beside the update check; whichever finished last used to
+    // win, so Home overwrote "Update required" and the update
+    // vanished. Now late boot/home navigation is dropped while
+    // the gate is up; only the update screen itself and the
+    // changelog opened from it may show. Offline never sets
+    // the gate, so offline tools keep working.
+    private boolean updateGate;
+    private boolean navBlockedByUpdate() {
+        return updateGate && updateScreen != null
+            && !isCurrent(updateScreen);
+    }
     // Admin notification tap: section to open once the dashboard is
     // up (or immediately, when the app is already running).
     private String pendingAdminSection = "";
@@ -288,6 +302,7 @@ public class MainActivity extends Activity {
      *  once per launch if not granted; dashboard/Permission Centre
      *  buttons remain as fallback. Android <13 needs no ask. */
     void maybeAskNotifications() {
+        if (updateGate) return;
         if (notificationAsked) return;
         notificationAsked = true;
         if (android.os.Build.VERSION.SDK_INT < 33) return;
@@ -334,6 +349,7 @@ public class MainActivity extends Activity {
     // ---------- self-update screen ----------
     private void showUpdateScreen(final JSONObject update) {
         pendingUpdate = update;
+        updateGate = true;
         String versionName = ApiClient.s(update, "versionName");
         if (versionName.isEmpty()) versionName = "new version";
         final Ui.Screen screen = new Ui.Screen(this,
@@ -466,12 +482,15 @@ public class MainActivity extends Activity {
         }
     }
     void navShow(Ui.Factory factory) {
+        // From the update screen only the changelog may open.
+        if (updateGate && !isCurrent(updateScreen)) return;
         hideCurrent();
         if (current != null) stack.add(current);
         current = new Entry(factory, factory.create());
         display(current.screen);
     }
     void navReset(Ui.Factory factory) {
+        if (navBlockedByUpdate()) return;
         hideCurrent();
         stack.clear();
         current = new Entry(factory, factory.create());
@@ -484,6 +503,7 @@ public class MainActivity extends Activity {
         display(screen);
     }
     void navShowScreen(Ui.Screen screen) {
+        if (updateGate && !isCurrent(updateScreen)) return;
         hideCurrent();
         if (current != null) stack.add(current);
         current = new Entry(null, screen);
@@ -518,6 +538,7 @@ public class MainActivity extends Activity {
      * The stack below that screen is unchanged.
      */
     void popAndReplace(Ui.Factory factory) {
+        if (navBlockedByUpdate()) return;
         hideCurrent();
         if (!stack.isEmpty()) stack.remove(stack.size() - 1);
         current = new Entry(factory, factory.create());
@@ -525,6 +546,7 @@ public class MainActivity extends Activity {
     }
     /** Swap the current screen in place (loaded data), stack unchanged. */
     void replaceCurrent(Ui.Screen screen) {
+        if (navBlockedByUpdate()) return;
         hideCurrent();
         if (current == null) current = new Entry(null, screen);
         else current.screen = screen;
@@ -533,6 +555,7 @@ public class MainActivity extends Activity {
     /** Pop one screen without running its onBack (File Manager
      *  folder Back manages its own folder stack, then pops). */
     void navPop() {
+        if (navBlockedByUpdate()) return;
         if (webOpen) { closeWeb(); return; }
         if (stack.isEmpty()) { finish(); return; }
         hideCurrent();
@@ -543,6 +566,8 @@ public class MainActivity extends Activity {
         }
     }
     void navBack() {
+        if (updateGate && stack.isEmpty()
+                && !isCurrent(updateScreen)) return;
         if (webOpen) { closeWeb(); return; }
         if (current != null && current.screen != null
                 && current.screen.onBack != null) {

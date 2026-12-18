@@ -278,11 +278,28 @@ public final class ApiClient {
                 try {
                     final JSONObject data = request(act, method, path, body, auth);
                     act.runOnUiThread(new Runnable() {
-                        public void run() { if (!act.isFinishing()) cb.onOk(data); }
+                        public void run() {
+                            if (act.isFinishing()) return;
+                            try { cb.onOk(data); }
+                            catch (Throwable t) {
+                                android.util.Log.e("BCW",
+                                    "screen update failed", t);
+                                act.announceCurrent("Something did "
+                                    + "not finish. You are still "
+                                    + "in the app. Please try again.");
+                            }
+                        }
                     });
                 } catch (final ApiException e) {
                     act.runOnUiThread(new Runnable() {
-                        public void run() { if (!act.isFinishing()) cb.onError(e); }
+                        public void run() {
+                            if (act.isFinishing()) return;
+                            try { cb.onError(e); }
+                            catch (Throwable t) {
+                                android.util.Log.e("BCW",
+                                    "screen update failed", t);
+                            }
+                        }
                     });
                 }
             }
@@ -302,7 +319,14 @@ public final class ApiClient {
         if (hit != null) {
             // Post so the screen is displayed before data lands.
             act.runOnUiThread(new Runnable() {
-                public void run() { if (!act.isFinishing()) cb.onOk(hit); }
+                public void run() {
+                    if (act.isFinishing()) return;
+                    try { cb.onOk(hit); }
+                    catch (Throwable t) {
+                        android.util.Log.e("BCW",
+                            "screen update failed", t);
+                    }
+                }
             });
         }
         call(act, "GET", path, null, auth, new Callback() {

@@ -12,6 +12,14 @@
 
 export const CHANGELOG = [
   {
+    version: "2.5.4",
+    versionCode: 32,
+    seq: 29,
+    date: "18 Dec 2026",
+    changes: "Bug fixes: the required update screen no longer disappears. If an update is required, it now stays until you update, instead of appearing for a moment and then being replaced by Home. Without internet the app still opens and offline tools work, as before. Live Voice Room joining is safer: a fault while joining or opening the mic no longer throws you out of the app; you stay in the app and get a plain message, and seats and chat keep working.",
+    changesUr: "خرابیوں کی درستگی: لازمی اپڈیٹ کی اسکرین اب غائب نہیں ہوگی۔ اگر اپڈیٹ لازمی ہو تو وہ اپڈیٹ کرنے تک رہے گی، ایک لمحے آ کر Home سے بدل نہیں جائے گی۔ انٹرنیٹ نہ ہو تو ایپ پہلے کی طرح کھلے گی اور آف لائن ٹولز چلیں گے۔ Live Voice Room میں شامل ہونا اب محفوظ ہے: شامل ہوتے یا مائیک کھولتے وقت خرابی آئے تو ایپ سے باہر نہیں پھینکے گی؛ آپ ایپ کے اندر رہیں گے، صاف پیغام آئے گا، اور سیٹیں اور چیٹ چلتی رہیں گی۔",
+  },
+  {
     version: "2.5.3",
     versionCode: 31,
     seq: 28,

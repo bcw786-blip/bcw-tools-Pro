@@ -37,7 +37,7 @@ public class VoiceRoomService extends Service {
             } else {
                 ctx.startService(intent);
             }
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
             // The room still works in the foreground without it;
             // never crash the room screen over the notification.
         }
@@ -46,11 +46,21 @@ public class VoiceRoomService extends Service {
     public static void stop(Context ctx) {
         try {
             ctx.stopService(new Intent(ctx, VoiceRoomService.class));
-        } catch (Exception ignored) {}
+        } catch (Throwable ignored) {}
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+      try { return onStartCommandInner(intent, flags, startId); }
+      catch (Throwable t) {
+        // Never let the service take the app down with it.
+        android.util.Log.e("BCW-VOICE", "service failed", t);
+        try { stopSelf(); } catch (Throwable ignored) {}
+        return START_NOT_STICKY;
+      }
+    }
+    private int onStartCommandInner(Intent intent, int flags,
+                                    int startId) {
         boolean mic = intent != null
             && intent.getBooleanExtra(EXTRA_MIC, false);
         String text = intent == null ? ""
@@ -99,7 +109,7 @@ public class VoiceRoomService extends Service {
             } else {
                 startForeground(NOTIFICATION_ID, notification);
             }
-        } catch (Exception e) {
+        } catch (Throwable e) {
             // E.g. microphone type refused: fall back to playback
             // type so listening at least stays alive.
             try {
@@ -109,7 +119,7 @@ public class VoiceRoomService extends Service {
                 } else {
                     startForeground(NOTIFICATION_ID, notification);
                 }
-            } catch (Exception ignored) {
+            } catch (Throwable ignored) {
                 stopSelf();
             }
         }

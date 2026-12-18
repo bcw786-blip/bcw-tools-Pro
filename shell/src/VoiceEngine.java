@@ -113,6 +113,7 @@ public final class VoiceEngine {
     private Context app;
     private Listener listener;
 
+    private static boolean nativeInitialised;
     private PeerConnectionFactory factory;
     private JavaAudioDeviceModule adm;
     private ExternalAudioProcessingFactory externalApm;
@@ -202,14 +203,11 @@ public final class VoiceEngine {
         } catch (Throwable t) {
             android.util.Log.e("BCW-VOICE", "join failed", t);
             joined = false;
+            try { if (pc != null) pc.close(); } catch (Throwable ignored) {}
             try { if (pc != null) pc.dispose(); } catch (Throwable ignored) {}
             pc = null;
-            try { if (factory != null) factory.dispose(); }
-            catch (Throwable ignored) {}
-            factory = null;
-            try { if (adm != null) adm.release(); }
-            catch (Throwable ignored) {}
-            adm = null;
+            // factory/adm/externalApm stay for the process:
+            // disposing them is a native-abort path on rejoin.
             return "Live voice could not start on this phone. "
                 + "You are still in the app. Seats and chat "
                 + "still work; please try joining again.";
@@ -223,13 +221,23 @@ public final class VoiceEngine {
             : firstStr(rtcData, "sessionId");
         List<PeerConnection.IceServer> iceServers =
             parseIceServers(rtcData);
-        try {
+        // Native initialisation ONCE per process. Calling it
+        // again after a failed/left join can abort inside the
+        // native library, which no Java catch can stop - the
+        // app simply vanishes (owner crash 2026-12-18).
+        if (!nativeInitialised) {
             PeerConnectionFactory.initialize(
                 PeerConnectionFactory.InitializationOptions
                     .builder(app)
                     .createInitializationOptions());
-        } catch (Throwable ignored) {
-            // Already initialised in this process.
+            nativeInitialised = true;
+        }
+        if (factory != null && adm != null) {
+            // Reuse the process-lifetime factory/audio module:
+            // disposing and recreating them between joins is
+            // the other native-abort path. Only the peer
+            // connection is recreated per join.
+            return openPeerConnection(rtcData);
         }
         externalApm = new ExternalAudioProcessingFactory();
         externalApm.setCapturePostProcessing(
@@ -268,6 +276,13 @@ public final class VoiceEngine {
             .setAudioDeviceModule(adm)
             .setAudioProcessingFactory(externalApm)
             .createPeerConnectionFactory();
+        return openPeerConnection(rtcData);
+    }
+
+    private synchronized String openPeerConnection(
+            JSONObject rtcData) {
+        List<PeerConnection.IceServer> iceServers =
+            parseIceServers(rtcData);
         PeerConnection.RTCConfiguration config =
             new PeerConnection.RTCConfiguration(iceServers);
         config.sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN;
@@ -304,6 +319,13 @@ public final class VoiceEngine {
     }
 
     public synchronized void leave() {
+      try { leaveInner(); }
+      catch (Throwable t) {
+        android.util.Log.e("BCW-VOICE", "leave failed", t);
+        joined = false;
+      }
+    }
+    private synchronized void leaveInner() {
         if (!joined) {
             stopMusic();
             stopRecording(false);
@@ -328,24 +350,18 @@ public final class VoiceEngine {
         stopRecording(false);
         micSeat = false;
         vadSpeaking = false;
-        try { if (pc != null) pc.close(); } catch (Exception ignored) {}
-        try { if (pc != null) pc.dispose(); } catch (Exception ignored) {}
+        try { if (pc != null) pc.close(); } catch (Throwable ignored) {}
+        try { if (pc != null) pc.dispose(); } catch (Throwable ignored) {}
         pc = null;
         try { if (localTrack != null) localTrack.dispose(); }
-        catch (Exception ignored) {}
+        catch (Throwable ignored) {}
         localTrack = null;
         micSender = null;
         try { if (audioSource != null) audioSource.dispose(); }
-        catch (Exception ignored) {}
+        catch (Throwable ignored) {}
         audioSource = null;
-        try { if (factory != null) factory.dispose(); }
-        catch (Exception ignored) {}
-        factory = null;
-        try { if (adm != null) adm.release(); } catch (Exception ignored) {}
-        adm = null;
-        try { if (externalApm != null) externalApm.destroy(); }
-        catch (Exception ignored) {}
-        externalApm = null;
+        // factory/adm/externalApm are process-lifetime (see
+        // joinInner): never disposed between joins.
         abandonAudioFocus();
         VoiceRoomService.stop(app);
     }

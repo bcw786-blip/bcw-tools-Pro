@@ -168,11 +168,18 @@ public final class Ui {
      * default) so the system click preference is respected as usual.
      */
     public static void activate(final View v, final Action action) {
-        if (!v.post(new Runnable() {
-            public void run() { action.run(); }
-        })) {
-            action.run();
-        }
+        // A fault in one button must never throw the member out
+        // of the app (owner voice-room crash 2026-12-18): log it
+        // and stay on the screen.
+        Runnable safe = new Runnable() {
+            public void run() {
+                try { action.run(); }
+                catch (Throwable t) {
+                    android.util.Log.e("BCW", "button action failed", t);
+                }
+            }
+        };
+        if (!v.post(safe)) safe.run();
     }
 
     /**
