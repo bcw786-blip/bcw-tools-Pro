@@ -121,6 +121,7 @@ public final class VoiceEngine {
     private AudioSource audioSource;
     private org.webrtc.AudioTrack localTrack;
     private RtpSender micSender;
+    private RtpTransceiver micTransceiver;
     private final ExecutorService signalQueue =
         Executors.newSingleThreadExecutor();
     private volatile CountDownLatch iceLatch;
@@ -413,6 +414,7 @@ public final class VoiceEngine {
         catch (Throwable ignored) {}
         localTrack = null;
         micSender = null;
+        micTransceiver = null;
         try { if (audioSource != null) audioSource.dispose(); }
         catch (Throwable ignored) {}
         audioSource = null;
@@ -590,9 +592,9 @@ public final class VoiceEngine {
                 RtpTransceiver.RtpTransceiverInit sendInit =
                     new RtpTransceiver.RtpTransceiverInit(
                         RtpTransceiver.RtpTransceiverDirection.SEND_ONLY);
-                RtpTransceiver transceiver =
+                micTransceiver =
                     pc.addTransceiver(localTrack, sendInit);
-                micSender = transceiver.getSender();
+                micSender = micTransceiver.getSender();
                 capSenderBitrate();
             }
             diag(app, "mic: publishing");
@@ -820,6 +822,7 @@ public final class VoiceEngine {
     private void publishLocked() {
         if (!joined || pc == null || localTrack == null) return;
         try {
+            diag(app, "mic: publish offer creating");
             SessionDescription[] holder = new SessionDescription[1];
             if (!awaitSdp(true, holder)) {
                 notifyConnection(
@@ -834,10 +837,12 @@ public final class VoiceEngine {
                     "Your mic could not start. Please try again.");
                 return;
             }
+            diag(app, "mic: offer set, gathering");
             awaitIceGathering();
             SessionDescription local = pc.getLocalDescription();
             if (local == null) local = offer;
             String mid = micMid();
+            diag(app, "mic: mid " + (mid.isEmpty() ? "missing" : mid));
             if (mid.isEmpty()) {
                 notifyConnection(
                     "Your mic could not start. Please try again.");
@@ -852,8 +857,10 @@ public final class VoiceEngine {
             JSONObject body = new JSONObject();
             body.put("sessionDescription", sdpJson(local));
             body.put("tracks", tracks);
+            diag(app, "mic: publish sending");
             JSONObject data = rtcPost(
                 "/api/voice-room/rtc/publish", body);
+            diag(app, "mic: publish answered");
             // Per-track errors come back in tracks[].errorCode.
             JSONArray outTracks = ApiClient.arr(data, "tracks");
             for (int i = 0; i < outTracks.length(); i++) {
@@ -868,9 +875,13 @@ public final class VoiceEngine {
                 }
             }
             SessionDescription answer = responseSdp(data);
-            if (answer != null) {
-                setDescription(false, answer);
+            if (answer != null
+                    && !setDescription(false, answer)) {
+                diag(app, "mic: answer rejected");
+                throw new Exception(
+                    "Your mic could not start. Please try again.");
             }
+            diag(app, "mic: answer set");
             published = true;
             publishedMic = true;
             capSenderBitrate();
@@ -884,11 +895,9 @@ public final class VoiceEngine {
 
     private String micMid() {
         try {
-            for (RtpTransceiver t : pc.getTransceivers()) {
-                if (t.getSender() == micSender
-                        && t.getMid() != null) {
-                    return t.getMid();
-                }
+            if (micTransceiver != null
+                    && micTransceiver.getMid() != null) {
+                return micTransceiver.getMid();
             }
         } catch (Exception ignored) {}
         return "";
@@ -1044,7 +1053,8 @@ public final class VoiceEngine {
                     SessionDescription.Type.ANSWER,
                     mungeOpus(holder[0].description));
                 if (!setDescription(true, answer)) return;
-                awaitIceGathering();
+                diag(app, "mic: offer set, gathering");
+            awaitIceGathering();
                 SessionDescription local = pc.getLocalDescription();
                 if (local == null) local = answer;
                 JSONObject reply = new JSONObject();

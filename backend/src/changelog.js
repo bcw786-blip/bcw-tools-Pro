@@ -12,6 +12,14 @@
 
 export const CHANGELOG = [
   {
+    version: "2.5.9",
+    versionCode: 37,
+    seq: 34,
+    date: "18 Dec 2026",
+    changes: "Bug fix: in the Live Voice Room the mic seat could show but the mic did not actually start, so no voice went to others. The app was looking for its own mic by comparing objects that are not the same object after negotiation, so it could not find the mic address and stopped before publishing. It now keeps the mic transceiver itself and reads its address directly, checks that the server answer is accepted, and records each publish step in the Voice join check line. Music into the room stays paused until two phones hear each other both ways.",
+    changesUr: "خرابی کی درستگی: Live Voice Room میں مائیک سیٹ نظر آ سکتی تھی مگر مائیک اصل میں شروع نہیں ہوتا تھا، اس لیے آواز دوسروں تک نہیں جاتی تھی۔ ایپ اپنے مائیک کو ایسی چیزوں کے موازنے سے ڈھونڈ رہی تھی جو بات چیت کے بعد ایک جیسی نہیں رہتیں، اس لیے مائیک کا پتہ نہ ملتا اور نشر ہونے سے پہلے رک جاتی تھی۔ اب ایپ مائیک کا اصل حصہ اپنے پاس رکھ کر اس کا پتہ براہِ راست پڑھتی ہے، سرور کا جواب قبول ہونے کی جانچ کرتی ہے، اور ہر مرحلہ Voice join check لائن میں لکھتی ہے۔ روم میں موسیقی دو فونوں کے درمیان دونوں طرف آواز ثابت ہونے تک بند رہے گی۔",
+  },
+  {
     version: "2.5.8",
     versionCode: 36,
     seq: 33,
@@ -485,7 +493,7 @@ export const CHANGELOG = [
 // build. OTA-era entries (1.4.0 chat, 1.4.1 visitors) shipped between
 // shell vc6 and vc7, so a vc6 user updating straight to latest must
 // still see them: vc6 maps to seq 1 (only 1.3 included).
-const INSTALLED_SEQ = { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33 };
+const INSTALLED_SEQ = { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33, 37: 34 };
 
 /** Entries newer than an installed versionCode, newest first. */
 export function changesSince(installedVersionCode) {
