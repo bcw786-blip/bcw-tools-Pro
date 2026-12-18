@@ -75,11 +75,23 @@ public final class KrakenOcr {
     private static final double OVERLAP = 0.12;  // of pitch, each side
 
     private static volatile String statusLine = "";
-    private static boolean downloadStarted = false;
+    private static boolean downloadRunning = false;
+    private static volatile Runnable modelReadyListener = null;
     private static String[] codecCache = null;
 
     /** English progress line for the reader, or empty. */
     public static String statusLine() { return statusLine; }
+
+    /**
+     * One listener, run on the download thread after the model
+     * is verified and in place. The reader uses it to re-read
+     * pages that were read with the standard engine while the
+     * download was still running; without it those pages stayed
+     * garbled for the whole session (v2.4.0 novel page 4).
+     */
+    public static void setModelReadyListener(Runnable listener) {
+        modelReadyListener = listener;
+    }
 
     private static File krakenDir(Context ctx) {
         File dir = new File(new File(ctx.getFilesDir(), "ocr"), "kraken");
@@ -121,9 +133,11 @@ public final class KrakenOcr {
      * has not set MODEL_PARTS_BASE yet.
      */
     public static synchronized void ensureModelDownload(final Context ctx) {
-        if (downloadStarted || modelReady(ctx)) return;
+        // Running or ready: nothing to do. A failed (or deleted)
+        // model retries on this later call, as before.
+        if (downloadRunning || modelReady(ctx)) return;
         if (MODEL_PARTS_BASE.indexOf("PLACEHOLDER") >= 0) return;
-        downloadStarted = true;
+        downloadRunning = true;
         final Context app = ctx.getApplicationContext();
         new Thread(new Runnable() {
             public void run() {
@@ -152,10 +166,23 @@ public final class KrakenOcr {
                     atomicRename(tmp, modelFile(app));
                     statusLine = "Better Urdu reading model is ready. "
                         + "It now works offline.";
-                } catch (Throwable t) {
-                    statusLine = "";
                     synchronized (KrakenOcr.class) {
-                        downloadStarted = false;  // retry on a later call
+                        downloadRunning = false;
+                    }
+                    Runnable listener = modelReadyListener;
+                    if (listener != null) {
+                        try { listener.run(); }
+                        catch (Throwable ignored) {}
+                    }
+                } catch (Throwable t) {
+                    // Offline or failed: standard reading keeps
+                    // working; a later page retries the download.
+                    statusLine = "Better Urdu reading model could "
+                        + "not be downloaded. Standard reading is "
+                        + "being used for now; the download will "
+                        + "be tried again later.";
+                    synchronized (KrakenOcr.class) {
+                        downloadRunning = false;
                     }
                 }
             }

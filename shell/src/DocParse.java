@@ -228,16 +228,19 @@ public final class DocParse {
     }
 
     static List<String> splitParagraphs(String text, boolean reflow) {
-        List<String> paras = new ArrayList<String>();
-        String norm = text.replace("\r\n", "\n").replace('\r', '\n')
-            .replace("\f", "\n\n");
-        for (String block : norm.split("\n[ \t]*\n")) {
-            String t = block.replaceAll("[ \t]+\n", "\n").trim();
-            if (t.isEmpty()) continue;
-            if (reflow) paras.addAll(Reflow.block(t));
-            else paras.add(t);
+        // Joining wrapped lines is basic correctness, not an
+        // optional enhancement: it always runs, whatever the
+        // Better-reading feature state (that state now gates
+        // only the Kraken engine). The whole text goes through
+        // Reflow.paragraphs, not block by block, because many
+        // PDFs put a blank line between visual lines (one text
+        // object per line) and block-by-block joining can never
+        // rejoin those. The reflow parameter is kept only for
+        // caller compatibility.
+        List<String> paras = Reflow.paragraphs(text);
+        if (paras.isEmpty() && !text.trim().isEmpty()) {
+            paras.add(text.trim());
         }
-        if (paras.isEmpty() && !norm.trim().isEmpty()) paras.add(norm.trim());
         return paras;
     }
 
@@ -256,14 +259,10 @@ public final class DocParse {
         s = Pattern.compile("(?i)</t[dh]>").matcher(s).replaceAll(", ");
         s = stripTags(s);
         s = decodeEntities(s);
-        List<String> paras = new ArrayList<String>();
-        for (String block : s.split("\n[ \t]*\n")) {
-            String t = block.replaceAll("[ \t]+", " ").trim();
-            if (t.isEmpty()) continue;
-            if (reflow) paras.addAll(Reflow.block(t));
-            else paras.add(t);
-        }
-        return paras;
+        // Whole text through Reflow.paragraphs, always (see
+        // splitParagraphs): real </p> breaks end with sentence
+        // punctuation and stay breaks; wrapped lines join.
+        return Reflow.paragraphs(s);
     }
 
     static String stripTags(String s) {

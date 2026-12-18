@@ -97,12 +97,53 @@ public final class Ocr {
         }
     }
 
+    /** One OCR'd page plus whether it must be read again. */
+    public static final class PageResult {
+        public final List<String> paragraphs;
+        /**
+         * True when this Arabic-script page was read with the
+         * standard engine only because the better Urdu model
+         * was still downloading (or its download had failed).
+         * The text is usable now, but the reader must re-read
+         * the page with the better model once it is ready and
+         * must not keep this text as the final page.
+         */
+        public final boolean provisional;
+        PageResult(List<String> paragraphs, boolean provisional) {
+            this.paragraphs = paragraphs;
+            this.provisional = provisional;
+        }
+    }
+
+    /**
+     * Provisional only when better reading is on, the page is
+     * Arabic-script with real text (or the document language is
+     * already known to be Arabic-script), and the better model
+     * was not ready when it was tried for this page (readiness
+     * at page end is too late: the download can finish between
+     * the try and the end, and that page must still re-read).
+     * Feature off, other scripts, and a ready model (used, or
+     * tried and failed) are all final, so the standard-engine
+     * fallback is never re-read in a loop.
+     */
+    static boolean provisionalFor(boolean better, boolean arabicScript,
+            boolean languageKnown, int letters,
+            boolean modelReadyAtTry) {
+        return better && arabicScript && !modelReadyAtTry
+            && (languageKnown || letters >= 40);
+    }
+
     /**
      * OCR ONE 0-based PDF page. Lazy by design: a large scanned
      * book must never be OCR'd whole at open (memory exhaustion
      * closed the app). One page at a time, bitmap capped.
      */
     public static List<String> ocrPdfPage(Context ctx, File pdf,
+            int pageIndex) throws Exception {
+        return ocrPdfPageResult(ctx, pdf, pageIndex).paragraphs;
+    }
+
+    public static PageResult ocrPdfPageResult(Context ctx, File pdf,
             int pageIndex) throws Exception {
         ensureModels(ctx);
         downloadExtraModelsOnce(ctx);
@@ -112,7 +153,7 @@ public final class Ocr {
         Bitmap bmp = null;
         try {
             if (pageIndex < 0 || pageIndex >= renderer.getPageCount()) {
-                return noText();
+                return new PageResult(noText(), false);
             }
             PdfRenderer.Page page = renderer.openPage(pageIndex);
             // About 300 DPI (page size is in points, 72 per inch),
@@ -137,10 +178,12 @@ public final class Ocr {
             // one-time model download): used for Arabic-script
             // pages when the model is ready; any failure falls
             // back to the standard engine below.
+            boolean krakenReadyAtTry = false;
             if (better && lang != null && isArabicScript(lang)) {
                 KrakenOcr.ensureModelDownload(ctx);
+                krakenReadyAtTry = KrakenOcr.modelReady(ctx);
                 List<String> k = tryKraken(ctx, bmp);
-                if (k != null) return k;
+                if (k != null) return new PageResult(k, false);
             }
             Result best;
             if (lang != null) {
@@ -160,13 +203,25 @@ public final class Ocr {
             if (better && best != null && isArabicScript(best.lang)
                     && best.letters >= 40) {
                 KrakenOcr.ensureModelDownload(ctx);
+                krakenReadyAtTry = KrakenOcr.modelReady(ctx);
                 List<String> k = tryKraken(ctx, bmp);
-                if (k != null) return k;
+                if (k != null) return new PageResult(k, false);
             }
-            if (best == null || best.letters < 3) return noText();
-            return chunks(orderParagraphs(best, bmp.getWidth()),
-                FeatureStates.isOn(ctx,
-                    FeatureStates.BETTER_READING));
+            // Standard-engine text for an Arabic-script page
+            // while the better model is not ready is provisional:
+            // the reader re-reads it once the download finishes
+            // instead of keeping this garbled text (v2.4.0).
+            boolean provisional = best != null && provisionalFor(
+                better, isArabicScript(best.lang), lang != null,
+                best.letters, krakenReadyAtTry);
+            if (best == null || best.letters < 3) {
+                return new PageResult(noText(), provisional);
+            }
+            return new PageResult(
+                chunks(orderParagraphs(best, bmp.getWidth()),
+                    FeatureStates.isOn(ctx,
+                        FeatureStates.BETTER_READING)),
+                provisional);
         } finally {
             if (bmp != null) bmp.recycle();
             try { renderer.close(); } catch (Throwable ignored) {}
@@ -954,18 +1009,12 @@ public final class Ocr {
     static List<String> chunks(String text, boolean reflow) {
         List<String> out = new ArrayList<String>();
         if (text == null) return noText();
-        if (reflow) {
-            out.addAll(Reflow.paragraphs(text));
-        } else {
-            StringBuilder cur = new StringBuilder();
-            for (String raw : text.split("\n")) {
-                String line = raw.trim().replaceAll("\\s+", " ");
-                if (line.isEmpty()) { flush(out, cur); continue; }
-                if (cur.length() > 0) cur.append(' ');
-                cur.append(line);
-            }
-            flush(out, cur);
-        }
+        // Joining wrapped lines always runs, whatever the
+        // Better-reading feature state (that state gates only
+        // the Kraken engine): a cached "off" state must not
+        // leave every visual line as its own swipe. The
+        // reflow parameter is kept for caller compatibility.
+        out.addAll(Reflow.paragraphs(text));
         List<String> result = new ArrayList<String>();
         for (String c : out) {
             String t = c;

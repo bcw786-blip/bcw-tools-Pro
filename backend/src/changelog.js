@@ -12,6 +12,14 @@
 
 export const CHANGELOG = [
   {
+    version: "2.4.1",
+    versionCode: 27,
+    seq: 24,
+    date: "18 Dec 2026",
+    changes: "Bug fixes in Document Reader: if a scanned Urdu page is read while the better reading model is still downloading, that first reading is now clearly marked as temporary, and the page is read again automatically with the better model as soon as the download finishes, instead of keeping the first weaker reading. Broken lines are now truly joined into complete sentences in every language, including PDFs with built-in text and scanned pages, so one swipe does not stop in the middle of a sentence. Honest note: small Nastaliq print in scanned books will still have mistakes; clear print and English read best. Your documents are never sent to any outside service; reading stays on your phone.",
+    changesUr: "Document Reader میں خرابیوں کی درستگی: اگر اسکین شدہ اردو صفحہ اس وقت پڑھا جائے جب بہتر پڑھائی والا ماڈل ابھی ڈاؤن لوڈ ہو رہا ہو، تو پہلی پڑھائی اب واضح طور پر عارضی بتائی جائے گی، اور ڈاؤن لوڈ مکمل ہوتے ہی صفحہ بہتر ماڈل سے خود دوبارہ پڑھا جائے گا، پہلی کمزور پڑھائی باقی نہیں رہے گی۔ ٹوٹی ہوئی سطریں اب ہر زبان میں واقعی مکمل جملوں میں جوڑ دی جائیں گی، ان PDF سمیت جن کا متن اندر موجود ہوتا ہے اور اسکین شدہ صفحات سمیت، تاکہ ایک swipe جملے کے درمیان نہ رکے۔ سچی بات یہ ہے کہ اسکین شدہ کتابوں کی چھوٹی نستعلیق طباعت میں غلطیاں پھر بھی ہوں گی؛ صاف طباعت اور انگریزی سب سے بہتر پڑھے جائیں گے۔ آپ کی دستاویزات کسی بیرونی سروس کو کبھی نہیں بھیجی جاتیں؛ پڑھائی آپ کے فون پر ہی ہوتی ہے۔",
+  },
+  {
     version: "2.4.0",
     versionCode: 26,
     seq: 23,
@@ -405,7 +413,7 @@ export const CHANGELOG = [
 // build. OTA-era entries (1.4.0 chat, 1.4.1 visitors) shipped between
 // shell vc6 and vc7, so a vc6 user updating straight to latest must
 // still see them: vc6 maps to seq 1 (only 1.3 included).
-const INSTALLED_SEQ = { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23 };
+const INSTALLED_SEQ = { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24 };
 
 /** Entries newer than an installed versionCode, newest first. */
 export function changesSince(installedVersionCode) {

@@ -20,9 +20,11 @@ public final class FeatureStates {
     public static final String OFF = "off";
     public static final String HIDDEN = "hidden";
 
-    /** Better Urdu/English reading (reflow + new engine).
+    /** Better Urdu/English reading (the Kraken engine).
      *  Internal enhancement: off and hidden both mean the
-     *  standard reading path; there is no coming-soon UI. */
+     *  standard engine; there is no coming-soon UI. Joining
+     *  wrapped lines into complete sentences (Reflow) is not
+     *  gated by this state and always runs. */
     public static final String BETTER_READING =
         "better-document-reading";
 

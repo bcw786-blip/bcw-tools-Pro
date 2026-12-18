@@ -12,6 +12,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -54,6 +55,16 @@ public final class DocReader {
     // exhausted memory and closed the app).
     private static File pdfFile;
     private static final Set<Integer> ocrNeeded = new HashSet<Integer>();
+    // Pages read with the standard engine while the better Urdu
+    // model was still downloading. Their text is shown for now
+    // but is NOT final: when the model is ready they move back
+    // to ocrNeeded and are read again (v2.4.0 kept them garbled
+    // for the whole session). Invariant: a page is in at most
+    // one of ocrNeeded / provisionalPages.
+    private static final Set<Integer> provisionalPages =
+        new HashSet<Integer>();
+    private static Ui.Screen lastReaderScreen;
+    private static int lastReaderPage = -1;
     private static int ocrGeneration = 0;
     private static int ocrTotal = 0;
     private static int priorityPage = -1;  // page user jumped to
@@ -137,11 +148,26 @@ public final class DocReader {
                             pdfFile = keptFile;
                             ocrNeeded.clear();
                             ocrNeeded.addAll(needed);
+                            provisionalPages.clear();
+                            lastReaderScreen = null;
+                            lastReaderPage = -1;
                             ocrTotal = needed.size();
                             priorityPage = -1;
                             waitingPage = -1;
                             bgStopped = false;
                             ocrGeneration++;
+                            final int gen = ocrGeneration;
+                            final WeakReference<MainActivity> weakAct =
+                                new WeakReference<MainActivity>(act);
+                            KrakenOcr.setModelReadyListener(
+                                new Runnable() {
+                                    public void run() {
+                                        MainActivity a = weakAct.get();
+                                        if (a != null) {
+                                            onBetterModelReady(a, gen);
+                                        }
+                                    }
+                                });
                             docKey = "bcw_doc_page_"
                                 + Integer.toHexString((name + parsed.pages.size())
                                     .hashCode());
@@ -180,12 +206,84 @@ public final class DocReader {
     }
 
     private static String progressLine() {
-        int ready = ocrTotal - ocrNeeded.size();
-        String line = "Pages ready: " + ready + " of " + ocrTotal
-            + ". Loading continues in the background.";
+        // Provisional pages are readable but not final, so they
+        // do not count as ready.
+        int ready = ocrTotal - ocrNeeded.size()
+            - provisionalPages.size();
+        String line = "Pages ready: " + ready + " of " + ocrTotal + ".";
+        if (!ocrNeeded.isEmpty()) {
+            line += " Loading continues in the background.";
+        }
+        if (!provisionalPages.isEmpty()) {
+            int n = provisionalPages.size();
+            line += " " + n + (n == 1 ? " page was" : " pages were")
+                + " read with standard OCR for now and will be "
+                + "read again with the better Urdu model when "
+                + "its download finishes.";
+        }
         String model = Ocr.statusLine();
         if (!model.isEmpty()) line += " " + model;
         return line;
+    }
+
+    /** Move every provisional page back to the OCR queue. */
+    static int requeueProvisional(Set<Integer> needed,
+            Set<Integer> provisional) {
+        int moved = 0;
+        for (Integer page : provisional) {
+            if (needed.add(page)) moved++;
+        }
+        provisional.clear();
+        return moved;
+    }
+
+    /**
+     * Better Urdu model download finished: re-read every page
+     * that was read provisionally while it downloaded, the
+     * page being viewed first. Respects Stop background
+     * loading (the user resumes, or opens the page, to re-read)
+     * and the feature being turned off meanwhile.
+     */
+    private static void onBetterModelReady(final MainActivity act,
+            final int gen) {
+        final boolean stopped;
+        final boolean viewing;
+        synchronized (DocReader.class) {
+            if (gen != ocrGeneration || provisionalPages.isEmpty()) {
+                return;
+            }
+            if (!FeatureStates.isOn(act,
+                    FeatureStates.BETTER_READING)) {
+                provisionalPages.clear();
+                return;
+            }
+            if (lastReaderPage > 0 && provisionalPages.contains(
+                    lastReaderPage - 1)) {
+                priorityPage = lastReaderPage - 1;
+            }
+            requeueProvisional(ocrNeeded, provisionalPages);
+            stopped = bgStopped;
+            viewing = lastReaderScreen != null
+                && act.isCurrent(lastReaderScreen);
+        }
+        act.runOnUiThread(new Runnable() {
+            public void run() {
+                if (gen != ocrGeneration) return;
+                if (!stopped) startBackground(act);
+                if (viewing && lastReaderScreen != null
+                        && act.isCurrent(lastReaderScreen)) {
+                    act.replaceCurrent(readerScreen(act));
+                    act.announceCurrent(stopped
+                        ? "Better Urdu reading model is ready. "
+                            + "Resume background loading to read "
+                            + "the earlier pages again with it."
+                        : "Better Urdu reading model is ready. "
+                            + "Pages read with standard OCR are "
+                            + "being read again with it. "
+                            + progressLine());
+                }
+            }
+        });
     }
 
     /**
@@ -208,8 +306,18 @@ public final class DocReader {
                     while (true) {
                         int idx;
                         synchronized (DocReader.class) {
-                            if (gen != ocrGeneration || bgStopped
-                                    || ocrNeeded.isEmpty()) break;
+                            if (gen != ocrGeneration || bgStopped) break;
+                            // Belt and braces beside the download
+                            // callback: never leave provisional
+                            // pages behind once the model is ready.
+                            if (!provisionalPages.isEmpty()
+                                    && KrakenOcr.modelReady(act)
+                                    && FeatureStates.isOn(act,
+                                        FeatureStates.BETTER_READING)) {
+                                requeueProvisional(ocrNeeded,
+                                    provisionalPages);
+                            }
+                            if (ocrNeeded.isEmpty()) break;
                             if (priorityPage >= 0
                                     && ocrNeeded.contains(priorityPage)) {
                                 idx = priorityPage;
@@ -221,20 +329,52 @@ public final class DocReader {
                             }
                             priorityPage = -1;
                         }
-                        List<String> result = null;
+                        Ocr.PageResult result = null;
                         try {
-                            result = Ocr.ocrPdfPage(act, file, idx);
+                            result = Ocr.ocrPdfPageResult(act, file, idx);
                         } catch (Throwable t) {
                             result = null;
                         }
                         final int doneIdx = idx;
-                        final List<String> done = result;
+                        final Ocr.PageResult done = result;
+                        boolean rereadNow = false;
+                        boolean wasProvisional = false;
                         synchronized (DocReader.class) {
                             if (gen != ocrGeneration) break;
-                            if (done != null) {
-                                doc.pages.set(doneIdx,
-                                    new DocParse.Page("", done));
+                            wasProvisional =
+                                provisionalPages.contains(doneIdx);
+                            if (done != null && done.provisional
+                                    && KrakenOcr.modelReady(act)) {
+                                // Model became ready while this page
+                                // was being read with the standard
+                                // engine, too late for the download
+                                // callback to re-queue it: keep it
+                                // queued and read it again now with
+                                // the better model instead of
+                                // showing the garbled text as final.
+                                rereadNow = true;
+                                provisionalPages.remove(doneIdx);
+                                if (waitingPage == doneIdx + 1
+                                        || lastReaderPage
+                                            == doneIdx + 1) {
+                                    priorityPage = doneIdx;
+                                }
+                            } else if (done != null) {
+                                doc.pages.set(doneIdx, new DocParse.Page(
+                                    "", done.paragraphs));
                                 ocrNeeded.remove(doneIdx);
+                                if (done.provisional) {
+                                    provisionalPages.add(doneIdx);
+                                } else {
+                                    provisionalPages.remove(doneIdx);
+                                }
+                            } else if (wasProvisional) {
+                                // Re-read failed outright: keep the
+                                // provisional text already shown
+                                // rather than replacing it with an
+                                // error, and do not loop on it.
+                                ocrNeeded.remove(doneIdx);
+                                provisionalPages.remove(doneIdx);
                             } else {
                                 List<String> ph =
                                     new ArrayList<String>();
@@ -245,7 +385,35 @@ public final class DocReader {
                                 ocrNeeded.remove(doneIdx);
                             }
                         }
-                        if (waitingPage == doneIdx + 1) {
+                        if (!rereadNow && wasProvisional
+                                && done != null && !done.provisional
+                                && waitingPage != doneIdx + 1
+                                && lastReaderPage == doneIdx + 1
+                                && lastReaderScreen != null
+                                && act.isCurrent(lastReaderScreen)) {
+                            // The page on screen was just re-read
+                            // with the better model: refresh it so
+                            // the garbled text is not left showing.
+                            act.runOnUiThread(new Runnable() {
+                                public void run() {
+                                    if (gen != ocrGeneration
+                                            || lastReaderScreen == null
+                                            || !act.isCurrent(
+                                                lastReaderScreen)) {
+                                        return;
+                                    }
+                                    act.replaceCurrent(
+                                        readerScreen(act));
+                                    act.announceCurrent("Page "
+                                        + (doneIdx + 1) + " has been "
+                                        + "read again with the better "
+                                        + "Urdu model. "
+                                        + progressLine());
+                                }
+                            });
+                        }
+                        if (!rereadNow
+                                && waitingPage == doneIdx + 1) {
                             waitingPage = -1;
                             act.runOnUiThread(new Runnable() {
                                 public void run() {
@@ -260,9 +428,16 @@ public final class DocReader {
                         }
                     }
                 } finally {
+                    boolean restart;
                     synchronized (DocReader.class) {
                         bgRunning = false;
+                        // Pages re-queued (model-ready callback)
+                        // while this loop was finishing must not
+                        // be stranded with no loop running.
+                        restart = gen == ocrGeneration && !bgStopped
+                            && !ocrNeeded.isEmpty();
                     }
+                    if (restart) startBackground(act);
                 }
             }
         }, "bcw-doc-ocr-bg").start();
@@ -270,6 +445,13 @@ public final class DocReader {
 
     /** Show current page; if not ready yet, prioritise it. */
     private static void showCurrent(final MainActivity act) {
+        // Provisional pages waiting on the model: navigating
+        // retries a download that failed earlier (e.g. offline),
+        // so they are not stranded until the document is reopened.
+        // No-op while a download runs or the model is ready.
+        if (!provisionalPages.isEmpty()) {
+            KrakenOcr.ensureModelDownload(act);
+        }
         final List<Integer> list = currentList();
         if (position < 0) position = 0;
         if (position >= list.size()) position = list.size() - 1;
@@ -332,7 +514,8 @@ public final class DocReader {
         Ui.Screen screen = new Ui.Screen(act, docName);
         screen.line(doc.format + ". Total " + doc.pages.size() + " pages.");
         if (!doc.note.isEmpty()) screen.hint(doc.note);
-        if (ocrTotal > 0 && !ocrNeeded.isEmpty()) {
+        if (ocrTotal > 0 && (!ocrNeeded.isEmpty()
+                || !provisionalPages.isEmpty())) {
             screen.line(progressLine());
         } else if (ocrTotal > 0) {
             screen.line("All pages are ready.");
@@ -342,6 +525,12 @@ public final class DocReader {
                 + ", " + (position + 1) + " of " + list.size() + " selected");
         } else {
             screen.subheading("Page " + pageNo + " of " + doc.pages.size());
+        }
+        if (provisionalPages.contains(pageNo - 1)) {
+            screen.line("This page was read with standard OCR "
+                + "while the better Urdu model downloads, so it "
+                + "may have mistakes. It will be read again "
+                + "automatically when the model is ready.");
         }
         if (!page.title.isEmpty()) screen.line(page.title);
         for (String para : page.paragraphs) screen.line(para);
@@ -481,6 +670,8 @@ public final class DocReader {
         screen.button("Back", new Ui.Action() {
             public void run() { act.docBack(); }
         });
+        lastReaderScreen = screen;
+        lastReaderPage = pageNo;
         return screen;
     }
 

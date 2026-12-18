@@ -14,9 +14,26 @@ import java.util.regex.Pattern;
  * paragraph and copied text has no broken lines or broken words.
  *
  * Conservative by design: it never invents text and never joins
- * across a blank line (a real paragraph break), a heading/label
- * line (for example "Result:" or "Man of the Match:") or a list
- * item. Broken words are rejoined only in clear cases:
+ * across a heading/label line (for example "Result:" or "Man of
+ * the Match:") or into a list item. A blank line is normally a
+ * real paragraph break and is kept, BUT a blank line is not
+ * always a paragraph break: many PDFs emit one text object per
+ * visual line (DocParse.pdfText turns each ET into a blank
+ * line) and Tesseract hOCR often emits one ocr_par per visual
+ * line (Ocr.orderParagraphs joins those with blank lines), so
+ * on such pages every wrapped line arrives blank-line
+ * separated ("In reply, Gilgit" / "-" / "Baltistan managed",
+ * "total of 1" / "29/8"). Treating those blank lines as
+ * paragraph breaks was the v2.4.0 bug: the joining below never
+ * saw two lines together. So paragraphs() also joins across a
+ * blank line when the break is clearly mid-sentence (hyphen or
+ * fragment, lowercase continuation, comma/function-word ending,
+ * split number/score), and when most entries on the page end
+ * without sentence-ending punctuation the blank lines are
+ * really line breaks, so entries join until a sentence ends.
+ * A previous entry ending in . ! ? or the Urdu/Hindi full stop
+ * still breaks, as do headings and list items.
+ * Broken words are rejoined only in clear cases:
  *   "top-" + "scored"      -> "top-scored"  (compound keeps hyphen)
  *   "informa-" + "tion"    -> "information" (typeset hyphen dropped)
  *   "top" + "-" + "scored" -> "top-scored"  (hyphen on its own line)
@@ -34,16 +51,254 @@ import java.util.regex.Pattern;
 public final class Reflow {
     private Reflow() {}
 
-    /** Whole text -> paragraphs (blank line = paragraph break). */
+    /**
+     * Whole text -> paragraphs. Blank lines are paragraph
+     * breaks, except clear mid-sentence breaks (see class doc):
+     * those join, so one swipe reads a complete sentence or
+     * paragraph on every path (embedded PDF text, Tesseract
+     * OCR, Kraken lines, plain text, HTML), every language.
+     */
     public static List<String> paragraphs(String text) {
         List<String> out = new ArrayList<String>();
         if (text == null) return out;
         String norm = text.replace("\r\n", "\n").replace('\r', '\n')
             .replace("\f", "\n\n");
+        List<String> entries = new ArrayList<String>();
+        List<Boolean> blankBefore = new ArrayList<Boolean>();
         for (String block : norm.split("\n[ \t]*\n")) {
-            out.addAll(block(block));
+            List<String> blockEntries = block(block);
+            for (int i = 0; i < blockEntries.size(); i++) {
+                // Only the first entry of a block had a blank
+                // line before it (and not the very first entry).
+                blankBefore.add(Boolean.valueOf(
+                    i == 0 && !entries.isEmpty()));
+                entries.add(blockEntries.get(i));
+            }
+        }
+        boolean fragmented = isFragmented(entries);
+        for (int i = 0; i < entries.size(); i++) {
+            String entry = entries.get(i);
+            if (!out.isEmpty() && blankBefore.get(i).booleanValue()
+                    && mergeAcrossBlank(out.get(out.size() - 1),
+                        entry, fragmented)) {
+                int last = out.size() - 1;
+                if (isLoneHyphen(entry)) {
+                    // "Gilgit" / "-" / "Baltistan": park the
+                    // hyphen on the previous entry; the next
+                    // entry then joins by the hyphen rule.
+                    out.set(last, out.get(last) + "-");
+                } else {
+                    StringBuilder cur =
+                        new StringBuilder(out.get(last));
+                    appendJoined(cur, out.get(last), entry);
+                    out.set(last, repairJoined(cur.toString()));
+                }
+            } else {
+                out.add(entry);
+            }
         }
         return out;
+    }
+
+    /**
+     * True when blank lines on this page are really visual line
+     * breaks (one PDF text object or one hOCR paragraph per
+     * line): most prose entries end without sentence-ending
+     * punctuation. Headings, labels and list items do not
+     * count. A normal document, whose paragraphs end with a
+     * full stop, is not fragmented, so its blank lines stay
+     * paragraph breaks unless a break is clearly mid-sentence.
+     */
+    private static boolean isFragmented(List<String> entries) {
+        int prose = 0, noTerminal = 0;
+        for (String e : entries) {
+            if (isHeading(e) || isListItem(e)) continue;
+            prose++;
+            if (!endsTerminal(e)) noTerminal++;
+        }
+        return prose >= 3 && noTerminal >= 2
+            && noTerminal * 5 >= prose * 2;
+    }
+
+    /**
+     * May next join prev across a blank line? Only a clear
+     * mid-sentence break, or any non-terminal break on a
+     * fragmented (line-per-blank-line) page. Never into a
+     * heading or list item, never out of a heading without a
+     * value, and never past sentence-ending punctuation
+     * (abbreviations and initials excepted).
+     */
+    private static boolean mergeAcrossBlank(String prev,
+            String next, boolean fragmented) {
+        if (prev.isEmpty() || next.isEmpty()) return false;
+        if (isLoneHyphen(next)) return endsWithWordChar(prev);
+        if (isHeading(next) || isListItem(next)) return false;
+        // Fragment continuations, clear in any context.
+        if (endsWithHyphen(prev) && startsWithWordChar(next)) {
+            return true;
+        }
+        if (glueNoSpace(prev, next)) return true;
+        if (next.length() == 1 && isLowerLatin(next.charAt(0))
+                && next.charAt(0) != 'a' && next.charAt(0) != 'i'
+                && endsWithWordChar(prev)) return true;
+        if (prev.length() == 1 && isLowerLatin(prev.charAt(0))
+                && prev.charAt(0) != 'a' && prev.charAt(0) != 'i'
+                && startsWithLowerLatin(next)) return true;
+        if (endsTerminal(prev)) return endsAbbreviation(prev);
+        boolean prevHeading = isHeading(prev);
+        if (prevHeading) {
+            // "Result: Pakistan won by five" / "wickets ...":
+            // a label value may wrap; a bare label may not.
+            return headingHasValue(prev)
+                && (startsLower(next) || fragmented);
+        }
+        if (isListItem(prev)) {
+            return startsLower(next) || fragmented
+                || endsFunctionWord(prev) || endsMidSentence(prev);
+        }
+        if (startsLower(next)) return true;
+        if (endsMidSentence(prev)) return true;
+        if (endsFunctionWord(prev)) return true;
+        // Next entry opens with a conjunction/function word
+        // ("... " / "and ...", Urdu/Hindi "and ..."): a
+        // sentence does not start a paragraph that way here.
+        if (startsFunctionWord(next)) return true;
+        // "... in their allotted" / "20 overs.": a number
+        // continuing a prose line, not a heading.
+        if (startsDigit(next) && wordCount(prev) >= 2
+                && !isTitleCase(prev)) return true;
+        if (fragmented) return true;
+        // Caseless scripts (Urdu, Arabic, Hindi, Bengali,
+        // Punjabi) have no capital letter to signal a new
+        // paragraph: a long prose line ending without the
+        // full stop is a wrapped line. Short lines may be
+        // headings and stay separate.
+        if (wordCount(prev) >= 6 && isCaselessScript(prev)
+                && isCaselessScript(next)) return true;
+        // Sparse page: a short prose fragment that is not a
+        // title-case heading line ("The match ended" / "In a
+        // draw.") still joins; a short title-case line
+        // ("Match Summary", one name) stays its own entry.
+        return wordCount(prev) <= 5 && !isTitleCase(prev)
+            && endsLowerWord(prev);
+    }
+
+    /** Ends with sentence-ending punctuation (any language). */
+    private static boolean endsTerminal(String s) {
+        String t = stripClosers(s);
+        if (t.isEmpty()) return false;
+        char c = t.charAt(t.length() - 1);
+        return ".!?\u2026\u0964\u0965\u06d4\u061f"
+            .indexOf(c) >= 0
+            || c == '\u3002' || c == '\uff01' || c == '\uff1f'
+            || c == '\u0589' || c == '\u1362';
+    }
+
+    /** Ends mid-sentence: comma, semicolon or prose colon. */
+    private static boolean endsMidSentence(String s) {
+        String t = stripClosers(s);
+        if (t.isEmpty()) return false;
+        char c = t.charAt(t.length() - 1);
+        return c == ',' || c == ';' || c == ':' || c == '\u060c'
+            || c == '\u061b';
+    }
+
+    private static String stripClosers(String s) {
+        String t = s.trim();
+        while (!t.isEmpty()) {
+            char c = t.charAt(t.length() - 1);
+            if ("\"'\u201d\u2019\u00bb)]}".indexOf(c) < 0) break;
+            t = t.substring(0, t.length() - 1).trim();
+        }
+        return t;
+    }
+
+    /** "Mr." / "Dr." / "U.S." / initial "A." is not a break. */
+    private static boolean endsAbbreviation(String s) {
+        String t = stripClosers(s);
+        if (!t.endsWith(".")) return false;
+        String w = lastWord(t);
+        if (w.length() == 2
+                && Character.isUpperCase(w.charAt(0))) return true;
+        if (w.matches("([A-Za-z]\\.)+")) return true;
+        return ABBREVIATIONS.contains(
+            stripPunct(w).toLowerCase());
+    }
+
+    private static boolean endsFunctionWord(String s) {
+        String w = stripPunct(lastWord(stripClosers(s)));
+        return FUNCTION_WORDS.contains(w.toLowerCase())
+            || FUNCTION_WORDS.contains(w);
+    }
+
+    private static boolean startsFunctionWord(String s) {
+        String w = stripPunct(firstWord(s.trim()));
+        return FUNCTION_WORDS.contains(w.toLowerCase())
+            || FUNCTION_WORDS.contains(w);
+    }
+
+    private static boolean startsDigit(String s) {
+        String t = s.trim();
+        return !t.isEmpty() && Character.isDigit(t.charAt(0));
+    }
+
+    /** Mostly letters from a script without letter case. */
+    private static boolean isCaselessScript(String s) {
+        int caseless = 0, cased = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (!Character.isLetter(c)) continue;
+            if ((c >= 0x0590 && c <= 0x08FF)      // Hebrew/Arabic
+                    || (c >= 0x0900 && c <= 0x0D7F) // Indic scripts
+                    || (c >= 0x4E00 && c <= 0x9FFF)) { // CJK
+                caseless++;
+            } else {
+                cased++;
+            }
+        }
+        return caseless > 0 && caseless >= cased;
+    }
+
+    private static boolean startsLower(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (Character.isLetter(c)) {
+                return Character.isLowerCase(c);
+            }
+            if (Character.isDigit(c)) return false;
+        }
+        return false;
+    }
+
+    private static boolean endsLowerWord(String s) {
+        String w = stripPunct(lastWord(stripClosers(s)));
+        return !w.isEmpty() && Character.isLowerCase(w.charAt(0));
+    }
+
+    private static int wordCount(String s) {
+        String t = s.trim();
+        return t.isEmpty() ? 0 : t.split("\\s+").length;
+    }
+
+    /** Short line where every word is capitalised: heading-like. */
+    private static boolean isTitleCase(String s) {
+        String[] words = s.trim().split("\\s+");
+        if (words.length > 6) return false;
+        boolean anyUpper = false;
+        for (String w : words) {
+            String t = stripPunct(w);
+            if (t.isEmpty()) continue;
+            char c = t.charAt(0);
+            if (Character.isDigit(c)) continue;
+            if (Character.isUpperCase(c)) { anyUpper = true; continue; }
+            String lw = t.toLowerCase();
+            if (lw.equals("of") || lw.equals("the")
+                    || lw.equals("and") || lw.equals("in")
+                    || lw.equals("on") || lw.equals("for")
+                    || lw.equals("a") || lw.equals("an")) continue;
+            return false;
+        }
+        return anyUpper;
     }
 
     /**
@@ -154,7 +409,7 @@ public final class Reflow {
 
     private static boolean isLoneHyphen(String line) {
         return line.equals("-") || line.equals("\u2010")
-            || line.equals("\u2011");
+            || line.equals("\u2011") || line.equals("\u00ad");
     }
 
     /**
@@ -176,12 +431,16 @@ public final class Reflow {
     private static void appendJoined(StringBuilder cur, String prev,
             String next) {
         // Typeset hyphen at the end of the line: rejoin the word.
-        if (endsWithHyphen(prev) && startsWithWordChar(next)
-                && !isArabicScript(prev)) {
+        if (endsWithHyphen(prev) && startsWithWordChar(next)) {
             String left = lastWord(prev.substring(0, prev.length() - 1));
             String right = firstWord(next);
+            char hyphen = prev.charAt(prev.length() - 1);
             cur.setLength(cur.length() - 1); // drop the hyphen
-            if (keepHyphen(left, right)) cur.append('-');
+            // Soft hyphen is always a break mark, never kept.
+            // Arabic-script compounds keep their hyphen and
+            // glue with no space, like Latin compounds.
+            if (hyphen != '\u00ad' && (isArabicScript(prev)
+                    || keepHyphen(left, right))) cur.append('-');
             cur.append(next);
             return;
         }
@@ -401,7 +660,8 @@ public final class Reflow {
     private static boolean endsWithHyphen(String s) {
         if (s.isEmpty()) return false;
         char c = s.charAt(s.length() - 1);
-        return c == '-' || c == '\u2010' || c == '\u2011';
+        return c == '-' || c == '\u2010' || c == '\u2011'
+            || c == '\u00ad';
     }
 
     private static boolean endsWithWordChar(String s) {
@@ -474,6 +734,70 @@ public final class Reflow {
         + "wicket run runs over overs ball balls man men woman "
         + "handed arm leg length term day night year old new born "
         + "free proof tight wide deep high low level order");
+    /** Abbreviations whose full stop is not a sentence end. */
+    private static final Set<String> ABBREVIATIONS = set(
+        "mr mrs ms dr st prof sr jr vs etc approx dept fig figs "
+        + "no nos vol vols pp ed eds al inc ltd co gen sen govt "
+        + "capt lt col sgt");
+    /**
+     * Words a sentence cannot end with: a blank line after one
+     * of these is a wrapped line, not a paragraph break.
+     * English, Turkish and Urdu (Arabic script, escaped).
+     */
+    private static final Set<String> FUNCTION_WORDS = set(
+        "a an the of in on at to for with by from and or but as "
+        + "into over under after before between through during "
+        + "per via is are was were be been being has have had "
+        + "will would can could should may might must not than "
+        + "that this these those it its he she they we you his "
+        + "her their our your my him them us who whom which "
+        + "what when where while if so such more most other "
+        + "another each any all both few many much own same too "
+        + "very just also only even still already yet ve bir de "
+        + "da ile i\u00e7in gibi \u00e7ok "
+        + "\u06a9\u0627 \u06a9\u06cc \u06a9\u06d2 "
+        + "\u0645\u06cc\u06ba \u0646\u06d2 \u06a9\u0648 "
+        + "\u0633\u06d2 \u0627\u0648\u0631 \u067e\u0631 "
+        + "\u0628\u06be\u06cc \u062a\u06be\u0627 "
+        + "\u062a\u06be\u06cc \u062a\u06be\u06d2 "
+        + "\u06c1\u06d2 \u06c1\u06cc\u06ba \u06c1\u0648 "
+        + "\u06af\u0627 \u06af\u06cc \u06af\u06d2 "
+        + "\u0648\u0627\u0644\u0627 \u0648\u0627\u0644\u06cc "
+        + "\u0648\u0627\u0644\u06d2 \u06cc\u06c1 "
+        + "\u0648\u06c1 \u0627\u0633 \u0627\u0646 "
+        + "\u062c\u0648 \u06a9\u06c1 \u0646\u06c1 "
+        + "\u0646\u06c1\u06cc\u06ba \u0627\u06af\u0631 "
+        + "\u0645\u06af\u0631 \u0644\u06cc\u06a9\u0646 "
+        + "\u067e\u06be\u0631 \u0627\u0628 \u062c\u0628 "
+        + "\u062a\u0628 \u062a\u06a9 \u0644\u06cc\u06d2 "
+        + "\u0628\u0639\u062f \u067e\u06c1\u0644\u06d2 "
+        + "\u0633\u0627\u062a\u06be \u0628\u063a\u06cc\u0631 "
+        + "\u0914\u0930 \u092d\u0940 \u0915\u093e \u0915\u0940 "
+        + "\u0915\u0947 \u092e\u0947\u0902 \u0928\u0947 "
+        + "\u0915\u094b \u0938\u0947 \u092a\u0930 \u0925\u093e "
+        + "\u0925\u0940 \u0925\u0947 \u0939\u0948 \u0939\u0948\u0902 "
+        + "\u092f\u0939 \u0935\u0939 \u0907\u0938 \u0907\u0928 "
+        + "\u091c\u094b \u0915\u093f \u0928\u0939\u0940\u0902 "
+        + "\u0905\u0917\u0930 \u0932\u0947\u0915\u093f\u0928 "
+        + "\u092b\u093f\u0930 \u0905\u092c \u091c\u092c "
+        + "\u0924\u092c \u0924\u0915 \u0932\u093f\u090f "
+        + "\u092c\u093e\u0926 \u092a\u0939\u0932\u0947 "
+        + "\u0938\u093e\u0925 \u092c\u093f\u0928\u093e "
+        + "\u098f\u09ac\u0982 \u0993 \u0995\u09bf\u09a8\u09cd\u09a4\u09c1 "
+        + "\u09a4\u09ac\u09c7 \u09af\u09a6\u09bf \u09af\u0996\u09a8 "
+        + "\u09a4\u0996\u09a8 \u09aa\u09b0\u09cd\u09af\u09a8\u09cd\u09a4 "
+        + "\u099c\u09a8\u09cd\u09af \u09aa\u09b0\u09c7 "
+        + "\u0986\u0997\u09c7 \u09b8\u0999\u09cd\u0997\u09c7 "
+        + "\u099b\u09be\u09a1\u09bc\u09be "
+        + "\u0a05\u0a24\u0a47 \u0a35\u0a40 \u0a26\u0a3e "
+        + "\u0a26\u0a40 \u0a26\u0a47 \u0a35\u0a3f\u0a71\u0a1a "
+        + "\u0a28\u0a47 \u0a28\u0a42\u0a70 \u0a24\u0a4b\u0a02 "
+        + "\u0a2a\u0a30 \u0a38\u0a40 \u0a39\u0a48 \u0a39\u0a28 "
+        + "\u0a07\u0a39 \u0a09\u0a39 \u0a1c\u0a4b \u0a15\u0a3f "
+        + "\u0a28\u0a39\u0a40\u0a02 \u0a1c\u0a47 \u0a2b\u0a3f\u0a30 "
+        + "\u0a39\u0a41\u0a23 \u0a1c\u0a26\u0a4b\u0a02 "
+        + "\u0a24\u0a71\u0a15 \u0a32\u0a08 \u0a2c\u0a3e\u0a05\u0a26 "
+        + "\u0a2a\u0a39\u0a3f\u0a32\u0a3e\u0a02 \u0a28\u0a3e\u0a32");
     private static final Set<String> NUMBER_WORDS = set(
         "one two three four five six seven eight nine ten eleven "
         + "twelve thirteen fourteen fifteen sixteen seventeen "
