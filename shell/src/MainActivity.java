@@ -426,11 +426,14 @@ public class MainActivity extends Activity {
                     + "\u06cc\u06c1 \u0627\u067e\u0688\u06cc\u0679 \u0644\u0627\u0632\u0645\u06cc \u06c1\u06d2\u06d4 \u0627\u06cc\u067e \u0627\u0633\u062a\u0639\u0645\u0627\u0644 \u06a9\u0631\u0646\u06d2 \u06a9\u06d2 \u0644\u06cc\u06d2 Update now \u067e\u0631 \u0679\u06cc\u067e \u06a9\u0631\u06cc\u06ba\u06d4");
             }
         };
+        // Display first, then raise the gate (same UI thread,
+        // nothing can interleave). Lowering it for this one call
+        // also lets a repeat check restore the update screen if
+        // some other screen is somehow in front; every later
+        // navigation is blocked while the gate is up, so late
+        // boot/Home/VPN/storage screens cannot replace it.
+        updateGate = false;
         navResetScreen(screen);
-        // Gate up only after the screen is displayed (same UI
-        // thread, nothing can interleave); navResetScreen itself
-        // is blocked while the gate is up, so VPN/storage gates
-        // arriving late cannot replace the update screen either.
         updateGate = true;
     }
     private boolean installSettingsShown;
