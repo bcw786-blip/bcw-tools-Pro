@@ -117,7 +117,14 @@ public class MainActivity extends Activity {
             return;
         }
         try {
-            UpdateNotify.schedule(this);
+            // Deferred: JobScheduler IPC must not delay first screen.
+            final MainActivity self = this;
+            new android.os.Handler(android.os.Looper.getMainLooper())
+                .postDelayed(new Runnable() {
+                    public void run() {
+                        if (!self.isFinishing()) UpdateNotify.schedule(self);
+                    }
+                }, 2500);
             pendingAdminSection = adminSectionOf(getIntent());
             pendingDocUri = ApiClient.isAdmin() ? null
                 : DocReader.intentUri(getIntent());
@@ -187,11 +194,11 @@ public class MainActivity extends Activity {
         scrollView = new ScrollView(this);
         scrollView.setFillViewport(true);
         scrollView.setSoundEffectsEnabled(true);
+        // No splash screen build: first real screen is built in
+        // the same frame below (double build felt like loading).
         String appName = ApiClient.isAdmin() ? "BCW Admin" : "BCW Tools Pro";
         Ui.Screen splash = new Ui.Screen(this, appName);
-        splash.loading();
         current = new Entry(null, splash);
-        display(splash);
         if (pendingDocUri != null) {
             // Opened from Files/Share: go straight to the document,
             // no update prompt or login gate in the way.

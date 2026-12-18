@@ -189,12 +189,15 @@ public final class ApiClient {
     // structure and no secrets. Honest limit: on a rooted phone
     // or inside the running genuine app the data can still be
     // read; that is why only harmless own/UI data is cached.
+    private static SecretKey cachedKey;
     private static SecretKey cacheKey() throws Exception {
+        if (cachedKey != null) return cachedKey;
         KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
         ks.load(null);
         if (ks.containsAlias("bcw_cache_key")) {
-            return ((KeyStore.SecretKeyEntry)
+            cachedKey = ((KeyStore.SecretKeyEntry)
                 ks.getEntry("bcw_cache_key", null)).getSecretKey();
+            return cachedKey;
         }
         KeyGenerator gen = KeyGenerator.getInstance(
             KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
@@ -204,7 +207,8 @@ public final class ApiClient {
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
             .build());
-        return gen.generateKey();
+        cachedKey = gen.generateKey();
+        return cachedKey;
     }
     private static String encryptCache(String raw) {
         try {
@@ -327,7 +331,7 @@ public final class ApiClient {
         try {
             c = (HttpURLConnection) new URL(BASE + path).openConnection();
             c.setConnectTimeout(5000);
-            c.setReadTimeout(15000);
+            c.setReadTimeout(10000);
             c.setRequestMethod(method);
             c.setRequestProperty("Accept", "application/json");
             c.setRequestProperty("X-BCW-Client", APP_KIND + "/" + VERSION_NAME);

@@ -225,6 +225,7 @@ const PUBLIC_SELECT = `SELECT m.seq, m.id, m.user_id, m.body, m.created_at,
 
 export async function publicChatList(request, env, url) {
   const { user } = await requireApprovedUser(request, env);
+  await assertFeatureOn(env, "public-chat", "Public chat", user.id);
   await ensureChatTables(env);
   await ensureAdminsTable(env);
   const after = Number.parseInt(url.searchParams.get("after") || "", 10);
@@ -255,7 +256,7 @@ export async function publicChatList(request, env, url) {
 
 export async function publicChatSend(request, env) {
   const { user } = await requireApprovedUser(request, env);
-  await assertFeatureOn(env, "public-chat", "Public chat");
+  await assertFeatureOn(env, "public-chat", "Public chat", user.id);
   await ensureChatTables(env);
   if (await isMuted(env, user.id)) {
     throw new ApiError(403, "chat_muted",
@@ -630,7 +631,7 @@ export async function adminThreadList(request, env, url) {
 
 export async function adminThreadSend(request, env) {
   const { user } = await requireApprovedUser(request, env);
-  await assertFeatureOn(env, "message-admin-team", "Message Admin team");
+  await assertFeatureOn(env, "message-admin-team", "Message Admin team", user.id);
   await ensureChatTables(env);
   // Muted users may still message the admin team (by design), but a
   // member blocked from the admin thread cannot send text or voice.
@@ -907,7 +908,7 @@ async function assertVoiceDailyLimit(env, userId, sizeBytes) {
 /** Member sends a voice note to the admin team. */
 export async function adminThreadVoiceSend(request, env) {
   const { user } = await requireApprovedUser(request, env);
-  await assertFeatureOn(env, "message-admin-team", "Message Admin team");
+  await assertFeatureOn(env, "message-admin-team", "Message Admin team", user.id);
   await ensureChatTables(env);
   // Muted users may still message the admin team (by design), but a
   // member blocked from the admin thread cannot send voice either.

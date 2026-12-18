@@ -315,7 +315,15 @@ public final class AdminScreens {
         final android.widget.LinearLayout body = new android.widget.LinearLayout(act);
         body.setOrientation(android.widget.LinearLayout.VERTICAL);
         screen.add(body);
-        body.addView(Ui.loadingText(act));
+        // Instant dashboard (owner 2026-12-18: Admin took very
+        // long, swipe spun on nothing): paint the full section
+        // list at once from remembered rights + last counts in
+        // memory (empty counts on a cold start), never wait for
+        // the network to show something swipeable. Fresh counts
+        // repaint quietly behind it.
+        JSONObject lastStats = ApiClient.cached(act, "/api/admin/stats");
+        paintDashboard(act, screen, body,
+            lastStats == null ? new JSONObject() : lastStats);
         refreshDashboard(act, screen, body);
         screen.onResume = new Runnable() {
             public void run() { refreshDashboard(act, screen, body); }
@@ -325,7 +333,9 @@ public final class AdminScreens {
     private static void refreshDashboard(final MainActivity act,
                                          final Ui.Screen screen,
                                          final android.widget.LinearLayout body) {
-        // Refresh role/rights first, then stats; hide sections by rights.
+        // Rights and stats in PARALLEL (was: stats waited for
+        // /me, doubling the wait on mobile data). Dashboard is
+        // already painted; these only refresh it.
         ApiClient.get(act, "/api/admin/me", true, new ApiClient.Callback() {
             public void onOk(JSONObject data) {
                 if (!act.isCurrent(screen)) return;
@@ -336,23 +346,28 @@ public final class AdminScreens {
                     act.navReset(new Ui.Factory() {
                         public Ui.Screen create() { return forcedPassword(act); }
                     });
-                    return;
                 }
-                loadStats(act, screen, body);
             }
             public void onError(ApiClient.ApiException e) {
                 if (!act.isCurrent(screen)) return;
-                if (handle401(act, e)) return;
-                loadStats(act, screen, body); // cached rights still apply
+                handle401(act, e);
             }
         });
+        loadStats(act, screen, body);
     }
 
     private static void loadStats(final MainActivity act, final Ui.Screen screen,
                                   final android.widget.LinearLayout body) {
+        final JSONObject before = ApiClient.cached(act, "/api/admin/stats");
         ApiClient.get(act, "/api/admin/stats", true, new ApiClient.Callback() {
             public void onOk(JSONObject data) {
-                if (act.isCurrent(screen)) paintDashboard(act, screen, body, data);
+                if (!act.isCurrent(screen)) return;
+                // Cached copy already painted instantly; repaint
+                // only when counts really changed, so swipe focus
+                // is not thrown away for nothing.
+                if (before != null
+                        && before.toString().equals(data.toString())) return;
+                paintDashboard(act, screen, body, data);
             }
             public void onError(ApiClient.ApiException e) {
                 if (!act.isCurrent(screen)) return;

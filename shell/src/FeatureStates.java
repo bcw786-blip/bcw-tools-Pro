@@ -74,12 +74,27 @@ public final class FeatureStates {
         return defaultState(key);
     }
 
+    /** Admin-tagged member (server-confirmed, saved by
+     *  PublicScreens.saveUser): owner rule 2026-12-18, tagged
+     *  members may open/use Off/Hidden tools and features in
+     *  the public app for testing; ordinary members see
+     *  Coming soon / nothing, never the interior. */
+    public static boolean adminTagged(Context act) {
+        return !ApiClient.isAdmin()
+            && ApiClient.prefBool(act, "bcw_admin_tag");
+    }
+
     public static boolean isOn(Context act, String key) {
-        return ON.equals(state(act, key));
+        return adminTagged(act) || ON.equals(state(act, key));
     }
 
     public static boolean isHidden(Context act, String key) {
-        return HIDDEN.equals(state(act, key));
+        return !adminTagged(act) && HIDDEN.equals(state(act, key));
+    }
+
+    /** Raw state ignoring the Admin-tag testing access. */
+    public static boolean rawIsOn(Context act, String key) {
+        return ON.equals(state(act, key));
     }
 
     /** Spoken state words, for one-swipe labels. */

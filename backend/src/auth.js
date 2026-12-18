@@ -500,8 +500,10 @@ export async function reset(request, env) {
 
 export async function me(request, env) {
   const { user } = await requireUser(request, env);
+  const { isAdminTaggedUser } = await import("./db.js");
   return ok({
-    user: publicUser(user),
+    user: { ...publicUser(user),
+      adminTag: await isAdminTaggedUser(env, user.id) },
     status: user.status, // waiting screen polls this until "approved"
     ...(await publicSettings(env)),
   });

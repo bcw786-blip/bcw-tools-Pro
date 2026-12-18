@@ -20,7 +20,7 @@ import {
   all, first, run, rateLimit, logSecurityEvent, ensureCommunityTable,
   getCommunityModes, normalizeCommunityType, COMMUNITY_TYPES,
   ensureUsersApprovalBlockedColumn, approvalBlockedFor,
-  assertApprovalRequestsAllowed,
+  assertApprovalRequestsAllowed, isAdminTaggedUser,
 } from "./db.js";
 import { requireApprovedUser } from "./auth.js";
 import { requirePermission, maskUserContact } from "./admin.js";
@@ -226,6 +226,10 @@ export async function fetchVerifiedName(type, link) {
     }
     let name = metaContent(html, "og:title")
       || metaContent(html, "twitter:title");
+    const description = cleanString(
+      metaContent(html, "og:description")
+        || metaContent(html, "twitter:description")
+        || metaContent(html, "description"), 500);
     if (!name) {
       const m = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
       name = m ? decodeEntities(m[1]) : "";
@@ -235,9 +239,9 @@ export async function fetchVerifiedName(type, link) {
     }
     name = cleanString(name, 200);
     if (!name || GENERIC_TITLES.has(name.toLowerCase())) {
-      return { ok: false, name: "" };
+      return { ok: false, name: "", description: "" };
     }
-    return { ok: true, name };
+    return { ok: true, name, description };
   } catch {
     return { ok: false, name: "" };
   }
@@ -407,7 +411,8 @@ export async function submitCommunity(request, env) {
       "Choose WhatsApp group or YouTube channel first.");
   }
   const modes = await getCommunityModes(env);
-  if (modes[type] !== "on") {
+  if (modes[type] !== "on"
+      && !(await isAdminTaggedUser(env, user.id))) {
     throw new ApiError(403, "community_coming_soon", COMING_SOON_MESSAGE,
       { mode: modes[type], type });
   }
@@ -443,8 +448,17 @@ export async function submitCommunity(request, env) {
   const check = await fetchVerifiedName(type, link);
   if (!submittedName && !check.ok) {
     throw new ApiError(400, "name_required",
-      "Write the group or channel name. We could not read it from the link.");
+      type === "youtube_channel"
+        ? "We could not read the channel name from this link. "
+          + "Check the link, or write the channel name in the "
+          + "optional name field and send again."
+        : "Write the group name. We could not read it from the link.");
   }
+  // YouTube form is link-only: description comes from the link
+  // itself when the submitter left it empty.
+  const finalDescription = description
+    || (type === "youtube_channel" && check.ok
+      ? (check.description || "") : "");
   const now = nowIso();
   const id = crypto.randomUUID();
   await run(env,
@@ -453,7 +467,8 @@ export async function submitCommunity(request, env) {
         approx_members, members_as_of, status, user_id, created_at,
         fail_count, last_checked_at, last_check_ok)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, 0, ?, ?)`,
-    id, type, submittedName, check.ok ? check.name : "", link, description,
+    id, type, submittedName, check.ok ? check.name : "", link,
+    finalDescription,
     approxMembers, approxMembers === null ? null : now,
     user.id, now, now, check.ok ? 1 : 0);
   await logSecurityEvent(env, "community_submitted",

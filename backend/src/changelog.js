@@ -12,6 +12,14 @@
 
 export const CHANGELOG = [
   {
+    version: "2.5.3",
+    versionCode: 31,
+    seq: 28,
+    date: "18 Dec 2026",
+    changes: "Opening speed fixed, especially BCW Admin: the dashboard now appears at once with all its sections, and fresh counts arrive quietly behind it, instead of a blank screen while the app waited for the server. The public app also opens straighter to Home. Adding a YouTube channel is now simple: only the channel link is needed, and the app reads the channel name and description from the link itself. Name and description fields are optional now, and there is no member count question for channels. WhatsApp group adding stays as before.",
+    changesUr: "کھلنے کی رفتار درست ہو گئی ہے، خاص طور پر BCW Admin: ڈیش بورڈ اب تمام سیکشنوں کے ساتھ فوراً آ جاتا ہے، اور تازہ گنتی خاموشی سے پیچھے آ جاتی ہے، خالی اسکرین پر انتظار نہیں ہوتا۔ پبلک ایپ بھی سیدھا Home پر کھلتی ہے۔ YouTube چینل شامل کرنا اب آسان ہے: صرف چینل کا لنک چاہیے، نام اور تفصیل ایپ خود لنک سے پڑھ لیتی ہے۔ نام اور تفصیل کے خانے اب اختیاری ہیں، اور چینلز کے لیے ممبر گنتی نہیں پوچھی جاتی۔ WhatsApp گروپ شامل کرنا پہلے جیسا ہے۔",
+  },
+  {
     version: "2.5.2",
     versionCode: 30,
     seq: 27,

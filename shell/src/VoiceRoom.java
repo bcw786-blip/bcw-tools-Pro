@@ -66,19 +66,45 @@ public final class VoiceRoom {
     public static Button addHomeButton(final MainActivity act,
                                        final Ui.Screen screen) {
         if (FeatureStates.isHidden(act, FEATURE)) return null;
-        final boolean off = !FeatureStates.isOn(act, FEATURE);
+        // Raw state: while closed for the public the button
+        // still says coming soon even for Admin-tagged members
+        // (they may enter and listen; mic is Admin-app only).
+        final boolean off = !FeatureStates.rawIsOn(act, FEATURE);
         final Button btn = screen.button(off
                 ? "Live Voice Room, coming soon" : "Live Voice Room",
             new Ui.Action() {
                 public void run() {
-                    // Even while Off/Coming soon for the public,
-                    // try to enter: the server lets Admin-panel
-                    // users and Admin-tagged members in (tagged
-                    // members listen-only), and answers ordinary
-                    // members with the plain coming-soon message.
-                    act.navShow(new Ui.Factory() {
-                        public Ui.Screen create() { return room(act); }
-                    });
+                    if (!off) {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return room(act);
+                            }
+                        });
+                        return;
+                    }
+                    // Closed for the public: ask the server
+                    // FIRST. Admin-tagged members are let in
+                    // (listen-only); ordinary members hear only
+                    // the Coming soon notice here on Home, the
+                    // room structure never opens for them.
+                    ApiClient.get(act, "/api/voice-room/state", true,
+                        new ApiClient.Callback() {
+                            public void onOk(JSONObject data) {
+                                if (!act.isCurrent(screen)) return;
+                                act.navShow(new Ui.Factory() {
+                                    public Ui.Screen create() {
+                                        return room(act);
+                                    }
+                                });
+                            }
+                            public void onError(
+                                    ApiClient.ApiException e) {
+                                if (!act.isCurrent(screen)) return;
+                                screen.info(FeatureStates
+                                    .comingSoonNotice(
+                                        "Live Voice Room"));
+                            }
+                        });
                 }
             });
         if (!off) {

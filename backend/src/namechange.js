@@ -100,7 +100,7 @@ export async function myNameChange(request, env) {
 export async function requestNameChange(request, env) {
   const { user } = await requireApprovedUser(request, env);
   // Approval-request block: plain English + Urdu rejection.
-  await assertFeatureOn(env, "name-change", "Name change");
+  await assertFeatureOn(env, "name-change", "Name change", user.id);
   // Recognized admin (Admin tag ON): no approval block, no loop.
   const recognizedAdmin = await recognizedAdminForUser(env, user);
   if (!recognizedAdmin) await assertApprovalRequestsAllowed(env, user);

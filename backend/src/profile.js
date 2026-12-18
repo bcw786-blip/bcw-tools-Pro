@@ -651,7 +651,7 @@ export async function saveMyProfile(request, env) {
   if (submitted.name !== undefined
       && submitted.name !== currentValues.name) {
     try {
-      await assertFeatureOn(env, "name-change", "Name change");
+      await assertFeatureOn(env, "name-change", "Name change", current.id);
     } catch (err) {
       await applyImmediate();
       throw err;

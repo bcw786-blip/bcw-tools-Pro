@@ -61,6 +61,10 @@ public final class PublicScreens {
             // previous account's gender into the new one.
             ApiClient.putPref(act, "bcw_user_gender", "");
         }
+        if (user.has("adminTag")) {
+            ApiClient.putPrefBool(act, "bcw_admin_tag",
+                ApiClient.b(user, "adminTag"));
+        }
         ApiClient.putPref(act, "bcw_user_name", ApiClient.s(user, "name"));
         ApiClient.putPref(act, "bcw_user_email", email);
         String whatsapp = ApiClient.s(user, "whatsapp");
@@ -1006,6 +1010,15 @@ public final class PublicScreens {
         final boolean chatComingSoon = !publicChatHidden && !adminChatHidden
             && !FeatureStates.isOn(act, "public-chat")
             && !FeatureStates.isOn(act, "message-admin-team");
+        // My profile at the very top of Home, label only
+        // (owner 2026-12-18); details are inside.
+        screen.button("My profile", new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() { return myProfile(act); }
+                });
+            }
+        });
         final Button chatBtn;
         if (publicChatHidden && adminChatHidden) {
             chatBtn = null;
@@ -1066,14 +1079,6 @@ public final class PublicScreens {
         });
         screen.hint("Document Reader, notepad, calculator, voice recorder, "
             + "file manager, audio and video editors, and more.");
-        screen.button(Lang.t(act, "myProfileButton"), new Ui.Action() {
-            public void run() {
-                act.navShow(new Ui.Factory() {
-                    public Ui.Screen create() { return myProfile(act); }
-                });
-            }
-        });
-
         final boolean joinHidden =
             FeatureStates.isHidden(act, "join-section");
         final boolean joinComingSoon =
@@ -2359,58 +2364,83 @@ public final class PublicScreens {
         final boolean whatsapp = isWhatsappCommunity(type);
         final Ui.Screen screen = new Ui.Screen(act, whatsapp
             ? "Add your WhatsApp group" : "Add your YouTube channel");
-        screen.hint("Send it for approval. An admin will check the "
-            + "name and link. It will appear in the list only after "
-            + "approval.");
-        screen.line("If you revoke or change the link, or change "
-            + "the group/channel name, the app will remove it from "
-            + "the list automatically. You will need to submit again "
-            + "for approval.");
+        screen.hint(whatsapp
+            ? "Send it for approval. An admin will check the "
+                + "name and link. It will appear in the list only "
+                + "after approval."
+            : "Only your channel link is needed. The app reads "
+                + "the channel name and description from the link "
+                + "itself. An admin will check it, and it will "
+                + "appear in the list only after approval.");
+        screen.line(whatsapp
+            ? "If you revoke or change the invite link, or change "
+                + "the group name, the app will remove it from the "
+                + "list automatically. You will need to submit "
+                + "again for approval."
+            : "If the channel link changes or the channel is "
+                + "removed, this listing may be removed "
+                + "automatically. You can submit the new link "
+                + "again for approval.");
         final android.widget.TextView approvalNotice =
             Ui.lineText(act, APPROVAL_BLOCKED_NOTICE);
         approvalNotice.setVisibility(View.GONE);
         screen.add(approvalNotice);
+        // YouTube: link first and only required field; name and
+        // description are optional fallbacks used only if the
+        // app cannot read them from the link. No member count.
+        final EditText linkField = whatsapp ? null : screen.field(
+            "YouTube channel link", Ui.INPUT_TEXT,
+            "Paste the full link, for example "
+                + "https://www.youtube.com/@yourchannel");
         final EditText nameField = screen.field(whatsapp
-                ? "WhatsApp group name" : "YouTube channel name",
-            Ui.INPUT_TEXT);
-        final EditText linkField = screen.field(whatsapp
-                ? "WhatsApp group invite link" : "YouTube channel link",
-            Ui.INPUT_TEXT, whatsapp
-                ? "Paste the full link, for example "
-                    + "https://chat.whatsapp.com/AbCdEfGh"
-                : "Paste the full link, for example "
-                    + "https://www.youtube.com/@yourchannel");
-        final EditText descriptionField = screen.field("Description",
+                ? "WhatsApp group name"
+                : "Channel name, optional",
+            Ui.INPUT_TEXT, whatsapp ? null
+                : "Leave empty. The app reads the name from the "
+                    + "link. Write it only if you want.");
+        final EditText waLinkField = whatsapp ? screen.field(
+            "WhatsApp group invite link", Ui.INPUT_TEXT,
+            "Paste the full link, for example "
+                + "https://chat.whatsapp.com/AbCdEfGh") : null;
+        final EditText descriptionField = screen.field(whatsapp
+                ? "Description" : "Description, optional",
             Ui.INPUT_MULTILINE, whatsapp
                 ? "What is this group about? Who can join?"
-                : "What is this channel about? Who should watch?");
-        final EditText membersField = screen.field(
+                : "Leave empty. The app reads the description "
+                    + "from the link. Write your own only if you "
+                    + "want.");
+        final EditText membersField = whatsapp ? screen.field(
             "Approximate members, optional", Ui.INPUT_NUMBER,
-            "Only if you know. For example, 250.");
+            "Only if you know. For example, 250.") : null;
         screen.placeStatus();
         final Button[] sendBtn = new Button[1];
         sendBtn[0] = screen.button("Send for approval", new Ui.Action() {
             public void run() {
                 String name = nameField.getText().toString().trim();
-                String link = linkField.getText().toString().trim();
+                final EditText linkBox = whatsapp ? waLinkField : linkField;
+                String link = linkBox.getText().toString().trim();
                 String description =
                     descriptionField.getText().toString().trim();
-                String members = membersField.getText().toString().trim();
-                if (name.isEmpty() || link.isEmpty()
-                        || description.isEmpty()) {
-                    screen.err((whatsapp
-                            ? "WhatsApp group name. WhatsApp group "
-                                + "invite link. Description."
-                            : "YouTube channel name. YouTube channel "
-                                + "link. Description.")
-                        + " All three are needed.");
+                String members = membersField == null ? ""
+                    : membersField.getText().toString().trim();
+                if (whatsapp && (name.isEmpty() || link.isEmpty()
+                        || description.isEmpty())) {
+                    screen.err("WhatsApp group name. WhatsApp group "
+                        + "invite link. Description. "
+                        + "All three are needed.");
+                    return;
+                }
+                if (!whatsapp && link.isEmpty()) {
+                    screen.err("YouTube channel link. "
+                        + "Only the link is needed.");
+                    linkBox.requestFocus();
                     return;
                 }
                 if (!link.startsWith("https://")
                         && !link.startsWith("http://")) {
                     screen.err("The link must start with https:// "
                         + "Paste the full link.");
-                    linkField.requestFocus();
+                    linkBox.requestFocus();
                     return;
                 }
                 JSONObject payload = ApiClient.body(
@@ -2446,9 +2476,16 @@ public final class PublicScreens {
                             if ("approval_blocked".equals(e.code)) {
                                 approvalNotice.setVisibility(View.VISIBLE);
                                 nameField.setEnabled(false);
-                                linkField.setEnabled(false);
+                                if (linkField != null) {
+                                    linkField.setEnabled(false);
+                                }
+                                if (waLinkField != null) {
+                                    waLinkField.setEnabled(false);
+                                }
                                 descriptionField.setEnabled(false);
-                                membersField.setEnabled(false);
+                                if (membersField != null) {
+                                    membersField.setEnabled(false);
+                                }
                                 sendBtn[0].setEnabled(false);
                             } else {
                                 sendBtn[0].setEnabled(true);
@@ -2467,9 +2504,14 @@ public final class PublicScreens {
                     if (ApiClient.b(data, "approvalBlocked")) {
                         approvalNotice.setVisibility(View.VISIBLE);
                         nameField.setEnabled(false);
-                        linkField.setEnabled(false);
+                        if (linkField != null) linkField.setEnabled(false);
+                        if (waLinkField != null) {
+                            waLinkField.setEnabled(false);
+                        }
                         descriptionField.setEnabled(false);
-                        membersField.setEnabled(false);
+                        if (membersField != null) {
+                            membersField.setEnabled(false);
+                        }
                         sendBtn[0].setEnabled(false);
                     }
                 }

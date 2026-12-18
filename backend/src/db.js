@@ -634,10 +634,31 @@ export async function setFeatureStates(env, partial) {
   return getFeatureStates(env);
 }
 
-/** Throw a plain coming-soon error when a feature is not on. */
-export async function assertFeatureOn(env, key, label) {
+/** Admin-tagged member? (owner rule 2026-12-18: tagged members
+ *  may open/use Off/Hidden tools and features in the public app
+ *  for testing before they open for everyone; ordinary members
+ *  get Coming soon / nothing. Voice room closed-state mic rule
+ *  is separate, in voiceroom.js.) */
+export async function isAdminTaggedUser(env, userId) {
+  if (!userId) return false;
+  try {
+    const row = await first(env,
+      `SELECT a.id FROM admins a JOIN users u ON u.id = a.linked_user_id
+        WHERE a.linked_user_id = ? AND a.status = 'active'
+          AND a.show_admin_tag = 1
+          AND a.identity_confirmed_at IS NOT NULL
+          AND lower(a.email) = lower(u.email)
+          AND u.email_verified_at IS NOT NULL`, userId);
+    return Boolean(row);
+  } catch { return false; }
+}
+
+/** Throw a plain coming-soon error when a feature is not on.
+ *  Admin-tagged members pass (testing access, see above). */
+export async function assertFeatureOn(env, key, label, userId = null) {
   const states = await getFeatureStates(env);
-  if (states[key] !== "on") {
+  if (states[key] !== "on"
+      && !(await isAdminTaggedUser(env, userId))) {
     throw new ApiError(403, "feature_coming_soon",
       `${label} is coming soon. It is not open yet. `
       + "یہ سہولت جلد آ رہی ہے، ابھی کھلی نہیں ہے۔");
