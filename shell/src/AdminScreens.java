@@ -671,6 +671,8 @@ public final class AdminScreens {
                     int n = profileChangeCount(r);
                     String label = "Profile approval, " + name + ", "
                         + n + (n == 1 ? " change" : " changes")
+                        + ". " + countryLine(r, "", "",
+                            ApiClient.s(r, "whatsapp"))
                         + ". Sent: " + ApiClient.fmtDate(
                             ApiClient.s(r, "createdAt"));
                     addButton(act, body, label, new Ui.Action() {
@@ -704,6 +706,9 @@ public final class AdminScreens {
         if (!email.isEmpty()) screen.line("Email: " + email);
         String whatsapp = ApiClient.s(request, "whatsapp");
         if (!whatsapp.isEmpty()) screen.line("WhatsApp: " + whatsapp);
+        // Country always (owner rule), even when no city is known
+        // and even when the number above is hidden for this admin.
+        screen.line(countryLine(request, "", "", whatsapp));
         screen.line("Sent: " + ApiClient.fmtDate(
             ApiClient.s(request, "createdAt")));
         screen.subheading("Submitted changes, old to new");
@@ -1083,6 +1088,8 @@ public final class AdminScreens {
         if (!submitterWhatsapp.isEmpty()) {
             screen.line("Submitter WhatsApp: " + submitterWhatsapp);
         }
+        screen.line(countryLine(item, "submitter", "",
+            submitterWhatsapp));
         final boolean submitterApprovalBlocked =
             ApiClient.b(item, "submitterApprovalBlocked")
                 || ApiClient.b(item, "approvalBlocked");
@@ -1205,7 +1212,9 @@ public final class AdminScreens {
         String[] keys = {"id", "type", "submittedName", "verifiedName",
             "link", "description", "approxMembers", "membersAsOf",
             "userId", "submitterName", "submitterEmail",
-            "submitterWhatsapp", "submitterApprovalBlocked",
+            "submitterWhatsapp", "submitterCountryCode",
+            "submitterCountryName", "submitterCountrySource",
+            "submitterCountryLabel", "submitterApprovalBlocked",
             "approvalBlocked", "createdAt", "status"};
         for (String key : keys) {
             if (source.has(key)) {
@@ -1276,6 +1285,413 @@ public final class AdminScreens {
         return p;
     }
 
+    // ---------- country (owner rule 2026-12-18) ----------
+    // Every user opened in BCW Admin shows their country, even when
+    // no city is known. The backend sends countryCode / countryName /
+    // countrySource / countryLabel, computed before phone masking,
+    // so a team admin without viewPhone still sees the country (and
+    // only the country). Source is labelled honestly: connection
+    // country is "Country: Pakistan", a country known only from the
+    // WhatsApp dial code is "Country from phone code: India", and
+    // neither is "Country: not known yet" (it fills in on the user's
+    // next login or visit). The table below is only a fallback for
+    // an older backend: it mirrors backend/src/country.js (same
+    // generator) and can only use a number this admin may see.
+    // {dial prefix without '+', ISO code, English name}; longest
+    // prefix first, so +1242 Bahamas beats +1 United States and
+    // +76/+77 Kazakhstan beat +7 Russia. Empty prefix = name only.
+    private static final String[][] COUNTRY_TABLE = {
+        {"3906698", "VA", "Vatican City"},
+        {"2125288", "EH", "Western Sahara"},
+        {"2125289", "EH", "Western Sahara"},
+        {"6189162", "CC", "Cocos Islands"},
+        {"6189164", "CX", "Christmas Island"},
+        {"441481", "GG", "Guernsey"},
+        {"441534", "JE", "Jersey"},
+        {"441624", "IM", "Isle of Man"},
+        {"262269", "YT", "Mayotte"},
+        {"262639", "YT", "Mayotte"},
+        {"35818", "AX", "Aland Islands"},
+        {"1204", "CA", "Canada"},
+        {"1226", "CA", "Canada"},
+        {"1236", "CA", "Canada"},
+        {"1249", "CA", "Canada"},
+        {"1250", "CA", "Canada"},
+        {"1289", "CA", "Canada"},
+        {"1306", "CA", "Canada"},
+        {"1343", "CA", "Canada"},
+        {"1365", "CA", "Canada"},
+        {"1367", "CA", "Canada"},
+        {"1403", "CA", "Canada"},
+        {"1416", "CA", "Canada"},
+        {"1418", "CA", "Canada"},
+        {"1431", "CA", "Canada"},
+        {"1437", "CA", "Canada"},
+        {"1438", "CA", "Canada"},
+        {"1450", "CA", "Canada"},
+        {"1506", "CA", "Canada"},
+        {"1514", "CA", "Canada"},
+        {"1519", "CA", "Canada"},
+        {"1548", "CA", "Canada"},
+        {"1579", "CA", "Canada"},
+        {"1581", "CA", "Canada"},
+        {"1587", "CA", "Canada"},
+        {"1604", "CA", "Canada"},
+        {"1613", "CA", "Canada"},
+        {"1639", "CA", "Canada"},
+        {"1647", "CA", "Canada"},
+        {"1672", "CA", "Canada"},
+        {"1705", "CA", "Canada"},
+        {"1709", "CA", "Canada"},
+        {"1778", "CA", "Canada"},
+        {"1780", "CA", "Canada"},
+        {"1782", "CA", "Canada"},
+        {"1807", "CA", "Canada"},
+        {"1819", "CA", "Canada"},
+        {"1825", "CA", "Canada"},
+        {"1867", "CA", "Canada"},
+        {"1873", "CA", "Canada"},
+        {"1902", "CA", "Canada"},
+        {"1905", "CA", "Canada"},
+        {"1242", "BS", "Bahamas"},
+        {"1246", "BB", "Barbados"},
+        {"1264", "AI", "Anguilla"},
+        {"1268", "AG", "Antigua and Barbuda"},
+        {"1284", "VG", "British Virgin Islands"},
+        {"1340", "VI", "US Virgin Islands"},
+        {"1345", "KY", "Cayman Islands"},
+        {"1441", "BM", "Bermuda"},
+        {"1473", "GD", "Grenada"},
+        {"1649", "TC", "Turks and Caicos Islands"},
+        {"1664", "MS", "Montserrat"},
+        {"1670", "MP", "Northern Mariana Islands"},
+        {"1671", "GU", "Guam"},
+        {"1684", "AS", "American Samoa"},
+        {"1721", "SX", "Sint Maarten"},
+        {"1758", "LC", "Saint Lucia"},
+        {"1767", "DM", "Dominica"},
+        {"1784", "VC", "Saint Vincent and the Grenadines"},
+        {"1787", "PR", "Puerto Rico"},
+        {"1939", "PR", "Puerto Rico"},
+        {"1809", "DO", "Dominican Republic"},
+        {"1829", "DO", "Dominican Republic"},
+        {"1849", "DO", "Dominican Republic"},
+        {"1868", "TT", "Trinidad and Tobago"},
+        {"1869", "KN", "Saint Kitts and Nevis"},
+        {"1876", "JM", "Jamaica"},
+        {"1658", "JM", "Jamaica"},
+        {"4779", "SJ", "Svalbard and Jan Mayen"},
+        {"6723", "NF", "Norfolk Island"},
+        {"6721", "AQ", "Antarctica"},
+        {"5999", "CW", "Curacao"},
+        {"5997", "BQ", "Caribbean Netherlands"},
+        {"880", "BD", "Bangladesh"},
+        {"977", "NP", "Nepal"},
+        {"975", "BT", "Bhutan"},
+        {"960", "MV", "Maldives"},
+        {"971", "AE", "United Arab Emirates"},
+        {"966", "SA", "Saudi Arabia"},
+        {"974", "QA", "Qatar"},
+        {"965", "KW", "Kuwait"},
+        {"968", "OM", "Oman"},
+        {"973", "BH", "Bahrain"},
+        {"964", "IQ", "Iraq"},
+        {"967", "YE", "Yemen"},
+        {"962", "JO", "Jordan"},
+        {"961", "LB", "Lebanon"},
+        {"963", "SY", "Syria"},
+        {"972", "IL", "Israel"},
+        {"970", "PS", "Palestine"},
+        {"353", "IE", "Ireland"},
+        {"351", "PT", "Portugal"},
+        {"352", "LU", "Luxembourg"},
+        {"358", "FI", "Finland"},
+        {"354", "IS", "Iceland"},
+        {"420", "CZ", "Czechia"},
+        {"421", "SK", "Slovakia"},
+        {"359", "BG", "Bulgaria"},
+        {"385", "HR", "Croatia"},
+        {"386", "SI", "Slovenia"},
+        {"387", "BA", "Bosnia and Herzegovina"},
+        {"381", "RS", "Serbia"},
+        {"382", "ME", "Montenegro"},
+        {"389", "MK", "North Macedonia"},
+        {"355", "AL", "Albania"},
+        {"383", "XK", "Kosovo"},
+        {"372", "EE", "Estonia"},
+        {"371", "LV", "Latvia"},
+        {"370", "LT", "Lithuania"},
+        {"380", "UA", "Ukraine"},
+        {"375", "BY", "Belarus"},
+        {"373", "MD", "Moldova"},
+        {"995", "GE", "Georgia"},
+        {"374", "AM", "Armenia"},
+        {"994", "AZ", "Azerbaijan"},
+        {"357", "CY", "Cyprus"},
+        {"356", "MT", "Malta"},
+        {"376", "AD", "Andorra"},
+        {"377", "MC", "Monaco"},
+        {"378", "SM", "San Marino"},
+        {"423", "LI", "Liechtenstein"},
+        {"350", "GI", "Gibraltar"},
+        {"298", "FO", "Faroe Islands"},
+        {"299", "GL", "Greenland"},
+        {"218", "LY", "Libya"},
+        {"216", "TN", "Tunisia"},
+        {"213", "DZ", "Algeria"},
+        {"212", "MA", "Morocco"},
+        {"249", "SD", "Sudan"},
+        {"211", "SS", "South Sudan"},
+        {"251", "ET", "Ethiopia"},
+        {"291", "ER", "Eritrea"},
+        {"253", "DJ", "Djibouti"},
+        {"252", "SO", "Somalia"},
+        {"254", "KE", "Kenya"},
+        {"255", "TZ", "Tanzania"},
+        {"256", "UG", "Uganda"},
+        {"250", "RW", "Rwanda"},
+        {"257", "BI", "Burundi"},
+        {"258", "MZ", "Mozambique"},
+        {"260", "ZM", "Zambia"},
+        {"263", "ZW", "Zimbabwe"},
+        {"265", "MW", "Malawi"},
+        {"267", "BW", "Botswana"},
+        {"264", "NA", "Namibia"},
+        {"266", "LS", "Lesotho"},
+        {"268", "SZ", "Eswatini"},
+        {"261", "MG", "Madagascar"},
+        {"230", "MU", "Mauritius"},
+        {"248", "SC", "Seychelles"},
+        {"269", "KM", "Comoros"},
+        {"262", "RE", "Reunion"},
+        {"244", "AO", "Angola"},
+        {"243", "CD", "DR Congo"},
+        {"242", "CG", "Congo"},
+        {"241", "GA", "Gabon"},
+        {"240", "GQ", "Equatorial Guinea"},
+        {"237", "CM", "Cameroon"},
+        {"236", "CF", "Central African Republic"},
+        {"235", "TD", "Chad"},
+        {"234", "NG", "Nigeria"},
+        {"227", "NE", "Niger"},
+        {"223", "ML", "Mali"},
+        {"226", "BF", "Burkina Faso"},
+        {"222", "MR", "Mauritania"},
+        {"221", "SN", "Senegal"},
+        {"220", "GM", "Gambia"},
+        {"245", "GW", "Guinea-Bissau"},
+        {"224", "GN", "Guinea"},
+        {"232", "SL", "Sierra Leone"},
+        {"231", "LR", "Liberia"},
+        {"225", "CI", "Ivory Coast"},
+        {"233", "GH", "Ghana"},
+        {"228", "TG", "Togo"},
+        {"229", "BJ", "Benin"},
+        {"238", "CV", "Cabo Verde"},
+        {"239", "ST", "Sao Tome and Principe"},
+        {"290", "SH", "Saint Helena"},
+        {"246", "IO", "British Indian Ocean Territory"},
+        {"852", "HK", "Hong Kong"},
+        {"853", "MO", "Macao"},
+        {"886", "TW", "Taiwan"},
+        {"850", "KP", "North Korea"},
+        {"976", "MN", "Mongolia"},
+        {"855", "KH", "Cambodia"},
+        {"856", "LA", "Laos"},
+        {"673", "BN", "Brunei"},
+        {"670", "TL", "Timor-Leste"},
+        {"998", "UZ", "Uzbekistan"},
+        {"993", "TM", "Turkmenistan"},
+        {"992", "TJ", "Tajikistan"},
+        {"996", "KG", "Kyrgyzstan"},
+        {"675", "PG", "Papua New Guinea"},
+        {"679", "FJ", "Fiji"},
+        {"677", "SB", "Solomon Islands"},
+        {"678", "VU", "Vanuatu"},
+        {"687", "NC", "New Caledonia"},
+        {"689", "PF", "French Polynesia"},
+        {"685", "WS", "Samoa"},
+        {"676", "TO", "Tonga"},
+        {"686", "KI", "Kiribati"},
+        {"691", "FM", "Micronesia"},
+        {"692", "MH", "Marshall Islands"},
+        {"680", "PW", "Palau"},
+        {"674", "NR", "Nauru"},
+        {"688", "TV", "Tuvalu"},
+        {"682", "CK", "Cook Islands"},
+        {"683", "NU", "Niue"},
+        {"690", "TK", "Tokelau"},
+        {"681", "WF", "Wallis and Futuna"},
+        {"502", "GT", "Guatemala"},
+        {"501", "BZ", "Belize"},
+        {"503", "SV", "El Salvador"},
+        {"504", "HN", "Honduras"},
+        {"505", "NI", "Nicaragua"},
+        {"506", "CR", "Costa Rica"},
+        {"507", "PA", "Panama"},
+        {"509", "HT", "Haiti"},
+        {"297", "AW", "Aruba"},
+        {"590", "GP", "Guadeloupe"},
+        {"596", "MQ", "Martinique"},
+        {"594", "GF", "French Guiana"},
+        {"508", "PM", "Saint Pierre and Miquelon"},
+        {"500", "FK", "Falkland Islands"},
+        {"593", "EC", "Ecuador"},
+        {"591", "BO", "Bolivia"},
+        {"595", "PY", "Paraguay"},
+        {"598", "UY", "Uruguay"},
+        {"592", "GY", "Guyana"},
+        {"597", "SR", "Suriname"},
+        {"92", "PK", "Pakistan"},
+        {"91", "IN", "India"},
+        {"93", "AF", "Afghanistan"},
+        {"94", "LK", "Sri Lanka"},
+        {"98", "IR", "Iran"},
+        {"90", "TR", "Turkey"},
+        {"44", "GB", "United Kingdom"},
+        {"33", "FR", "France"},
+        {"49", "DE", "Germany"},
+        {"39", "IT", "Italy"},
+        {"34", "ES", "Spain"},
+        {"31", "NL", "Netherlands"},
+        {"32", "BE", "Belgium"},
+        {"41", "CH", "Switzerland"},
+        {"43", "AT", "Austria"},
+        {"45", "DK", "Denmark"},
+        {"46", "SE", "Sweden"},
+        {"47", "NO", "Norway"},
+        {"48", "PL", "Poland"},
+        {"36", "HU", "Hungary"},
+        {"30", "GR", "Greece"},
+        {"40", "RO", "Romania"},
+        {"76", "KZ", "Kazakhstan"},
+        {"77", "KZ", "Kazakhstan"},
+        {"20", "EG", "Egypt"},
+        {"27", "ZA", "South Africa"},
+        {"86", "CN", "China"},
+        {"81", "JP", "Japan"},
+        {"82", "KR", "South Korea"},
+        {"84", "VN", "Vietnam"},
+        {"66", "TH", "Thailand"},
+        {"60", "MY", "Malaysia"},
+        {"65", "SG", "Singapore"},
+        {"62", "ID", "Indonesia"},
+        {"63", "PH", "Philippines"},
+        {"95", "MM", "Myanmar"},
+        {"61", "AU", "Australia"},
+        {"64", "NZ", "New Zealand"},
+        {"52", "MX", "Mexico"},
+        {"53", "CU", "Cuba"},
+        {"55", "BR", "Brazil"},
+        {"54", "AR", "Argentina"},
+        {"56", "CL", "Chile"},
+        {"57", "CO", "Colombia"},
+        {"51", "PE", "Peru"},
+        {"58", "VE", "Venezuela"},
+        {"1", "US", "United States"},
+        {"7", "RU", "Russia"},
+        {"", "BV", "Bouvet Island"},
+        {"", "HM", "Heard Island and McDonald Islands"},
+        {"", "GS", "South Georgia and the South Sandwich Islands"},
+        {"", "TF", "French Southern Territories"},
+        {"", "UM", "United States Minor Outlying Islands"},
+        {"", "BL", "Saint Barthelemy"},
+        {"", "MF", "Saint Martin"},
+    };
+    private static String countryNameForCode(String code) {
+        if (code == null) return "";
+        String c = code.trim().toUpperCase(java.util.Locale.ENGLISH);
+        if ("UK".equals(c)) c = "GB"; // legacy alias
+        if (c.length() != 2 || "XX".equals(c) || "ZZ".equals(c)
+                || "XA".equals(c) || "QO".equals(c) || "T1".equals(c)
+                || "A1".equals(c) || "A2".equals(c) || "EU".equals(c)) {
+            return "";
+        }
+        for (String[] row : COUNTRY_TABLE) {
+            if (row[1].equals(c)) return row[2];
+        }
+        String name = new java.util.Locale("", c)
+            .getDisplayCountry(java.util.Locale.ENGLISH);
+        return name == null || name.equals(c) ? "" : name;
+    }
+    /** WhatsApp number -> country name from its dial code, or "". */
+    private static String countryNameFromPhone(String whatsapp) {
+        if (whatsapp == null) return "";
+        String raw = whatsapp.trim();
+        // Masked ("Hidden (no permission)") or local-format numbers
+        // are never guessed at.
+        if (!raw.startsWith("+") && !raw.startsWith("00")) return "";
+        String digits = raw.replaceAll("\\D", "");
+        if (digits.startsWith("00")) digits = digits.substring(2);
+        if (digits.length() < 7) return "";
+        for (String[] row : COUNTRY_TABLE) {
+            if (!row[0].isEmpty() && digits.startsWith(row[0])) {
+                return row[2];
+            }
+        }
+        return "";
+    }
+    /**
+     * {label, value} country row for one user-shaped object (user,
+     * profile-approval request, community item with prefix
+     * "submitter", chat thread, visit). Copy text built from these
+     * rows reads exactly "Country: Pakistan" /
+     * "Country from phone code: India" / "Country: not known yet".
+     * connectionCode is the stored cf code when the object carries
+     * one outside the country fields (location.country, visit
+     * country); whatsapp is read only when visible to this admin.
+     */
+    private static String[] countryRow(JSONObject obj, String prefix,
+                                       String connectionCode,
+                                       String whatsapp) {
+        String label = ApiClient.s(obj, prefix + "CountryLabel");
+        if (prefix.isEmpty() && label.isEmpty()) {
+            label = ApiClient.s(obj, "countryLabel");
+        }
+        String name = ApiClient.s(obj, prefix + "CountryName");
+        if (prefix.isEmpty() && name.isEmpty()) {
+            name = ApiClient.s(obj, "countryName");
+        }
+        String source = ApiClient.s(obj, prefix + "CountrySource");
+        if (prefix.isEmpty() && source.isEmpty()) {
+            source = ApiClient.s(obj, "countrySource");
+        }
+        if (!label.isEmpty()) {
+            int cut = label.indexOf(": ");
+            if (cut > 0) {
+                return new String[]{label.substring(0, cut),
+                    label.substring(cut + 2)};
+            }
+            return new String[]{"Country", label};
+        }
+        if (!name.isEmpty()) {
+            return "phone".equals(source)
+                ? new String[]{"Country from phone code", name}
+                : new String[]{"Country", name};
+        }
+        String fromConnection = countryNameForCode(connectionCode);
+        if (!fromConnection.isEmpty()) {
+            return new String[]{"Country", fromConnection};
+        }
+        String fromPhone = countryNameFromPhone(whatsapp);
+        if (!fromPhone.isEmpty()) {
+            return new String[]{"Country from phone code", fromPhone};
+        }
+        return new String[]{"Country", "not known yet"};
+    }
+    private static String countryLine(JSONObject obj, String prefix,
+                                      String connectionCode,
+                                      String whatsapp) {
+        String[] row = countryRow(obj, prefix, connectionCode, whatsapp);
+        return row[0] + ": " + row[1];
+    }
+    /** Country row for a user object (detail, waiting, profile). */
+    private static String[] userCountryRow(JSONObject user) {
+        return countryRow(user, "",
+            ApiClient.s(ApiClient.obj(user, "location"), "country"),
+            ApiClient.s(user, "whatsapp"));
+    }
+
     // ---------- user fields / copy text (same as web admin) ----------
     static List<String[]> userFields(JSONObject user) {
         JSONObject device = ApiClient.obj(user, "device");
@@ -1290,8 +1706,13 @@ public final class AdminScreens {
             ApiClient.s(device, "osVersion"));
         String osText = !osName.isEmpty() && !osVer.isEmpty() && !osName.contains(osVer)
             ? osName + " " + osVer : osName;
+        // Country as a name, never a bare code ("Lahore, Punjab,
+        // Pakistan", not "PK"). City/region may be missing; the
+        // country row below still shows at minimum the country.
         String locText = joinNonEmpty(", ", ApiClient.s(loc, "city"),
-            ApiClient.s(loc, "region"), ApiClient.s(loc, "country"));
+            ApiClient.s(loc, "region"),
+            firstNonEmpty(ApiClient.s(loc, "countryName"),
+                countryNameForCode(ApiClient.s(loc, "country"))));
         String dup = ApiClient.b(user, "duplicateDevice")
             ? "Yes, " + Math.max(2, ApiClient.i(user, "accountsOnDevice"))
                 + " accounts on this device"
@@ -1310,6 +1731,13 @@ public final class AdminScreens {
         addRow(rows, "Name", ApiClient.s(user, "name"));
         addRow(rows, "Email", ApiClient.s(user, "email"));
         addRow(rows, "WhatsApp", ApiClient.s(user, "whatsapp"));
+        // Country always, right after the contact fields: connection
+        // country, else phone-code country, else not known yet.
+        // Copy (this page / all users / full details) uses these
+        // rows, so the country is copied with the same honest label
+        // and the same phone/email masking as on screen.
+        String[] country = userCountryRow(user);
+        addRow(rows, country[0], country[1]);
         String gender = PublicScreens.genderLabel(ApiClient.s(user, "gender"));
         addRow(rows, "Gender", gender.isEmpty() ? "Not set" : gender);
         addRow(rows, "Status", statusOf(user));
@@ -1338,7 +1766,10 @@ public final class AdminScreens {
         // Rich profile categories: admin sees every field, public or
         // private. Email/WhatsApp above have no public option.
         String[][] richFields = {
-            {"occupation", "Occupation"}, {"country", "Country"},
+            {"occupation", "Occupation"},
+            // The member's own written profile country, distinct
+            // from the connection/phone country row above.
+            {"country", "Country (written by user)"},
             {"languages", "Languages"},
             {"favouriteBook", "Favourite book"},
             {"favouriteMusic", "Favourite music"},
@@ -1447,6 +1878,9 @@ public final class AdminScreens {
             + ", private, never public");
         addRow(rows, "WhatsApp", ApiClient.s(user, "whatsapp")
             + ", private, never public");
+        String[] country = userCountryRow(user);
+        addRow(rows, country[0],
+            country[1] + ", shown to admin team only");
         String[][] fields = {
             {"gender", "Gender", "private"},
             {"qualification", "Qualification", "public"},
@@ -1461,7 +1895,7 @@ public final class AdminScreens {
             {"favouriteFood", "Favourite food", "public"},
             {"favouriteSport", "Favourite sport", "public"},
             {"city", "City", "public"},
-            {"country", "Country", "public"},
+            {"country", "Country (written by user)", "public"},
             {"dateOfBirth", "Date of birth", "private"},
             {"isStudent", "Student", "private"},
             {"isEmployed", "Employed", "private"},
@@ -1554,7 +1988,8 @@ public final class AdminScreens {
         final String[] search = {""};
         final List<JSONObject> users = new ArrayList<JSONObject>();
         final EditText searchInput = screen.field("Search", Ui.INPUT_TEXT,
-            "Exact search only, in all fields. For example, 534 finds only 534 together.");
+            "Exact search only, in all fields. For example, 534 finds only 534 together. "
+                + "You can also search a country, for example Pakistan.");
         final android.widget.LinearLayout listBox =
             new android.widget.LinearLayout(act);
         listBox.setOrientation(android.widget.LinearLayout.VERTICAL);
@@ -1587,11 +2022,13 @@ public final class AdminScreens {
                                 String name = firstNonEmpty(
                                     ApiClient.s(user, "name"),
                                     ApiClient.s(user, "email"), "User");
+                                String[] crow = userCountryRow(user);
                                 String rowLabel = name + ", "
                                     + ApiClient.fmtDate(firstNonEmpty(
                                         ApiClient.s(user, "createdAt"),
                                         ApiClient.s(user, "registeredAt")))
-                                    + ", " + statusOf(user);
+                                    + ", " + statusOf(user)
+                                    + ". " + crow[0] + ": " + crow[1];
                                 addButton(act, listBox, rowLabel, new Ui.Action() {
                                     public void run() {
                                         act.navShow(new Ui.Factory() {
@@ -1932,12 +2369,18 @@ public final class AdminScreens {
             ApiClient.s(v, "os").contains(ApiClient.s(v, "osVersion"))
                 ? "" : ApiClient.s(v, "osVersion"));
         String locText = joinNonEmpty(", ", ApiClient.s(v, "city"),
-            ApiClient.s(v, "region"), ApiClient.s(v, "country"));
+            ApiClient.s(v, "region"),
+            countryNameForCode(ApiClient.s(v, "country")));
         List<String[]> rows = new ArrayList<String[]>();
         if (!ApiClient.s(v, "userId").isEmpty()) {
             addRow(rows, "Visitor", firstNonEmpty(ApiClient.s(v, "name"),
                 ApiClient.s(v, "email"), "Account holder"));
             addRow(rows, "Visitor type", "Account holder");
+            // Country always for account holders too (this branch
+            // previously showed no location at all).
+            String[] country = countryRow(v, "",
+                ApiClient.s(v, "country"), "");
+            addRow(rows, country[0], country[1]);
             addRow(rows, "Visit time", ApiClient.fmtDate(ApiClient.s(v, "visitedAt")));
             addRow(rows, "Status", ApiClient.s(v, "userStatus"));
             addRow(rows, "Registered",
@@ -1945,6 +2388,9 @@ public final class AdminScreens {
             addRow(rows, "Email", ApiClient.s(v, "email"));
         } else {
             addRow(rows, "Visitor", "Guest, no account");
+            String[] country = countryRow(v, "",
+                ApiClient.s(v, "country"), "");
+            addRow(rows, country[0], country[1]);
             addRow(rows, "Visit time", ApiClient.fmtDate(ApiClient.s(v, "visitedAt")));
             String company = ApiClient.s(v, "deviceCompany");
             addRow(rows, "Device company", company.isEmpty() ? "Not known" : company);
@@ -1986,9 +2432,12 @@ public final class AdminScreens {
                     ? "" : ApiClient.s(v, "deviceName"));
             if (!device.isEmpty()) sb.append(". Device: ").append(device);
             String loc = joinNonEmpty(", ", ApiClient.s(v, "city"),
-                ApiClient.s(v, "country"));
+                countryNameForCode(ApiClient.s(v, "country")));
             if (!loc.isEmpty()) sb.append(". Approximate location: ").append(loc);
         }
+        // Country in the list row itself, account holder and guest.
+        sb.append(". ").append(countryLine(v, "",
+            ApiClient.s(v, "country"), ""));
         return sb.toString();
     }
 
@@ -2000,7 +2449,8 @@ public final class AdminScreens {
         final String[] search = {""};
         final List<JSONObject> visits = new ArrayList<JSONObject>();
         final EditText searchInput = screen.field("Search", Ui.INPUT_TEXT,
-            "Exact search only, in all fields. For example, a name, Guest, or a city.");
+            "Exact search only, in all fields. For example, a name, Guest, a city, "
+                + "or a country such as Pakistan.");
         final android.widget.LinearLayout listBox =
             new android.widget.LinearLayout(act);
         listBox.setOrientation(android.widget.LinearLayout.VERTICAL);
@@ -2328,6 +2778,7 @@ public final class AdminScreens {
                         final JSONObject thread = threads.optJSONObject(idx);
                         if (thread == null) continue;
                         String label = ApiClient.s(thread, "name")
+                            + ". " + countryLine(thread, "", "", "")
                             + ", last message "
                             + ApiClient.fmtDate(ApiClient.s(thread, "lastMessageAt"));
                         int unread = ApiClient.i(thread, "unread");
@@ -2376,6 +2827,7 @@ public final class AdminScreens {
         final Ui.Screen screen = new Ui.Screen(act, userName);
         screen.hint("Long press a message for options: copy, or "
             + "delete it for everyone.");
+        screen.line(countryLine(thread, "", "", ""));
         final Button[] olderBtn = new Button[1];
         olderBtn[0] = screen.button("Load older messages", new Ui.Action() {
             public void run() {

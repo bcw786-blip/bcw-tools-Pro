@@ -41,7 +41,8 @@ import java.util.Locale;
  * exactly, so users hear the same words as before: every control is
  * one swipe stop with its full label, every result is announced and
  * also left on a status/result line, and state the web tools saved
- * (tasbih count/target) is saved in the same preference keys.
+ * (tasbih count/target) is saved in the same preference keys,
+ * plus new keys for the tasbih session (goal, completed, phase).
  * Pure calculations live in ToolLogic; Notepad, Voice Recorder,
  * Permission Centre and Reader live in
  * NativeTools2, File Manager in FileManager, audio/video editors
@@ -339,7 +340,7 @@ public final class NativeTools {
                     }
                 })),
             new ToolEntry("tool:tasbih-counter", "Tasbih Counter",
-                "Count with target and vibration",
+                "Count one tasbih or a full session, with vibration",
                 "Daily and Islamic", android.R.drawable.ic_menu_today,
                 nativeTool(new Ui.Factory() {
                     public Ui.Screen create() { return tasbih(act); }
@@ -722,119 +723,390 @@ public final class NativeTools {
     }
 
     /**
-     * Counter with target and vibration, saved count/target in the
-     * same prefs the web tool used. The big count button's label
-     * always speaks the current count and target.
+     * Counter with a set count in one tasbih and a set number of
+     * tasbih to complete in the session (owner requirement
+     * 2026-12-18). Counting stops exactly at the set count and never
+     * runs past it: completing a tasbih announces "1 tasbih
+     * completed" (the completed number), and the user then starts
+     * the next tasbih with its own button or stops there. When the
+     * chosen number of tasbih is done, the session completion is
+     * announced. All state changes and spoken labels live in
+     * ToolLogic.Tasbih (unit-tested); this screen renders them,
+     * announces through the status line (screen.ok/info, which call
+     * announceForAccessibility), vibrates like the old counter, and
+     * saves state in the old bcw_tasbih_count / bcw_tasbih_target
+     * keys plus bcw_tasbih_goal / bcw_tasbih_done / bcw_tasbih_phase.
+     * No sound of our own is added, matching the app pattern: the
+     * screen reader's own click sound plus vibration.
      */
     public static Ui.Screen tasbih(final MainActivity act) {
         final Ui.Screen screen = new Ui.Screen(act, "Tasbih Counter");
         backButton(screen);
 
-        final int[] count = { Math.max(0,
-            prefInt(act, "bcw_tasbih_count", 0)) };
-        final int[] target = { prefInt(act, "bcw_tasbih_target", 33) };
-        if (target[0] < 1) target[0] = 33;
+        final boolean hasNewState = !ApiClient.pref(act,
+            "bcw_tasbih_phase").trim().isEmpty();
+        final ToolLogic.Tasbih state = ToolLogic.Tasbih.restore(
+            prefInt(act, "bcw_tasbih_count", 0),
+            prefInt(act, "bcw_tasbih_target", 33),
+            prefInt(act, "bcw_tasbih_goal", 1),
+            prefInt(act, "bcw_tasbih_done", 0),
+            prefInt(act, "bcw_tasbih_phase", ToolLogic.Tasbih.COUNTING),
+            hasNewState);
 
-        final TextView display = screen.line(
-            "Count " + count[0] + " of " + target[0]);
+        final Runnable save = new Runnable() {
+            public void run() {
+                ApiClient.putPref(act, "bcw_tasbih_count",
+                    String.valueOf(state.count));
+                ApiClient.putPref(act, "bcw_tasbih_target",
+                    String.valueOf(state.target));
+                ApiClient.putPref(act, "bcw_tasbih_goal",
+                    String.valueOf(state.goal));
+                ApiClient.putPref(act, "bcw_tasbih_done",
+                    String.valueOf(state.done));
+                ApiClient.putPref(act, "bcw_tasbih_phase",
+                    String.valueOf(state.phase));
+            }
+        };
+        save.run(); // persist migration / repaired state at once
+
+        final TextView display = screen.line(state.displayLine());
         display.setTextSize(28);
         display.setTypeface(Typeface.DEFAULT_BOLD);
+        final TextView sessionLine = screen.line(state.sessionLine());
+        screen.hint("Set the count in one tasbih and how many tasbih"
+            + " to complete. Counting stops at the set count.");
         screen.placeStatus();
 
         final Button[] countBtn = new Button[1];
+        final Button[] nextBtn = new Button[1];
+        final Button[] sessionBtn = new Button[1];
+        final Button[] resetBtn = new Button[1];
         final Runnable show = new Runnable() {
             public void run() {
-                display.setText("Count " + count[0] + " of " + target[0]);
+                display.setText(state.displayLine());
+                sessionLine.setText(state.sessionLine());
                 if (countBtn[0] != null) {
-                    countBtn[0].setText("Count, " + count[0] + " of "
-                        + target[0] + ". Tap to add one.");
+                    countBtn[0].setText(state.countButtonLabel());
+                }
+                if (nextBtn[0] != null) {
+                    nextBtn[0].setText(state.nextButtonLabel());
+                }
+                if (sessionBtn[0] != null) {
+                    sessionBtn[0].setText(state.sessionButtonLabel());
+                }
+                if (resetBtn[0] != null) {
+                    resetBtn[0].setText(state.resetCurrentLabel());
                 }
             }
         };
-        countBtn[0] = screen.button(
-            "Count, " + count[0] + " of " + target[0] + ". Tap to add one.",
+
+        countBtn[0] = screen.button(state.countButtonLabel(),
             new Ui.Action() {
                 public void run() {
-                    count[0] += 1;
-                    ApiClient.putPref(act, "bcw_tasbih_count",
-                        String.valueOf(count[0]));
+                    int event = state.tap();
+                    save.run();
                     show.run();
-                    if (count[0] == target[0]) {
-                        screen.ok("Target reached. " + count[0]
-                            + " of " + target[0] + ".");
+                    if (event == ToolLogic.Tasbih.ROUND_COMPLETED) {
+                        screen.ok(state.completionMessage());
                         vibrate(act, new long[] { 0, 200, 100, 200 });
-                    } else if (count[0] % 10 == 0) {
-                        screen.info(count[0] + " of " + target[0]);
+                    } else if (event
+                            == ToolLogic.Tasbih.SESSION_COMPLETED) {
+                        screen.ok(state.completionMessage());
+                        vibrate(act,
+                            new long[] { 0, 200, 100, 200, 100, 400 });
+                    } else if (event == ToolLogic.Tasbih.MILESTONE) {
+                        screen.info(state.count + " of " + state.target
+                            + ", tasbih " + state.currentRound()
+                            + " of " + state.goal + ".");
                         vibrate(act, new long[] { 0, 40 });
+                    } else if (event == ToolLogic.Tasbih.BLOCKED) {
+                        // Counting is stopped at the set count; say so
+                        // again instead of counting past it.
+                        screen.info(state.blockedMessage());
+                        vibrate(act, new long[] { 0, 40, 60, 40 });
                     }
                 }
             });
 
-        // Target choices; a saved custom target is included first so
-        // the spinner always speaks the real current target.
-        final int[] choices = { 33, 99, 100, 500, 1000 };
-        boolean known = false;
-        for (int choice : choices) if (choice == target[0]) known = true;
-        final List<String> options = new ArrayList<String>();
-        if (!known) options.add(String.valueOf(target[0]));
-        for (int choice : choices) options.add(String.valueOf(choice));
-        Spinner targetSpinner = spinner(screen, "Target count",
-            options.toArray(new String[options.size()]),
-            new AdapterView.OnItemSelectedListener() {
-                public void onItemSelected(AdapterView<?> parent, View view,
-                        int position, long id) {
-                    int chosen;
-                    try {
-                        chosen = Integer.parseInt(
-                            String.valueOf(parent.getItemAtPosition(position)));
-                    } catch (Exception e) {
-                        return;
+        nextBtn[0] = screen.button(state.nextButtonLabel(),
+            new Ui.Action() {
+                public void run() {
+                    if (state.startNext()) {
+                        save.run();
+                        show.run();
+                        screen.ok("Tasbih " + state.currentRound()
+                            + " of " + state.goal + " started. Count 0"
+                            + " of " + state.target + ".");
+                    } else {
+                        screen.info(state.nextButtonLabel());
                     }
-                    if (chosen == target[0]) return; // initial selection
-                    target[0] = chosen;
-                    ApiClient.putPref(act, "bcw_tasbih_target",
-                        String.valueOf(target[0]));
+                }
+            });
+
+        sessionBtn[0] = screen.button(state.sessionButtonLabel(),
+            new Ui.Action() {
+                public void run() {
+                    int phaseBefore = state.phase;
+                    int completed = state.stopOrResetSession();
+                    save.run();
                     show.run();
-                    screen.ok("Target " + target[0]
-                        + ". Count " + count[0] + ".");
+                    if (phaseBefore == ToolLogic.Tasbih.ROUND_DONE) {
+                        screen.ok("Stopped here. " + completed
+                            + " tasbih completed. Session reset and"
+                            + " ready to start again.");
+                    } else if (phaseBefore
+                            == ToolLogic.Tasbih.SESSION_DONE) {
+                        screen.ok("New session started. Tasbih 1 of "
+                            + state.goal + ", count 0 of "
+                            + state.target + ".");
+                    } else {
+                        screen.ok("Session reset. Tasbih 1 of "
+                            + state.goal + ", count 0 of "
+                            + state.target + ".");
+                    }
+                }
+            });
+
+        // Settings. Presets are the old target choices plus session
+        // sizes; a saved custom value is included first so each
+        // spinner always speaks the real current setting. After a
+        // custom value is set, its spinner is rebuilt so it speaks
+        // the new value too (the old screen left it stale).
+        final int[] targetPresets = { 33, 99, 100, 500, 1000 };
+        final int[] goalPresets = { 1, 3, 5, 10, 33, 100 };
+        final Spinner[] targetSpinner = new Spinner[1];
+        final Spinner[] goalSpinner = new Spinner[1];
+        final List<String> targetOptions = new ArrayList<String>();
+        final List<String> goalOptions = new ArrayList<String>();
+
+        final Runnable refreshTargetSpinner = new Runnable() {
+            public void run() {
+                if (targetSpinner[0] == null) return;
+                targetOptions.clear();
+                targetOptions.addAll(tasbihOptions(state.target,
+                    targetPresets));
+                refreshTasbihSpinner(act, targetSpinner[0],
+                    "Count in one tasbih", targetOptions,
+                    state.target);
+            }
+        };
+        final Runnable refreshGoalSpinner = new Runnable() {
+            public void run() {
+                if (goalSpinner[0] == null) return;
+                goalOptions.clear();
+                goalOptions.addAll(tasbihOptions(state.goal,
+                    goalPresets));
+                refreshTasbihSpinner(act, goalSpinner[0],
+                    "Number of tasbih in the session", goalOptions,
+                    state.goal);
+            }
+        };
+
+        targetOptions.addAll(tasbihOptions(state.target,
+            targetPresets));
+        targetSpinner[0] = spinner(screen, "Count in one tasbih",
+            targetOptions.toArray(new String[targetOptions.size()]),
+            new AdapterView.OnItemSelectedListener() {
+                public void onItemSelected(AdapterView<?> parent,
+                        View view, int position, long id) {
+                    int chosen = tasbihChosen(parent, position);
+                    if (chosen < 1 || chosen == state.target) return;
+                    int event = state.setTarget(chosen);
+                    save.run();
+                    show.run();
+                    announceTasbihTarget(act, screen, state, event);
                 }
                 public void onNothingSelected(AdapterView<?> parent) {}
             });
-        targetSpinner.setSelection(options.indexOf(
-            String.valueOf(target[0])));
+        targetSpinner[0].setSelection(targetOptions.indexOf(
+            String.valueOf(state.target)));
 
-        final EditText custom = screen.field("Custom target",
-            Ui.INPUT_NUMBER);
-        screen.button("Set custom target", new Ui.Action() {
-            public void run() {
-                int value;
-                try {
-                    value = Integer.parseInt(textOf(custom).trim());
-                } catch (Exception e) {
-                    value = 0;
+        final EditText customTarget = screen.field(
+            "Custom count in one tasbih", Ui.INPUT_NUMBER);
+        screen.button("Set custom count in one tasbih",
+            new Ui.Action() {
+                public void run() {
+                    int value = tasbihFieldValue(customTarget);
+                    if (value < 1
+                            || value > ToolLogic.Tasbih.MAX_TARGET) {
+                        screen.err("Enter a count in one tasbih from 1"
+                            + " to " + ToolLogic.Tasbih.MAX_TARGET
+                            + ".");
+                        return;
+                    }
+                    int event = state.setTarget(value);
+                    save.run();
+                    show.run();
+                    refreshTargetSpinner.run();
+                    announceTasbihTarget(act, screen, state, event);
                 }
-                if (value < 1) {
-                    screen.err("Enter a target of 1 or more.");
+            });
+
+        goalOptions.addAll(tasbihOptions(state.goal, goalPresets));
+        goalSpinner[0] = spinner(screen,
+            "Number of tasbih in the session",
+            goalOptions.toArray(new String[goalOptions.size()]),
+            new AdapterView.OnItemSelectedListener() {
+                public void onItemSelected(AdapterView<?> parent,
+                        View view, int position, long id) {
+                    int chosen = tasbihChosen(parent, position);
+                    if (chosen < 1 || chosen == state.goal) return;
+                    int event = state.setGoal(chosen);
+                    if (event == ToolLogic.Tasbih.REFUSED) {
+                        // Put the spinner back on the real setting.
+                        goalSpinner[0].setSelection(
+                            goalOptions.indexOf(
+                                String.valueOf(state.goal)));
+                        announceTasbihGoalRefused(screen, state);
+                        return;
+                    }
+                    save.run();
+                    show.run();
+                    announceTasbihGoal(act, screen, state, event);
+                }
+                public void onNothingSelected(AdapterView<?> parent) {}
+            });
+        goalSpinner[0].setSelection(goalOptions.indexOf(
+            String.valueOf(state.goal)));
+
+        final EditText customGoal = screen.field(
+            "Custom number of tasbih", Ui.INPUT_NUMBER);
+        screen.button("Set custom number of tasbih", new Ui.Action() {
+            public void run() {
+                int value = tasbihFieldValue(customGoal);
+                if (value < 1 || value > ToolLogic.Tasbih.MAX_GOAL) {
+                    screen.err("Enter a number of tasbih from 1 to "
+                        + ToolLogic.Tasbih.MAX_GOAL + ".");
                     return;
                 }
-                target[0] = value;
-                ApiClient.putPref(act, "bcw_tasbih_target",
-                    String.valueOf(target[0]));
+                int event = state.setGoal(value);
+                if (event == ToolLogic.Tasbih.REFUSED) {
+                    announceTasbihGoalRefused(screen, state);
+                    return;
+                }
+                save.run();
                 show.run();
-                screen.ok("Target " + target[0]
-                    + ". Count " + count[0] + ".");
+                refreshGoalSpinner.run();
+                announceTasbihGoal(act, screen, state, event);
             }
         });
-        screen.button("Reset count to zero", new Ui.Action() {
-            public void run() {
-                count[0] = 0;
-                ApiClient.putPref(act, "bcw_tasbih_count", "0");
-                show.run();
-                screen.ok("Count reset to zero.");
-            }
-        });
+
+        resetBtn[0] = screen.button(state.resetCurrentLabel(),
+            new Ui.Action() {
+                public void run() {
+                    if (state.resetCurrent()) {
+                        save.run();
+                        show.run();
+                        screen.ok("Current tasbih count reset to zero."
+                            + " Tasbih " + state.currentRound()
+                            + " of " + state.goal + ".");
+                    } else {
+                        screen.info(state.resetCurrentLabel());
+                    }
+                }
+            });
         show.run();
         return screen;
+    }
+
+    /** Spinner options: current value first when it is not a preset. */
+    private static List<String> tasbihOptions(int current,
+            int[] presets) {
+        List<String> options = new ArrayList<String>();
+        boolean known = false;
+        for (int preset : presets) if (preset == current) known = true;
+        if (!known) options.add(String.valueOf(current));
+        for (int preset : presets) options.add(String.valueOf(preset));
+        return options;
+    }
+
+    /** Rebuild a tasbih spinner so it speaks the current setting. */
+    private static void refreshTasbihSpinner(MainActivity act,
+            Spinner spinner, String label, List<String> options,
+            int current) {
+        ArrayAdapter<String> adapter = new ArrayAdapter<String>(act,
+            android.R.layout.simple_spinner_item,
+            options.toArray(new String[options.size()]));
+        adapter.setDropDownViewResource(
+            android.R.layout.simple_spinner_dropdown_item);
+        spinner.setAdapter(adapter);
+        spinner.setSelection(options.indexOf(String.valueOf(current)));
+        spinner.setContentDescription(label + ", " + current);
+    }
+
+    private static int tasbihChosen(AdapterView<?> parent,
+            int position) {
+        try {
+            return Integer.parseInt(String.valueOf(
+                parent.getItemAtPosition(position)));
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+
+    private static int tasbihFieldValue(EditText field) {
+        try {
+            return Integer.parseInt(textOf(field).trim());
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    /** Announce a count-in-one-tasbih change, in phase words. */
+    private static void announceTasbihTarget(MainActivity act,
+            Ui.Screen screen, ToolLogic.Tasbih state, int event) {
+        if (event == ToolLogic.Tasbih.ROUND_COMPLETED
+                || event == ToolLogic.Tasbih.SESSION_COMPLETED) {
+            screen.ok("Count in one tasbih set to " + state.target
+                + ". " + state.completionMessage());
+            vibrate(act, event == ToolLogic.Tasbih.SESSION_COMPLETED
+                ? new long[] { 0, 200, 100, 200, 100, 400 }
+                : new long[] { 0, 200, 100, 200 });
+        } else if (state.phase == ToolLogic.Tasbih.ROUND_DONE) {
+            screen.ok("Count in one tasbih set to " + state.target
+                + " for the next tasbih. " + state.done
+                + " tasbih completed.");
+        } else if (state.phase == ToolLogic.Tasbih.SESSION_DONE) {
+            screen.ok("Count in one tasbih set to " + state.target
+                + " for the next session. Session completed.");
+        } else {
+            screen.ok("Count in one tasbih set to " + state.target
+                + ". Count " + state.count + " of " + state.target
+                + ", tasbih " + state.currentRound() + " of "
+                + state.goal + ".");
+        }
+    }
+
+    /** Announce a number-of-tasbih change, in phase words. */
+    private static void announceTasbihGoal(MainActivity act,
+            Ui.Screen screen, ToolLogic.Tasbih state, int event) {
+        String set = "Number of tasbih in the session set to "
+            + state.goal + ". ";
+        if (event == ToolLogic.Tasbih.SESSION_COMPLETED) {
+            screen.ok(set + state.completionMessage());
+            vibrate(act, new long[] { 0, 200, 100, 200, 100, 400 });
+        } else if (event == ToolLogic.Tasbih.REOPENED) {
+            screen.ok(set + "Session opened again. Completed "
+                + state.done + " of " + state.goal
+                + " tasbih. Start the next tasbih, or stop here.");
+        } else if (state.phase == ToolLogic.Tasbih.ROUND_DONE) {
+            screen.ok(set + "Completed " + state.done + " of "
+                + state.goal + " tasbih. Start the next tasbih, or"
+                + " stop here.");
+        } else {
+            screen.ok(set + "Tasbih " + state.currentRound()
+                + " of " + state.goal + ", count " + state.count
+                + " of " + state.target + ".");
+        }
+    }
+
+    private static void announceTasbihGoalRefused(Ui.Screen screen,
+            ToolLogic.Tasbih state) {
+        screen.err("You have already completed " + state.done
+            + " tasbih and are counting tasbih "
+            + state.currentRound() + ". Set the number of tasbih to "
+            + state.currentRound() + " or more, or reset the whole"
+            + " session first.");
     }
 
     // ---------- Stopwatch ----------

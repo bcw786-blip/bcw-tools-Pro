@@ -30,6 +30,7 @@ import {
 import { all, first, run, rateLimit, logSecurityEvent, getUserById, assertFeatureOn } from "./db.js";
 import { requireApprovedUser } from "./auth.js";
 import { requirePermission } from "./admin.js";
+import { resolveCountry, countryFields } from "./country.js";
 
 export const CHAT_MAX_LENGTH = 1000;
 export const VOICE_MAX_DURATION_MS = 120_000; // 2 minutes
@@ -655,6 +656,7 @@ export async function adminChatThreads(request, env) {
   await requireChatAdmin(request, env);
   const rows = await all(env,
     `SELECT u.id AS user_id, u.name AS name, u.status AS status,
+       u.last_country AS last_country, u.whatsapp AS whatsapp,
        MAX(m.seq) AS last_seq, MAX(m.created_at) AS last_at,
        SUM(CASE WHEN m.sender_type = 'user' AND m.read_by_admin_at IS NULL THEN 1 ELSE 0 END) AS unread,
        SUM(CASE WHEN m.kind = 'report' AND m.sender_type = 'user' AND m.read_by_admin_at IS NULL THEN 1 ELSE 0 END) AS unread_reports,
@@ -664,7 +666,8 @@ export async function adminChatThreads(request, env) {
      JOIN users u ON u.id = m.user_id
      LEFT JOIN chat_mutes mu ON mu.user_id = m.user_id
      LEFT JOIN admin_thread_blocks tb ON tb.user_id = m.user_id
-     GROUP BY u.id, u.name, u.status, mu.user_id, tb.user_id
+     GROUP BY u.id, u.name, u.status, u.last_country, u.whatsapp,
+       mu.user_id, tb.user_id
      ORDER BY last_seq DESC LIMIT 200`);
   const unreadTotal = rows.reduce((a, r) => a + (Number(r.unread) || 0), 0);
   // Separate 'message report' count for the admin notification
@@ -674,6 +677,10 @@ export async function adminChatThreads(request, env) {
   return ok({
     threads: rows.map((r) => ({
       userId: r.user_id, name: r.name, status: r.status,
+      // Country only (never the number; see country.js).
+      ...countryFields(resolveCountry({
+        connectionCode: r.last_country, whatsapp: r.whatsapp,
+      })),
       lastMessageAt: r.last_at, unread: Number(r.unread) || 0,
       unreadReports: Number(r.unread_reports) || 0,
       muted: Boolean(r.muted),

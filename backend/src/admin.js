@@ -22,6 +22,9 @@ import {
   ADMIN_USER_ID, ADMIN_SESSION_DAYS, userSearchFields,
 } from "./db.js";
 import { buildSearchText } from "./util.js";
+import {
+  resolveCountry, countryFields, countrySearchSql,
+} from "./country.js";
 import { emailStatus, emailDiagnostics, saveBrevoApiKey, saveSenderEmail, sendTestEmail } from "./email.js";
 
 function adminEmail(env) {
@@ -93,6 +96,11 @@ export function maskContact(value, allowed) {
  */
 export function maskUserContact(obj, admin) {
   if (!obj) return obj;
+  // countryCode/countryName/countrySource/countryLabel (country.js)
+  // are deliberately NOT masked: the owner rule is that Admin always
+  // shows the user's country. They were computed from the stored
+  // connection country / phone dial code before this masking, and
+  // carry the country only -- never the number or email.
   const perms = effectivePermissions(admin);
   const out = { ...obj };
   if ("email" in out) out.email = maskContact(out.email, perms.viewEmail);
@@ -788,6 +796,18 @@ export async function adminUsers(request, env, url) {
   // Exact contiguous substring: instr() finds the whole query inside the
   // lower-cased search_text; fields are newline-joined so matches cannot
   // span fields. No tokenising, no fuzzy matching.
+  // Country search (owner rule 2026-12-18): "Pakistan" / "pak" /
+  // "PK" must find the user even when search_text predates country
+  // names, the stored country is only the code, or the country is
+  // known only from the phone dial code. countrySearchSql matches
+  // the stored code or the dial prefix; it can only be triggered by
+  // a country name/code/alias, never by the number itself, so it is
+  // safe with or without the viewPhone right (country is not masked).
+  const countryClause = search
+    ? countrySearchSql(search, {
+        codeColumns: ["last_country"], whatsappColumn: "whatsapp",
+      })
+    : null;
   if (search && perms.viewPhone && perms.viewEmail) {
     // search_text already carries gender + مرد/عورت/دیگر for rows written
     // since 2026-12-17; the gender clauses also find older rows whose
@@ -795,8 +815,9 @@ export async function adminUsers(request, env, url) {
     where.push(`(instr(search_text, ?) > 0
       OR instr(lower(coalesce(gender, '')), ?) > 0
       OR instr(CASE gender WHEN 'male' THEN 'مرد' WHEN 'female' THEN 'عورت'
-             WHEN 'other' THEN 'دیگر' ELSE '' END, ?) > 0)`);
-    params.push(search, search, search);
+             WHEN 'other' THEN 'دیگر' ELSE '' END, ?) > 0
+      ${countryClause ? `OR ${countryClause.sql}` : ""})`);
+    params.push(search, search, search, ...(countryClause?.params || []));
   } else if (search) {
     // Contact privacy: search_text contains email + WhatsApp, so it
     // must NOT be searched when either right is off -- a match (or the
@@ -815,9 +836,10 @@ export async function adminUsers(request, env, url) {
       "device_id", "device_name", "device_company", "os", "os_version",
       "app_version", "language", "last_city", "last_region", "last_country",
     ];
-    where.push(`instr(lower(${cols
-      .map((c) => `coalesce(${c}, '')`).join(" || char(10) || ")}), ?) > 0`);
-    params.push(search);
+    where.push(`(instr(lower(${cols
+      .map((c) => `coalesce(${c}, '')`).join(" || char(10) || ")}), ?) > 0
+      ${countryClause ? `OR ${countryClause.sql}` : ""})`);
+    params.push(search, ...(countryClause?.params || []));
   }
   const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
 
@@ -985,7 +1007,16 @@ export async function adminVisits(request, env, url) {
     // nothing to hide here; the phone is masked in user detail.
     const emailPart = perms.viewEmail
       ? "coalesce(u.email,'') || char(10) || " : "";
-    conditions.push(`instr(lower(
+    // Country search, same rule as the user sections: "Pakistan"
+    // finds visits stored with only the code PK, and account-holder
+    // visits whose country is known from the phone dial code. The
+    // clause triggers only on a country name/code/alias, so the
+    // hidden number itself can never be searched or leaked.
+    const countryClause = countrySearchSql(search, {
+      codeColumns: ["v.country", "u.last_country"],
+      whatsappColumn: "u.whatsapp",
+    });
+    conditions.push(`(instr(lower(
       coalesce(u.name,'') || char(10) || ${emailPart}
       coalesce(u.status,'') || char(10) ||
       CASE WHEN v.user_id IS NULL THEN 'guest no account' ELSE 'account holder' END || char(10) ||
@@ -994,15 +1025,17 @@ export async function adminVisits(request, env, url) {
       coalesce(v.language,'') || char(10) || coalesce(v.city,'') || char(10) ||
       coalesce(v.region,'') || char(10) || coalesce(v.country,'') || char(10) ||
       coalesce(v.app_version,'') || char(10) || coalesce(v.visited_at,'') || char(10) ||
-      coalesce(u.created_at,'')), ?) > 0`);
-    params.push(search);
+      coalesce(u.created_at,'')), ?) > 0
+      ${countryClause ? `OR ${countryClause.sql}` : ""})`);
+    params.push(search, ...(countryClause?.params || []));
   }
   const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
   const totalRow = await first(env,
     `SELECT COUNT(*) AS n FROM visits v LEFT JOIN users u ON u.id = v.user_id ${where}`,
     ...params);
   const rows = await all(env,
-    `SELECT v.*, u.name AS user_name, u.email AS user_email, u.status AS user_status, u.created_at AS user_created_at
+    `SELECT v.*, u.name AS user_name, u.email AS user_email, u.status AS user_status, u.created_at AS user_created_at,
+            u.whatsapp AS user_whatsapp, u.last_country AS user_last_country
      FROM visits v LEFT JOIN users u ON u.id = v.user_id
      ${where}
      ORDER BY v.visited_at DESC LIMIT ? OFFSET ?`,
@@ -1019,7 +1052,17 @@ export async function adminVisits(request, env, url) {
       id: v.id, userId: v.user_id, deviceId: v.device_id || "",
       deviceName: v.device_name || "", deviceCompany: v.device_company || "",
       os: v.os || "", osVersion: v.os_version || "", appVersion: v.app_version || "",
-      language: v.language || "", country: v.country || "",
+      language: v.language || "",
+      // Raw cf code for older clients, plus the resolved country
+      // (countryCode/Name/Source/Label): this visit's connection
+      // country first, then the account holder's stored country,
+      // then their phone dial code; guests with no cf country are
+      // honestly "not known yet". The number itself never leaves.
+      country: v.country || "",
+      ...countryFields(resolveCountry({
+        connectionCode: v.country || v.user_last_country || "",
+        whatsapp: v.user_whatsapp || "",
+      })),
       city: v.city || "", region: v.region || "",
       name: v.user_name || "",
       // Guests have no email (stays ""); account holders' email is

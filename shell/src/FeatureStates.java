@@ -1,5 +1,6 @@
 package __PACKAGE__;
 
+import android.content.Context;
 import org.json.JSONObject;
 
 /**
@@ -18,6 +19,12 @@ public final class FeatureStates {
     public static final String ON = "on";
     public static final String OFF = "off";
     public static final String HIDDEN = "hidden";
+
+    /** Better Urdu/English reading (reflow + new engine).
+     *  Internal enhancement: off and hidden both mean the
+     *  standard reading path; there is no coming-soon UI. */
+    public static final String BETTER_READING =
+        "better-document-reading";
 
     /** All controllable items: {key, label, group}. Tools first. */
     public static final String[][] ITEMS = {
@@ -43,6 +50,8 @@ public final class FeatureStates {
         {"join-section", "Join Blind Communication World section", "App features"},
         {"latest-videos", "Latest videos", "App features"},
         {"name-change", "Name change request", "App features"},
+        {BETTER_READING, "Better reading in Document Reader",
+            "App features"},
     };
 
     private static String prefKey(String key) {
@@ -54,7 +63,7 @@ public final class FeatureStates {
     }
 
     /** Cached state for one item; the default until first fetch. */
-    public static String state(MainActivity act, String key) {
+    public static String state(Context act, String key) {
         String saved = ApiClient.pref(act, prefKey(key));
         if (ON.equals(saved) || OFF.equals(saved) || HIDDEN.equals(saved)) {
             return saved;
@@ -62,11 +71,11 @@ public final class FeatureStates {
         return defaultState(key);
     }
 
-    public static boolean isOn(MainActivity act, String key) {
+    public static boolean isOn(Context act, String key) {
         return ON.equals(state(act, key));
     }
 
-    public static boolean isHidden(MainActivity act, String key) {
+    public static boolean isHidden(Context act, String key) {
         return HIDDEN.equals(state(act, key));
     }
 

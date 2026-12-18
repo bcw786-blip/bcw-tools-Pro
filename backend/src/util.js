@@ -1,5 +1,6 @@
 // Shared helpers: responses, validation, hashing (WebCrypto), tokens,
 // exact-substring search, and Pakistan-time dates. No secrets live here.
+import { normalizeCountryCode } from "./country.js";
 
 export class ApiError extends Error {
   constructor(status, code, message, extra = {}) {
@@ -309,12 +310,17 @@ export function companyFromModel(model) {
 }
 // Approximate location from the internet connection (Cloudflare cf).
 // City/region/country only: no GPS, no exact location, no permission.
+// cf.country is a 2-letter ISO code ("PK"); it is stored on the user
+// (users.last_country) and the visit (visits.country) at register /
+// login / visit, and BCW Admin shows it as the country name (see
+// country.js). Tor/unknown codes (T1/XX) normalise to "" so Admin
+// honestly falls back to the phone dial code, then "not known yet".
 export function locationFields(request) {
   const cf = (request && request.cf) || {};
   return {
     city: cleanString(cf.city || "", 100),
     region: cleanString(cf.region || "", 100),
-    country: cleanString(cf.country || "", 10),
+    country: normalizeCountryCode(cf.country || ""),
     timezone: cleanString(cf.timezone || "", 60),
   };
 }

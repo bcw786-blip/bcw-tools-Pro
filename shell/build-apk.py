@@ -31,8 +31,8 @@ OUT_DIR = HOME / "workspace/your_files"
 # see no update prompt at all. Version names may drift apart;
 # that is fine and expected.
 VERSIONS = {
-    "public": (25, "2.3.2"),
-    "admin": (23, "2.3.0"),
+    "public": (26, "2.4.0"),
+    "admin": (24, "2.4.0"),
 }
 
 APPS = {
@@ -91,12 +91,14 @@ def assemble_assets(kind, dest):
 
 VENDOR = SHELL / "vendor"
 TESS_JAR = VENDOR / "tesseract" / "classes.jar"
+ORT_JAR = VENDOR / "onnxruntime" / "classes.jar"
 
 def ensure_vendor():
     """OCR engine (Tesseract4Android AAR, free/open source) and Urdu+
     English tessdata_fast models. Binary files are not kept in Git;
     download them once into shell/vendor/ when missing."""
-    if TESS_JAR.is_file() and (VENDOR / "tessdata" / "urd.traineddata").is_file():
+    if TESS_JAR.is_file() and (VENDOR / "tessdata" / "urd.traineddata").is_file() \
+            and ORT_JAR.is_file():
         return
     print("Downloading OCR vendor files (one time)...")
     aar = VENDOR / "tesseract.aar"
@@ -120,6 +122,22 @@ def ensure_vendor():
             "https://github.com/tesseract-ocr/tessdata_fast/raw/main/"
             + lang + ".traineddata",
             VENDOR / "tessdata" / (lang + ".traineddata"))
+    # ONNX Runtime mobile 1.18.0 (MIT) for better Urdu reading;
+    # binary files are not kept in Git either.
+    if not ORT_JAR.is_file():
+        aar = VENDOR / "onnxruntime-mobile.aar"
+        urllib.request.urlretrieve(
+            "https://repo1.maven.org/maven2/com/microsoft/onnxruntime/"
+            "onnxruntime-mobile/1.18.0/onnxruntime-mobile-1.18.0.aar", aar)
+        with zipfile.ZipFile(aar) as z:
+            for name in z.namelist():
+                if name == "classes.jar" or (
+                        name.startswith("jni/arm64-v8a/")
+                        or name.startswith("jni/armeabi-v7a/")) \
+                        and name.endswith(".so"):
+                    dest = VENDOR / "onnxruntime" / name
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_bytes(z.read(name))
 
 def build(kind):
     ensure_vendor()
@@ -164,7 +182,7 @@ def build(kind):
         java_files.append(f)
     classes = work / "classes"; classes.mkdir()
     run([JAVA / "javac", "-source", "8", "-target", "8", "-g:none",
-         "-bootclasspath", ANDROID_JAR, "-cp", TESS_JAR,
+         "-bootclasspath", ANDROID_JAR, "-cp", str(TESS_JAR) + ":" + str(ORT_JAR),
          "-d", classes, *java_files])
 
     # 4. R8 shrink + obfuscate (code protection): class/method/field
@@ -185,11 +203,12 @@ def build(kind):
 -keep class com.googlecode.tesseract.** {{ *; }}
 -keep class com.googlecode.leptonica.** {{ *; }}
 -keep class cz.adaptech.tesseract4android.** {{ *; }}
+-keep class ai.onnxruntime.** {{ *; }}
 -dontwarn **
 """)
     run([JAVA / "java", "-cp", R8_JAR, "com.android.tools.r8.R8", "--release", "--min-api", "24",
          "--lib", ANDROID_JAR, "--pg-conf", rules,
-         "--output", dexdir, *class_files, TESS_JAR])
+         "--output", dexdir, *class_files, TESS_JAR, ORT_JAR])
 
     # 5. package dex, align, sign (same debug keystore as v1/v2)
     final = work / "final-unsigned.apk"
@@ -203,6 +222,10 @@ def build(kind):
         if kind == "public":
             for abi in ("arm64-v8a", "armeabi-v7a"):
                 for so in sorted((VENDOR / "tesseract" / "jni" / abi).glob("*.so")):
+                    z.write(so, f"lib/{abi}/{so.name}")
+                # Better Urdu reading runtime (ONNX Runtime mobile,
+                # MIT); the model itself downloads once in-app.
+                for so in sorted((VENDOR / "onnxruntime" / "jni" / abi).glob("*.so")):
                     z.write(so, f"lib/{abi}/{so.name}")
     aligned = work / "aligned.apk"
     run([BT / "zipalign", "-f", "-p", "4", final, aligned])

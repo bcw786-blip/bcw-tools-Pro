@@ -70,7 +70,11 @@ public final class Ocr {
         new java.util.HashSet<String>();
 
     /** English progress line for the reader, or empty. */
-    public static String statusLine() { return statusLine; }
+    public static String statusLine() {
+        String k = KrakenOcr.statusLine();
+        if (k.isEmpty()) return statusLine;
+        return statusLine.isEmpty() ? k : statusLine + " " + k;
+    }
     /** Arabic-script candidates refined after script detection. */
     private static final String[] ARABIC_SCRIPT =
         {"urd", "ara", "fas", "pus", "snd"};
@@ -127,6 +131,17 @@ public final class Ocr {
             String key = pdf.getAbsolutePath() + "|" + pdf.length();
             String lang;
             synchronized (DETECTED) { lang = DETECTED.get(key); }
+            boolean better = FeatureStates.isOn(ctx,
+                FeatureStates.BETTER_READING);
+            // Better Urdu reading (Kraken, free, offline after a
+            // one-time model download): used for Arabic-script
+            // pages when the model is ready; any failure falls
+            // back to the standard engine below.
+            if (better && lang != null && isArabicScript(lang)) {
+                KrakenOcr.ensureModelDownload(ctx);
+                List<String> k = tryKraken(ctx, bmp);
+                if (k != null) return k;
+            }
             Result best;
             if (lang != null) {
                 best = readPage(ctx, bmp, lang);
@@ -142,12 +157,42 @@ public final class Ocr {
                 }
             }
             if (best != null) downloadBestOnce(ctx, best.lang);
+            if (better && best != null && isArabicScript(best.lang)
+                    && best.letters >= 40) {
+                KrakenOcr.ensureModelDownload(ctx);
+                List<String> k = tryKraken(ctx, bmp);
+                if (k != null) return k;
+            }
             if (best == null || best.letters < 3) return noText();
-            return chunks(orderParagraphs(best, bmp.getWidth()));
+            return chunks(orderParagraphs(best, bmp.getWidth()),
+                FeatureStates.isOn(ctx,
+                    FeatureStates.BETTER_READING));
         } finally {
             if (bmp != null) bmp.recycle();
             try { renderer.close(); } catch (Throwable ignored) {}
             try { fd.close(); } catch (Throwable ignored) {}
+        }
+    }
+
+
+    private static boolean isArabicScript(String lang) {
+        for (String c : ARABIC_SCRIPT) {
+            if (lang != null && lang.startsWith(c)) return true;
+        }
+        return false;
+    }
+
+    /** Kraken page read, or null to fall back to Tesseract. */
+    private static List<String> tryKraken(Context ctx, Bitmap bmp) {
+        try {
+            if (!KrakenOcr.modelReady(ctx)) return null;
+            List<String> lines = KrakenOcr.readPage(ctx, bmp);
+            StringBuilder sb = new StringBuilder();
+            for (String line : lines) sb.append(line).append("\n");
+            if (countLetters(sb.toString()) < 20) return null;
+            return chunks(sb.toString(), true);
+        } catch (Throwable t) {
+            return null;
         }
     }
 
@@ -550,13 +595,16 @@ public final class Ocr {
             int end = h.indexOf("</p>", tagEnd);
             if (end < 0) break;
             String inner = h.substring(tagEnd + 1, end)
+                .replaceAll("(?i)<span[^>]*ocr_line[^>]*>", "\n")
                 .replaceAll("<[^>]+>", " ");
-            inner = decodeEntities(inner).replaceAll("\\s+", " ").trim();
+            inner = decodeEntities(inner)
+                .replaceAll("[ \t]+", " ")
+                .replaceAll(" *\n *", "\n").trim();
             idx = end + 4;
             if (nums.length < 4 || inner.isEmpty()) continue;
             try {
                 blocks.add(new String[]{nums[0], nums[1], nums[2],
-                    cleanJunk(inner, r.lang)});
+                    normalize(cleanJunk(inner, r.lang), r.lang)});
             } catch (Exception ignored) {}
         }
         if (blocks.size() < 2) return r.text;
@@ -903,17 +951,21 @@ public final class Ocr {
      * swipe never reads a whole page at once. No invented headings
      * or paragraphs.
      */
-    static List<String> chunks(String text) {
+    static List<String> chunks(String text, boolean reflow) {
         List<String> out = new ArrayList<String>();
         if (text == null) return noText();
-        StringBuilder cur = new StringBuilder();
-        for (String raw : text.split("\n")) {
-            String line = raw.trim().replaceAll("\\s+", " ");
-            if (line.isEmpty()) { flush(out, cur); continue; }
-            if (cur.length() > 0) cur.append(' ');
-            cur.append(line);
+        if (reflow) {
+            out.addAll(Reflow.paragraphs(text));
+        } else {
+            StringBuilder cur = new StringBuilder();
+            for (String raw : text.split("\n")) {
+                String line = raw.trim().replaceAll("\\s+", " ");
+                if (line.isEmpty()) { flush(out, cur); continue; }
+                if (cur.length() > 0) cur.append(' ');
+                cur.append(line);
+            }
+            flush(out, cur);
         }
-        flush(out, cur);
         List<String> result = new ArrayList<String>();
         for (String c : out) {
             String t = c;

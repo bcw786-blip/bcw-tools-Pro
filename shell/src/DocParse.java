@@ -50,6 +50,11 @@ public final class DocParse {
 
     public static Doc parse(String name, String mime, byte[] data)
             throws DocException {
+        return parse(name, mime, data, true);
+    }
+
+    public static Doc parse(String name, String mime, byte[] data,
+            boolean reflow) throws DocException {
         if (data == null || data.length == 0) {
             throw new DocException("This file is empty, there is no text to read.");
         }
@@ -57,13 +62,14 @@ public final class DocParse {
         String m = mime == null ? "" : mime.toLowerCase();
         try {
             if (ext.equals("pdf") || m.equals("application/pdf")
-                    || startsWith(data, "%PDF")) return parsePdf(data);
+                    || startsWith(data, "%PDF"))
+                return parsePdf(data, reflow);
             if (isZip(data)) {
                 Doc d = parseZip(name, ext, m, data);
                 if (d != null) return d;
             }
             if (ext.equals("rtf") || m.contains("rtf")
-                    || startsWith(data, "{\\rtf")) return parseRtf(data);
+                    || startsWith(data, "{\\rtf")) return parseRtf(data, reflow);
             if (ext.equals("doc") || m.equals("application/msword"))
                 return parseLegacy(data, "Word document (old .doc format)");
             if (ext.equals("xls") || m.equals("application/vnd.ms-excel"))
@@ -71,7 +77,7 @@ public final class DocParse {
             if (ext.equals("ppt") || m.equals("application/vnd.ms-powerpoint"))
                 return parseLegacy(data, "PowerPoint (old .ppt format)");
             // Everything else: text family + sniffing.
-            return parseText(name, ext, m, data);
+            return parseText(name, ext, m, data, reflow);
         } catch (DocException e) {
             throw e;
         } catch (Exception e) {
@@ -81,7 +87,8 @@ public final class DocParse {
     }
 
     // ---------------- text family ----------------
-    private static Doc parseText(String name, String ext, String mime, byte[] data)
+    private static Doc parseText(String name, String ext, String mime,
+            byte[] data, boolean reflow)
             throws DocException {
         String text = decodeText(data);
         if (text == null) {
@@ -111,15 +118,15 @@ public final class DocParse {
         if (ext.equals("html") || ext.equals("htm") || ext.equals("xhtml")
                 || mime.equals("text/html")) {
             doc.format = "Web page (HTML)";
-            chunkParagraphs(doc, htmlToParagraphs(text), "");
+            chunkParagraphs(doc, htmlToParagraphs(text, reflow), "");
             return finish(doc);
         }
         if (ext.equals("xml") || mime.contains("xml")) {
             doc.format = "XML file";
-            chunkParagraphs(doc, htmlToParagraphs(text), "");
+            chunkParagraphs(doc, htmlToParagraphs(text, reflow), "");
             if (doc.pages.isEmpty() || allBlank(doc)) {
                 doc.pages.clear();
-                chunkParagraphs(doc, splitParagraphs(text), "");
+                chunkParagraphs(doc, splitParagraphs(text, reflow), "");
             }
             return finish(doc);
         }
@@ -142,7 +149,7 @@ public final class DocParse {
         }
         doc.format = ext.isEmpty() ? "Text file"
             : "Text file (." + ext + ")";
-        chunkParagraphs(doc, splitParagraphs(text), "");
+        chunkParagraphs(doc, splitParagraphs(text, reflow), "");
         return finish(doc);
     }
 
@@ -217,18 +224,29 @@ public final class DocParse {
     }
 
     static List<String> splitParagraphs(String text) {
+        return splitParagraphs(text, true);
+    }
+
+    static List<String> splitParagraphs(String text, boolean reflow) {
         List<String> paras = new ArrayList<String>();
         String norm = text.replace("\r\n", "\n").replace('\r', '\n')
             .replace("\f", "\n\n");
         for (String block : norm.split("\n[ \t]*\n")) {
             String t = block.replaceAll("[ \t]+\n", "\n").trim();
-            if (!t.isEmpty()) paras.add(t);
+            if (t.isEmpty()) continue;
+            if (reflow) paras.addAll(Reflow.block(t));
+            else paras.add(t);
         }
         if (paras.isEmpty() && !norm.trim().isEmpty()) paras.add(norm.trim());
         return paras;
     }
 
     static List<String> htmlToParagraphs(String html) {
+        return htmlToParagraphs(html, true);
+    }
+
+    static List<String> htmlToParagraphs(String html,
+            boolean reflow) {
         String s = html;
         s = Pattern.compile("(?is)<script.*?</script>|<style.*?</style>|<!--.*?-->")
             .matcher(s).replaceAll(" ");
@@ -241,7 +259,9 @@ public final class DocParse {
         List<String> paras = new ArrayList<String>();
         for (String block : s.split("\n[ \t]*\n")) {
             String t = block.replaceAll("[ \t]+", " ").trim();
-            if (!t.isEmpty()) paras.add(t);
+            if (t.isEmpty()) continue;
+            if (reflow) paras.addAll(Reflow.block(t));
+            else paras.add(t);
         }
         return paras;
     }
@@ -268,7 +288,7 @@ public final class DocParse {
     }
 
     // ---------------- RTF ----------------
-    private static Doc parseRtf(byte[] data) throws DocException {
+    private static Doc parseRtf(byte[] data, boolean reflow) throws DocException {
         String s = new String(data, Charset.forName("windows-1252"));
         StringBuilder out = new StringBuilder();
         int depth = 0, skipDepth = -1;
@@ -329,7 +349,7 @@ public final class DocParse {
         }
         Doc doc = new Doc();
         doc.format = "RTF document";
-        chunkParagraphs(doc, splitParagraphs(out.toString()), "");
+        chunkParagraphs(doc, splitParagraphs(out.toString(), reflow), "");
         return finish(doc);
     }
 
@@ -705,7 +725,7 @@ public final class DocParse {
     }
 
     // ---------------- PDF ----------------
-    private static Doc parsePdf(byte[] data) throws DocException {
+    private static Doc parsePdf(byte[] data, boolean reflow) throws DocException {
         String raw = new String(data, Charset.forName("ISO-8859-1"));
         // Map object number -> decoded stream text (content streams).
         Map<Integer, String> streams = new HashMap<Integer, String>();
@@ -764,7 +784,7 @@ public final class DocParse {
                     String s = streams.get(c);
                     if (s != null) text.append(pdfText(s)).append('\n');
                 }
-                List<String> paras = splitParagraphs(text.toString());
+                List<String> paras = splitParagraphs(text.toString(), reflow);
                 if (paras.isEmpty() || looksGarbled(text.toString())) {
                     // Scanned picture page, or a broken text layer
                     // (glyph codes shown as $ and symbols): OCR this
@@ -792,7 +812,7 @@ public final class DocParse {
                 paras.add("Reading this document with OCR, please wait.");
                 doc.pages.add(new Page("", paras));
             } else {
-                chunkParagraphs(doc, splitParagraphs(all.toString()), "");
+                chunkParagraphs(doc, splitParagraphs(all.toString(), reflow), "");
             }
         }
         return doc;

@@ -12,6 +12,14 @@
 
 export const CHANGELOG = [
   {
+    version: "2.4.0",
+    versionCode: 26,
+    seq: 23,
+    date: "18 Dec 2026",
+    changes: "Better Urdu reading in Document Reader: for Urdu and Arabic-script scanned pages, a better reading model now downloads once, about 13 MB, into the app and then works offline on your phone. Your documents are never sent to any outside service. Honest note: small Nastaliq print in scanned books will still have mistakes, but meaning comes through better than before; clear print and English read best. In every language, broken lines are now joined so one swipe reads a complete sentence or paragraph instead of stopping in the middle. Tasbih Counter fixed: counting stops exactly at the count you set and never goes past it. You can set the count in one tasbih and how many tasbih to complete; when one tasbih completes it is announced, and you can start the next tasbih or stop there.",
+    changesUr: "Document Reader میں اردو کی بہتر پڑھائی: اردو اور عربی رسم الخط کے اسکین شدہ صفحات کے لیے اب ایک بہتر پڑھائی والا ماڈل ایک بار، تقریباً 13 MB، ایپ میں ڈاؤن لوڈ ہوگا اور پھر آپ کے فون پر انٹرنیٹ کے بغیر چلے گا۔ آپ کی دستاویزات کسی بیرونی سروس کو کبھی نہیں بھیجی جاتیں۔ سچی بات یہ ہے کہ اسکین شدہ کتابوں کی چھوٹی نستعلیق طباعت میں غلطیاں پھر بھی ہوں گی، مگر مفہوم پہلے سے بہتر سمجھ آئے گا؛ صاف طباعت اور انگریزی سب سے بہتر پڑھے جائیں گے۔ ہر زبان میں ٹوٹی ہوئی سطریں اب جوڑ دی جائیں گی تاکہ ایک swipe میں آدھا جملہ نہیں، مکمل جملہ یا پیراگراف پڑھا جائے۔ تسبیح کاؤنٹر درست ہو گیا ہے: شمار بالکل مقررہ تعداد پر رکے گا، اس سے آگے نہیں بڑھے گا۔ آپ ایک تسبیح کی تعداد اور یہ بھی مقرر کر سکتے ہیں کہ کتنی تسبیحیں مکمل کرنی ہیں؛ ایک تسبیح مکمل ہونے پر اعلان ہوگا، پھر آپ اگلی تسبیح شروع کر سکتے ہیں یا وہیں رک سکتے ہیں۔",
+  },
+  {
     version: "2.3.2",
     versionCode: 25,
     seq: 22,
@@ -397,7 +405,7 @@ export const CHANGELOG = [
 // build. OTA-era entries (1.4.0 chat, 1.4.1 visitors) shipped between
 // shell vc6 and vc7, so a vc6 user updating straight to latest must
 // still see them: vc6 maps to seq 1 (only 1.3 included).
-const INSTALLED_SEQ = { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22 };
+const INSTALLED_SEQ = { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23 };
 
 /** Entries newer than an installed versionCode, newest first. */
 export function changesSince(installedVersionCode) {

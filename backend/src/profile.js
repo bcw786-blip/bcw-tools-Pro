@@ -40,6 +40,7 @@ import {
 } from "./db.js";
 import { requireApprovedUser } from "./auth.js";
 import { requirePermission, maskUserContact } from "./admin.js";
+import { resolveCountry, countryFields } from "./country.js";
 
 export const QUALIFICATION_MAX = 120;
 export const ABOUT_ME_MAX = 500;
@@ -628,7 +629,7 @@ export async function adminProfileApprovals(request, env) {
   await migrateLegacyNameChanges(env);
   const rows = await all(env,
     `SELECT r.*, u.name AS current_name, u.email AS email,
-       u.whatsapp AS whatsapp
+       u.whatsapp AS whatsapp, u.last_country AS last_country
      FROM profile_change_requests r JOIN users u ON u.id = r.user_id
      WHERE r.status = 'pending' ORDER BY r.created_at ASC LIMIT 200`);
   return ok({
@@ -639,6 +640,10 @@ export async function adminProfileApprovals(request, env) {
       currentName: r.current_name,
       email: r.email,
       whatsapp: r.whatsapp,
+      // Country (not masked; computed before masking, country only).
+      ...countryFields(resolveCountry({
+        connectionCode: r.last_country, whatsapp: r.whatsapp,
+      })),
     }, admin)),
     pendingCount: rows.length,
   });

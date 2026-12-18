@@ -1,5 +1,8 @@
 // D1 access helpers. The binding must be named DB (see wrangler.toml).
 import { ApiError, nowIso, randomToken, sha256Hex, buildSearchText, companyFromModel } from "./util.js";
+import {
+  resolveCountry, countryFields, countryNameForCode, countrySearchTerms,
+} from "./country.js";
 
 export const ADMIN_USER_ID = "__admin__";
 export const SESSION_DAYS = 90;
@@ -313,6 +316,15 @@ export function userSearchFields(u,
     ...Object.values(parseProfileFields(u.profile_fields)),
     u.device_id, u.device_name, u.device_company, u.os, u.os_version,
     u.app_version, u.language, u.last_city, u.last_region, u.last_country,
+    // Country name/code/label/aliases (owner rule 2026-12-18), so
+    // Admin search finds "Pakistan" / "pak" / "PK" even when the
+    // stored country is only the code, or known only from the phone
+    // dial code. Country is never masked, so these terms stay even
+    // when includeWhatsapp is false; the number itself is still
+    // governed by includeWhatsapp above.
+    ...countrySearchTerms(resolveCountry({
+      connectionCode: u.last_country, whatsapp: u.whatsapp,
+    })),
   ];
 }
 
@@ -324,6 +336,15 @@ export async function refreshSearchText(env, user) {
 /** Shape returned to clients. Never includes password_hash or search_text. */
 export function publicUser(u) {
   if (!u) return null;
+  // Country for BCW Admin (country.js): connection country first,
+  // else the WhatsApp dial code, else "not known yet". Computed
+  // here, before admin.js masks email/WhatsApp, so a team admin
+  // without viewPhone still receives the country -- and only the
+  // country. Distinct from `country` below, which is the free-text
+  // country the member wrote on their own profile.
+  const country = resolveCountry({
+    connectionCode: u.last_country, whatsapp: u.whatsapp,
+  });
   return {
     id: u.id,
     name: u.name,
@@ -366,9 +387,15 @@ export function publicUser(u) {
     lastLoginAt: u.last_login_at || null,
     userCity: u.user_city || "",
     gpsCity: u.gps_city || "",
+    ...countryFields(country),
+    countryInfo: country,
     location: {
       city: u.last_city || "", region: u.last_region || "",
-      country: u.last_country || "", timezone: u.location_timezone || "",
+      // Raw cf code, kept for older clients; countryName is the
+      // same connection country as a name ("" when not stored yet).
+      country: u.last_country || "",
+      countryName: countryNameForCode(u.last_country),
+      timezone: u.location_timezone || "",
       updatedAt: u.location_updated_at || null,
     },
     device: {
@@ -525,7 +552,7 @@ export const FEATURE_KEYS = [
   "tool:password-generator", "tool:stopwatch",
   "public-chat", "message-admin-team", "community-whatsapp-groups",
   "community-youtube-channels", "join-section", "latest-videos",
-  "name-change",
+  "name-change", "better-document-reading",
 ];
 export const FEATURE_DEFAULTS = Object.fromEntries(
   FEATURE_KEYS.map((k) => [k,

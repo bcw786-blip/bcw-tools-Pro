@@ -9,7 +9,7 @@ import {
 import {
   all, first, run, publicUser, getUserById, createSession, getSession,
   deleteSession, deleteUserSessions, rateLimit, logSecurityEvent,
-  userSearchFields, getJsonSetting, getSetting, getBoolSetting,
+  userSearchFields, refreshSearchText, getJsonSetting, getSetting, getBoolSetting,
   ensureUsersGenderColumn, normalizeGender, ADMIN_USER_ID,
 } from "./db.js";
 // Brevo mail is ONLY for verification codes and password-reset codes
@@ -243,6 +243,11 @@ export async function register(request, env) {
     device_name: device.deviceName, device_company: device.deviceCompany,
     os: device.os, os_version: device.osVersion,
     app_version: device.appVersion, language: device.language,
+    // So the first search_text already carries city/country (the
+    // INSERT below stores the same values); without this a waiting
+    // user was unfindable by country until their first login.
+    last_city: loc.city, last_region: loc.region,
+    last_country: loc.country, user_city: gps.userCity,
   };
   await run(
     env,
@@ -612,6 +617,9 @@ export async function recordVisit(request, env) {
     loc.country, loc.city, loc.region, pakistanDate(), nowIso(),
   );
   if (userId && (loc.city || loc.country)) {
+    // Populate/refresh the stored connection country (and city) so
+    // BCW Admin shows "Country: Pakistan" from the next opening,
+    // even when the city is missing.
     await run(env,
       `UPDATE users SET last_city = COALESCE(NULLIF(?, ''), last_city),
          last_region = COALESCE(NULLIF(?, ''), last_region),
@@ -627,6 +635,16 @@ export async function recordVisit(request, env) {
       loc.city, loc.region, loc.country, loc.timezone, nowIso(),
       device.deviceName, device.deviceCompany, device.os,
       gpsFields(body).gpsCity, gpsFields(body).gpsLat, gpsFields(body).gpsLng, userId);
+  }
+  if (userId) {
+    // Keep search_text current (country name/code terms included),
+    // so Admin country search works for users who only ever open
+    // the app and never log in again. Best-effort: a visit must
+    // never fail because of search bookkeeping.
+    try {
+      const fresh = await getUserById(env, userId);
+      if (fresh) await refreshSearchText(env, fresh);
+    } catch { /* search refresh is best-effort */ }
   }
   return ok({ recorded: true, datePk: pakistanDate() }, 201);
 }

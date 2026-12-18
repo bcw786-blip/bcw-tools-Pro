@@ -24,6 +24,7 @@ import {
 } from "./db.js";
 import { requireApprovedUser } from "./auth.js";
 import { requirePermission, maskUserContact } from "./admin.js";
+import { resolveCountry, countryFields } from "./country.js";
 
 export const MAX_PENDING_PER_USER = 3;
 const RECHECK_AFTER_MS = 24 * 60 * 60 * 1000;
@@ -522,6 +523,7 @@ export async function adminListCommunity(request, env, url) {
   const rows = await all(env,
     `SELECT c.*, u.name AS submitter_name, u.email AS submitter_email,
             u.whatsapp AS submitter_whatsapp,
+            u.last_country AS submitter_last_country,
             u.approval_requests_blocked AS submitter_approval_blocked
        FROM community_submissions c
        LEFT JOIN users u ON u.id = c.user_id
@@ -540,6 +542,11 @@ export async function adminListCommunity(request, env, url) {
         // moderation item can show Block/Unblock approval requests.
         submitterApprovalBlocked: Boolean(r.submitter_approval_blocked),
         approvalBlocked: Boolean(r.submitter_approval_blocked),
+        // Submitter country (not masked; country only, see country.js).
+        ...countryFields(resolveCountry({
+          connectionCode: r.submitter_last_country,
+          whatsapp: r.submitter_whatsapp || "",
+        }), "submitter"),
       }, admin);
       // Aliases the native Admin detail reads; copied from the
       // already-masked values so contact privacy still holds.

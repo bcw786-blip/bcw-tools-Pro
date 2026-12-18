@@ -71,6 +71,11 @@ public final class DocReader {
         screen.hint("Scanned or picture PDF pages are read with OCR "
             + "in Urdu and English, on your phone, without internet. "
             + "Clear printed pages read best.");
+        screen.hint("Better Urdu reading: for Urdu and Arabic-script "
+            + "pages a better reading model downloads once, about "
+            + "13 MB, then works offline on your phone. Your "
+            + "documents are never sent anywhere. Small Nastaliq "
+            + "print can still have mistakes.");
         screen.hint("You can also open a document from your Files app "
             + "with Open with, or share a document to BCW Tools Pro.");
         screen.hint("Choose any pages: type one or more page numbers from anywhere in this book or document, for example 5, 7, 13. This is only an example. If you read the book before and remember something is on this page and something on that page, open those pages together instead of opening them one by one. Next page and Previous page then move only among your chosen pages, like a small book of chosen pages.");
@@ -95,7 +100,9 @@ public final class DocReader {
                 String mime = act.getContentResolver().getType(uri);
                 try {
                     byte[] data = readAll(act, uri);
-                    final DocParse.Doc parsed = DocParse.parse(name, mime, data);
+                    final DocParse.Doc parsed = DocParse.parse(name, mime,
+                            data, FeatureStates.isOn(act,
+                                FeatureStates.BETTER_READING));
                     final Set<Integer> needed = new HashSet<Integer>();
                     File kept = null;
                     if (parsed.isPdf && !parsed.ocrPages.isEmpty()) {
