@@ -114,11 +114,9 @@ public final class AdminScreens {
 
     // ---------- login / recovery / forced password ----------
     public static Ui.Screen login(final MainActivity act) {
-        final Ui.Screen screen = new Ui.Screen(act, "BCW Admin");
-        screen.subheading("Admin log in");
-        screen.line("Loading. Please wait.");
-        // Setup check first: if first-time setup is still open, direct to
-        // the web setup fallback (one-time only; owner setup is done).
+        // Login form instantly; setup check quietly behind it
+        // (owner setup is done, so this never swaps in practice).
+        final Ui.Screen screen = loginForm(act, "");
         ApiClient.get(act, "/api/admin/setup-status", false, new ApiClient.Callback() {
             public void onOk(JSONObject data) {
                 if (!act.isCurrent(screen)) return;
@@ -132,12 +130,10 @@ public final class AdminScreens {
                         public void run() { act.openWebAdmin(); }
                     });
                     act.navResetScreen(setup);
-                } else {
-                    act.navResetScreen(loginForm(act, ""));
                 }
             }
             public void onError(ApiClient.ApiException e) {
-                if (act.isCurrent(screen)) act.navResetScreen(loginForm(act, ""));
+                /* login form already showing */
             }
         });
         return screen;
@@ -319,7 +315,7 @@ public final class AdminScreens {
         final android.widget.LinearLayout body = new android.widget.LinearLayout(act);
         body.setOrientation(android.widget.LinearLayout.VERTICAL);
         screen.add(body);
-        body.addView(Ui.lineText(act, "Loading. Please wait."));
+        body.addView(Ui.loadingText(act));
         refreshDashboard(act, screen, body);
         screen.onResume = new Runnable() {
             public void run() { refreshDashboard(act, screen, body); }
@@ -678,7 +674,7 @@ public final class AdminScreens {
             new android.widget.LinearLayout(act);
         body.setOrientation(android.widget.LinearLayout.VERTICAL);
         screen.add(body);
-        body.addView(Ui.lineText(act, "Loading. Please wait."));
+        body.addView(Ui.loadingText(act));
         screen.placeStatus();
         screen.button("Back", new Ui.Action() {
             public void run() { act.navBack(); }
@@ -992,7 +988,7 @@ public final class AdminScreens {
                 approvedBtn[0].setText("Show approved " + plural
                     + (pending ? "" : ", selected"));
                 listBox.removeAllViews();
-                listBox.addView(Ui.lineText(act, "Loading. Please wait."));
+                listBox.addView(Ui.loadingText(act));
                 String path = "/api/admin/community?status="
                     + ApiClient.enc(status[0])
                     + "&type=" + ApiClient.enc(type);
@@ -2104,7 +2100,7 @@ public final class AdminScreens {
         });
         screen.subheading("Users");
         screen.add(listBox);
-        listBox.addView(Ui.lineText(act, "Loading. Please wait."));
+        listBox.addView(Ui.loadingText(act));
         screen.add(pageLine);
         screen.placeStatus();
         screen.button("Previous page", new Ui.Action() {
@@ -2556,7 +2552,7 @@ public final class AdminScreens {
         });
         screen.subheading("Visits");
         screen.add(listBox);
-        listBox.addView(Ui.lineText(act, "Loading. Please wait."));
+        listBox.addView(Ui.loadingText(act));
         screen.add(pageLine);
         screen.placeStatus();
         screen.button("Previous page", new Ui.Action() {
@@ -2676,7 +2672,7 @@ public final class AdminScreens {
         String who = firstNonEmpty(ApiClient.s(visit, "name"),
             ApiClient.s(visit, "email"), "Account holder");
         final Ui.Screen screen = new Ui.Screen(act, who);
-        screen.line("Loading. Please wait.");
+        screen.loading();
         screen.placeStatus();
         screen.button("Back", new Ui.Action() {
             public void run() { act.navBack(); }
@@ -2770,7 +2766,7 @@ public final class AdminScreens {
             new android.widget.LinearLayout(act);
         listBox.setOrientation(android.widget.LinearLayout.VERTICAL);
         screen.add(listBox);
-        listBox.addView(Ui.lineText(act, "Loading. Please wait."));
+        listBox.addView(Ui.loadingText(act));
         screen.placeStatus();
         final boolean[] stopped = {false};
         final Ui.Action load = new Ui.Action() {
@@ -3775,7 +3771,7 @@ public final class AdminScreens {
     // ---------- announcements / settings ----------
     public static Ui.Screen settings(final MainActivity act) {
         final Ui.Screen screen = new Ui.Screen(act, "Announcements and settings");
-        screen.line("Loading. Please wait.");
+        screen.loading();
         ApiClient.get(act, "/api/admin/settings", true, new ApiClient.Callback() {
             public void onOk(JSONObject data) {
                 if (!act.isCurrent(screen)) return;
@@ -3918,7 +3914,7 @@ public final class AdminScreens {
             new android.widget.LinearLayout(act);
         body.setOrientation(android.widget.LinearLayout.VERTICAL);
         screen.add(body);
-        body.addView(Ui.lineText(act, "Loading. Please wait."));
+        body.addView(Ui.loadingText(act));
         screen.placeStatus();
         screen.button("Back", new Ui.Action() {
             public void run() { act.navBack(); }
@@ -4197,7 +4193,7 @@ public final class AdminScreens {
             new android.widget.LinearLayout(act);
         listBox.setOrientation(android.widget.LinearLayout.VERTICAL);
         screen.add(listBox);
-        listBox.addView(Ui.lineText(act, "Loading. Please wait."));
+        listBox.addView(Ui.loadingText(act));
         screen.subheading("Add admin");
         final EditText email = screen.field("Team member email", Ui.INPUT_EMAIL);
         final EditText temp = screen.field("Temporary password", Ui.INPUT_PASSWORD,

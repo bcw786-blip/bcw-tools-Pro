@@ -422,7 +422,7 @@ public final class VoiceRoom {
             activeRoom = this;
             screen = new Ui.Screen(act, "Live Voice Room");
             screen.line(NOTICE);
-            statusLine = screen.line("Loading the room. Please wait.");
+            statusLine = screen.loading();
             recordingLine = screen.line("");
             recordingLine.setVisibility(android.view.View.GONE);
 
@@ -491,7 +491,7 @@ public final class VoiceRoom {
             peopleBox = new LinearLayout(act);
             peopleBox.setOrientation(LinearLayout.VERTICAL);
             screen.add(peopleBox);
-            peopleBox.addView(Ui.lineText(act, "Loading. Please wait."));
+            peopleBox.addView(Ui.loadingText(act));
 
             screen.subheading("Mic seats");
             seatsBox = new LinearLayout(act);

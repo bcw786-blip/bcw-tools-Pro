@@ -321,6 +321,15 @@ public final class Ui {
             add(tv, 26);
             return tv;
         }
+        /** Loading placeholder: visible for sighted users but NOT a
+         *  swipe stop and never announced (owner complaint
+         *  2026-12-18: "Loading. Please wait." on every page felt
+         *  like a web page, not an app). Real content replaces it. */
+        public TextView loading() {
+            TextView tv = loadingText(act);
+            add(tv);
+            return tv;
+        }
         /** Plain line, own swipe stop (detail fields, hints, messages). */
         public TextView line(String text) {
             TextView tv = lineText(act, text);
@@ -432,7 +441,17 @@ public final class Ui {
             statusView.setText(message);
             statusView.setTextColor(color);
             statusView.setVisibility(View.VISIBLE);
-            announce(message);
+            if (message.startsWith("Loading")) {
+                // Loading is never an extra swipe or announcement.
+                statusView.setFocusable(false);
+                statusView.setImportantForAccessibility(
+                    View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            } else {
+                statusView.setFocusable(true);
+                statusView.setImportantForAccessibility(
+                    View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+                announce(message);
+            }
         }
         /** Set status text without announcing (initial screen state). */
         public void statusQuiet(String message) {
@@ -503,6 +522,18 @@ public final class Ui {
         tv.setTextSize(sizeSp);
         tv.setTypeface(Typeface.DEFAULT_BOLD);
         if (Build.VERSION.SDK_INT >= 28) tv.setAccessibilityHeading(true);
+        return tv;
+    }
+    /** Non-focusable, non-announced loading placeholder. */
+    public static TextView loadingText(MainActivity act) {
+        TextView tv = new TextView(act);
+        tv.setText("Loading\u2026");
+        tv.setTextSize(17);
+        tv.setTag("bcw_muted");
+        tv.setTextColor(mutedColor(act));
+        tv.setFocusable(false);
+        tv.setImportantForAccessibility(
+            View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         return tv;
     }
     static TextView lineText(MainActivity act, String text) {

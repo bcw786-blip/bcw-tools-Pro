@@ -127,8 +127,7 @@ public final class VoiceRoomAdmin {
     public static Ui.Screen hub(final MainActivity act) {
         final Ui.Screen screen =
             new Ui.Screen(act, "Live Voice Room, admin");
-        final TextView status = screen.line(
-            "Loading the room. Please wait.");
+        final TextView status = screen.loading();
         screen.line(VoiceRoom.NOTICE);
         screen.button("Join the voice room", new Ui.Action() {
             public void run() {
@@ -278,6 +277,9 @@ public final class VoiceRoomAdmin {
                         + "these are set on the server.");
                 }
                 status.setText(sb.toString());
+                status.setFocusable(true);
+                status.setImportantForAccessibility(
+                    android.view.View.IMPORTANT_FOR_ACCESSIBILITY_YES);
             }
         });
         return screen;
@@ -333,8 +335,7 @@ public final class VoiceRoomAdmin {
     private static Ui.Screen eventMode(final MainActivity act) {
         final Ui.Screen screen =
             new Ui.Screen(act, "Event schedule, start and end");
-        final TextView status = screen.line(
-            "Loading. Please wait.");
+        final TextView status = screen.loading();
         screen.hint("While an event is live, only granted hosts "
             + "can use the mic and music. Everyone else can "
             + "listen, write in chat and raise a hand.");
@@ -403,6 +404,9 @@ public final class VoiceRoomAdmin {
                     sb.append(" Ends ").append(endsAt).append(".");
                 }
                 status.setText(sb.toString());
+                status.setFocusable(true);
+                status.setImportantForAccessibility(
+                    android.view.View.IMPORTANT_FOR_ACCESSIBILITY_YES);
                 title.setText(state.eventTitle());
                 starts.setText(isoToPakistanField(
                     VoiceEngine.firstStr(state.event, "startsAt")));
@@ -455,7 +459,7 @@ public final class VoiceRoomAdmin {
         final LinearLayout box = new LinearLayout(act);
         box.setOrientation(LinearLayout.VERTICAL);
         screen.add(box);
-        box.addView(Ui.lineText(act, "Loading. Please wait."));
+        box.addView(Ui.loadingText(act));
         screen.placeStatus();
         screen.button("Refresh people", new Ui.Action() {
             public void run() {
@@ -572,7 +576,7 @@ public final class VoiceRoomAdmin {
         final LinearLayout box = new LinearLayout(act);
         box.setOrientation(LinearLayout.VERTICAL);
         screen.add(box);
-        box.addView(Ui.lineText(act, "Loading. Please wait."));
+        box.addView(Ui.loadingText(act));
         screen.placeStatus();
         screen.button("Refresh people", new Ui.Action() {
             public void run() { act.replaceCurrent(people(act)); }
@@ -867,7 +871,7 @@ public final class VoiceRoomAdmin {
         final LinearLayout box = new LinearLayout(act);
         box.setOrientation(LinearLayout.VERTICAL);
         screen.add(box);
-        box.addView(Ui.lineText(act, "Loading. Please wait."));
+        box.addView(Ui.loadingText(act));
         screen.placeStatus();
         screen.button("Refresh reports", new Ui.Action() {
             public void run() { act.replaceCurrent(reports(act)); }
@@ -1007,7 +1011,7 @@ public final class VoiceRoomAdmin {
         final LinearLayout box = new LinearLayout(act);
         box.setOrientation(LinearLayout.VERTICAL);
         screen.add(box);
-        box.addView(Ui.lineText(act, "Loading. Please wait."));
+        box.addView(Ui.loadingText(act));
         screen.placeStatus();
         screen.button("Clear all room chat", new Ui.Action() {
             public void run() {
@@ -1138,7 +1142,7 @@ public final class VoiceRoomAdmin {
         final LinearLayout box = new LinearLayout(act);
         box.setOrientation(LinearLayout.VERTICAL);
         screen.add(box);
-        box.addView(Ui.lineText(act, "Loading. Please wait."));
+        box.addView(Ui.loadingText(act));
         screen.placeStatus();
         screen.button("Refresh usage", new Ui.Action() {
             public void run() { act.replaceCurrent(usage(act)); }
@@ -1200,7 +1204,7 @@ public final class VoiceRoomAdmin {
         final LinearLayout box = new LinearLayout(act);
         box.setOrientation(LinearLayout.VERTICAL);
         screen.add(box);
-        box.addView(Ui.lineText(act, "Loading. Please wait."));
+        box.addView(Ui.loadingText(act));
         screen.placeStatus();
         screen.button("Show mic report for this date",
             new Ui.Action() {

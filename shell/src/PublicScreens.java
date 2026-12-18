@@ -369,13 +369,38 @@ public final class PublicScreens {
     public static Ui.Screen boot(final MainActivity act) {
         if (ApiClient.token(act).isEmpty()) return login(act);
         final Ui.Screen screen = new Ui.Screen(act, "BCW Tools Pro");
-        screen.line("Loading. Please wait.");
+        screen.loading();
+        // Instant start: last known own account opens Home at
+        // once; the fresh check below only re-routes if the
+        // status actually changed (blocked/waiting/401 still act).
+        final JSONObject cachedMe = ApiClient.cached(act, "/api/me");
+        final String cachedStatus = cachedMe == null ? ""
+            : statusOf(ApiClient.obj(cachedMe, "user"));
+        if (cachedMe != null && "approved".equals(cachedStatus)) {
+            act.runOnUiThread(new Runnable() {
+                public void run() {
+                    if (act.isCurrent(screen)) routeAfterAuth(act, cachedMe);
+                }
+            });
+        }
         ApiClient.get(act, "/api/me", true, new ApiClient.Callback() {
             public void onOk(JSONObject data) {
-                if (act.isCurrent(screen)) routeAfterAuth(act, data);
+                String fresh = statusOf(ApiClient.obj(data, "user"));
+                if ("approved".equals(cachedStatus)
+                        && "approved".equals(fresh)) {
+                    // Already home from cache; refresh saved own
+                    // details quietly, do not rebuild or move focus.
+                    saveUser(act, ApiClient.obj(data, "user"));
+                    ApiClient.putPref(act, "bcw_announcement",
+                        ApiClient.s(data, "announcement"));
+                    return;
+                }
+                routeAfterAuth(act, data);
             }
             public void onError(ApiClient.ApiException e) {
-                if (!act.isCurrent(screen)) return;
+                if ("approved".equals(cachedStatus) && e.status != 401) {
+                    return; // already home from cache; stay there
+                }
                 if (e.status == 401) {
                     ApiClient.setToken(act, "");
                 ApiClient.putPref(act, "bcw_user_status", "");
@@ -1049,10 +1074,6 @@ public final class PublicScreens {
             }
         });
 
-        Lang.addButton(screen, new Ui.Factory() {
-            public Ui.Screen create() { return home(act, offline); }
-        });
-
         final boolean joinHidden =
             FeatureStates.isHidden(act, "join-section");
         final boolean joinComingSoon =
@@ -1063,15 +1084,12 @@ public final class PublicScreens {
             screen.line(FeatureStates.comingSoonNotice(
                 "Join Blind Communication World"));
         } else {
-        screen.line(Lang.t(act, "youtubeChannel")
-            + ": Blind Communication World, @blindcommunicationworld");
-        screen.button(Lang.t(act, "openYoutube"),
+        screen.button("Open Blind Communication World on YouTube "
+                + "and subscribe",
             new Ui.Action() {
-            public void run() { openExternal(act, CHANNEL_URL); }
-        });
-        screen.button(Lang.t(act, "subscribeYoutube"),
-            new Ui.Action() {
-            public void run() { openExternal(act, CHANNEL_URL + "?sub_confirmation=1"); }
+            public void run() {
+                openExternal(act, CHANNEL_URL + "?sub_confirmation=1");
+            }
         });
         screen.button(Lang.t(act, "joinWhatsappChannel"),
             new Ui.Action() {
@@ -1135,6 +1153,10 @@ public final class PublicScreens {
             }
         }
 
+        Lang.addButton(screen, new Ui.Factory() {
+            public Ui.Screen create() { return home(act, offline); }
+        });
+
         final boolean videosHidden =
             FeatureStates.isHidden(act, "latest-videos");
         final boolean videosComingSoon =
@@ -1149,7 +1171,7 @@ public final class PublicScreens {
         videosBox.setOrientation(android.widget.LinearLayout.VERTICAL);
         screen.add(videosBox);
         final android.widget.TextView loading =
-            Ui.lineText(act, Lang.t(act, "loading"));
+            Ui.loadingText(act);
         videosBox.addView(loading);
         ApiClient.get(act, "/api/videos", false, new ApiClient.Callback() {
             public void onOk(JSONObject data) {
@@ -1986,7 +2008,7 @@ public final class PublicScreens {
             new android.widget.LinearLayout(act);
         body.setOrientation(android.widget.LinearLayout.VERTICAL);
         screen.add(body);
-        body.addView(Ui.lineText(act, "Loading. Please wait."),
+        body.addView(Ui.loadingText(act),
             bodyLineParams(act));
         screen.placeStatus();
         screen.button("Back", new Ui.Action() {
@@ -2107,7 +2129,7 @@ public final class PublicScreens {
             new android.widget.LinearLayout(act);
         body.setOrientation(android.widget.LinearLayout.VERTICAL);
         screen.add(body);
-        body.addView(Ui.lineText(act, "Loading. Please wait."));
+        body.addView(Ui.loadingText(act));
         screen.placeStatus();
         screen.button("Back", new Ui.Action() {
             public void run() { act.navBack(); }
@@ -2140,6 +2162,20 @@ public final class PublicScreens {
                                              final String type,
                                              final String mode,
                                              JSONArray items) {
+        return communityLoaded(act, type, mode, items, 1);
+    }
+
+    /**
+     * Owner layout 2026-12-18: Add button FIRST at the top, then
+     * the approved list below, 20 per page with Previous/Next and
+     * jump-to-page. The submission form is its own screen, opened
+     * only by the Add button, never inline at the bottom.
+     */
+    private static Ui.Screen communityLoaded(final MainActivity act,
+                                             final String type,
+                                             final String mode,
+                                             final JSONArray items,
+                                             int page) {
         final boolean whatsapp = isWhatsappCommunity(type);
         final Ui.Screen screen = new Ui.Screen(act, communityTitle(type));
         if ("hidden".equals(mode)) {
@@ -2150,22 +2186,43 @@ public final class PublicScreens {
             });
             return screen;
         }
-        boolean on = "on".equals(mode);
-        if (!on) {
+        final boolean on = "on".equals(mode);
+        if (on) {
+            screen.button(whatsapp
+                    ? "Add your WhatsApp group"
+                    : "Add your YouTube channel",
+                new Ui.Action() {
+                    public void run() {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return communityAddForm(act, type);
+                            }
+                        });
+                    }
+                });
+        } else {
             screen.line("Coming soon. Very soon this will open for "
                 + "you. You will be able to add your own WhatsApp "
                 + "group/channel here after admin approval. "
                 + "\u062c\u0644\u062f \u0622 \u0631\u06c1\u0627 \u06c1\u06d2\u06d4 \u0628\u06c1\u062a \u062c\u0644\u062f \u06cc\u06c1 \u0622\u067e \u06a9\u06d2 \u0644\u06cc\u06d2 \u06a9\u06be\u0644\u06d2 \u06af\u0627\u06d4 \u067e\u06be\u0631 \u0622\u067e \u0627\u067e\u0646\u0627 WhatsApp \u06af\u0631\u0648\u067e \u06cc\u0627 \u0686\u06cc\u0646\u0644 \u0627\u06cc\u0688\u0645\u0646 \u06a9\u06cc \u0645\u0646\u0638\u0648\u0631\u06cc \u06a9\u06d2 \u0628\u0639\u062f \u06cc\u06c1\u0627\u06ba \u0634\u0627\u0645\u0644 \u06a9\u0631 \u0633\u06a9\u06cc\u06ba \u06af\u06d2\u06d4");
         }
-        // Approved list (in "off" mode only when there is one to show).
         if (items.length() > 0 || on) {
             screen.subheading(whatsapp
                 ? "Approved WhatsApp groups" : "Approved YouTube channels");
+            final int perPage = 20;
+            final int totalPages = Math.max(1,
+                (items.length() + perPage - 1) / perPage);
+            final int cur = Math.min(Math.max(1, page), totalPages);
+            screen.line("Page " + cur + " of " + totalPages
+                + ", total " + items.length() + (whatsapp
+                    ? " groups" : " channels"));
             if (items.length() == 0) {
                 screen.line(whatsapp
                     ? "No WhatsApp groups yet." : "No YouTube channels yet.");
             }
-            for (int idx = 0; idx < items.length(); idx++) {
+            int from = (cur - 1) * perPage;
+            int to = Math.min(items.length(), from + perPage);
+            for (int idx = from; idx < to; idx++) {
                 JSONObject item = items.optJSONObject(idx);
                 if (item == null) continue;
                 final String link = ApiClient.s(item, "link").trim();
@@ -2178,145 +2235,64 @@ public final class PublicScreens {
                     });
                 }
             }
-        }
-        if (on) {
-            screen.subheading(whatsapp
-                ? "Add your WhatsApp group" : "Add your YouTube channel");
-            screen.hint("Send it for approval. An admin will check the "
-                + "name and link. It will appear here only after approval.");
-            screen.line("If you revoke or change the link, or "
-                + "change the group/channel name, the app will remove it "
-                + "from the list automatically. You will need to submit "
-                + "again for approval. "
-                + "\u0627\u06af\u0631 \u0622\u067e \u0644\u0646\u06a9 "
-                + "\u0628\u062f\u0644 \u062f\u06cc\u06ba \u06cc\u0627 "
-                + "\u06af\u0631\u0648\u067e/\u0686\u06cc\u0646\u0644 "
-                + "\u06a9\u0627 \u0646\u0627\u0645 \u0628\u062f\u0644 "
-                + "\u062f\u06cc\u06ba \u062a\u0648 \u0627\u06cc\u067e "
-                + "\u0627\u0633\u06d2 \u062e\u0648\u062f "
-                + "\u0641\u06c1\u0631\u0633\u062a \u0633\u06d2 "
-                + "\u06c1\u0679\u0627 \u062f\u06d2 \u06af\u06cc\u060c "
-                + "\u067e\u06be\u0631 \u062f\u0648\u0628\u0627\u0631\u06c1 "
-                + "\u0645\u0646\u0638\u0648\u0631\u06cc \u06a9\u06d2 "
-                + "\u0644\u06cc\u06d2 \u0628\u06be\u06cc\u062c\u0646\u0627 "
-                + "\u06c1\u0648\u06af\u0627\u06d4");
-            final android.widget.TextView approvalNotice =
-                Ui.lineText(act, APPROVAL_BLOCKED_NOTICE);
-            approvalNotice.setVisibility(View.GONE);
-            screen.add(approvalNotice);
-            final EditText nameField = screen.field(whatsapp
-                    ? "WhatsApp group name" : "YouTube channel name",
-                Ui.INPUT_TEXT);
-            final EditText linkField = screen.field(whatsapp
-                    ? "WhatsApp group invite link" : "YouTube channel link",
-                Ui.INPUT_TEXT, whatsapp
-                    ? "Paste the full link, for example "
-                        + "https://chat.whatsapp.com/AbCdEfGh"
-                    : "Paste the full link, for example "
-                        + "https://www.youtube.com/@yourchannel");
-            final EditText descriptionField = screen.field("Description",
-                Ui.INPUT_MULTILINE, whatsapp
-                    ? "What is this group about? Who can join?"
-                    : "What is this channel about? Who should watch?");
-            final EditText membersField = screen.field(
-                "Approximate members, optional", Ui.INPUT_NUMBER,
-                "Only if you know. For example, 250.");
-            screen.placeStatus();
-            final Button[] sendBtn = new Button[1];
-            sendBtn[0] = screen.button("Send for approval", new Ui.Action() {
-                public void run() {
-                    String name = nameField.getText().toString().trim();
-                    String link = linkField.getText().toString().trim();
-                    String description =
-                        descriptionField.getText().toString().trim();
-                    String members =
-                        membersField.getText().toString().trim();
-                    if (name.isEmpty() || link.isEmpty()
-                            || description.isEmpty()) {
-                        screen.err((whatsapp
-                                ? "WhatsApp group name. WhatsApp group "
-                                    + "invite link. Description."
-                                : "YouTube channel name. YouTube channel "
-                                    + "link. Description.")
-                            + " All three are needed.");
-                        return;
-                    }
-                    if (!link.startsWith("https://")
-                            && !link.startsWith("http://")) {
-                        screen.err("The link must start with https:// "
-                            + "Paste the full link.");
-                        linkField.requestFocus();
-                        return;
-                    }
-                    JSONObject payload = ApiClient.body(
-                        "type", type,
-                        "submittedName", name,
-                        "link", link,
-                        "description", description);
-                    if (!members.isEmpty()) {
-                        long n;
-                        try { n = Long.parseLong(members); }
-                        catch (Exception ex) { n = -1; }
-                        if (n <= 0) {
-                            screen.err("Approximate members must be a "
-                                + "number bigger than zero, or leave it "
-                                + "empty.");
-                            membersField.requestFocus();
+            if (totalPages > 1) {
+                if (cur > 1) {
+                    screen.button("Previous page, page " + (cur - 1)
+                            + " of " + totalPages, new Ui.Action() {
+                        public void run() {
+                            act.replaceCurrent(communityLoaded(act, type,
+                                mode, items, cur - 1));
+                            act.announceCurrent("Page " + (cur - 1)
+                                + " of " + totalPages);
+                        }
+                    });
+                }
+                if (cur < totalPages) {
+                    screen.button("Next page, page " + (cur + 1)
+                            + " of " + totalPages, new Ui.Action() {
+                        public void run() {
+                            act.replaceCurrent(communityLoaded(act, type,
+                                mode, items, cur + 1));
+                            act.announceCurrent("Page " + (cur + 1)
+                                + " of " + totalPages);
+                        }
+                    });
+                }
+                final EditText jump = screen.field(
+                    "Jump to page number", Ui.INPUT_NUMBER,
+                    "Type a page number from 1 to " + totalPages + ".");
+                screen.placeStatus();
+                screen.button("Go to page", new Ui.Action() {
+                    public void run() {
+                        int target;
+                        try {
+                            target = Integer.parseInt(
+                                jump.getText().toString().trim());
+                        } catch (Exception e) { target = -1; }
+                        if (target < 1 || target > totalPages) {
+                            screen.err("Type a page number from 1 to "
+                                + totalPages + ".");
                             return;
                         }
-                        try { payload.put("approxMembers", n); }
-                        catch (Exception ignored) {}
+                        act.replaceCurrent(communityLoaded(act, type,
+                            mode, items, target));
+                        act.announceCurrent("Page " + target
+                            + " of " + totalPages);
                     }
-                    sendBtn[0].setEnabled(false);
-                    screen.info("Sending for approval, please wait");
-                    ApiClient.post(act, "/api/community", payload,
-                        new ApiClient.Callback() {
-                            public void onOk(JSONObject data) {
-                                if (!act.isCurrent(screen)) return;
-                                String msg = ApiClient.s(data, "message");
-                                act.replaceCurrent(community(act, type));
-                                act.announceCurrent(msg.isEmpty()
-                                    ? "Sent for approval. An admin will "
-                                        + "check it. It will appear here "
-                                        + "after approval."
-                                    : msg);
-                            }
-                            public void onError(ApiClient.ApiException e) {
-                                if ("approval_blocked".equals(e.code)) {
-                                    approvalNotice.setVisibility(View.VISIBLE);
-                                    nameField.setEnabled(false);
-                                    linkField.setEnabled(false);
-                                    descriptionField.setEnabled(false);
-                                    membersField.setEnabled(false);
-                                    sendBtn[0].setEnabled(false);
-                                } else {
-                                    sendBtn[0].setEnabled(true);
-                                }
-                                if (act.isCurrent(screen)) {
-                                    screen.err(e.getMessage());
-                                }
-                            }
-                        });
-                }
-            });
+                });
+            }
+        }
+        if (on) {
             screen.subheading("My submissions");
             final android.widget.LinearLayout mineBox =
                 new android.widget.LinearLayout(act);
             mineBox.setOrientation(android.widget.LinearLayout.VERTICAL);
             screen.add(mineBox);
-            mineBox.addView(Ui.lineText(act, "Loading. Please wait."));
+            mineBox.addView(Ui.loadingText(act));
             ApiClient.get(act, "/api/me/community", true,
                 new ApiClient.Callback() {
                     public void onOk(JSONObject data) {
                         if (!act.isCurrent(screen)) return;
-                        if (ApiClient.b(data, "approvalBlocked")) {
-                            approvalNotice.setVisibility(View.VISIBLE);
-                            nameField.setEnabled(false);
-                            linkField.setEnabled(false);
-                            descriptionField.setEnabled(false);
-                            membersField.setEnabled(false);
-                            sendBtn[0].setEnabled(false);
-                        }
                         mineBox.removeAllViews();
                         JSONArray mine = ApiClient.arr(data, "items");
                         if (mine.length() == 0) {
@@ -2328,9 +2304,7 @@ public final class PublicScreens {
                             if (item == null) continue;
                             String itemType = ApiClient.s(item, "type");
                             if (!itemType.isEmpty()
-                                    && !type.equals(itemType)) {
-                                continue;
-                            }
+                                    && !type.equals(itemType)) continue;
                             shown++;
                             StringBuilder sb = new StringBuilder();
                             addSentence(sb, communityName(item, type));
@@ -2371,9 +2345,136 @@ public final class PublicScreens {
                                 + e.getMessage()));
                     }
                 });
-        } else {
-            screen.placeStatus();
         }
+        screen.placeStatus();
+        screen.button("Back", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        return screen;
+    }
+
+    /** Submission form: opens only from the Add button. */
+    private static Ui.Screen communityAddForm(final MainActivity act,
+                                              final String type) {
+        final boolean whatsapp = isWhatsappCommunity(type);
+        final Ui.Screen screen = new Ui.Screen(act, whatsapp
+            ? "Add your WhatsApp group" : "Add your YouTube channel");
+        screen.hint("Send it for approval. An admin will check the "
+            + "name and link. It will appear in the list only after "
+            + "approval.");
+        screen.line("If you revoke or change the link, or change "
+            + "the group/channel name, the app will remove it from "
+            + "the list automatically. You will need to submit again "
+            + "for approval.");
+        final android.widget.TextView approvalNotice =
+            Ui.lineText(act, APPROVAL_BLOCKED_NOTICE);
+        approvalNotice.setVisibility(View.GONE);
+        screen.add(approvalNotice);
+        final EditText nameField = screen.field(whatsapp
+                ? "WhatsApp group name" : "YouTube channel name",
+            Ui.INPUT_TEXT);
+        final EditText linkField = screen.field(whatsapp
+                ? "WhatsApp group invite link" : "YouTube channel link",
+            Ui.INPUT_TEXT, whatsapp
+                ? "Paste the full link, for example "
+                    + "https://chat.whatsapp.com/AbCdEfGh"
+                : "Paste the full link, for example "
+                    + "https://www.youtube.com/@yourchannel");
+        final EditText descriptionField = screen.field("Description",
+            Ui.INPUT_MULTILINE, whatsapp
+                ? "What is this group about? Who can join?"
+                : "What is this channel about? Who should watch?");
+        final EditText membersField = screen.field(
+            "Approximate members, optional", Ui.INPUT_NUMBER,
+            "Only if you know. For example, 250.");
+        screen.placeStatus();
+        final Button[] sendBtn = new Button[1];
+        sendBtn[0] = screen.button("Send for approval", new Ui.Action() {
+            public void run() {
+                String name = nameField.getText().toString().trim();
+                String link = linkField.getText().toString().trim();
+                String description =
+                    descriptionField.getText().toString().trim();
+                String members = membersField.getText().toString().trim();
+                if (name.isEmpty() || link.isEmpty()
+                        || description.isEmpty()) {
+                    screen.err((whatsapp
+                            ? "WhatsApp group name. WhatsApp group "
+                                + "invite link. Description."
+                            : "YouTube channel name. YouTube channel "
+                                + "link. Description.")
+                        + " All three are needed.");
+                    return;
+                }
+                if (!link.startsWith("https://")
+                        && !link.startsWith("http://")) {
+                    screen.err("The link must start with https:// "
+                        + "Paste the full link.");
+                    linkField.requestFocus();
+                    return;
+                }
+                JSONObject payload = ApiClient.body(
+                    "type", type, "submittedName", name,
+                    "link", link, "description", description);
+                if (!members.isEmpty()) {
+                    long n;
+                    try { n = Long.parseLong(members); }
+                    catch (Exception ex) { n = -1; }
+                    if (n <= 0) {
+                        screen.err("Approximate members must be a "
+                            + "number bigger than zero, or leave it empty.");
+                        membersField.requestFocus();
+                        return;
+                    }
+                    try { payload.put("approxMembers", n); }
+                    catch (Exception ignored) {}
+                }
+                sendBtn[0].setEnabled(false);
+                screen.info("Sending for approval, please wait");
+                ApiClient.post(act, "/api/community", payload,
+                    new ApiClient.Callback() {
+                        public void onOk(JSONObject data) {
+                            String msg = ApiClient.s(data, "message");
+                            act.navBack();
+                            act.announceCurrent(msg.isEmpty()
+                                ? "Sent for approval. An admin will "
+                                    + "check it. It will appear in the "
+                                    + "list after approval."
+                                : msg);
+                        }
+                        public void onError(ApiClient.ApiException e) {
+                            if ("approval_blocked".equals(e.code)) {
+                                approvalNotice.setVisibility(View.VISIBLE);
+                                nameField.setEnabled(false);
+                                linkField.setEnabled(false);
+                                descriptionField.setEnabled(false);
+                                membersField.setEnabled(false);
+                                sendBtn[0].setEnabled(false);
+                            } else {
+                                sendBtn[0].setEnabled(true);
+                            }
+                            if (act.isCurrent(screen)) {
+                                screen.err(e.getMessage());
+                            }
+                        }
+                    });
+            }
+        });
+        ApiClient.get(act, "/api/me/community", true,
+            new ApiClient.Callback() {
+                public void onOk(JSONObject data) {
+                    if (!act.isCurrent(screen)) return;
+                    if (ApiClient.b(data, "approvalBlocked")) {
+                        approvalNotice.setVisibility(View.VISIBLE);
+                        nameField.setEnabled(false);
+                        linkField.setEnabled(false);
+                        descriptionField.setEnabled(false);
+                        membersField.setEnabled(false);
+                        sendBtn[0].setEnabled(false);
+                    }
+                }
+                public void onError(ApiClient.ApiException e) {}
+            });
         screen.button("Back", new Ui.Action() {
             public void run() { act.navBack(); }
         });

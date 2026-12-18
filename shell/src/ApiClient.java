@@ -5,6 +5,15 @@ import android.content.SharedPreferences;
 import android.os.Build;
 import android.provider.Settings;
 import android.util.Log;
+import android.util.Base64;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
+import java.security.KeyStore;
+import java.security.SecureRandom;
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -16,6 +25,8 @@ import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
 import java.util.TimeZone;
+import java.util.HashMap;
+import java.util.Map;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -77,6 +88,7 @@ public final class ApiClient {
     private static String tokenKey() { return isAdmin() ? "bcw_admin_token" : "bcw_user_token"; }
     public static String token(Context ctx) { return prefs(ctx).getString(tokenKey(), ""); }
     public static void setToken(Context ctx, String token) {
+        if (token == null || token.isEmpty()) clearCache(ctx);
         SharedPreferences.Editor e = prefs(ctx).edit();
         if (token == null || token.isEmpty()) e.remove(tokenKey());
         else e.putString(tokenKey(), token);
@@ -127,6 +139,133 @@ public final class ApiClient {
         void onError(ApiException error);
     }
 
+    // ---------- instant screens: harmless-data cache ----------
+    // Owner complaint 2026-12-18: every page said "Loading. Please
+    // wait." then loaded, like a web page. Screens now show the
+    // last loaded data instantly and refresh quietly behind it;
+    // the fresh copy is delivered only when it actually changed,
+    // so screen-reader focus is not moved for nothing.
+    // Privacy rule (owner, same day): DISK cache holds only the
+    // user's own / harmless UI data (own profile, counts, feature
+    // states, public lists, own notes/files) in app-private
+    // storage, cleared on logout/block. Admin screens (user
+    // lists, phone/email, approvals, visits, other people's
+    // messages) are NEVER written to disk: in-memory only for
+    // this app session, gone when the app closes or logs out.
+    private static final Map<String, String> MEM_CACHE =
+        new HashMap<String, String>();
+
+    private static boolean diskCacheable(String path) {
+        if (isAdmin()) {
+            return path.startsWith("/api/app/changelog")
+                || path.equals("/api/settings");
+        }
+        return path.equals("/api/me")
+            || path.equals("/api/me/profile")
+            || path.equals("/api/me/name-change")
+            || path.equals("/api/chat/summary")
+            || path.equals("/api/videos")
+            || path.equals("/api/settings")
+            || path.startsWith("/api/community?")
+            || path.equals("/api/me/community")
+            || path.equals("/api/notes")
+            || path.equals("/api/files")
+            || path.startsWith("/api/app/changelog")
+            || path.startsWith("/api/users/");
+    }
+    private static boolean memCacheable(String path) {
+        return path.startsWith("/api/admin/")
+            && !path.equals("/api/admin/setup-status")
+            && !path.contains("/chat/public")
+            && !path.matches(".*/chat/threads/.+");
+    }
+    private static String cacheKey(String path) {
+        return "bcw_cache_" + Integer.toHexString(path.hashCode())
+            + "_" + path.length();
+    }
+    // Disk cache is AES-GCM encrypted with a key that lives in
+    // the Android Keystore (never in the APK or the cache file),
+    // so a modder/copying the app data gets unreadable bytes, no
+    // structure and no secrets. Honest limit: on a rooted phone
+    // or inside the running genuine app the data can still be
+    // read; that is why only harmless own/UI data is cached.
+    private static SecretKey cacheKey() throws Exception {
+        KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+        ks.load(null);
+        if (ks.containsAlias("bcw_cache_key")) {
+            return ((KeyStore.SecretKeyEntry)
+                ks.getEntry("bcw_cache_key", null)).getSecretKey();
+        }
+        KeyGenerator gen = KeyGenerator.getInstance(
+            KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+        gen.init(new KeyGenParameterSpec.Builder("bcw_cache_key",
+                KeyProperties.PURPOSE_ENCRYPT
+                    | KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .build());
+        return gen.generateKey();
+    }
+    private static String encryptCache(String raw) {
+        try {
+            byte[] iv = new byte[12];
+            new SecureRandom().nextBytes(iv);
+            Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+            c.init(Cipher.ENCRYPT_MODE, cacheKey(),
+                new GCMParameterSpec(128, iv));
+            byte[] enc = c.doFinal(raw.getBytes(StandardCharsets.UTF_8));
+            byte[] out = new byte[iv.length + enc.length];
+            System.arraycopy(iv, 0, out, 0, iv.length);
+            System.arraycopy(enc, 0, out, iv.length, enc.length);
+            return "v1:" + Base64.encodeToString(out, Base64.NO_WRAP);
+        } catch (Exception e) { return ""; }
+    }
+    private static String decryptCache(String stored) {
+        try {
+            if (stored == null || !stored.startsWith("v1:")) return null;
+            byte[] all = Base64.decode(stored.substring(3),
+                Base64.NO_WRAP);
+            Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+            c.init(Cipher.DECRYPT_MODE, cacheKey(),
+                new GCMParameterSpec(128, all, 0, 12));
+            return new String(c.doFinal(all, 12, all.length - 12),
+                StandardCharsets.UTF_8);
+        } catch (Exception e) { return null; }
+    }
+
+    /** Last cached copy for a path, or null. */
+    public static JSONObject cached(Context ctx, String path) {
+        try {
+            String raw = diskCacheable(path)
+                ? decryptCache(pref(ctx, cacheKey(path)))
+                : MEM_CACHE.get(path);
+            if (raw == null || raw.isEmpty()) return null;
+            return new JSONObject(raw);
+        } catch (Exception e) { return null; }
+    }
+    private static void storeCache(Context ctx, String path,
+                                   JSONObject data) {
+        try {
+            String raw = data.toString();
+            if (raw.length() > 150000) return;
+            if (diskCacheable(path)) {
+                String enc = encryptCache(raw);
+                if (!enc.isEmpty()) putPref(ctx, cacheKey(path), enc);
+            }
+            else if (memCacheable(path)) MEM_CACHE.put(path, raw);
+        } catch (Exception ignored) {}
+    }
+    public static void clearCache(Context ctx) {
+        MEM_CACHE.clear();
+        try {
+            SharedPreferences.Editor e = prefs(ctx).edit();
+            for (String key : prefs(ctx).getAll().keySet()) {
+                if (key.startsWith("bcw_cache_")) e.remove(key);
+            }
+            e.apply();
+        } catch (Exception ignored) {}
+    }
+
     /** Async call on a background thread; callback on the UI thread. */
     public static void call(final MainActivity act, final String method, final String path,
                             final JSONObject body, final boolean auth, final Callback cb) {
@@ -145,8 +284,34 @@ public final class ApiClient {
             }
         }, "bcw-api").start();
     }
-    public static void get(MainActivity act, String path, boolean auth, Callback cb) {
-        call(act, "GET", path, null, auth, cb);
+    /**
+     * GET with instant cached copy first (when one exists), then a
+     * quiet network refresh delivered only if the data changed.
+     * A refresh error after a cached copy is silent, except 401
+     * (session gone/blocked), which always reaches the screen.
+     */
+    public static void get(final MainActivity act, final String path,
+                           boolean auth, final Callback cb) {
+        final JSONObject hit = (diskCacheable(path)
+            || memCacheable(path)) ? cached(act, path) : null;
+        final String hitRaw = hit == null ? null : hit.toString();
+        if (hit != null) {
+            // Post so the screen is displayed before data lands.
+            act.runOnUiThread(new Runnable() {
+                public void run() { if (!act.isFinishing()) cb.onOk(hit); }
+            });
+        }
+        call(act, "GET", path, null, auth, new Callback() {
+            public void onOk(JSONObject data) {
+                storeCache(act, path, data);
+                if (hitRaw == null || !hitRaw.equals(data.toString())) {
+                    cb.onOk(data);
+                }
+            }
+            public void onError(ApiException e) {
+                if (hit == null || e.status == 401) cb.onError(e);
+            }
+        });
     }
     public static void post(MainActivity act, String path, JSONObject body, Callback cb) {
         call(act, "POST", path, body == null ? new JSONObject() : body, true, cb);

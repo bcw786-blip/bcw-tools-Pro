@@ -12,6 +12,14 @@
 
 export const CHANGELOG = [
   {
+    version: "2.5.2",
+    versionCode: 30,
+    seq: 27,
+    date: "18 Dec 2026",
+    changes: "The app now opens and moves like an app, not a web page. Pages no longer say Loading, please wait on every screen: what you saw last time appears at once, and fresh information arrives quietly behind it without moving your place. The home screen appears immediately when the app opens, while the update check runs quietly behind it; a required update still appears as before. Only your own harmless information is kept on your phone for this speed, kept locked inside the app, and it is cleared when you log out. Home is in a clean order now, Language and Dark mode sit below the main items above Latest videos, and YouTube is one clear button: Open Blind Communication World on YouTube and subscribe. In Public WhatsApp Groups and YouTube Channels, the Add button is first at the top, the list below it is 20 per page with Previous page, Next page and jump to page, and the form opens only when you tap Add.",
+    changesUr: "ایپ اب ایپ کی طرح کھلتی اور چلتی ہے، ویب صفحے کی طرح نہیں۔ صفحے اب ہر اسکرین پر Loading, please wait نہیں کہتے: جو آپ نے پچھلی بار دیکھا تھا وہ فوراً آ جاتا ہے، اور تازہ معلومات خاموشی سے پیچھے آ جاتی ہیں، آپ کی جگہ نہیں ہلتی۔ ایپ کھلتے ہی ہوم اسکرین فوراً آ جاتی ہے، جبکہ اپڈیٹ کی جانچ خاموشی سے پیچھے چلتی ہے؛ لازمی اپڈیٹ پہلے کی طرح آئے گی۔ اس تیزی کے لیے فون پر صرف آپ کی اپنی بے ضرر معلومات رکھی جاتی ہیں، اور لاگ آؤٹ پر صاف ہو جاتی ہیں۔",
+  },
+  {
     version: "2.5.1",
     versionCode: 29,
     seq: 26,

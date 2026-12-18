@@ -189,7 +189,7 @@ public class MainActivity extends Activity {
         scrollView.setSoundEffectsEnabled(true);
         String appName = ApiClient.isAdmin() ? "BCW Admin" : "BCW Tools Pro";
         Ui.Screen splash = new Ui.Screen(this, appName);
-        splash.line("Updating, please wait");
+        splash.loading();
         current = new Entry(null, splash);
         display(splash);
         if (pendingDocUri != null) {
@@ -201,26 +201,26 @@ public class MainActivity extends Activity {
             DocReader.open(this, uri);
             return;
         }
-        // OTA web bundle + APK self-update check in parallel, short
-        // timeouts: offline/slow opens the current version without hanging.
-        final JSONObject[] update = new JSONObject[1];
-        Thread apkCheck = new Thread(new Runnable() {
-            public void run() { update[0] = SelfUpdater.checkForUpdate(MainActivity.this); }
-        }, "bcw-apk-check");
-        apkCheck.start();
+        // Instant start (owner complaint 2026-12-18): Home/login
+        // appears immediately from what is already on the phone;
+        // the update check runs quietly behind it. A mandatory
+        // update still takes over the moment it is found (forced
+        // update rule unchanged); offline/slow never hangs start.
         new Thread(new Runnable() {
             public void run() {
                 OtaUpdater.checkBeforeLoad(MainActivity.this);
-                try { apkCheck.join(6000); } catch (Exception ignored) {}
-                runOnUiThread(new Runnable() {
-                    public void run() {
-                        if (isFinishing()) return;
-                        if (update[0] != null) showUpdateScreen(update[0]);
-                        else continueBoot();
-                    }
-                });
+                final JSONObject update =
+                    SelfUpdater.checkForUpdate(MainActivity.this);
+                if (update != null) {
+                    runOnUiThread(new Runnable() {
+                        public void run() {
+                            if (!isFinishing()) showUpdateScreen(update);
+                        }
+                    });
+                }
             }
-        }, "bcw-ota-preload").start();
+        }, "bcw-update-check").start();
+        continueBoot();
     }
 
     /** After update check (and location ask): the real first screen.

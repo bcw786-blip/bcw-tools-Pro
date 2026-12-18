@@ -37,7 +37,7 @@ public final class Changelog {
             new android.widget.LinearLayout(act);
         body.setOrientation(android.widget.LinearLayout.VERTICAL);
         screen.add(body);
-        body.addView(Ui.lineText(act, "Loading. Please wait."));
+        body.addView(Ui.loadingText(act));
         screen.placeStatus();
         screen.button("Back", new Ui.Action() {
             public void run() { act.navBack(); }
@@ -102,6 +102,9 @@ public final class Changelog {
     static JSONArray bundled() {
         JSONArray a = new JSONArray();
         try {
+            a.put(entry("2.5.2", "18 Dec 2026",
+                "The app now opens and moves like an app, not a web page. Pages no longer say Loading, please wait on every screen: what you saw last time appears at once, and fresh information arrives quietly behind it without moving your place. The home screen appears immediately when the app opens, while the update check runs quietly behind it; a required update still appears as before. Only your own harmless information is kept on your phone for this speed, kept locked inside the app, and it is cleared when you log out. Home is in a clean order now, Language and Dark mode sit below the main items above Latest videos, and YouTube is one clear button: Open Blind Communication World on YouTube and subscribe. In Public WhatsApp Groups and YouTube Channels, the Add button is first at the top, the list below it is 20 per page with Previous page, Next page and jump to page, and the form opens only when you tap Add.",
+                "ایپ اب ایپ کی طرح کھلتی اور چلتی ہے، ویب صفحے کی طرح نہیں۔ صفحے اب ہر اسکرین پر Loading, please wait نہیں کہتے: جو آپ نے پچھلی بار دیکھا تھا وہ فوراً آ جاتا ہے، اور تازہ معلومات خاموشی سے پیچھے آ جاتی ہیں، آپ کی جگہ نہیں ہلتی۔ ایپ کھلتے ہی ہوم اسکرین فوراً آ جاتی ہے، جبکہ اپڈیٹ کی جانچ خاموشی سے پیچھے چلتی ہے؛ لازمی اپڈیٹ پہلے کی طرح آئے گی۔ اس تیزی کے لیے فون پر صرف آپ کی اپنی بے ضرر معلومات رکھی جاتی ہیں، ایپ کے اندر مقفل، اور لاگ آؤٹ پر صاف ہو جاتی ہیں۔ ہوم اب صاف ترتیب میں ہے، Language اور Dark mode اہم چیزوں کے نیچے Latest videos سے اوپر ہیں، اور YouTube ایک ہی واضح بٹن ہے۔ Public WhatsApp Groups اور YouTube Channels میں Add بٹن سب سے اوپر ہے، اس کے نیچے فہرست ایک صفحے پر 20 ہے، Previous page، Next page اور صفحے پر جانے کا انتخاب بھی ہے، اور فارم صرف Add دبانے پر کھلتا ہے۔"));
             a.put(entry("2.5.1", "18 Dec 2026",
                 "New: admin members can now be shown with an Admin tag. When an admin team member is also a member here, the owner can show Admin with their name in Public chat and on their profile, or show them as an ordinary member. In Message Admin team, a reply from the owner now shows Owner, and a reply from any other admin still shows only Admin team. Email and WhatsApp are still never shown publicly.",
                 "نیا: ایڈمن ممبروں کو اب Admin ٹیگ کے ساتھ دکھایا جا سکتا ہے۔ جب ایڈمن ٹیم کا کوئی رکن یہاں ممبر بھی ہو تو مالک اس کے نام کے ساتھ Public chat اور اس کی پروفائل پر Admin دکھا سکتا ہے، یا اسے عام ممبر کے طور پر دکھا سکتا ہے۔ Message Admin team میں مالک کا جواب اب Owner دکھے گا، اور کسی دوسرے ایڈمن کا جواب اب بھی صرف Admin team دکھے گا۔ ای میل اور WhatsApp اب بھی کبھی عوامی طور پر نہیں دکھائے جاتے۔"));
