@@ -58,7 +58,14 @@ import org.json.JSONObject;
 public final class VoiceRoomAdmin {
     private VoiceRoomAdmin() {}
 
+    /** Section visible to EVERY admin (owner 2026-12-18:
+     *  team admins must at least see and join the room;
+     *  controls inside follow their voice rights, owner all). */
     public static boolean hasAnyRight(MainActivity act) {
+        return true;
+    }
+
+    public static boolean hasControlRight(MainActivity act) {
         return ApiClient.can(act, "voiceRoomModeration")
             || ApiClient.can(act, "voiceRoomEvent")
             || ApiClient.can(act, "voiceRoomRecording")
@@ -192,6 +199,8 @@ public final class VoiceRoomAdmin {
                 }
             });
         }
+        if (ApiClient.can(act, "voiceRoomSettings")
+                || ApiClient.can(act, "voiceRoomModeration")) {
         screen.button("Room usage", new Ui.Action() {
             public void run() {
                 act.navShow(new Ui.Factory() {
@@ -201,6 +210,7 @@ public final class VoiceRoomAdmin {
                 });
             }
         });
+        }
         if (ApiClient.can(act, "voiceRoomModeration")
                 || ApiClient.can(act, "voiceRoomSettings")) {
             screen.button("Mic report, who spoke how long",

@@ -2038,8 +2038,20 @@ async function adminStatePayload(env, room, admin) {
 
 /** Admin room overview: state + settings + hosts + bans + usage. */
 export async function adminVoiceRoom(request, env) {
-  const { admin, room } = await adminRoomContext(request, env);
-  return ok(await adminStatePayload(env, room, admin));
+  // Any team admin may see/join (owner 2026-12-18); control
+  // actions below still require their separate voice rights.
+  const admin = await requireAdmin(request, env);
+  const room = await roomRow(env);
+  await sweepRoom(env, room);
+  const payload = await adminStatePayload(env, room, admin);
+  const perms = effectivePermissions(admin);
+  if (!perms.voiceRoomModeration && !perms.voiceRoomSettings
+      && admin.role !== "owner") {
+    payload.hosts = [];
+    payload.bans = [];
+    payload.missingSecrets = [];
+  }
+  return ok(payload);
 }
 
 export async function adminVoiceRoomSettings(request, env) {

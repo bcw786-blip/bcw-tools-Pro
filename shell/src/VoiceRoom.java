@@ -452,7 +452,9 @@ public final class VoiceRoom {
             recordingLine = screen.line("");
             recordingLine.setVisibility(android.view.View.GONE);
 
-            joinBtn = screen.button("Join the voice room as listener",
+            joinBtn = screen.button(ApiClient.isAdmin()
+                    ? "Join the voice room with admin mic"
+                    : "Join the voice room as listener",
                 new Ui.Action() {
                     public void run() { join(); }
                 });
@@ -954,20 +956,30 @@ public final class VoiceRoom {
         void finishJoin(State joinedState, JSONObject rtcData,
                         String rtcError) {
             joining = false;
-            VoiceEngine.get().join(act, rtcData);
+            String voiceError = VoiceEngine.get().join(act, rtcData);
+            if (!voiceError.isEmpty()) {
+                rtcError = rtcError.isEmpty() ? voiceError
+                    : rtcError + " " + voiceError;
+            }
             startHeartbeat(act);
             chatMessages.clear();
             chatLastSeq = 0;
             chatSignature = "";
             applyState(joinedState);
             loadChat();
-            screen.ok("You are in the Live Voice Room "
-                + "as a listener. "
-                + presentLabel("Total", state.present)
-                + ". Take a mic seat when you want to speak."
+            screen.ok("You are in the Live Voice Room. "
+                + presentLabel("Total", state.present) + "."
+                + (ApiClient.isAdmin()
+                    ? " Your admin mic is being opened."
+                    : " Take a mic seat when you want to speak.")
                 + (rtcError.isEmpty() ? "" : " " + rtcError));
             if (state.mySeat() > 0) {
                 claimSeatLocal();
+            } else if (ApiClient.isAdmin()
+                    && VoiceEngine.get().isJoined()) {
+                // Admin app: direct own admin mic outside the
+                // member seats, no listener step first.
+                toggleSeat(-1);
             }
             if (state.recordingOn()
                     && !state.recordingNotice().isEmpty()) {

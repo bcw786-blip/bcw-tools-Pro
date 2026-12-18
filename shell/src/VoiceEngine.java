@@ -192,8 +192,32 @@ public final class VoiceEngine {
      * seats and chat still work, and publish/subscribe say plainly
      * that voice needs the server setup first.
      */
-    public synchronized void join(MainActivity act, JSONObject rtcData) {
-        if (joined) return;
+    /** Returns "" on success, plain error words on failure.
+     *  Never throws: native voice start must not throw the
+     *  member out of the app (owner crash 2026-12-18). */
+    public synchronized String join(MainActivity act, JSONObject rtcData) {
+        if (joined) return "";
+        try {
+            return joinInner(act, rtcData);
+        } catch (Throwable t) {
+            android.util.Log.e("BCW-VOICE", "join failed", t);
+            joined = false;
+            try { if (pc != null) pc.dispose(); } catch (Throwable ignored) {}
+            pc = null;
+            try { if (factory != null) factory.dispose(); }
+            catch (Throwable ignored) {}
+            factory = null;
+            try { if (adm != null) adm.release(); }
+            catch (Throwable ignored) {}
+            adm = null;
+            return "Live voice could not start on this phone. "
+                + "You are still in the app. Seats and chat "
+                + "still work; please try joining again.";
+        }
+    }
+
+    private synchronized String joinInner(MainActivity act,
+                                          JSONObject rtcData) {
         app = act.getApplicationContext();
         sessionId = rtcData == null ? ""
             : firstStr(rtcData, "sessionId");
@@ -276,6 +300,7 @@ public final class VoiceEngine {
                 + "Seats and chat still work."
             : "Connected to the voice room as a listener."
                 + (warning.isEmpty() ? "" : " " + warning));
+        return "";
     }
 
     public synchronized void leave() {
