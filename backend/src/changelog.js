@@ -12,6 +12,14 @@
 
 export const CHANGELOG = [
   {
+    version: "2.3.2",
+    versionCode: 25,
+    seq: 22,
+    date: "18 Dec 2026",
+    changes: "Document Reader OCR small improvement: dense scanned pages with columns now read somewhat better, because each column is sharpened lightly before reading and Urdu word spacing is kept better. Honest note: small Nastaliq print in scanned books can still have many mistakes; clear large print and English read best. Reading stays on your phone; your documents are not sent to any outside service.",
+    changesUr: "Document Reader کے OCR میں چھوٹی بہتری: کالموں والے گھنے اسکین شدہ صفحات اب کچھ بہتر پڑھے جائیں گے، کیونکہ ہر کالم پڑھنے سے پہلے ہلکا سا صاف کیا جائے گا اور اردو لفظوں کے درمیان فاصلہ بہتر رہے گا۔ سچی بات یہ ہے کہ اسکین شدہ کتابوں کی چھوٹی نستعلیق طباعت میں اب بھی بہت سی غلطیاں ہو سکتی ہیں؛ صاف بڑی طباعت اور انگریزی سب سے بہتر پڑھے جائیں گے۔ پڑھائی آپ کے فون پر ہی ہوتی ہے؛ آپ کی دستاویزات کسی بیرونی سروس کو نہیں بھیجی جاتیں۔",
+  },
+  {
     version: "2.3.1",
     versionCode: 24,
     seq: 21,
@@ -389,7 +397,7 @@ export const CHANGELOG = [
 // build. OTA-era entries (1.4.0 chat, 1.4.1 visitors) shipped between
 // shell vc6 and vc7, so a vc6 user updating straight to latest must
 // still see them: vc6 maps to seq 1 (only 1.3 included).
-const INSTALLED_SEQ = { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21 };
+const INSTALLED_SEQ = { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22 };
 
 /** Entries newer than an installed versionCode, newest first. */
 export function changesSince(installedVersionCode) {
