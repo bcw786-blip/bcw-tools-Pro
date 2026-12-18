@@ -12,6 +12,14 @@
 
 export const CHANGELOG = [
   {
+    version: "2.5.8",
+    versionCode: 36,
+    seq: 33,
+    date: "18 Dec 2026",
+    changes: "Bug fix: Live Voice Room joining could close the app. The real cause was found in the built app itself: while shrinking the app, one internal name that the voice engine needs exactly as written was changed, so the engine could not start and the app closed. That name is now protected, and every future build is checked automatically so this cannot return silently. Music into the room stays paused until joining is proven stable on a real phone.",
+    changesUr: "خرابی کی درستگی: Live Voice Room میں شامل ہونے پر ایپ بند ہو سکتی تھی۔ اصل وجہ بنی ہوئی ایپ کے اندر ملی: ایپ کو چھوٹا کرتے وقت آواز کے انجن کا ایک اندرونی نام، جو بالکل اسی طرح چاہیے تھا، بدل گیا تھا، اس لیے انجن شروع نہ ہو سکا اور ایپ بند ہو گئی۔ اب وہ نام محفوظ کر دیا گیا ہے، اور ہر آنے والی build خودکار طور پر جانچی جائے گی تاکہ یہ خرابی خاموشی سے واپس نہ آئے۔ روم میں موسیقی اصل فون پر شامل ہونا مستحکم ثابت ہونے تک بند رہے گی۔",
+  },
+  {
     version: "2.5.7",
     versionCode: 35,
     seq: 32,
@@ -477,7 +485,7 @@ export const CHANGELOG = [
 // build. OTA-era entries (1.4.0 chat, 1.4.1 visitors) shipped between
 // shell vc6 and vc7, so a vc6 user updating straight to latest must
 // still see them: vc6 maps to seq 1 (only 1.3 included).
-const INSTALLED_SEQ = { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31 };
+const INSTALLED_SEQ = { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33 };
 
 /** Entries newer than an installed versionCode, newest first. */
 export function changesSince(installedVersionCode) {

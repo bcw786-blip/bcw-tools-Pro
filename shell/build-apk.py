@@ -31,8 +31,8 @@ OUT_DIR = HOME / "workspace/your_files"
 # see no update prompt at all. Version names may drift apart;
 # that is fine and expected.
 VERSIONS = {
-    "public": (35, "2.5.7"),
-    "admin": (32, "2.5.7"),
+    "public": (36, "2.5.8"),
+    "admin": (33, "2.5.8"),
 }
 
 APPS = {
@@ -270,6 +270,7 @@ def build(kind):
 -keep class ai.onnxruntime.** {{ *; }}
 -keep class {pkg}.VoiceRoomService {{ *; }}
 -keep class org.webrtc.** {{ *; }}
+-keep class org.jni_zero.** {{ *; }}
 -keepattributes *Annotation*
 -dontwarn **
 """)
@@ -277,6 +278,24 @@ def build(kind):
          "--lib", ANDROID_JAR, "--pg-conf", rules,
          "--output", dexdir, *class_files, TESS_JAR, ORT_JAR,
          WEBRTC_JAR])
+
+    # PERMANENT native-name check (voice crash, Dec 2026): the
+    # WebRTC native library looks classes up BY NAME at runtime
+    # (org.jni_zero.JniZero first). R8 once renamed it away and
+    # joining crashed the whole app. Fail every build whose dex
+    # does not contain these exact names.
+    dex_bytes = b"".join(d.read_bytes() for d in sorted(dexdir.glob("*.dex")))
+    for required in (b"Lorg/jni_zero/JniZero;",
+                     b"Lorg/webrtc/PeerConnectionFactory;",
+                     b"Lorg/webrtc/PeerConnection;",
+                     b"Lorg/webrtc/JniHelper;"):
+        if required not in dex_bytes:
+            raise SystemExit(
+                "NATIVE NAME CHECK FAILED: " + required.decode()
+                + " missing from dex; R8 renamed a class the "
+                "native voice library looks up by name. "
+                "Do not ship this build.")
+    print("Native name check ok: JniZero and WebRTC names present")
 
     # 5. package dex, align, sign (same debug keystore as v1/v2)
     final = work / "final-unsigned.apk"
