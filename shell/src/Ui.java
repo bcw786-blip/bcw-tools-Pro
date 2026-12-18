@@ -12,6 +12,8 @@ import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
@@ -173,6 +175,67 @@ public final class Ui {
         }
     }
 
+    /**
+     * Pin explicit swipe order: `view` is traversed right after
+     * `after`, whatever the geometry. Without this, screen readers
+     * (TalkBack, Jieshuo, CSR, Samsung) infer order from on-screen
+     * positions inside the ScrollView; on small screens, large
+     * font/display scaling, or with the keyboard open, a section
+     * below the fold can be paged over entirely and never reached
+     * by swiping (the registration gender selector, 2026-12-18).
+     * Views here are programmatic and start with NO_ID, and the
+     * traversal APIs key on view id, so assign ids first.
+     */
+    public static void traversalAfter(View view, View after) {
+        if (view == null || after == null || view == after) return;
+        if (after.getId() == View.NO_ID) {
+            after.setId(View.generateViewId());
+        }
+        if (view.getId() == View.NO_ID) {
+            view.setId(View.generateViewId());
+        }
+        view.setImportantForAccessibility(
+            View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        if (Build.VERSION.SDK_INT >= 22) {
+            view.setAccessibilityTraversalAfter(after.getId());
+        }
+    }
+
+    /**
+     * Move accessibility (screen-reader) focus to a view and scroll
+     * it into sight, hiding the keyboard first so the target is not
+     * covered and the swipe area is the full screen again. Plain
+     * requestFocus() alone moves only input focus, which several
+     * screen readers do not follow. delayMs lets a just-announced
+     * error finish speaking before the focus change speaks the
+     * target's label over it.
+     */
+    public static void focusForAccessibility(final View view,
+                                             long delayMs) {
+        if (view == null) return;
+        view.setFocusable(true);
+        view.setImportantForAccessibility(
+            View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        try {
+            InputMethodManager imm = (InputMethodManager)
+                view.getContext().getSystemService(
+                    Context.INPUT_METHOD_SERVICE);
+            if (imm != null && view.getWindowToken() != null) {
+                imm.hideSoftInputFromWindow(view.getWindowToken(), 0);
+            }
+        } catch (Exception ignored) {}
+        Runnable move = new Runnable() {
+            public void run() {
+                view.requestFocus();
+                view.performAccessibilityAction(
+                    AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS,
+                    null);
+            }
+        };
+        if (delayMs > 0) view.postDelayed(move, delayMs);
+        else view.post(move);
+    }
+
     public interface Factory { Screen create(); }
 
     public static final int INPUT_TEXT = InputType.TYPE_CLASS_TEXT;
@@ -248,7 +311,15 @@ public final class Ui {
 
         /** Section heading (accessibility heading, own swipe stop). */
         public Screen subheading(String text) {
-            return add(headingText(act, text, 20), 26);
+            subheadingStop(text);
+            return this;
+        }
+        /** Same heading, returning the view so callers can pin its
+         *  swipe order and move accessibility focus to it. */
+        public TextView subheadingStop(String text) {
+            TextView tv = headingText(act, text, 20);
+            add(tv, 26);
+            return tv;
         }
         /** Plain line, own swipe stop (detail fields, hints, messages). */
         public TextView line(String text) {
@@ -257,11 +328,17 @@ public final class Ui {
             return tv;
         }
         public Screen hint(String text) {
+            hintStop(text);
+            return this;
+        }
+        /** Same hint, returning the view (swipe-order pinning). */
+        public TextView hintStop(String text) {
             TextView tv = lineText(act, text);
             tv.setTextSize(15);
             tv.setTag("bcw_muted");
             tv.setTextColor(mutedColor(act));
-            return add(tv, 4);
+            add(tv, 4);
+            return tv;
         }
 
         /** One-swipe button. Label must carry name + count/state together. */

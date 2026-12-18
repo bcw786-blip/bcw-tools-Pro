@@ -16,6 +16,7 @@ import * as chat from "./chat.js";
 import * as namechange from "./namechange.js";
 import * as profile from "./profile.js";
 import * as community from "./community.js";
+import * as voiceroom from "./voiceroom.js";
 import { CHANGELOG, changesSince } from "./changelog.js";
 
 // ---------- CORS ----------
@@ -539,6 +540,45 @@ const routes = [
   ["PATCH", /^\/api\/admin\/community\/([^/]+)\/members$/, (req, env, url, m) => community.adminSetCommunityMembers(req, env, decodeURIComponent(m[1]))],
   ["POST", /^\/api\/admin\/community\/([^/]+)\/members$/, (req, env, url, m) => community.adminSetCommunityMembers(req, env, decodeURIComponent(m[1]))],
   ["POST", /^\/api\/admin\/community\/([^/]+)\/recheck$/, (req, env, url, m) => community.adminRecheckCommunity(req, env, decodeURIComponent(m[1]))],
+
+  // Live Voice Room (voiceroom.js): polling state/presence/seats,
+  // room chat + reports, SDP proxy to the media provider, and the
+  // Admin room section behind the five voiceRoom* rights.
+  ["GET", /^\/api\/voice-room\/state$/, voiceroom.voiceRoomState],
+  ["POST", /^\/api\/voice-room\/join$/, voiceroom.voiceRoomJoin],
+  ["POST", /^\/api\/voice-room\/leave$/, voiceroom.voiceRoomLeave],
+  ["POST", /^\/api\/voice-room\/heartbeat$/, voiceroom.voiceRoomHeartbeat],
+  ["POST", /^\/api\/voice-room\/seat\/claim$/, voiceroom.voiceRoomSeatClaim],
+  ["POST", /^\/api\/voice-room\/seat\/release$/, voiceroom.voiceRoomSeatRelease],
+  ["POST", /^\/api\/voice-room\/hand$/, voiceroom.voiceRoomHand],
+  ["GET", /^\/api\/voice-room\/chat$/, (req, env, url) => voiceroom.voiceRoomChatList(req, env, url)],
+  ["POST", /^\/api\/voice-room\/chat$/, voiceroom.voiceRoomChatSend],
+  ["POST", /^\/api\/voice-room\/chat\/([^/]+)\/delete$/, (req, env, url, m) => voiceroom.voiceRoomChatDelete(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/voice-room\/chat\/([^/]+)\/report$/, (req, env, url, m) => voiceroom.voiceRoomReport(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/voice-room\/report$/, (req, env) => voiceroom.voiceRoomReport(req, env)],
+  ["POST", /^\/api\/voice-room\/rtc\/session$/, voiceroom.voiceRoomRtcSession],
+  ["POST", /^\/api\/voice-room\/rtc\/ice-servers$/, voiceroom.voiceRoomRtcIceServers],
+  ["POST", /^\/api\/voice-room\/rtc\/publish$/, voiceroom.voiceRoomRtcPublish],
+  ["POST", /^\/api\/voice-room\/rtc\/subscribe$/, voiceroom.voiceRoomRtcSubscribe],
+  ["POST", /^\/api\/voice-room\/rtc\/renegotiate$/, voiceroom.voiceRoomRtcRenegotiate],
+  ["POST", /^\/api\/voice-room\/rtc\/tracks\/close$/, voiceroom.voiceRoomRtcCloseTracks],
+  ["GET", /^\/api\/admin\/voice-room$/, voiceroom.adminVoiceRoom],
+  ["POST", /^\/api\/admin\/voice-room\/settings$/, voiceroom.adminVoiceRoomSettings],
+  ["POST", /^\/api\/admin\/voice-room\/event$/, voiceroom.adminVoiceRoomEvent],
+  ["POST", /^\/api\/admin\/voice-room\/recording$/, (req, env) => voiceroom.adminVoiceRoomRecording(req, env)],
+  ["POST", /^\/api\/admin\/voice-room\/recording\/start$/, (req, env) => voiceroom.adminVoiceRoomRecording(req, env, true)],
+  ["POST", /^\/api\/admin\/voice-room\/recording\/stop$/, (req, env) => voiceroom.adminVoiceRoomRecording(req, env, false)],
+  ["POST", /^\/api\/admin\/voice-room\/hosts\/([^/]+)\/revoke$/, (req, env, url, m) => voiceroom.adminVoiceRoomHostRevoke(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/admin\/voice-room\/hosts\/([^/]+)$/, (req, env, url, m) => voiceroom.adminVoiceRoomHostGrant(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/admin\/voice-room\/users\/([^/]+)\/(mute|unmute|chat-mute|chat-unmute|kick|room-ban|room-unban|mic-ban|mic-unban|seat-release|hand-clear)$/, (req, env, url, m) => voiceroom.adminVoiceRoomModerate(req, env, decodeURIComponent(m[1]), m[2])],
+  ["GET", /^\/api\/admin\/voice-room\/reports$/, (req, env, url) => voiceroom.adminVoiceRoomReports(req, env, url)],
+  ["POST", /^\/api\/admin\/voice-room\/reports\/([^/]+)\/resolve$/, (req, env, url, m) => voiceroom.adminVoiceRoomReportResolve(req, env, decodeURIComponent(m[1]), true)],
+  ["POST", /^\/api\/admin\/voice-room\/reports\/([^/]+)\/read$/, (req, env, url, m) => voiceroom.adminVoiceRoomReportResolve(req, env, decodeURIComponent(m[1]), false)],
+  ["GET", /^\/api\/admin\/voice-room\/usage$/, (req, env, url) => voiceroom.adminVoiceRoomUsage(req, env, url)],
+  ["GET", /^\/api\/admin\/voice-room\/mic-report$/, (req, env, url) => voiceroom.adminVoiceRoomMicReport(req, env, url)],
+  ["GET", /^\/api\/admin\/voice-room\/chat$/, (req, env, url) => voiceroom.adminVoiceRoomChatList(req, env, url)],
+  ["POST", /^\/api\/admin\/voice-room\/chat\/clear$/, voiceroom.adminVoiceRoomChatClear],
+  ["POST", /^\/api\/admin\/voice-room\/chat\/([^/]+)\/delete$/, (req, env, url, m) => voiceroom.adminVoiceRoomChatDelete(req, env, decodeURIComponent(m[1]))],
 
   ["GET", /^\/api\/videos$/, (req, env) => videos(env)],
   ["GET", /^\/api\/app\/version$/, (req, env) => appVersion(env, req)],

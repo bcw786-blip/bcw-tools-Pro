@@ -46,6 +46,7 @@ public final class FeatureStates {
         {"tool:password-generator", "Password Generator", "Tools"},
         {"tool:stopwatch", "Stopwatch", "Tools"},
         {"public-chat", "Public chat", "App features"},
+        {"live-voice-room", "Live Voice Room", "App features"},
         {"message-admin-team", "Message Admin team", "App features"},
         {"community-whatsapp-groups", "Public WhatsApp Groups", "App features"},
         {"community-youtube-channels", "YouTube Channels", "App features"},

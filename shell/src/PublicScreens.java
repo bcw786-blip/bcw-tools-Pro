@@ -12,9 +12,11 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.telephony.TelephonyManager;
+import android.graphics.Typeface;
 import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.TextView;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.ArrayList;
@@ -92,15 +94,69 @@ public final class PublicScreens {
     private static void paintGenderButtons(Button[] btns, String selected) {
         for (int i = 0; i < GENDERS.length && i < btns.length; i++) {
             if (btns[i] == null) continue;
-            btns[i].setText(GENDERS[i][1]
-                + (GENDERS[i][0].equals(selected) ? ", selected" : ""));
+            boolean sel = GENDERS[i][0].equals(selected);
+            String text = GENDERS[i][1] + (sel ? ", selected" : "");
+            btns[i].setText(text);
+            // Content description pinned to the same words, the
+            // selected state set on the node itself, and bold text
+            // for low-vision sighted users (light and dark mode):
+            // "selected" must be perceivable every way, not only
+            // as a text suffix.
+            btns[i].setContentDescription(text);
+            btns[i].setSelected(sel);
+            btns[i].setTypeface(sel
+                ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+            btns[i].setImportantForAccessibility(
+                View.IMPORTANT_FOR_ACCESSIBILITY_YES);
         }
     }
-    /** Three buttons, one swipe each; tapping selects, the selected
-     *  label gains ", selected" and is announced. */
-    private static Button[] addGenderButtons(final Ui.Screen screen,
-                                             final String[] selected,
-                                             final GenderPick pick) {
+    /** Heading + buttons of one gender selector, kept together so
+     *  validation errors can move focus back to the heading. */
+    private static final class GenderSection {
+        final TextView heading;
+        final Button[] buttons;
+        GenderSection(TextView heading, Button[] buttons) {
+            this.heading = heading;
+            this.buttons = buttons;
+        }
+    }
+    /** Always bilingual, so the heading is recognised whatever
+     *  language was picked; a third language's word follows. */
+    private static String genderHeading(MainActivity act) {
+        String g = Lang.t(act, "gender");
+        if ("Gender".equals(g) || "\u062c\u0646\u0633".equals(g)) {
+            return "Gender, \u062c\u0646\u0633";
+        }
+        return "Gender, \u062c\u0646\u0633, " + g;
+    }
+    /**
+     * The one gender selector used by register, the one-time gate
+     * and profile: heading, hint, then Male / Female / Other as
+     * plain separate buttons, each its own swipe stop. Swipe order
+     * is pinned explicitly (previous control -> heading -> hint ->
+     * Male -> Female -> Other) instead of left to geometry inside
+     * the ScrollView: on some phones (small screen, large font or
+     * display scaling, keyboard open, Jieshuo/CSR/older TalkBack)
+     * swiping paged straight past this section to the fields and
+     * Create button below, and registration then only said
+     * "select gender" with no way to reach it (2026-12-18).
+     * Tapping selects; the selected label gains ", selected",
+     * turns bold, and is announced.
+     */
+    private static GenderSection addGenderSection(
+            final Ui.Screen screen, String headingText,
+            String hintText, final String[] selected,
+            final GenderPick pick, View after) {
+        TextView heading = screen.subheadingStop(headingText);
+        heading.setImportantForAccessibility(
+            View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        Ui.traversalAfter(heading, after);
+        View prev = heading;
+        if (hintText != null && !hintText.isEmpty()) {
+            TextView hint = screen.hintStop(hintText);
+            Ui.traversalAfter(hint, prev);
+            prev = hint;
+        }
         final Button[] btns = new Button[GENDERS.length];
         for (int i = 0; i < GENDERS.length; i++) {
             final String value = GENDERS[i][0];
@@ -113,9 +169,11 @@ public final class PublicScreens {
                     if (pick != null) pick.pick(value);
                 }
             });
+            Ui.traversalAfter(btns[i], prev);
+            prev = btns[i];
         }
         paintGenderButtons(btns, selected[0]);
-        return btns;
+        return new GenderSection(heading, btns);
     }
 
     /**
@@ -128,15 +186,20 @@ public final class PublicScreens {
     public static Ui.Screen genderGate(final MainActivity act,
                                        final String status) {
         final Ui.Screen screen = new Ui.Screen(act, "Gender, \u062c\u0646\u0633");
-        screen.line("Please select your gender. This is asked only once. "
+        TextView intro = screen.line(
+            "Please select your gender. This is asked only once. "
             + "\u0628\u0631\u0627\u06c1 \u06a9\u0631\u0645 \u0627\u067e\u0646\u06cc "
             + "\u062c\u0646\u0633 \u0645\u0646\u062a\u062e\u0628 \u06a9\u0631\u06cc\u06ba\u06d4 "
             + "\u06cc\u06c1 \u0635\u0631\u0641 \u0627\u06cc\u06a9 \u0628\u0627\u0631 "
             + "\u067e\u0648\u0686\u06be\u0627 \u062c\u0627\u062a\u0627 \u06c1\u06d2\u06d4");
-        screen.placeStatus();
         final String[] selected = {""};
         final Button[][] holder = new Button[1][];
-        holder[0] = addGenderButtons(screen, selected, new GenderPick() {
+        final GenderSection[] section = new GenderSection[1];
+        section[0] = addGenderSection(screen, genderHeading(act),
+            "Choose Male, Female or Other. Tap your gender to "
+            + "save it. \u0645\u0631\u062f\u060c \u0639\u0648\u0631\u062a \u06cc\u0627 "
+            + "\u062f\u06cc\u06af\u0631 \u0645\u0646\u062a\u062e\u0628 \u06a9\u0631\u06cc\u06ba\u06d4",
+            selected, new GenderPick() {
             public void pick(final String value) {
                 for (Button b : holder[0]) b.setEnabled(false);
                 screen.info("Saving, please wait");
@@ -167,16 +230,24 @@ public final class PublicScreens {
                                 + "\u0627\u067e\u0646\u06cc \u062c\u0646\u0633 "
                                 + "\u067e\u0631 \u062f\u0648\u0628\u0627\u0631\u06c1 "
                                 + "\u0679\u06cc\u067e \u06a9\u0631\u06cc\u06ba\u06d4");
+                            Ui.focusForAccessibility(
+                                section[0].heading, 700);
                         }
                     });
             }
-        });
+        }, intro);
+        holder[0] = section[0].buttons;
+        // Status below the options, so the pinned swipe order
+        // intro -> heading -> hint -> Male -> Female -> Other is
+        // never interrupted; errors still announce from here.
+        screen.placeStatus();
         screen.onBack = new Runnable() {
             public void run() {
                 screen.err("Please select your gender first. "
                     + "\u0628\u0631\u0627\u06c1 \u06a9\u0631\u0645 \u067e\u06c1\u0644\u06d2 "
                     + "\u0627\u067e\u0646\u06cc \u062c\u0646\u0633 "
                     + "\u0645\u0646\u062a\u062e\u0628 \u06a9\u0631\u06cc\u06ba\u06d4");
+                Ui.focusForAccessibility(section[0].heading, 700);
             }
         };
         return screen;
@@ -464,12 +535,15 @@ public final class PublicScreens {
                 + "\u0627\u067e\u0646\u0627 \u0645\u06a9\u0645\u0644 \u0646\u0645\u0628\u0631 \u0645\u0644\u06a9 \u06a9\u06d2 \u06a9\u0648\u0688 \u06a9\u06d2 \u0633\u0627\u062a\u06be \u0644\u06a9\u06be\u06cc\u06ba\u06d4 \u0622\u067e \u06a9\u0627 WhatsApp \u0646\u0645\u0628\u0631 \u062f\u0648\u0633\u0631\u06d2 \u0645\u0645\u0628\u0631\u0632 \u06a9\u0648 \u06a9\u0628\u06be\u06cc \u0646\u06c1\u06cc\u06ba \u062f\u06a9\u06be\u0627\u06cc\u0627 \u062c\u0627\u062a\u0627\u06d4");
         whatsapp.setText("+" + dial[0]);
         whatsapp.setSelection(whatsapp.getText().length());
-        screen.subheading(Lang.t(act, "gender"));
-        screen.hint("Choose your gender: Male, Female or Other. "
-            + "This is asked only once. "
-            + "\u0627\u067e\u0646\u06cc \u062c\u0646\u0633 \u0645\u0646\u062a\u062e\u0628 \u06a9\u0631\u06cc\u06ba: \u0645\u0631\u062f\u060c \u0639\u0648\u0631\u062a \u06cc\u0627 \u062f\u06cc\u06af\u0631\u06d4 \u06cc\u06c1 \u0635\u0631\u0641 \u0627\u06cc\u06a9 \u0628\u0627\u0631 \u067e\u0648\u0686\u06be\u0627 \u062c\u0627\u062a\u0627 \u06c1\u06d2\u06d4");
         final String[] selectedGender = {""};
-        addGenderButtons(screen, selectedGender, null);
+        // Pinned swipe order after the WhatsApp field, before the
+        // city/password fields and Create account below.
+        final GenderSection gender = addGenderSection(screen,
+            genderHeading(act),
+            "Choose your gender: Male, Female or Other. "
+            + "This is asked only once. "
+            + "\u0627\u067e\u0646\u06cc \u062c\u0646\u0633 \u0645\u0646\u062a\u062e\u0628 \u06a9\u0631\u06cc\u06ba: \u0645\u0631\u062f\u060c \u0639\u0648\u0631\u062a \u06cc\u0627 \u062f\u06cc\u06af\u0631\u06d4 \u06cc\u06c1 \u0635\u0631\u0641 \u0627\u06cc\u06a9 \u0628\u0627\u0631 \u067e\u0648\u0686\u06be\u0627 \u062c\u0627\u062a\u0627 \u06c1\u06d2\u06d4",
+            selectedGender, null, whatsapp);
         final EditText city = screen.field(Lang.t(act, "yourCity"),
             Ui.INPUT_TEXT,
             "Optional. You can leave it empty. "
@@ -513,6 +587,12 @@ public final class PublicScreens {
                         + "\u0645\u0646\u062a\u062e\u0628 \u06a9\u0631\u06cc\u06ba: "
                         + "\u0645\u0631\u062f\u060c \u0639\u0648\u0631\u062a "
                         + "\u06cc\u0627 \u062f\u06cc\u06af\u0631\u06d4");
+                    // Announce, then land the user on the gender
+                    // heading (keyboard hidden): next swipes are
+                    // the hint, Male, Female, Other. Before this,
+                    // focus stayed on Create account and the
+                    // selector could not be found from there.
+                    Ui.focusForAccessibility(gender.heading, 700);
                     return;
                 }
                 if (wa.replaceAll("[^0-9]", "").length() < 8) {
@@ -921,6 +1001,9 @@ public final class PublicScreens {
                 }
             });
         }
+        // Live Voice Room sits beside Chat, with the present
+        // count; hidden/off follow Feature control.
+        VoiceRoom.addHomeButton(act, screen);
         final Ui.Action refreshChat = new Ui.Action() {
             public void run() {
                 ApiClient.get(act, "/api/chat/summary", true,
@@ -1517,13 +1600,17 @@ public final class PublicScreens {
                 + "\u0633\u0627\u0644\u060c \u0645\u06c1\u06cc\u0646\u06c1\u060c \u062f\u0646 \u0627\u0633 \u0637\u0631\u062d \u0644\u06a9\u06be\u06cc\u06ba: 1990-05-17\u06d4 \u0646\u06c1 \u0634\u0627\u0645\u0644 \u06a9\u0631\u0646\u0627 \u0686\u0627\u06c1\u06cc\u06ba \u062a\u0648 \u062e\u0627\u0644\u06cc \u0686\u06be\u0648\u0691 \u062f\u06cc\u06ba\u06d4");
         fields.put("dateOfBirth", dateOfBirth);
         addProfileToggle(screen, "dateOfBirth", visibility, toggles);
-        screen.hint("Gender: choose Male, Female or Other. A gender "
-            + "change is part of the approval request. "
-            + "\u062c\u0646\u0633: \u0645\u0631\u062f\u060c \u0639\u0648\u0631\u062a \u06cc\u0627 \u062f\u06cc\u06af\u0631 \u0645\u0646\u062a\u062e\u0628 \u06a9\u0631\u06cc\u06ba\u06d4 \u062c\u0646\u0633 \u06a9\u06cc \u062a\u0628\u062f\u06cc\u0644\u06cc \u0628\u06be\u06cc \u0645\u0646\u0638\u0648\u0631\u06cc \u06a9\u06cc \u062f\u0631\u062e\u0648\u0627\u0633\u062a \u06a9\u0627 \u062d\u0635\u06c1 \u06c1\u06d2\u06d4");
         final String[] selectedGender = {
             ApiClient.pref(act, "bcw_user_gender")};
-        final Button[] genderBtns =
-            addGenderButtons(screen, selectedGender, null);
+        int dobToggleIndex = profileKeyIndex("dateOfBirth");
+        final GenderSection gender = addGenderSection(screen,
+            genderHeading(act),
+            "Gender: choose Male, Female or Other. A gender "
+            + "change is part of the approval request. "
+            + "\u062c\u0646\u0633: \u0645\u0631\u062f\u060c \u0639\u0648\u0631\u062a \u06cc\u0627 \u062f\u06cc\u06af\u0631 \u0645\u0646\u062a\u062e\u0628 \u06a9\u0631\u06cc\u06ba\u06d4 \u062c\u0646\u0633 \u06a9\u06cc \u062a\u0628\u062f\u06cc\u0644\u06cc \u0628\u06be\u06cc \u0645\u0646\u0638\u0648\u0631\u06cc \u06a9\u06cc \u062f\u0631\u062e\u0648\u0627\u0633\u062a \u06a9\u0627 \u062d\u0635\u06c1 \u06c1\u06d2\u06d4",
+            selectedGender, null,
+            dobToggleIndex >= 0 ? toggles[dobToggleIndex] : null);
+        final Button[] genderBtns = gender.buttons;
         addProfileToggle(screen, "gender", visibility, toggles);
         screen.subheading(Lang.t(act, "yesNoQuestions"));
         screen.hint("For each question choose Yes, No or Prefer not "
@@ -1601,6 +1688,7 @@ public final class PublicScreens {
                     if (genderLabel(selectedGender[0]).isEmpty()) {
                         screen.err("Please choose your gender: Male, "
                             + "Female or Other.");
+                        Ui.focusForAccessibility(gender.heading, 700);
                         return;
                     }
                     payload.put("gender", selectedGender[0]);

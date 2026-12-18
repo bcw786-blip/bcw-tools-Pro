@@ -39,6 +39,11 @@ export const PERMISSION_KEYS = [
   "copyUsers", "viewVisits",
   "markEmailVerified", "manageSettings", "emailSettings", "otaPublish",
   "manageAdmins", "chatModeration", "communityModeration",
+  // Live Voice Room (voiceroom.js): five separate rights so the
+  // owner can delegate room moderation, events, recording, host
+  // grants and room settings independently.
+  "voiceRoomModeration", "voiceRoomEvent", "voiceRoomRecording",
+  "voiceRoomHostGrant", "voiceRoomSettings",
 ];
 export const DEFAULT_PERMISSIONS = Object.freeze({
   viewUsers: true, approveUsers: true, blockUsers: true, copyUsers: true,
@@ -50,6 +55,13 @@ export const DEFAULT_PERMISSIONS = Object.freeze({
   // permissions JSON from before this key existed lacks it, and a
   // missing key means OFF, so existing team admins stay off.
   communityModeration: false,
+  // Live Voice Room rights: default OFF for team admins; owner
+  // always has all five. Stored permissions JSON written before
+  // these keys existed lacks them, and a missing key means OFF, so
+  // existing team admins stay off until the owner turns each on.
+  voiceRoomModeration: false, voiceRoomEvent: false,
+  voiceRoomRecording: false, voiceRoomHostGrant: false,
+  voiceRoomSettings: false,
   // Contact privacy: team admins see NO phone/email unless the owner
   // turns each right on separately. Owner always has both (see
   // effectivePermissions). A stored permissions JSON written before
@@ -649,6 +661,14 @@ export async function adminStats(request, env) {
     unreadMessageReports = await (await import("./chat.js"))
       .unreadReportCount(env);
   } catch { /* chat tables unavailable: count stays 0 */ }
+  // Unread Live Voice Room reports (separate notification kind,
+  // like message reports). Dynamic import: voiceroom.js imports
+  // requirePermission from here.
+  let unreadVoiceRoomReports = 0;
+  try {
+    unreadVoiceRoomReports = await (await import("./voiceroom.js"))
+      .unreadVoiceRoomReportCount(env);
+  } catch { /* voice tables unavailable: count stays 0 */ }
   return ok({
     totalUsers: total,
     registeredUsers: total,
@@ -676,6 +696,7 @@ export async function adminStats(request, env) {
     pendingProfileApprovals,
     pendingNameChanges,
     unreadMessageReports,
+    unreadVoiceRoomReports,
     pendingCommunityWhatsapp: pendingCommunity.whatsapp_group,
     pendingCommunityYoutube: pendingCommunity.youtube_channel,
     pendingCommunity: pendingCommunity.total,

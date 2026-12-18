@@ -31,7 +31,7 @@ export const PERMISSION_DEFS = [
   { key: "emailSettings", label: "Email settings and test email", def: false },
   { key: "otaPublish", label: "Publish app updates (OTA)", def: false },
   { key: "manageAdmins", label: "Manage admin team and rights", def: false },
-  { key: "chatModeration", label: "Chat: read admin team messages, reply, delete public messages, mute users", def: false },
+  { key: "chatModeration", label: "Chat: read admin team messages, reply, delete and clear chat messages, mute users", def: false },
 ];
 function permissionCheckboxes(current) {
   const boxes = {};

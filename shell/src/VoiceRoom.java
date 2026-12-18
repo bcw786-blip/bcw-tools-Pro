@@ -1,0 +1,1745 @@
+package __PACKAGE__;
+
+import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import java.util.HashSet;
+import java.util.Set;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/**
+ * Live Voice Room screens (public app and BCW Admin share them;
+ * Admin additionally sees moderation and recording controls when
+ * the signed-in admin holds the matching voiceRoom rights - the
+ * server enforces those rights on every call).
+ *
+ * Backend contract (backend/src/voiceroom.js, exact shapes):
+ *   GET  /api/voice-room/state   {state:{room,me,participants,
+ *        seats,publishers,hands,counts,chat:{muted,latestSeq,
+ *        maxLength}}} - chat messages are NOT in state.
+ *   POST /api/voice-room/join    {joined,state}; then
+ *   POST /api/voice-room/rtc/session {sessionId,iceServers,...}
+ *        for the audio connection (see VoiceEngine). When the
+ *        SFU is not set up yet that call fails plainly and the
+ *        room, seats and chat still work without sound.
+ *   POST /api/voice-room/leave   {left}
+ *   POST /api/voice-room/heartbeat {speaking,musicPlaying}
+ *        -> {state} (me.notice is delivered once here)
+ *   POST /api/voice-room/seat/claim {seatNo?} (1-based; empty
+ *        body takes the first free seat) -> {seatNo,state}
+ *   POST /api/voice-room/seat/release -> {released,seatNo,state}
+ *   POST /api/voice-room/hand    {raised} -> {handRaised,state}
+ *   GET  /api/voice-room/chat?after=seq -> {messages,hasOlder,
+ *        muted,maxLength}; POST {body} -> {message}
+ *   POST /api/voice-room/chat/:id/delete, /chat/:id/report
+ *   POST /api/voice-room/report  {targetUserId,kind,reason}
+ * Admin endpoints and the five voiceRoom* rights: VoiceRoomAdmin.
+ *
+ * Screen-reader rules: listener count and who is speaking are
+ * announced, every participant is one swipe, mic take / release /
+ * mute are clear separate buttons with their state in the label,
+ * and room text chat updates silently (it never interrupts the
+ * audio; announcing new chat messages is an opt-in toggle).
+ */
+public final class VoiceRoom {
+    private VoiceRoom() {}
+
+    public static final String FEATURE = "live-voice-room";
+    static final String NOTICE =
+        "Your voice passes through Cloudflare to reach the other "
+        + "people in the room. It is not stored. Nobody can hear "
+        + "past audio. The only recording possible is when an "
+        + "admin starts one, and the room is always told first.";
+
+    // ---------- Home button (beside Chat, present count) ----------
+    /**
+     * Add the Live Voice Room button to Home, right beside Chat.
+     * Returns null when the feature is hidden. The present count
+     * is polled while Home is the current screen.
+     */
+    public static Button addHomeButton(final MainActivity act,
+                                       final Ui.Screen screen) {
+        if (FeatureStates.isHidden(act, FEATURE)) return null;
+        final boolean off = !FeatureStates.isOn(act, FEATURE);
+        final Button btn = screen.button(off
+                ? "Live Voice Room, coming soon" : "Live Voice Room",
+            new Ui.Action() {
+                public void run() {
+                    if (off) {
+                        screen.info(FeatureStates.comingSoonNotice(
+                            "Live Voice Room"));
+                        return;
+                    }
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() { return room(act); }
+                    });
+                }
+            });
+        if (!off) {
+            final Handler handler = new Handler(Looper.getMainLooper());
+            final Runnable[] poll = new Runnable[1];
+            poll[0] = new Runnable() {
+                public void run() {
+                    if (act.isCurrent(screen)) {
+                        ApiClient.get(act, "/api/voice-room/state", true,
+                            new ApiClient.Callback() {
+                                public void onOk(JSONObject data) {
+                                    if (!act.isCurrent(screen)) return;
+                                    int present = presentCount(data);
+                                    String label = presentLabel(
+                                        "Live Voice Room", present);
+                                    if (!label.equals(
+                                            btn.getText().toString())) {
+                                        Ui.relabel(btn, label);
+                                    }
+                                }
+                                public void onError(
+                                        ApiClient.ApiException e) {
+                                    /* plain label offline */
+                                }
+                            });
+                    }
+                    handler.postDelayed(poll[0], 20000);
+                }
+            };
+            poll[0].run();
+        }
+        return btn;
+    }
+
+    static String presentLabel(String base, int present) {
+        if (present < 0) return base;
+        return base + ", total " + present
+            + (present == 1 ? " person present" : " people present");
+    }
+
+    /** counts.participants from a state (or admin) response. */
+    static int presentCount(JSONObject data) {
+        if (data == null) return -1;
+        JSONObject inner = ApiClient.obj(data, "state");
+        JSONObject src = inner.length() > 0 ? inner : data;
+        JSONObject counts = ApiClient.obj(src, "counts");
+        if (counts.has("participants")) {
+            return counts.optInt("participants", -1);
+        }
+        JSONArray participants = ApiClient.arr(src, "participants");
+        return participants.length() > 0 ? participants.length() : -1;
+    }
+
+    // ---------- room state parsing ----------
+    static final class State {
+        JSONObject raw = new JSONObject();
+        JSONObject room = new JSONObject();
+        JSONObject me = new JSONObject();
+        JSONObject event = new JSONObject();
+        JSONObject recording = new JSONObject();
+        JSONObject rtc = new JSONObject();
+        JSONObject counts = new JSONObject();
+        JSONObject chatInfo = new JSONObject();
+        JSONArray participants = new JSONArray();
+        JSONArray seats = new JSONArray();
+        JSONArray publishers = new JSONArray();
+        JSONArray hands = new JSONArray();
+        int present = -1;
+        int listening = -1;
+        int seated = -1;
+        int handsRaised = 0;
+        int seatCount = 10;
+
+        /** Parse {state:{room,me,participants,seats,publishers,
+         *  hands,counts,chat}}; the admin payload wraps the same
+         *  state beside settings/hosts/bans/usage. */
+        static State parse(JSONObject data) {
+            State st = new State();
+            if (data == null) return st;
+            st.raw = data;
+            JSONObject inner = ApiClient.obj(data, "state");
+            JSONObject src = inner.length() > 0 ? inner : data;
+            st.room = ApiClient.obj(src, "room");
+            st.me = ApiClient.obj(src, "me");
+            st.event = ApiClient.obj(st.room, "event");
+            st.recording = ApiClient.obj(st.room, "recording");
+            st.rtc = ApiClient.obj(st.room, "rtc");
+            st.counts = ApiClient.obj(src, "counts");
+            st.chatInfo = ApiClient.obj(src, "chat");
+            st.participants = ApiClient.arr(src, "participants");
+            st.seats = ApiClient.arr(src, "seats");
+            st.publishers = ApiClient.arr(src, "publishers");
+            st.hands = ApiClient.arr(src, "hands");
+            st.present = st.counts.has("participants")
+                ? st.counts.optInt("participants", -1)
+                : st.participants.length();
+            st.listening = st.counts.optInt("listening", -1);
+            st.seated = st.counts.optInt("seated", -1);
+            st.handsRaised = st.counts.optInt("handsRaised",
+                st.hands.length());
+            st.seatCount = st.room.optInt("seatCount", 10);
+            if (st.seats.length() > 0) {
+                st.seatCount = Math.max(st.seatCount,
+                    st.seats.length());
+            }
+            return st;
+        }
+
+        boolean eventActive() {
+            return VoiceEngine.firstBool(event, "active");
+        }
+        boolean eventScheduled() {
+            return VoiceEngine.firstBool(event, "scheduled");
+        }
+        String eventTitle() {
+            return VoiceEngine.firstStr(event, "title");
+        }
+        boolean recordingOn() {
+            return VoiceEngine.firstBool(recording, "active");
+        }
+        String recordingNotice() {
+            return VoiceEngine.firstStr(recording, "notice");
+        }
+        boolean rtcSetupNeeded() {
+            return VoiceEngine.firstBool(rtc, "setupNeeded");
+        }
+        String rtcMessage() {
+            return VoiceEngine.firstStr(rtc, "message");
+        }
+        String myId() {
+            return VoiceEngine.firstStr(me, "userId");
+        }
+        /** 1-based seat number, or -1 when I have no seat. */
+        int mySeat() {
+            return VoiceEngine.firstInt(me, -1, "seatNo");
+        }
+        boolean meJoined() {
+            return VoiceEngine.firstBool(me, "joined")
+                || VoiceEngine.get().isJoined();
+        }
+        boolean meHost() {
+            return VoiceEngine.firstBool(me, "isHost");
+        }
+        boolean meCanMusic() {
+            return VoiceEngine.firstBool(me, "canMusic");
+        }
+        boolean meHandRaised() {
+            return VoiceEngine.firstBool(me, "handRaised");
+        }
+        boolean meMicMuted() {
+            return VoiceEngine.firstBool(me, "micMuted");
+        }
+        boolean meChatMuted() {
+            return VoiceEngine.firstBool(me, "chatMuted")
+                || VoiceEngine.firstBool(chatInfo, "muted");
+        }
+        String meNotice() {
+            return VoiceEngine.firstStr(me, "notice");
+        }
+        int idleSecondsLeft() {
+            return VoiceEngine.firstInt(me, -1,
+                "idleSecondsRemaining");
+        }
+        boolean idleWarning() {
+            return VoiceEngine.firstBool(me, "idleWarning");
+        }
+        int chatLatestSeq() {
+            return chatInfo.optInt("latestSeq", 0);
+        }
+    }
+
+    static String personId(JSONObject p) {
+        return VoiceEngine.firstStr(p, "userId");
+    }
+    static String personName(JSONObject p) {
+        String name = VoiceEngine.firstStr(p, "name");
+        return name.isEmpty() ? "Member" : name;
+    }
+    /** 1-based seat number, or -1 when listening. */
+    static int personSeat(JSONObject p) {
+        return VoiceEngine.firstInt(p, -1, "seatNo");
+    }
+    static boolean personSpeaking(JSONObject p) {
+        return VoiceEngine.firstBool(p, "speaking");
+    }
+
+    static String personLabel(JSONObject p, String myId) {
+        StringBuilder sb = new StringBuilder(personName(p));
+        if (!myId.isEmpty() && myId.equals(personId(p))) {
+            sb.append(", you");
+        }
+        int seat = personSeat(p);
+        if (personSpeaking(p)) {
+            sb.append(", speaking now");
+            if (seat > 0) sb.append(", mic seat ").append(seat);
+        } else if (seat > 0) {
+            sb.append(", mic seat ").append(seat);
+            sb.append(VoiceEngine.firstBool(p, "micMuted")
+                ? ", mic muted by admin" : ", mic open");
+        } else {
+            sb.append(", listening");
+        }
+        if (VoiceEngine.firstBool(p, "musicOn")) {
+            sb.append(", music playing");
+        }
+        if (VoiceEngine.firstBool(p, "isHost")) {
+            sb.append(", host");
+        }
+        if (VoiceEngine.firstBool(p, "isAdmin")) {
+            sb.append(", admin team");
+        }
+        if (VoiceEngine.firstBool(p, "handRaised")) {
+            sb.append(", hand raised");
+        }
+        if (VoiceEngine.firstBool(p, "musicAllowed")) {
+            sb.append(", can play music");
+        }
+        return sb.toString();
+    }
+
+    // ---------- heartbeat (survives leaving the room screen) ----------
+    // Backend: POST /heartbeat {speaking, musicPlaying} every
+    // heartbeatSeconds (5) while joined; it returns the full
+    // state, and me.notice (idle release, admin mute, event
+    // start) is delivered exactly once in that response, so the
+    // response is always applied to the room screen when one
+    // exists, even while another screen is showing.
+    private static MainActivity heartbeatAct;
+    private static RoomScreen activeRoom;
+    private static final Handler heartbeatHandler =
+        new Handler(Looper.getMainLooper());
+    private static long lastHeartbeatAt;
+    private static final Runnable heartbeatTick = new Runnable() {
+        public void run() {
+            if (VoiceEngine.get().isJoined() && heartbeatAct != null) {
+                sendHeartbeat(false);
+                heartbeatHandler.postDelayed(this, 5000);
+            }
+        }
+    };
+
+    static void startHeartbeat(MainActivity act) {
+        heartbeatAct = act;
+        heartbeatHandler.removeCallbacks(heartbeatTick);
+        heartbeatHandler.postDelayed(heartbeatTick, 5000);
+    }
+    static void stopHeartbeat() {
+        heartbeatHandler.removeCallbacks(heartbeatTick);
+    }
+    /** force=true sends now (speaking changed, seat taken...);
+     *  otherwise identical heartbeats are throttled. */
+    static void sendHeartbeat(boolean force) {
+        if (heartbeatAct == null || !VoiceEngine.get().isJoined()) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (!force && now - lastHeartbeatAt < 900) return;
+        lastHeartbeatAt = now;
+        VoiceEngine engine = VoiceEngine.get();
+        JSONObject body = ApiClient.body(
+            "speaking", engine.isSpeaking(),
+            "musicPlaying", engine.isMusicAudible());
+        ApiClient.post(heartbeatAct, "/api/voice-room/heartbeat",
+            body, new ApiClient.Callback() {
+                public void onOk(JSONObject data) {
+                    if (activeRoom != null) {
+                        activeRoom.applyState(State.parse(data));
+                    }
+                }
+                public void onError(ApiClient.ApiException e) {
+                    // Kicked / banned / room switched off: say so
+                    // once on the room screen if it is showing.
+                    if (activeRoom != null
+                            && heartbeatAct.isCurrent(
+                                activeRoom.screen)
+                            && (e.status == 403 || e.status == 409)) {
+                        activeRoom.screen.err(e.getMessage());
+                    }
+                }
+            });
+    }
+
+    // ---------- room screen ----------
+    public static Ui.Screen room(final MainActivity act) {
+        return new RoomScreen(act).screen;
+    }
+
+    private static final class RoomScreen {
+        final MainActivity act;
+        final Ui.Screen screen;
+        final Handler handler = new Handler(Looper.getMainLooper());
+        State state = new State();
+        boolean stopped;
+        boolean joining;
+
+        TextView statusLine;
+        TextView recordingLine;
+        TextView myMicLine;
+        TextView idleLine;
+        TextView musicLine;
+        Button joinBtn;
+        Button leaveBtn;
+        Button seatBtn;
+        Button muteBtn;
+        Button handBtn;
+        Button stillHereBtn;
+        Button speakerBtn;
+        Button recordBtn;
+        LinearLayout peopleBox;
+        LinearLayout seatsBox;
+        LinearLayout chatBox;
+        EditText chatField;
+        String peopleSignature = "";
+        String seatsSignature = "";
+        String chatSignature = "";
+        // Chat messages live outside state: GET /chat?after=seq.
+        final java.util.List<JSONObject> chatMessages =
+            new java.util.ArrayList<JSONObject>();
+        int chatLastSeq;
+        boolean chatLoading;
+        String lastNotice = "";
+        final Set<String> speakingIds = new HashSet<String>();
+        boolean firstPaint = true;
+        boolean wasRecording;
+        int idleAnnouncedAt = Integer.MAX_VALUE;
+        long lastSpeakingAnnounceAt;
+        long seatClaimedAt;
+
+        RoomScreen(final MainActivity act) {
+            this.act = act;
+            activeRoom = this;
+            screen = new Ui.Screen(act, "Live Voice Room");
+            screen.line(NOTICE);
+            statusLine = screen.line("Loading the room. Please wait.");
+            recordingLine = screen.line("");
+            recordingLine.setVisibility(android.view.View.GONE);
+
+            joinBtn = screen.button("Join the voice room as listener",
+                new Ui.Action() {
+                    public void run() { join(); }
+                });
+            leaveBtn = screen.button("Leave the voice room",
+                new Ui.Action() {
+                    public void run() { leave(); }
+                });
+
+            screen.subheading("My mic");
+            myMicLine = screen.line("You are not in the room yet.");
+            seatBtn = screen.button("Take a mic seat", new Ui.Action() {
+                public void run() { toggleSeat(-1); }
+            });
+            muteBtn = screen.button("Mute my mic", new Ui.Action() {
+                public void run() { toggleMute(); }
+            });
+            handBtn = screen.button("Raise hand", new Ui.Action() {
+                public void run() { toggleHand(); }
+            });
+            idleLine = screen.line("");
+            idleLine.setVisibility(android.view.View.GONE);
+            stillHereBtn = screen.button(
+                "How to keep my mic seat", new Ui.Action() {
+                    public void run() {
+                        // The server frees a silent seat; only
+                        // speaking (or playing granted music)
+                        // resets that timer.
+                        screen.info("Speak now to keep your mic "
+                            + "seat. A silent seat is freed so "
+                            + "someone else can speak. You can "
+                            + "take a seat again any time.");
+                    }
+                });
+            stillHereBtn.setVisibility(android.view.View.GONE);
+            speakerBtn = screen.button("Sound: speaker. "
+                    + "Tap for earpiece", new Ui.Action() {
+                public void run() {
+                    boolean on = !VoiceEngine.get().isSpeakerOn();
+                    VoiceEngine.get().setSpeakerOn(on);
+                    paintSpeaker();
+                    screen.ok(on
+                        ? "Sound is on the speaker."
+                        : "Sound is on the earpiece. "
+                            + "Hold the phone to your ear.");
+                }
+            });
+
+            if (ApiClient.isAdmin()
+                    && ApiClient.can(act, "voiceRoomRecording")) {
+                screen.subheading("Recording, admin only");
+                screen.hint("Recording is saved as a file on this "
+                    + "phone only. The room is told before it "
+                    + "starts. Share or download it later from "
+                    + "Live Voice Room, Recording in BCW Admin.");
+                recordBtn = screen.button("Start recording the room",
+                    new Ui.Action() {
+                        public void run() { toggleRecording(); }
+                    });
+            }
+
+            screen.subheading("People in the room");
+            peopleBox = new LinearLayout(act);
+            peopleBox.setOrientation(LinearLayout.VERTICAL);
+            screen.add(peopleBox);
+            peopleBox.addView(Ui.lineText(act, "Loading. Please wait."));
+
+            screen.subheading("Mic seats");
+            seatsBox = new LinearLayout(act);
+            seatsBox.setOrientation(LinearLayout.VERTICAL);
+            screen.add(seatsBox);
+
+            buildMusicSection();
+            buildChatSection();
+
+            screen.placeStatus();
+            screen.button("Back. The room keeps playing",
+                new Ui.Action() {
+                    public void run() { act.navBack(); }
+                });
+
+            VoiceEngine.get().setListener(new VoiceEngine.Listener() {
+                public void onSpeakingChanged(boolean speaking) {
+                    sendHeartbeat(false);
+                    if (act.isCurrent(screen)) paintMyMic();
+                }
+                public void onConnection(String message) {
+                    if (act.isCurrent(screen)) screen.info(message);
+                    paint();
+                }
+                public void onMusic(String message) {
+                    if (act.isCurrent(screen)) screen.info(message);
+                    paintMusic();
+                    // Tell the server musicPlaying changed now,
+                    // not at the next 5-second heartbeat.
+                    sendHeartbeat(true);
+                }
+            });
+
+            final Runnable[] poll = new Runnable[1];
+            poll[0] = new Runnable() {
+                public void run() {
+                    if (stopped) return;
+                    if (act.isCurrent(screen)) refresh(false);
+                    handler.postDelayed(poll[0], 5000);
+                }
+            };
+            handler.postDelayed(poll[0], 5000);
+            screen.onHide = new Runnable() {
+                public void run() {
+                    stopped = true;
+                    handler.removeCallbacks(poll[0]);
+                }
+            };
+            screen.onResume = new Runnable() {
+                public void run() {
+                    stopped = false;
+                    handler.removeCallbacks(poll[0]);
+                    handler.postDelayed(poll[0], 5000);
+                    refresh(false);
+                }
+            };
+            refresh(true);
+            paint();
+        }
+
+        void refresh(final boolean announceError) {
+            ApiClient.get(act, "/api/voice-room/state", true,
+                new ApiClient.Callback() {
+                    public void onOk(JSONObject data) {
+                        applyState(State.parse(data));
+                    }
+                    public void onError(ApiClient.ApiException e) {
+                        if (announceError && act.isCurrent(screen)) {
+                            screen.err("The voice room could not "
+                                + "load. " + e.getMessage());
+                        }
+                    }
+                });
+        }
+
+        void applyState(State newState) {
+            state = newState;
+            VoiceEngine engine = VoiceEngine.get();
+            engine.setEventHost(state.meHost());
+            boolean anyRemoteSpeaking = false;
+            Set<String> nowSpeaking = new HashSet<String>();
+            StringBuilder newSpeakers = new StringBuilder();
+            for (int i = 0; i < state.participants.length(); i++) {
+                JSONObject p = state.participants.optJSONObject(i);
+                if (p == null || !personSpeaking(p)) continue;
+                String id = personId(p);
+                if (!id.isEmpty() && id.equals(state.myId())) continue;
+                anyRemoteSpeaking = true;
+                nowSpeaking.add(id.isEmpty() ? personName(p) : id);
+                if (!firstPaint
+                        && !speakingIds.contains(
+                            id.isEmpty() ? personName(p) : id)) {
+                    if (newSpeakers.length() > 0) {
+                        newSpeakers.append(", ");
+                    }
+                    newSpeakers.append(personName(p));
+                }
+            }
+            engine.setRemoteSpeaking(anyRemoteSpeaking);
+            speakingIds.clear();
+            speakingIds.addAll(nowSpeaking);
+            long now = System.currentTimeMillis();
+            if (newSpeakers.length() > 0 && act.isCurrent(screen)
+                    && now - lastSpeakingAnnounceAt > 3000) {
+                lastSpeakingAnnounceAt = now;
+                screen.announce(newSpeakers + " speaking.");
+            }
+            if (state.recordingOn() != wasRecording) {
+                wasRecording = state.recordingOn();
+                if (!firstPaint && act.isCurrent(screen)) {
+                    screen.announce(wasRecording
+                        ? "Recording has started in this room."
+                        : "Recording has stopped.");
+                }
+            }
+            // One-time server notice (idle release, admin mute,
+            // event start, seat removed...).
+            String notice = state.meNotice();
+            if (notice.isEmpty()) lastNotice = "";
+            if (!notice.isEmpty() && !notice.equals(lastNotice)) {
+                lastNotice = notice;
+                if (act.isCurrent(screen)) screen.info(notice);
+            }
+            // Admin muted my mic: close the gate here too.
+            if (engine.isJoined() && engine.hasMicSeat()
+                    && state.meMicMuted() && !engine.isMicMuted()) {
+                engine.setMicMuted(true);
+                if (act.isCurrent(screen)) {
+                    screen.info("Your mic was muted by the admin "
+                        + "team. You can still listen.");
+                }
+            }
+            // Server may have freed my seat (idle) or muted me.
+            if (engine.isJoined() && engine.hasMicSeat()
+                    && state.meJoined() && state.mySeat() < 0
+                    && state.participants.length() > 0
+                    && System.currentTimeMillis() - seatClaimedAt
+                        > 15000) {
+                engine.setMicSeat(false);
+                if (act.isCurrent(screen)) {
+                    screen.info("Your mic seat was released. "
+                        + "You are listening now. "
+                        + "Take a seat again any time.");
+                }
+            }
+            if (engine.isJoined()) {
+                engine.pullRemoteTracks(state.raw);
+                if (state.chatLatestSeq() > chatLastSeq) {
+                    loadChat();
+                }
+            }
+            firstPaint = false;
+            paint();
+        }
+
+        void paint() {
+            VoiceEngine engine = VoiceEngine.get();
+            boolean joined = engine.isJoined();
+            int listeners = state.listening >= 0 ? state.listening : 0;
+            int speakers = state.seated >= 0 ? state.seated : 0;
+            if (state.listening < 0 || state.seated < 0) {
+                listeners = 0;
+                speakers = 0;
+                for (int i = 0;
+                        i < state.participants.length(); i++) {
+                    JSONObject p =
+                        state.participants.optJSONObject(i);
+                    if (p == null) continue;
+                    if (personSeat(p) > 0) speakers++;
+                    else listeners++;
+                }
+            }
+            StringBuilder status = new StringBuilder();
+            status.append(presentLabel("Live Voice Room",
+                state.present));
+            status.append(", total ").append(listeners)
+                .append(listeners == 1 ? " listener" : " listeners");
+            status.append(", total ").append(speakers)
+                .append(" of ").append(state.seatCount)
+                .append(" mic seats taken");
+            if (state.handsRaised > 0) {
+                status.append(", total ").append(state.handsRaised)
+                    .append(state.handsRaised == 1
+                        ? " hand raised" : " hands raised");
+            }
+            if (state.eventActive()) {
+                status.append(". Event is live");
+                String title = state.eventTitle();
+                if (!title.isEmpty()) status.append(": ").append(title);
+                status.append(". Only granted hosts can use "
+                    + "the mic and music");
+            } else if (state.eventScheduled()) {
+                status.append(". Event scheduled");
+                String title = state.eventTitle();
+                if (!title.isEmpty()) status.append(": ").append(title);
+                String starts = ApiClient.fmtDate(
+                    VoiceEngine.firstStr(state.event, "startsAt"));
+                if (!starts.isEmpty()) {
+                    status.append(", starts ").append(starts);
+                }
+            }
+            if (joined && state.rtcSetupNeeded()) {
+                status.append(". Live voice is not set up on the "
+                    + "server yet, so there is no sound yet. "
+                    + "Seats and chat still work");
+            }
+            status.append(joined
+                ? ". You are in the room."
+                : ". You are not in the room yet.");
+            statusLine.setText(status.toString());
+
+            if (state.recordingOn()) {
+                String notice = state.recordingNotice();
+                recordingLine.setText(notice.isEmpty()
+                    ? "Recording is on in this room. Your voice "
+                        + "may be saved in that recording."
+                    : notice);
+                recordingLine.setVisibility(android.view.View.VISIBLE);
+            } else {
+                recordingLine.setVisibility(android.view.View.GONE);
+            }
+
+            joinBtn.setVisibility(joined
+                ? android.view.View.GONE : android.view.View.VISIBLE);
+            leaveBtn.setVisibility(joined
+                ? android.view.View.VISIBLE : android.view.View.GONE);
+            paintMyMic();
+            paintSpeaker();
+            if (recordBtn != null) {
+                Ui.relabel(recordBtn, engine.isRecording()
+                    ? "Stop recording and save the file"
+                    : "Start recording the room");
+            }
+            paintPeople();
+            paintSeats();
+            paintChat();
+            paintMusic();
+            paintIdle();
+        }
+
+        void paintMyMic() {
+            VoiceEngine engine = VoiceEngine.get();
+            if (!engine.isJoined()) {
+                myMicLine.setText("You are not in the room yet. "
+                    + "Join as a listener first.");
+                Ui.relabel(seatBtn, "Take a mic seat");
+                Ui.relabel(muteBtn, "Mute my mic");
+            } else if (!engine.hasMicSeat()) {
+                myMicLine.setText("You are listening. "
+                    + "Your mic is off.");
+                Ui.relabel(seatBtn, "Take a mic seat");
+                Ui.relabel(muteBtn,
+                    "Mute my mic. Take a mic seat first");
+            } else if (engine.isMicMuted()) {
+                myMicLine.setText("You have a mic seat"
+                    + (state.mySeat() > 0
+                        ? ", seat " + state.mySeat() : "")
+                    + ". Your mic is muted. Nobody can hear you.");
+                Ui.relabel(seatBtn, "Release my mic seat");
+                Ui.relabel(muteBtn, "Unmute my mic");
+            } else if (engine.isSpeaking()) {
+                myMicLine.setText("You have a mic seat. "
+                    + "You are speaking now. The room can hear you.");
+                Ui.relabel(seatBtn, "Release my mic seat");
+                Ui.relabel(muteBtn, "Mute my mic");
+            } else {
+                myMicLine.setText("You have a mic seat. "
+                    + "Your mic is open. Only your speech is sent; "
+                    + "silence sends almost nothing, to save data.");
+                Ui.relabel(seatBtn, "Release my mic seat");
+                Ui.relabel(muteBtn, "Mute my mic");
+            }
+            Ui.relabel(handBtn, state.meHandRaised()
+                ? "Lower hand" : "Raise hand");
+        }
+
+        void paintSpeaker() {
+            Ui.relabel(speakerBtn, VoiceEngine.get().isSpeakerOn()
+                ? "Sound: speaker. Tap for earpiece"
+                : "Sound: earpiece. Tap for speaker");
+        }
+
+        void paintIdle() {
+            int left = state.idleSecondsLeft();
+            if (!VoiceEngine.get().hasMicSeat() || left < 0
+                    || !state.idleWarning()) {
+                idleLine.setVisibility(android.view.View.GONE);
+                stillHereBtn.setVisibility(android.view.View.GONE);
+                if (!state.idleWarning()) {
+                    idleAnnouncedAt = Integer.MAX_VALUE;
+                }
+                return;
+            }
+            idleLine.setText("Your mic has been quiet. "
+                + "Your seat will be freed in about " + left
+                + " seconds unless you speak.");
+            idleLine.setVisibility(android.view.View.VISIBLE);
+            stillHereBtn.setVisibility(android.view.View.VISIBLE);
+            if (idleAnnouncedAt > left && act.isCurrent(screen)) {
+                idleAnnouncedAt = left;
+                screen.announce("Your mic seat will be freed in "
+                    + "about " + left + " seconds. "
+                    + "Speak to keep it.");
+            }
+        }
+
+        void paintPeople() {
+            StringBuilder sig = new StringBuilder();
+            for (int i = 0; i < state.participants.length(); i++) {
+                JSONObject p = state.participants.optJSONObject(i);
+                if (p != null) {
+                    sig.append(personLabel(p, state.myId())).append('|');
+                }
+            }
+            if (sig.toString().equals(peopleSignature)) return;
+            peopleSignature = sig.toString();
+            peopleBox.removeAllViews();
+            if (state.participants.length() == 0) {
+                peopleBox.addView(Ui.lineText(act,
+                    "Nobody is in the room yet."));
+                return;
+            }
+            for (int i = 0; i < state.participants.length(); i++) {
+                final JSONObject p =
+                    state.participants.optJSONObject(i);
+                if (p == null) continue;
+                screen.buttonIn(peopleBox,
+                    personLabel(p, state.myId()), 0, new Ui.Action() {
+                        public void run() {
+                            act.navShow(new Ui.Factory() {
+                                public Ui.Screen create() {
+                                    return person(act, p, state);
+                                }
+                            });
+                        }
+                    });
+            }
+            Ui.applyTheme(peopleBox);
+        }
+
+        void paintSeats() {
+            // seats[] is one entry per seat, 1-based seatNo, with
+            // occupied/userId/name/speaking/micMuted/musicOn.
+            String[] labels = new String[state.seatCount];
+            boolean[] occupied = new boolean[state.seatCount];
+            for (int i = 0; i < state.seats.length(); i++) {
+                JSONObject seatObj = state.seats.optJSONObject(i);
+                if (seatObj == null) continue;
+                int seatNo = seatObj.optInt("seatNo", i + 1);
+                if (seatNo < 1 || seatNo > state.seatCount) continue;
+                if (!seatObj.optBoolean("occupied", false)) continue;
+                occupied[seatNo - 1] = true;
+                StringBuilder label = new StringBuilder(
+                    "Seat " + seatNo + ", taken by "
+                    + personName(seatObj));
+                if (seatObj.optBoolean("speaking", false)) {
+                    label.append(", speaking now");
+                } else if (seatObj.optBoolean("micMuted", false)) {
+                    label.append(", mic muted by admin");
+                }
+                if (seatObj.optBoolean("musicOn", false)) {
+                    label.append(", music playing");
+                }
+                if (!state.myId().isEmpty() && state.myId().equals(
+                        VoiceEngine.firstStr(seatObj, "userId"))) {
+                    label.append(", you");
+                }
+                labels[seatNo - 1] = label.toString();
+            }
+            StringBuilder sig = new StringBuilder();
+            for (int i = 0; i < state.seatCount; i++) {
+                sig.append(labels[i] == null ? "" : labels[i])
+                    .append('|');
+            }
+            sig.append(state.mySeat());
+            if (sig.toString().equals(seatsSignature)) return;
+            seatsSignature = sig.toString();
+            seatsBox.removeAllViews();
+            for (int i = 0; i < state.seatCount; i++) {
+                final int seatNo = i + 1;
+                if (occupied[i]) {
+                    seatsBox.addView(Ui.lineText(act, labels[i]));
+                } else {
+                    screen.buttonIn(seatsBox,
+                        "Seat " + seatNo + ", empty. Tap to take it",
+                        0, new Ui.Action() {
+                            public void run() { toggleSeat(seatNo); }
+                        });
+                }
+            }
+            Ui.applyTheme(seatsBox);
+        }
+
+        // ---------- actions ----------
+        void join() {
+            if (joining || VoiceEngine.get().isJoined()) return;
+            joining = true;
+            screen.info("Joining the voice room. Please wait.");
+            // 1) Presence: POST /join -> {joined,state}.
+            ApiClient.post(act, "/api/voice-room/join",
+                new JSONObject(), new ApiClient.Callback() {
+                    public void onOk(JSONObject data) {
+                        final State joinedState = State.parse(data);
+                        // 2) Audio: POST /rtc/session ->
+                        // {sessionId,iceServers}. If the SFU is
+                        // not set up yet this fails with a plain
+                        // setup message; presence, seats and chat
+                        // still work, so join without sound.
+                        ApiClient.post(act,
+                            "/api/voice-room/rtc/session",
+                            new JSONObject(),
+                            new ApiClient.Callback() {
+                                public void onOk(JSONObject rtc) {
+                                    finishJoin(joinedState, rtc,
+                                        "");
+                                }
+                                public void onError(
+                                        ApiClient.ApiException e) {
+                                    finishJoin(joinedState,
+                                        new JSONObject(),
+                                        e.getMessage());
+                                }
+                            });
+                    }
+                    public void onError(ApiClient.ApiException e) {
+                        joining = false;
+                        screen.err("You could not join the voice "
+                            + "room. " + e.getMessage());
+                    }
+                });
+        }
+
+        void finishJoin(State joinedState, JSONObject rtcData,
+                        String rtcError) {
+            joining = false;
+            VoiceEngine.get().join(act, rtcData);
+            startHeartbeat(act);
+            chatMessages.clear();
+            chatLastSeq = 0;
+            chatSignature = "";
+            applyState(joinedState);
+            loadChat();
+            screen.ok("You are in the Live Voice Room "
+                + "as a listener. "
+                + presentLabel("Total", state.present)
+                + ". Take a mic seat when you want to speak."
+                + (rtcError.isEmpty() ? "" : " " + rtcError));
+            if (state.mySeat() > 0) {
+                claimSeatLocal();
+            }
+            if (state.recordingOn()
+                    && !state.recordingNotice().isEmpty()) {
+                screen.announce(state.recordingNotice());
+            }
+            refresh(false);
+        }
+
+        void leave() {
+            ApiClient.post(act, "/api/voice-room/leave",
+                new JSONObject(), new ApiClient.Callback() {
+                    public void onOk(JSONObject data) {}
+                    public void onError(ApiClient.ApiException e) {}
+                });
+            stopHeartbeat();
+            VoiceEngine.get().leave();
+            if (activeRoom == this) activeRoom = null;
+            screen.ok("You left the voice room.");
+            act.navBack();
+        }
+
+        /** seatNo is 1-based for a chosen seat, or -1 for the
+         *  first free seat / releasing my seat. */
+        void toggleSeat(final int seatNo) {
+            VoiceEngine engine = VoiceEngine.get();
+            if (!engine.isJoined()) {
+                screen.info("Join the voice room first, "
+                    + "then take a mic seat.");
+                return;
+            }
+            if (engine.hasMicSeat() && seatNo < 0) {
+                ApiClient.post(act, "/api/voice-room/seat/release",
+                    new JSONObject(), new ApiClient.Callback() {
+                        public void onOk(JSONObject data) {
+                            applyState(State.parse(data));
+                        }
+                        public void onError(ApiClient.ApiException e) {
+                            screen.err(e.getMessage());
+                        }
+                    });
+                engine.setMicSeat(false);
+                sendHeartbeat(true);
+                screen.ok("You released your mic seat. "
+                    + "You are listening now.");
+                paint();
+                return;
+            }
+            if (engine.hasMicSeat()) {
+                screen.info("You already have a mic seat. "
+                    + "Release it first if you want another seat.");
+                return;
+            }
+            // Microphone permission is asked only now, at use time.
+            act.requestNativePermission(
+                "android.permission.RECORD_AUDIO", new Runnable() {
+                    public void run() {
+                        if (!act.hasPermission(
+                                "android.permission.RECORD_AUDIO")) {
+                            screen.err("Microphone permission was "
+                                + "not allowed, so you cannot take "
+                                + "a mic seat. You can still listen. "
+                                + "Allow Microphone for this app "
+                                + "in phone Settings to speak.");
+                            return;
+                        }
+                        JSONObject body = new JSONObject();
+                        try {
+                            if (seatNo > 0) {
+                                body.put("seatNo", seatNo);
+                            }
+                        } catch (Exception ignored) {}
+                        ApiClient.post(act,
+                            "/api/voice-room/seat/claim", body,
+                            new ApiClient.Callback() {
+                                public void onOk(JSONObject data) {
+                                    applyState(State.parse(data));
+                                    claimSeatLocal();
+                                }
+                                public void onError(
+                                        ApiClient.ApiException e) {
+                                    // 409 seat_taken / room_full
+                                    // carries fresh state.
+                                    if (e.data != null
+                                            && e.data.has("state")) {
+                                        applyState(State.parse(
+                                            e.data));
+                                    }
+                                    screen.err("You could not take "
+                                        + "a mic seat. "
+                                        + e.getMessage());
+                                }
+                            });
+                    }
+                });
+        }
+
+        void claimSeatLocal() {
+            seatClaimedAt = System.currentTimeMillis();
+            VoiceEngine.get().setMicSeat(true);
+            sendHeartbeat(true);
+            screen.ok("You have a mic seat. Your mic is open. "
+                + "Only your speech is sent. "
+                + "Tap Mute my mic any time.");
+            paint();
+        }
+
+        void toggleMute() {
+            VoiceEngine engine = VoiceEngine.get();
+            if (!engine.hasMicSeat()) {
+                screen.info("Take a mic seat first. "
+                    + "Then you can mute and unmute your mic.");
+                return;
+            }
+            boolean muted = !engine.isMicMuted();
+            if (!muted && state.meMicMuted()) {
+                screen.info("Your mic is muted by the admin "
+                    + "team. Only an admin can unmute it.");
+                return;
+            }
+            engine.setMicMuted(muted);
+            if (!muted) engine.republishMic();
+            sendHeartbeat(true);
+            screen.ok(muted
+                ? "Your mic is muted. Nobody can hear you."
+                : "Your mic is open. The room can hear you speak.");
+            paintMyMic();
+        }
+
+        void toggleHand() {
+            if (!VoiceEngine.get().isJoined()) {
+                screen.info("Join the voice room first.");
+                return;
+            }
+            final boolean raised = !state.meHandRaised();
+            ApiClient.post(act, "/api/voice-room/hand",
+                ApiClient.body("raised", raised),
+                new ApiClient.Callback() {
+                    public void onOk(JSONObject data) {
+                        applyState(State.parse(data));
+                        screen.ok(raised
+                            ? "Your hand is raised."
+                            : "Your hand is lowered.");
+                    }
+                    public void onError(ApiClient.ApiException e) {
+                        screen.err(e.getMessage());
+                    }
+                });
+        }
+
+        void toggleRecording() {
+            final VoiceEngine engine = VoiceEngine.get();
+            if (engine.isRecording()) {
+                java.io.File file = engine.stopRecording(true);
+                ApiClient.post(act,
+                    "/api/admin/voice-room/recording",
+                    ApiClient.body("active", false),
+                    new ApiClient.Callback() {
+                        public void onOk(JSONObject data) {
+                            applyState(State.parse(data));
+                        }
+                        public void onError(ApiClient.ApiException e) {
+                            refresh(false);
+                        }
+                    });
+                screen.ok("Recording stopped and saved on this "
+                    + "phone"
+                    + (file == null ? "." : ": " + file.getName()
+                        + ". Share or download it from Live Voice "
+                        + "Room, Recording in BCW Admin."));
+                paint();
+                return;
+            }
+            if (!engine.isJoined()) {
+                screen.info("Join the voice room first, "
+                    + "then start recording.");
+                return;
+            }
+            // Tell the room first; record only if that succeeds,
+            // so nobody is ever recorded without the announcement.
+            screen.info("Telling the room, then recording starts.");
+            ApiClient.post(act, "/api/admin/voice-room/recording",
+                ApiClient.body("active", true),
+                new ApiClient.Callback() {
+                    public void onOk(JSONObject data) {
+                        java.io.File file = engine.startRecording();
+                        applyState(State.parse(data));
+                        if (file == null) {
+                            screen.err("Recording could not start "
+                                + "on this phone.");
+                        } else {
+                            screen.ok("Recording has started. "
+                                + "The room has been told. "
+                                + "The file is saving on this phone: "
+                                + file.getName());
+                        }
+                        paint();
+                    }
+                    public void onError(ApiClient.ApiException e) {
+                        screen.err("Recording did not start, "
+                            + "because the room could not be told "
+                            + "first. " + e.getMessage());
+                    }
+                });
+        }
+
+        // ---------- music ----------
+        Button musicPickBtn;
+        Button musicPlayBtn;
+        Button musicStopBtn;
+        Button musicVolumeBtn;
+        Button musicDuckBtn;
+        Button musicMonitorBtn;
+
+        String musicNotAllowed() {
+            return "Music is not allowed for you right now. "
+                + "Only hosts given music permission by the "
+                + "admin team can play music. During an event, "
+                + "only granted hosts can use the mic and music. "
+                + "You can still listen and speak as normal.";
+        }
+
+        void buildMusicSection() {
+            screen.subheading("Music in the room");
+            musicLine = screen.line(
+                "Music can be played only by hosts with music "
+                + "permission from the admin team.");
+            screen.hint("Copyright notice: only play music or "
+                + "audio you have the right to share. You are "
+                + "responsible for what you play in the room.");
+            musicPickBtn = screen.button(
+                "Pick a music or audio file to play", new Ui.Action() {
+                    public void run() {
+                        if (!state.meCanMusic()) {
+                            screen.info(musicNotAllowed());
+                            return;
+                        }
+                        if (!VoiceEngine.get().hasMicSeat()) {
+                            screen.info("Take a mic seat first. "
+                                + "Music plays through your mic "
+                                + "seat, mixed with your voice.");
+                            return;
+                        }
+                        act.pickFile(new String[]{"audio/*"},
+                            new MainActivity.UriCallback() {
+                                public void run(Uri uri) {
+                                    if (uri == null) return;
+                                    String name = displayName(act, uri);
+                                    VoiceEngine.get().playMusic(
+                                        uri, name);
+                                    paintMusic();
+                                }
+                            });
+                    }
+                });
+            musicPlayBtn = screen.button("Pause music",
+                new Ui.Action() {
+                    public void run() {
+                        if (!state.meCanMusic()) {
+                            screen.info(musicNotAllowed());
+                            return;
+                        }
+                        VoiceEngine engine = VoiceEngine.get();
+                        if (!engine.isMusicPlaying()) {
+                            screen.info("No music is playing. "
+                                + "Pick a music file first.");
+                            return;
+                        }
+                        engine.pauseMusic(!engine.isMusicPaused());
+                        paintMusic();
+                    }
+                });
+            musicStopBtn = screen.button("Stop music",
+                new Ui.Action() {
+                    public void run() {
+                        if (!state.meCanMusic()) {
+                            screen.info(musicNotAllowed());
+                            return;
+                        }
+                        VoiceEngine.get().stopMusic();
+                        screen.ok("Music stopped.");
+                        paintMusic();
+                    }
+                });
+            musicVolumeBtn = screen.button("Music volume",
+                new Ui.Action() {
+                    public void run() {
+                        if (!state.meCanMusic()) {
+                            screen.info(musicNotAllowed());
+                            return;
+                        }
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return musicVolume(act, RoomScreen.this);
+                            }
+                        });
+                    }
+                });
+            musicDuckBtn = screen.button("Music ducking under voice",
+                new Ui.Action() {
+                    public void run() {
+                        if (!state.meCanMusic()) {
+                            screen.info(musicNotAllowed());
+                            return;
+                        }
+                        VoiceEngine engine = VoiceEngine.get();
+                        boolean duck = !engine.isMusicDucking();
+                        engine.setMusicDucking(duck);
+                        screen.ok(duck
+                            ? "Music will go quieter while anyone "
+                                + "speaks, and rise again in breaks."
+                            : "Music will stay at your set volume "
+                                + "even while people speak.");
+                        paintMusic();
+                    }
+                });
+            musicMonitorBtn = screen.button(
+                "Hear music on this phone", new Ui.Action() {
+                    public void run() {
+                        if (!state.meCanMusic()) {
+                            screen.info(musicNotAllowed());
+                            return;
+                        }
+                        VoiceEngine engine = VoiceEngine.get();
+                        boolean on = !engine.isMusicMonitorOn();
+                        engine.setMusicMonitorOn(on);
+                        screen.ok(on
+                            ? "You will hear the music on this "
+                                + "phone. Headphones are best, so "
+                                + "the mic does not pick it up again."
+                            : "You will not hear the music on this "
+                                + "phone. The room still hears it.");
+                        paintMusic();
+                    }
+                });
+        }
+
+        void paintMusic() {
+            if (musicLine == null) return;
+            VoiceEngine engine = VoiceEngine.get();
+            if (!state.meCanMusic()) {
+                musicLine.setText("Music is not allowed for you "
+                    + "right now. Only hosts with music "
+                    + "permission can play music.");
+            } else if (engine.isMusicPlaying()) {
+                musicLine.setText("Music "
+                    + (engine.isMusicPaused() ? "paused" : "playing")
+                    + " in the room: " + engine.musicTitle()
+                    + ". Volume " + engine.musicVolumePercent()
+                    + " percent.");
+            } else {
+                musicLine.setText("You can play music. Pick a "
+                    + "file; it mixes with your voice and goes "
+                    + "quieter while anyone speaks.");
+            }
+            Ui.relabel(musicPlayBtn, engine.isMusicPaused()
+                ? "Play music again" : "Pause music");
+            Ui.relabel(musicVolumeBtn, "Music volume, now "
+                + engine.musicVolumePercent() + " percent");
+            Ui.relabel(musicDuckBtn, "Music ducking under voice: "
+                + (engine.isMusicDucking() ? "on" : "off"));
+            Ui.relabel(musicMonitorBtn, "Hear music on this phone: "
+                + (engine.isMusicMonitorOn() ? "on" : "off"));
+        }
+
+        // ---------- text chat inside the room ----------
+        Button chatAnnounceBtn;
+
+        void buildChatSection() {
+            screen.subheading("Text chat in the room");
+            screen.hint("Text chat is open to everyone in the "
+                + "room at all times. New messages appear here "
+                + "quietly and do not interrupt the sound.");
+            chatBox = new LinearLayout(act);
+            chatBox.setOrientation(LinearLayout.VERTICAL);
+            screen.add(chatBox);
+            chatField = screen.field("Write a room chat message",
+                Ui.INPUT_MULTILINE);
+            screen.button("Send room chat message", new Ui.Action() {
+                public void run() { sendChat(); }
+            });
+            chatAnnounceBtn = screen.button(
+                "Announce new chat messages", new Ui.Action() {
+                    public void run() {
+                        boolean on = !ApiClient.prefBool(act,
+                            "bcw_voice_chat_announce");
+                        ApiClient.putPrefBool(act,
+                            "bcw_voice_chat_announce", on);
+                        screen.ok(on
+                            ? "New room chat messages will be "
+                                + "announced."
+                            : "New room chat messages will stay "
+                                + "quiet and not interrupt sound.");
+                        paintChatAnnounce();
+                    }
+                });
+            paintChatAnnounce();
+        }
+
+        void paintChatAnnounce() {
+            if (chatAnnounceBtn == null) return;
+            Ui.relabel(chatAnnounceBtn,
+                "Announce new chat messages: "
+                + (ApiClient.prefBool(act, "bcw_voice_chat_announce")
+                    ? "on" : "off"));
+        }
+
+        /** GET /chat (latest 50) first, then ?after=seq for new
+         *  messages. Messages: {id,seq,userId,name,body,
+         *  createdAt,mine,isAdmin}. */
+        void loadChat() {
+            if (chatLoading || !VoiceEngine.get().isJoined()) return;
+            chatLoading = true;
+            String path = "/api/voice-room/chat"
+                + (chatLastSeq > 0 ? "?after=" + chatLastSeq : "");
+            ApiClient.get(act, path, true,
+                new ApiClient.Callback() {
+                    public void onOk(JSONObject data) {
+                        chatLoading = false;
+                        JSONArray messages =
+                            ApiClient.arr(data, "messages");
+                        for (int i = 0; i < messages.length(); i++) {
+                            JSONObject m =
+                                messages.optJSONObject(i);
+                            if (m != null) addChatMessage(m);
+                        }
+                        paintChat();
+                    }
+                    public void onError(ApiClient.ApiException e) {
+                        chatLoading = false;
+                    }
+                });
+        }
+
+        void removeChatMessage(String id) {
+            java.util.Iterator<JSONObject> it =
+                chatMessages.iterator();
+            while (it.hasNext()) {
+                if (id.equals(VoiceEngine.firstStr(it.next(),
+                        "id"))) {
+                    it.remove();
+                }
+            }
+            chatSignature = "";
+            paintChat();
+        }
+
+        void addChatMessage(JSONObject m) {
+            int seq = m.optInt("seq", 0);
+            for (JSONObject old : chatMessages) {
+                if (seq > 0 && old.optInt("seq", 0) == seq) return;
+                if (!VoiceEngine.firstStr(m, "id").isEmpty()
+                        && VoiceEngine.firstStr(m, "id").equals(
+                            VoiceEngine.firstStr(old, "id"))) {
+                    return;
+                }
+            }
+            chatMessages.add(m);
+            if (seq > chatLastSeq) chatLastSeq = seq;
+            while (chatMessages.size() > 100) {
+                chatMessages.remove(0);
+            }
+        }
+
+        void sendChat() {
+            if (!VoiceEngine.get().isJoined()) {
+                screen.info("Join the voice room first, "
+                    + "then you can write in room chat.");
+                return;
+            }
+            if (state.meChatMuted()) {
+                screen.info("You are muted in the room chat by "
+                    + "the admin team. You can still listen.");
+                return;
+            }
+            final String text = chatField.getText().toString().trim();
+            if (text.isEmpty()) {
+                screen.err("Write a room chat message first.");
+                return;
+            }
+            ApiClient.post(act, "/api/voice-room/chat",
+                ApiClient.body("body", text),
+                new ApiClient.Callback() {
+                    public void onOk(JSONObject data) {
+                        chatField.setText("");
+                        screen.ok("Room chat message sent.");
+                        JSONObject message =
+                            ApiClient.obj(data, "message");
+                        if (message.length() > 0) {
+                            addChatMessage(message);
+                            paintChat();
+                        } else {
+                            loadChat();
+                        }
+                    }
+                    public void onError(ApiClient.ApiException e) {
+                        screen.err("Message not sent. "
+                            + e.getMessage());
+                    }
+                });
+        }
+
+        void paintChat() {
+            if (chatBox == null) return;
+            StringBuilder sig = new StringBuilder();
+            int from = Math.max(0, chatMessages.size() - 30);
+            for (int i = from; i < chatMessages.size(); i++) {
+                JSONObject m = chatMessages.get(i);
+                sig.append(m.optInt("seq", 0)).append(':')
+                    .append(VoiceEngine.firstStr(m, "body"))
+                    .append('|');
+            }
+            sig.append(state.meChatMuted());
+            if (sig.toString().equals(chatSignature)) return;
+            boolean hadMessages = !chatSignature.isEmpty();
+            chatSignature = sig.toString();
+            chatBox.removeAllViews();
+            if (state.meChatMuted()) {
+                chatBox.addView(Ui.lineText(act,
+                    "You are muted in the room chat by the admin "
+                    + "team. You can still listen."));
+            }
+            if (chatMessages.isEmpty()) {
+                chatBox.addView(Ui.lineText(act,
+                    "No room chat messages yet."));
+            } else {
+                String lastLabel = "";
+                for (int i = from; i < chatMessages.size(); i++) {
+                    final JSONObject m = chatMessages.get(i);
+                    String name = personName(m);
+                    String text = VoiceEngine.firstStr(m, "body");
+                    String when = ApiClient.fmtDate(
+                        VoiceEngine.firstStr(m, "createdAt"));
+                    lastLabel = name + ": " + text
+                        + (when.isEmpty() ? "" : ". " + when);
+                    final String label = lastLabel;
+                    screen.buttonIn(chatBox, label, 0,
+                        new Ui.Action() {
+                            public void run() {
+                                act.navShow(new Ui.Factory() {
+                                    public Ui.Screen create() {
+                                        return chatMessage(act, m,
+                                            state, label);
+                                    }
+                                });
+                            }
+                        });
+                }
+                if (hadMessages && !firstPaint
+                        && act.isCurrent(screen)
+                        && ApiClient.prefBool(act,
+                            "bcw_voice_chat_announce")
+                        && !lastLabel.isEmpty()) {
+                    screen.announce("Room chat. " + lastLabel);
+                }
+            }
+            Ui.applyTheme(chatBox);
+        }
+    }
+
+    private static Ui.Screen musicVolume(final MainActivity act,
+                                         final RoomScreen room) {
+        final Ui.Screen screen = new Ui.Screen(act, "Music volume");
+        final TextView line = screen.line("");
+        final Runnable paint = new Runnable() {
+            public void run() {
+                line.setText("Music volume is "
+                    + VoiceEngine.get().musicVolumePercent()
+                    + " percent. Ducking under voice is "
+                    + (VoiceEngine.get().isMusicDucking()
+                        ? "on, so music goes quieter while anyone "
+                            + "speaks and rises in breaks."
+                        : "off."));
+            }
+        };
+        paint.run();
+        int[] steps = {100, 80, 60, 40, 20, 0};
+        for (final int percent : steps) {
+            screen.button("Set music volume to " + percent
+                    + " percent", new Ui.Action() {
+                public void run() {
+                    VoiceEngine.get().setMusicVolumePercent(percent);
+                    paint.run();
+                    screen.ok("Music volume " + percent + " percent.");
+                    room.paintMusic();
+                }
+            });
+        }
+        screen.placeStatus();
+        screen.button("Back", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        return screen;
+    }
+
+    static String displayName(MainActivity act, Uri uri) {
+        try {
+            android.database.Cursor cursor = act.getContentResolver()
+                .query(uri, null, null, null, null);
+            if (cursor != null) {
+                try {
+                    int idx = cursor.getColumnIndex(
+                        android.provider.OpenableColumns.DISPLAY_NAME);
+                    if (idx >= 0 && cursor.moveToFirst()) {
+                        String name = cursor.getString(idx);
+                        if (name != null && !name.isEmpty()) return name;
+                    }
+                } finally {
+                    cursor.close();
+                }
+            }
+        } catch (Exception ignored) {}
+        String last = uri.getLastPathSegment();
+        return last == null || last.isEmpty() ? "Music" : last;
+    }
+
+    // ---------- person / report ----------
+    static Ui.Screen person(final MainActivity act,
+                            final JSONObject person, State state) {
+        final Ui.Screen screen =
+            new Ui.Screen(act, personName(person));
+        screen.line(personLabel(person, state.myId()));
+        boolean isMe = !state.myId().isEmpty()
+            && state.myId().equals(personId(person));
+        if (!isMe) {
+            screen.button("Report " + personName(person),
+                new Ui.Action() {
+                    public void run() {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return report(act, person, "user");
+                            }
+                        });
+                    }
+                });
+            screen.button("Report mic behaviour of "
+                    + personName(person), new Ui.Action() {
+                public void run() {
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return report(act, person, "mic");
+                        }
+                    });
+                }
+            });
+        }
+        if (ApiClient.isAdmin() && !isMe) {
+            VoiceRoomAdmin.addPersonModeration(act, screen, person);
+        }
+        screen.placeStatus();
+        screen.button("Back", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        return screen;
+    }
+
+    /** One room chat message: report it, or delete it when it is
+     *  mine (admins with moderation right delete any). */
+    static Ui.Screen chatMessage(final MainActivity act,
+                                 final JSONObject message,
+                                 final State state, String label) {
+        final Ui.Screen screen =
+            new Ui.Screen(act, "Room chat message");
+        screen.line(label);
+        final String id = VoiceEngine.firstStr(message, "id");
+        boolean mine = message.optBoolean("mine", false)
+            || (!state.myId().isEmpty() && state.myId().equals(
+                VoiceEngine.firstStr(message, "userId")));
+        if (!mine && !id.isEmpty()) {
+            screen.button("Report this message", new Ui.Action() {
+                public void run() {
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return reportMessage(act, message);
+                        }
+                    });
+                }
+            });
+        }
+        boolean adminDelete = ApiClient.isAdmin()
+            && ApiClient.can(act, "voiceRoomModeration");
+        if ((mine || adminDelete) && !id.isEmpty()) {
+            screen.button("Delete this message", new Ui.Action() {
+                public void run() {
+                    String path = adminDelete && !mine
+                        ? "/api/admin/voice-room/chat/"
+                            + ApiClient.enc(id) + "/delete"
+                        : "/api/voice-room/chat/"
+                            + ApiClient.enc(id) + "/delete";
+                    ApiClient.post(act, path, new JSONObject(),
+                        new ApiClient.Callback() {
+                            public void onOk(JSONObject data) {
+                                if (activeRoom != null) {
+                                    activeRoom.removeChatMessage(id);
+                                }
+                                screen.ok("Message deleted.");
+                                act.navBack();
+                            }
+                            public void onError(
+                                    ApiClient.ApiException e) {
+                                screen.err(e.getMessage());
+                            }
+                        });
+                }
+            });
+        }
+        screen.placeStatus();
+        screen.button("Back", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        return screen;
+    }
+
+    private static Ui.Screen reportMessage(
+            final MainActivity act, final JSONObject message) {
+        final Ui.Screen screen =
+            new Ui.Screen(act, "Report this message");
+        screen.line(personName(message) + ": "
+            + VoiceEngine.firstStr(message, "body"));
+        screen.line("Tell the admin team what happened. "
+            + "Your report is private.");
+        final EditText reason = screen.field("Reason for report",
+            Ui.INPUT_MULTILINE);
+        screen.placeStatus();
+        final Button[] sendBtn = new Button[1];
+        sendBtn[0] = screen.button("Send report to admin team",
+            new Ui.Action() {
+                public void run() {
+                    String text = reason.getText().toString().trim();
+                    if (text.isEmpty()) {
+                        screen.err("Write the reason first.");
+                        return;
+                    }
+                    screen.busy(sendBtn[0], true);
+                    ApiClient.post(act,
+                        "/api/voice-room/chat/"
+                            + ApiClient.enc(VoiceEngine.firstStr(
+                                message, "id")) + "/report",
+                        ApiClient.body("reason", text),
+                        new ApiClient.Callback() {
+                            public void onOk(JSONObject data) {
+                                screen.busy(sendBtn[0], false);
+                                String msg = ApiClient.s(data,
+                                    "message");
+                                screen.ok(msg.isEmpty()
+                                    ? "Report sent to the admin "
+                                        + "team. Thank you."
+                                    : msg);
+                            }
+                            public void onError(
+                                    ApiClient.ApiException e) {
+                                screen.busy(sendBtn[0], false);
+                                screen.err("Report not sent. "
+                                    + e.getMessage());
+                            }
+                        });
+                }
+            });
+        screen.button("Back", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        return screen;
+    }
+
+    private static Ui.Screen report(final MainActivity act,
+                                    final JSONObject person,
+                                    final String kind) {
+        final Ui.Screen screen = new Ui.Screen(act,
+            "Report " + personName(person));
+        screen.line("Tell the admin team what happened. "
+            + "Your report is private.");
+        final EditText reason = screen.field("Reason for report",
+            Ui.INPUT_MULTILINE);
+        screen.placeStatus();
+        final Button[] sendBtn = new Button[1];
+        sendBtn[0] = screen.button("Send report to admin team",
+            new Ui.Action() {
+                public void run() {
+                    String text = reason.getText().toString().trim();
+                    if (text.isEmpty()) {
+                        screen.err("Write the reason first.");
+                        return;
+                    }
+                    screen.busy(sendBtn[0], true);
+                    ApiClient.post(act, "/api/voice-room/report",
+                        ApiClient.body(
+                            "targetUserId", personId(person),
+                            "kind", kind,
+                            "reason", text),
+                        new ApiClient.Callback() {
+                            public void onOk(JSONObject data) {
+                                screen.busy(sendBtn[0], false);
+                                String msg = ApiClient.s(data,
+                                    "message");
+                                screen.ok(msg.isEmpty()
+                                    ? "Report sent to the admin "
+                                        + "team. Thank you."
+                                    : msg);
+                            }
+                            public void onError(
+                                    ApiClient.ApiException e) {
+                                screen.busy(sendBtn[0], false);
+                                screen.err("Report not sent. "
+                                    + e.getMessage());
+                            }
+                        });
+                }
+            });
+        screen.button("Back", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        return screen;
+    }
+}

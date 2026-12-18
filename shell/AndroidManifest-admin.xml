@@ -33,6 +33,10 @@
             android:name=".AdminNotify"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
+        <service
+            android:name=".VoiceRoomService"
+            android:exported="false"
+            android:foregroundServiceType="microphone|mediaPlayback" />
         <receiver
             android:name=".AdminNotify$BootReceiver"
             android:exported="true">
@@ -54,6 +58,15 @@
     <!-- Voice note replies in Message Admin team threads; asked
          only when the admin taps Record voice note. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Live Voice Room: keep room sound (and, with a mic seat,
+         the microphone) alive in the background; audio routing
+         for speaker/earpiece. Music files are picked through the
+         system picker, so no storage permission is needed. -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <!-- Admin alerts job reschedule after reboot (AdminNotify). -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 </manifest>

@@ -553,10 +553,14 @@ export const FEATURE_KEYS = [
   "public-chat", "message-admin-team", "community-whatsapp-groups",
   "community-youtube-channels", "join-section", "latest-videos",
   "name-change", "better-document-reading",
+  // Live Voice Room (voiceroom.js): starts OFF (coming soon) until
+  // the owner finishes the voice server setup and turns it on.
+  "live-voice-room",
 ];
 export const FEATURE_DEFAULTS = Object.fromEntries(
   FEATURE_KEYS.map((k) => [k,
-    k.startsWith("community-") ? "off" : "on"]));
+    k.startsWith("community-") || k === "live-voice-room"
+      ? "off" : "on"]));
 
 export function normalizeFeatureState(value, fallback = "on") {
   const v = String(value ?? "").trim().toLowerCase();

@@ -49,6 +49,16 @@ public final class AdminScreens {
             "Chat: read admin team messages, reply, delete and clear chat messages, mute users", "0"},
         {"communityModeration",
             "Community: approve WhatsApp groups and YouTube channels", "0"},
+        {"voiceRoomModeration",
+            "Live Voice Room: mute, remove and ban people, reports and room chat", "0"},
+        {"voiceRoomEvent",
+            "Live Voice Room: event schedule, start and end", "0"},
+        {"voiceRoomRecording",
+            "Live Voice Room: record the room on this phone", "0"},
+        {"voiceRoomHostGrant",
+            "Live Voice Room: grant hosts and music permission", "0"},
+        {"voiceRoomSettings",
+            "Live Voice Room: seats and room settings", "0"},
     };
 
     private static void saveAdmin(MainActivity act, JSONObject data) {
@@ -515,6 +525,31 @@ public final class AdminScreens {
                         }
                     }
                     public void onError(ApiClient.ApiException e) { /* plain */ }
+                });
+        }
+        if (VoiceRoomAdmin.hasAnyRight(act)) {
+            final Button voiceBtn = addButton(act, body,
+                "Live Voice Room", new Ui.Action() {
+                    public void run() {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return VoiceRoomAdmin.hub(act);
+                            }
+                        });
+                    }
+                });
+            ApiClient.get(act, "/api/voice-room/state", true,
+                new ApiClient.Callback() {
+                    public void onOk(JSONObject data) {
+                        if (act.isCurrent(screen)) {
+                            voiceBtn.setText(VoiceRoom.presentLabel(
+                                "Live Voice Room",
+                                VoiceRoom.presentCount(data)));
+                        }
+                    }
+                    public void onError(ApiClient.ApiException e) {
+                        /* plain label offline */
+                    }
                 });
         }
         if (ApiClient.can(act, "manageAdmins")) {
@@ -2710,6 +2745,19 @@ public final class AdminScreens {
                 });
             }
         });
+        if (VoiceRoomAdmin.hasAnyRight(act)) {
+            screen.subheading("Live Voice Room");
+            screen.button("Live Voice Room, admin section",
+                new Ui.Action() {
+                    public void run() {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return VoiceRoomAdmin.hub(act);
+                            }
+                        });
+                    }
+                });
+        }
         screen.button("Back", new Ui.Action() {
             public void run() { act.navBack(); }
         });

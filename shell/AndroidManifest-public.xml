@@ -78,6 +78,10 @@
             android:name=".AdminNotify"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
+        <service
+            android:name=".VoiceRoomService"
+            android:exported="false"
+            android:foregroundServiceType="microphone|mediaPlayback" />
         <receiver
             android:name=".AdminNotify$BootReceiver"
             android:exported="true">

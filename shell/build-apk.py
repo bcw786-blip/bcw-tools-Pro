@@ -10,7 +10,7 @@ Env:    ANDROID_SDK (default ~/workspace/android-toolchain/sdk)
         BCW_KEYSTORE (default ~/workspace/android-toolchain/debug.keystore)
 Output: ~/workspace/your_files/bcw-tools-pro.apk / bcw-admin.apk
 """
-import os, shutil, subprocess, sys, urllib.request, zipfile
+import hashlib, os, shutil, subprocess, sys, urllib.request, zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent          # github-app/
@@ -31,8 +31,8 @@ OUT_DIR = HOME / "workspace/your_files"
 # see no update prompt at all. Version names may drift apart;
 # that is fine and expected.
 VERSIONS = {
-    "public": (27, "2.4.1"),
-    "admin": (24, "2.4.0"),
+    "public": (28, "2.5.0"),
+    "admin": (25, "2.5.0"),
 }
 
 APPS = {
@@ -93,6 +93,68 @@ VENDOR = SHELL / "vendor"
 TESS_JAR = VENDOR / "tesseract" / "classes.jar"
 ORT_JAR = VENDOR / "onnxruntime" / "classes.jar"
 
+# Live Voice Room WebRTC engine (io.github.webrtc-sdk:android,
+# BSD-3-Clause, the prebuilt libwebrtc used by LiveKit). Pinned
+# version AND SHA-256: the AAR is verified at download time and
+# the extracted files are verified on every build, so a changed
+# or corrupted binary fails the build instead of shipping.
+# Only arm64-v8a + armeabi-v7a ship (x86/x86_64 stay out).
+WEBRTC_VERSION = "150.7871.10"
+WEBRTC_AAR_SHA256 = (
+    "a7fce0bd117e52e7dcf5f89a8a706ff4b7c03fb54f496fb404a03f87b215e343")
+WEBRTC_FILES = {
+    "classes.jar":
+        "07448a43dc6631a29698f26f8a337af94c4fe24edc5986465624daa42b048686",
+    "jni/arm64-v8a/libjingle_peerconnection_so.so":
+        "46f77ec9d0e624d38f88e9a7ff49e68aed9b5ebceb700876cc28944620e6efc5",
+    "jni/armeabi-v7a/libjingle_peerconnection_so.so":
+        "900ae2fc077f5238b744ece32a433eaef11d6a0653b365dd6d1a04003f96efc4",
+}
+WEBRTC_JAR = VENDOR / "webrtc" / "classes.jar"
+
+def _sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+def ensure_webrtc():
+    """Download (once) and checksum-verify the WebRTC vendor
+    files, same pattern as the OCR vendor files. Binary files
+    are not kept in Git; shell/vendor/webrtc/ is rebuilt from
+    the pinned Maven Central AAR when missing."""
+    root = VENDOR / "webrtc"
+    if all((root / name).is_file() for name in WEBRTC_FILES):
+        for name, want in WEBRTC_FILES.items():
+            got = _sha256(root / name)
+            if got != want:
+                raise SystemExit(
+                    f"WebRTC vendor checksum mismatch: {name}\n"
+                    f"  expected {want}\n  got      {got}\n"
+                    "Delete shell/vendor/webrtc/ and rebuild to "
+                    "re-download the pinned AAR.")
+        return
+    print("Downloading WebRTC vendor files (one time)...")
+    aar = VENDOR / f"webrtc-android-{WEBRTC_VERSION}.aar"
+    aar.parent.mkdir(parents=True, exist_ok=True)
+    urllib.request.urlretrieve(
+        "https://repo1.maven.org/maven2/io/github/webrtc-sdk/android/"
+        f"{WEBRTC_VERSION}/android-{WEBRTC_VERSION}.aar", aar)
+    got = _sha256(aar)
+    if got != WEBRTC_AAR_SHA256:
+        aar.unlink()
+        raise SystemExit(
+            "WebRTC AAR checksum mismatch:\n"
+            f"  expected {WEBRTC_AAR_SHA256}\n  got      {got}")
+    with zipfile.ZipFile(aar) as z:
+        for name in WEBRTC_FILES:
+            dest = root / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(z.read(name))
+    aar.unlink()
+    ensure_webrtc()  # verify the extracted files too
+
 def ensure_vendor():
     """OCR engine (Tesseract4Android AAR, free/open source) and Urdu+
     English tessdata_fast models. Binary files are not kept in Git;
@@ -141,6 +203,7 @@ def ensure_vendor():
 
 def build(kind):
     ensure_vendor()
+    ensure_webrtc()
     cfg = APPS[kind]
     VERSION_CODE, VERSION_NAME = VERSIONS[kind]
     work = Path("/tmp/bcw-shell-build") / kind
@@ -182,7 +245,8 @@ def build(kind):
         java_files.append(f)
     classes = work / "classes"; classes.mkdir()
     run([JAVA / "javac", "-source", "8", "-target", "8", "-g:none",
-         "-bootclasspath", ANDROID_JAR, "-cp", str(TESS_JAR) + ":" + str(ORT_JAR),
+         "-bootclasspath", ANDROID_JAR,
+         "-cp", str(TESS_JAR) + ":" + str(ORT_JAR) + ":" + str(WEBRTC_JAR),
          "-d", classes, *java_files])
 
     # 4. R8 shrink + obfuscate (code protection): class/method/field
@@ -204,11 +268,15 @@ def build(kind):
 -keep class com.googlecode.leptonica.** {{ *; }}
 -keep class cz.adaptech.tesseract4android.** {{ *; }}
 -keep class ai.onnxruntime.** {{ *; }}
+-keep class {pkg}.VoiceRoomService {{ *; }}
+-keep class org.webrtc.** {{ *; }}
+-keepattributes *Annotation*
 -dontwarn **
 """)
     run([JAVA / "java", "-cp", R8_JAR, "com.android.tools.r8.R8", "--release", "--min-api", "24",
          "--lib", ANDROID_JAR, "--pg-conf", rules,
-         "--output", dexdir, *class_files, TESS_JAR, ORT_JAR])
+         "--output", dexdir, *class_files, TESS_JAR, ORT_JAR,
+         WEBRTC_JAR])
 
     # 5. package dex, align, sign (same debug keystore as v1/v2)
     final = work / "final-unsigned.apk"
@@ -219,6 +287,12 @@ def build(kind):
         # OCR native libraries inside the public APK (Admin has no
         # Document Reader). Deflated + extractNativeLibs=true keeps
         # the self-update download as small as possible.
+        # Live Voice Room WebRTC native library in BOTH apps
+        # (Admin joins, moderates and records from the room).
+        for abi in ("arm64-v8a", "armeabi-v7a"):
+            so = (VENDOR / "webrtc" / "jni" / abi
+                  / "libjingle_peerconnection_so.so")
+            z.write(so, f"lib/{abi}/{so.name}")
         if kind == "public":
             for abi in ("arm64-v8a", "armeabi-v7a"):
                 for so in sorted((VENDOR / "tesseract" / "jni" / abi).glob("*.so")):

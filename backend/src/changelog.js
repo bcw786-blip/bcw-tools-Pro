@@ -12,6 +12,14 @@
 
 export const CHANGELOG = [
   {
+    version: "2.5.0",
+    versionCode: 28,
+    seq: 25,
+    date: "18 Dec 2026",
+    changes: "New: Live Voice Room. One public room for approved members, open any time: 10 people can hold a mic seat and talk, and everyone else can listen and use the text chat inside the room. For arranged programmes there is an event mode: only the event hosts can speak, and a host can play music or a file into the room with its own volume, lowered automatically under speech so voices stay clear. Live audio passes through Cloudflare to reach the room and is not stored on our hosting; nobody can hear past audio. The only recording possible is when an admin starts one, the room is always told first, and that recording saves on the admin's phone, not on hosting. The app is bigger now because the live voice engine is inside it. The room may show Coming soon until it is opened for everyone. Bug fix: the Gender choice in registration is now always reachable by swiping, in the right order, and if you tap Register without choosing, focus lands on Gender so you can choose Male, Female or Other.",
+    changesUr: "نیا: Live Voice Room۔ منظور شدہ ممبروں کے لیے ایک پبلک روم، کسی بھی وقت کھلا: 10 لوگ مائیک سیٹ لے کر بات کر سکتے ہیں، اور باقی سب سن سکتے ہیں اور روم کے اندر ٹیکسٹ چیٹ استعمال کر سکتے ہیں۔ طے شدہ پروگراموں کے لیے ایونٹ موڈ ہے: صرف ایونٹ کے میزبان بول سکیں گے، اور میزبان روم میں موسیقی یا فائل چلا سکے گا، اس کی اپنی آواز کے ساتھ، جو بولنے کے دوران خود کم ہو جائے گی تاکہ آوازیں صاف رہیں۔ لائیو آواز Cloudflare سے گزر کر روم تک پہنچتی ہے اور ہماری ہوسٹنگ پر محفوظ نہیں ہوتی؛ گزری ہوئی آواز کوئی نہیں سن سکتا۔ ریکارڈنگ صرف تب ممکن ہے جب ایڈمن شروع کرے، روم کو ہمیشہ پہلے بتایا جائے گا، اور وہ ریکارڈنگ ایڈمن کے فون پر محفوظ ہوگی، ہوسٹنگ پر نہیں۔ ایپ اب بڑی ہو گئی ہے کیونکہ لائیو آواز کا انجن اس کے اندر ہے۔ جب تک روم سب کے لیے کھولا نہیں جاتا، یہ Coming soon دکھا سکتا ہے۔ خرابی کی درستگی: رجسٹریشن میں Gender کا انتخاب اب swipe سے ہمیشہ پہنچ میں ہوگا، درست ترتیب میں، اور اگر آپ انتخاب کیے بغیر Register دبائیں تو فوکس Gender پر آ جائے گا تاکہ آپ Male، Female یا Other چن سکیں۔",
+  },
+  {
     version: "2.4.1",
     versionCode: 27,
     seq: 24,
@@ -413,7 +421,7 @@ export const CHANGELOG = [
 // build. OTA-era entries (1.4.0 chat, 1.4.1 visitors) shipped between
 // shell vc6 and vc7, so a vc6 user updating straight to latest must
 // still see them: vc6 maps to seq 1 (only 1.3 included).
-const INSTALLED_SEQ = { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24 };
+const INSTALLED_SEQ = { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25 };
 
 /** Entries newer than an installed versionCode, newest first. */
 export function changesSince(installedVersionCode) {

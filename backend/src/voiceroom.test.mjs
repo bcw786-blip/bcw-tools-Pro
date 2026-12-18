@@ -1,0 +1,482 @@
+// Unit-ish integration test for the Live Voice Room backend.
+// Runs the real Worker router (index.js) against a mock D1 backed
+// by node:sqlite. No network: the Cloudflare Realtime calls are
+// stubbed, and no real secrets are used.
+// Run: node src/voiceroom.test.mjs   (from backend/)
+import { DatabaseSync } from "node:sqlite";
+import worker from "./index.js";
+import { sha256Hex } from "./util.js";
+
+// ---------- Mock D1 ----------
+class Stmt {
+  constructor(db, sql) { this.db = db; this.sql = sql; this.params = []; }
+  bind(...params) {
+    this.params = params.map((v) => v === undefined ? null
+      : typeof v === "boolean" ? Number(v) : v);
+    return this;
+  }
+  async all() {
+    return { results: this.db.prepare(this.sql).all(...this.params),
+      success: true, meta: {} };
+  }
+  async first() {
+    return this.db.prepare(this.sql).get(...this.params) || null;
+  }
+  async run() {
+    const info = this.db.prepare(this.sql).run(...this.params);
+    return { success: true, meta: { changes: Number(info.changes) } };
+  }
+}
+class MockD1 {
+  constructor(db) { this.db = db; }
+  prepare(sql) { return new Stmt(this.db, sql); }
+}
+
+const sqlite = new DatabaseSync(":memory:");
+sqlite.exec(`
+CREATE TABLE users (id TEXT PRIMARY KEY, name TEXT, email TEXT,
+  whatsapp TEXT, gender TEXT, password_hash TEXT, status TEXT,
+  approval_requests_blocked INTEGER DEFAULT 0, created_at TEXT,
+  updated_at TEXT, device_id TEXT, device_name TEXT DEFAULT '',
+  device_company TEXT DEFAULT '', os TEXT DEFAULT '',
+  os_version TEXT DEFAULT '', app_version TEXT DEFAULT '',
+  language TEXT DEFAULT '', search_text TEXT DEFAULT '',
+  last_country TEXT DEFAULT '', user_city TEXT DEFAULT '');
+CREATE TABLE admins (id TEXT PRIMARY KEY, email TEXT,
+  password_hash TEXT, recovery_key_hash TEXT, role TEXT,
+  status TEXT DEFAULT 'active', must_change_password INTEGER DEFAULT 0,
+  created_at TEXT, created_by TEXT, last_login_at TEXT,
+  permissions TEXT);
+CREATE TABLE sessions (id TEXT PRIMARY KEY, user_id TEXT, role TEXT,
+  token_hash TEXT, user_agent TEXT DEFAULT '', created_at TEXT,
+  expires_at TEXT);
+CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT,
+  updated_at TEXT);
+CREATE TABLE security_events (id TEXT PRIMARY KEY, type TEXT,
+  user_id TEXT, ip TEXT, detail TEXT, created_at TEXT);
+CREATE TABLE rate_limits (key TEXT, window_start INTEGER,
+  count INTEGER, PRIMARY KEY (key, window_start));
+CREATE TABLE visits (id TEXT PRIMARY KEY, user_id TEXT,
+  device_id TEXT, visit_date_pk TEXT, visited_at TEXT);
+CREATE TABLE tool_events (id TEXT PRIMARY KEY, user_id TEXT,
+  tool TEXT, action TEXT, created_at TEXT);
+`);
+const now = new Date().toISOString();
+const future = new Date(Date.now() + 86400_000).toISOString();
+for (const [id, name, status] of [
+  ["u1", "Ahmad", "approved"], ["u2", "Bilal", "approved"],
+  ["u3", "Host Hina", "approved"], ["u5", "Waiting Waqas", "waiting"],
+]) {
+  sqlite.prepare(`INSERT INTO users (id, name, email, whatsapp,
+    password_hash, status, created_at, updated_at)
+    VALUES (?, ?, ?, ?, 'x', ?, ?, ?)`)
+    .run(id, name, `${id}@gmail.com`, "+923000000000", status, now, now);
+}
+sqlite.prepare(`INSERT INTO admins (id, email, password_hash, role,
+  created_at, permissions) VALUES ('__admin__', 'owner@example.com',
+  'x', 'owner', ?, NULL)`).run(now);
+sqlite.prepare(`INSERT INTO admins (id, email, password_hash, role,
+  created_at, permissions) VALUES ('team1', 'team@example.com', 'x',
+  'admin', ?, ?)`).run(now, JSON.stringify({ viewUsers: true }));
+sqlite.prepare(`INSERT INTO admins (id, email, password_hash, role,
+  created_at, permissions) VALUES ('mod1', 'mod@example.com', 'x',
+  'admin', ?, ?)`).run(now,
+  JSON.stringify({ voiceRoomModeration: true }));
+
+const tokens = {};
+for (const [id, role] of [["u1", "user"], ["u2", "user"],
+  ["u3", "user"], ["u5", "user"], ["__admin__", "admin"],
+  ["team1", "admin"], ["mod1", "admin"]]) {
+  tokens[id] = `token-${id}`;
+  sqlite.prepare(`INSERT INTO sessions (id, user_id, role, token_hash,
+    created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)`)
+    .run(`s-${id}`, id, role, await sha256Hex(tokens[id]), now, future);
+}
+
+const env = { DB: new MockD1(sqlite), ADMIN_EMAIL: "owner@example.com" };
+let failures = 0;
+function check(name, cond, extra = "") {
+  if (cond) console.log(`ok - ${name}`);
+  else { failures++; console.log(`FAIL - ${name} ${extra}`); }
+}
+async function call(method, path, { as, body, useEnv } = {}) {
+  const res = await worker.fetch(new Request(
+    `https://api.test${path}`, {
+      method,
+      headers: {
+        "content-type": "application/json",
+        ...(as ? { authorization: `Bearer ${tokens[as]}` } : {}),
+      },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    }), useEnv || env);
+  const json = await res.json().catch(() => ({}));
+  return { status: res.status, json };
+}
+const ago = (sec) => new Date(Date.now() - sec * 1000).toISOString();
+
+// 1. Feature defaults OFF (coming soon); admin setup still works.
+let r = await call("GET", "/api/settings");
+check("feature live-voice-room defaults off",
+  r.json.featureStates?.["live-voice-room"] === "off",
+  JSON.stringify(r.json.featureStates));
+r = await call("GET", "/api/voice-room/state", { as: "u1" });
+check("member state gated while off",
+  r.status === 403 && r.json.error.code === "feature_coming_soon");
+r = await call("GET", "/api/admin/voice-room", { as: "__admin__" });
+check("owner admin room view works while off", r.status === 200);
+check("default 10 seats", r.json.settings.seatCount === 10);
+check("missing secret names listed (names only)",
+  r.json.missingSecrets.length === 4
+  && r.json.missingSecrets.includes("REALTIME_SFU_SECRET"));
+
+// 2. Rights: team admin without voice rights denied everywhere;
+// moderation-only admin can moderate but not settings/event/etc.
+r = await call("GET", "/api/admin/voice-room", { as: "team1" });
+check("team admin without voice rights denied", r.status === 403);
+r = await call("GET", "/api/admin/voice-room", { as: "mod1" });
+check("moderation-only admin can open room section", r.status === 200);
+for (const [path, body] of [
+  ["/api/admin/voice-room/settings", { seatCount: 5 }],
+  ["/api/admin/voice-room/event", { enabled: true, title: "X" }],
+  ["/api/admin/voice-room/recording", { active: true }],
+  ["/api/admin/voice-room/hosts/u3", { musicAllowed: true }],
+]) {
+  r = await call("POST", path, { as: "mod1", body });
+  check(`moderation-only admin denied ${path}`, r.status === 403);
+}
+
+// 3. Owner turns the feature on; members join; waiting user denied.
+r = await call("POST", "/api/admin/settings", {
+  as: "__admin__",
+  body: { featureStates: { "live-voice-room": "on" } },
+});
+check("owner enables feature",
+  r.json.featureStates?.["live-voice-room"] === "on");
+for (const u of ["u1", "u2", "u3"]) {
+  r = await call("POST", "/api/voice-room/join", { as: u, body: {} });
+  check(`${u} joins`, r.status === 201);
+}
+r = await call("POST", "/api/voice-room/join", { as: "u5", body: {} });
+check("waiting user cannot join", r.status === 403);
+r = await call("GET", "/api/voice-room/state", { as: "u1" });
+check("state counts 3 participants",
+  r.json.state.counts.participants === 3);
+check("rtc setupNeeded flagged in state",
+  r.json.state.room.rtc.setupNeeded === true);
+
+// 4. Race-safe seat claim: two claims for seat 1, exactly one wins.
+const [c1, c2] = await Promise.all([
+  call("POST", "/api/voice-room/seat/claim",
+    { as: "u1", body: { seatNo: 1 } }),
+  call("POST", "/api/voice-room/seat/claim",
+    { as: "u2", body: { seatNo: 1 } }),
+]);
+check("seat race: one 201 one 409 seat_taken",
+  [c1.status, c2.status].sort().join() === "201,409"
+  && [c1, c2].find((c) => c.status === 409)
+    .json.error.code === "seat_taken",
+  `${c1.status}/${c2.status}`);
+const winner = c1.status === 201 ? "u1" : "u2";
+const loser = winner === "u1" ? "u2" : "u1";
+r = await call("POST", "/api/voice-room/seat/claim",
+  { as: loser, body: {} });
+check("loser takes first free seat", r.status === 201
+  && r.json.seatNo === 2);
+r = await call("POST", "/api/voice-room/hand",
+  { as: "u3", body: { raised: true } });
+check("hand raise visible in queue",
+  r.json.state.hands[0]?.userId === "u3");
+
+// 5. Spoke seconds from heartbeat speaking flag.
+sqlite.prepare(`UPDATE voice_room_mic_sessions
+  SET last_heartbeat_at = ? WHERE user_id = ? AND ended_at IS NULL`)
+  .run(ago(10), winner);
+r = await call("POST", "/api/voice-room/heartbeat",
+  { as: winner, body: { speaking: true } });
+check("heartbeat returns state, speaking true",
+  r.json.state.participants.find((p) => p.userId === winner)
+    .speaking === true);
+const micRow = sqlite.prepare(`SELECT spoke_seconds
+  FROM voice_room_mic_sessions WHERE user_id = ?`).get(winner);
+check("spoke seconds accumulated (~10)",
+  micRow.spoke_seconds >= 9 && micRow.spoke_seconds <= 11,
+  String(micRow.spoke_seconds));
+
+// 6. Room chat + report + unread count in admin stats.
+r = await call("POST", "/api/voice-room/chat",
+  { as: "u3", body: { body: "Assalamualaikum everyone" } });
+check("room chat send", r.status === 201);
+const msgId = r.json.message.id;
+r = await call("GET", "/api/voice-room/chat", { as: "u1" });
+check("room chat list", r.json.messages.some((m) => m.id === msgId));
+r = await call("POST", `/api/voice-room/chat/${msgId}/report`,
+  { as: "u1", body: { reason: "testing report" } });
+check("message report created", r.status === 201);
+r = await call("POST", `/api/voice-room/chat/${msgId}/report`,
+  { as: "u1", body: { reason: "again" } });
+check("duplicate report is alreadyReported",
+  r.json.alreadyReported === true);
+r = await call("GET", "/api/admin/stats", { as: "__admin__" });
+check("stats unreadVoiceRoomReports = 1",
+  r.json.unreadVoiceRoomReports === 1,
+  JSON.stringify(r.json.unreadVoiceRoomReports));
+r = await call("GET", "/api/admin/voice-room/reports?status=open",
+  { as: "mod1" });
+check("admin reports list", r.json.reports.length === 1);
+const reportId = r.json.reports[0].id;
+r = await call("GET", "/api/admin/stats", { as: "__admin__" });
+check("opening reports clears unread",
+  r.json.unreadVoiceRoomReports === 0);
+r = await call("POST",
+  `/api/admin/voice-room/reports/${reportId}/resolve`,
+  { as: "mod1", body: {} });
+check("report resolved", r.json.report.status === "resolved");
+
+// 7. RTC without secrets: plain setup-needed, state still works.
+r = await call("POST", "/api/voice-room/rtc/session",
+  { as: "u1", body: {} });
+check("rtc session setup-needed 503",
+  r.status === 503 && r.json.error.code === "voice_setup_needed"
+  && r.json.setupNeeded === true);
+r = await call("GET", "/api/voice-room/state", { as: "u1" });
+check("state still works without SFU secrets", r.status === 200);
+
+// 8. Idle warning then auto-release.
+sqlite.prepare(`UPDATE voice_room_seats SET last_spoke_at = ?
+  WHERE user_id = ?`).run(ago(155), loser);
+r = await call("GET", "/api/voice-room/state", { as: loser });
+check("idle warning flag before release",
+  r.json.state.me.idleWarning === true
+  && r.json.state.me.idleSecondsRemaining <= 30);
+sqlite.prepare(`UPDATE voice_room_seats SET last_spoke_at = ?
+  WHERE user_id = ?`).run(ago(200), loser);
+r = await call("POST", "/api/voice-room/heartbeat",
+  { as: loser, body: { speaking: false } });
+check("idle seat auto-released with notice",
+  r.json.state.me.seatNo === null
+  && /released/.test(r.json.state.me.notice));
+const idleRow = sqlite.prepare(`SELECT end_reason
+  FROM voice_room_mic_sessions WHERE user_id = ?
+  ORDER BY started_at DESC`).get(loser);
+check("mic session end_reason idle", idleRow.end_reason === "idle");
+
+// 9. Event mode: only granted hosts keep/take mic + music.
+r = await call("POST", "/api/admin/voice-room/hosts/u3",
+  { as: "__admin__", body: { musicAllowed: true } });
+check("host grant with music", r.status === 200
+  && r.json.hosts.some((h) => h.userId === "u3" && h.musicAllowed));
+r = await call("POST", "/api/admin/voice-room/event", {
+  as: "__admin__",
+  body: { enabled: true, title: "Friday Mehfil",
+    startsAt: ago(60), endsAt: future },
+});
+check("event active", r.json.state.room.event.active === true);
+r = await call("GET", "/api/voice-room/state", { as: winner });
+check("non-host seat released at event start",
+  r.json.state.me.seatNo === null);
+r = await call("POST", "/api/voice-room/seat/claim",
+  { as: winner, body: {} });
+check("non-host claim denied during event",
+  r.status === 403 && r.json.error.code === "event_hosts_only");
+r = await call("POST", "/api/voice-room/seat/claim",
+  { as: "u3", body: {} });
+check("host claim allowed during event", r.status === 201);
+r = await call("POST", "/api/voice-room/heartbeat",
+  { as: "u3", body: { speaking: false, musicPlaying: true } });
+check("host music on", r.json.state.me.canMusic === true
+  && r.json.state.seats.find((s) => s.userId === "u3").musicOn);
+r = await call("POST", "/api/admin/voice-room/event",
+  { as: "__admin__", body: { enabled: false } });
+check("event stopped", r.json.state.room.event.active === false);
+
+// 10. Moderation: mute, chat-mute, mic-ban, kick, room-ban.
+r = await call("POST", "/api/admin/voice-room/users/u3/mute",
+  { as: "mod1", body: {} });
+check("admin mic mute", r.status === 200);
+r = await call("POST", "/api/voice-room/heartbeat",
+  { as: "u3", body: { speaking: true } });
+check("muted mic cannot speak",
+  r.json.state.me.micMuted === true
+  && r.json.state.participants.find((p) => p.userId === "u3")
+    .speaking === false);
+await call("POST", "/api/admin/voice-room/users/u3/unmute",
+  { as: "mod1", body: {} });
+await call("POST", "/api/admin/voice-room/users/u1/chat-mute",
+  { as: "mod1", body: {} });
+r = await call("POST", "/api/voice-room/chat",
+  { as: "u1", body: { body: "hello" } });
+check("chat-muted send denied",
+  r.status === 403 && r.json.error.code === "voice_chat_muted");
+await call("POST", "/api/admin/voice-room/users/u1/chat-unmute",
+  { as: "mod1", body: {} });
+await call("POST", "/api/admin/voice-room/users/u2/mic-ban",
+  { as: "mod1", body: { reason: "noise" } });
+r = await call("POST", "/api/voice-room/seat/claim",
+  { as: "u2", body: {} });
+check("mic-banned claim denied",
+  r.status === 403 && r.json.error.code === "voice_mic_banned");
+await call("POST", "/api/admin/voice-room/users/u2/mic-unban",
+  { as: "mod1", body: {} });
+await call("POST", "/api/admin/voice-room/users/u2/kick",
+  { as: "mod1", body: { minutes: 10 } });
+r = await call("GET", "/api/voice-room/state", { as: "u2" });
+check("kicked member blocked with plain message",
+  r.status === 403 && r.json.error.code === "voice_room_kicked");
+await call("POST", "/api/admin/voice-room/users/u2/room-unban",
+  { as: "mod1", body: {} });
+r = await call("POST", "/api/voice-room/join", { as: "u2", body: {} });
+check("room-unban clears kick, can rejoin", r.status === 201);
+await call("POST", "/api/admin/voice-room/users/u2/room-ban",
+  { as: "mod1", body: {} });
+r = await call("POST", "/api/voice-room/join", { as: "u2", body: {} });
+check("room-banned join denied",
+  r.status === 403 && r.json.error.code === "voice_room_banned");
+await call("POST", "/api/admin/voice-room/users/u2/room-unban",
+  { as: "mod1", body: {} });
+await call("POST", "/api/voice-room/join", { as: "u2", body: {} });
+
+// 11. Recording state + consent notice.
+r = await call("POST", "/api/admin/voice-room/recording/start",
+  { as: "__admin__", body: {} });
+check("recording start", r.json.recording.active === true);
+r = await call("GET", "/api/voice-room/state", { as: "u1" });
+check("members see recording + notice",
+  r.json.state.room.recording.active === true
+  && /recorded/.test(r.json.state.room.recording.notice));
+r = await call("POST", "/api/admin/voice-room/recording/stop",
+  { as: "__admin__", body: {} });
+check("recording stop", r.json.recording.active === false);
+
+// 12. Settings validation + provider abstraction guard.
+r = await call("POST", "/api/admin/voice-room/settings",
+  { as: "__admin__", body: { provider: "other" } });
+check("unknown provider rejected", r.status === 400);
+r = await call("POST", "/api/admin/voice-room/settings", {
+  as: "__admin__",
+  body: { seatCount: 10, idleReleaseSeconds: 180,
+    idleWarningSeconds: 30, freeLimitWarningPercent: 80 },
+});
+check("settings saved", r.status === 200
+  && r.json.settings.provider === "cloudflare");
+
+// 13. Usage + mic report.
+r = await call("GET", "/api/admin/voice-room/usage?days=7",
+  { as: "__admin__" });
+check("usage today joins/messages/spoke",
+  r.json.usage.today.joins >= 3
+  && r.json.usage.today.messages >= 1
+  && r.json.usage.today.spokeSeconds >= 9,
+  JSON.stringify(r.json.usage.today));
+check("usage month free-limit fields",
+  r.json.usage.month.freeLimitGB === 1000
+  && r.json.usage.month.warning === false
+  && r.json.usage.month.warningThresholdPercent === 80);
+r = await call("GET", "/api/admin/voice-room/mic-report",
+  { as: "__admin__" });
+const winnerReport = r.json.members.find((m) => m.userId === winner);
+check("mic report held + spoke seconds",
+  Boolean(winnerReport) && winnerReport.spokeSeconds >= 9
+  && winnerReport.micHeldSeconds >= 0,
+  JSON.stringify(r.json.members));
+
+// 14. SFU/TURN proxy with stubbed provider (fake secrets).
+const rtcEnv = { ...env,
+  REALTIME_SFU_APP_ID: "test-app", REALTIME_SFU_SECRET: "test-secret",
+  TURN_KEY_ID: "test-turn", TURN_KEY_SECRET: "test-turn-secret" };
+const realFetch = globalThis.fetch;
+let sessionCounter = 0;
+const seenAuth = [];
+globalThis.fetch = async (url, opts = {}) => {
+  seenAuth.push(opts.headers?.authorization || "");
+  const jsonRes = (obj, status = 200) => new Response(
+    JSON.stringify(obj), { status,
+      headers: { "content-type": "application/json" } });
+  const u = String(url);
+  if (u.endsWith("/sessions/new")) {
+    return jsonRes({ sessionId: `sess-${++sessionCounter}` });
+  }
+  if (u.includes("/credentials/generate-ice-servers")) {
+    return jsonRes({ iceServers: [
+      { urls: ["stun:stun.cloudflare.com:3478"] },
+      { urls: ["turn:turn.cloudflare.com:3478"],
+        username: "u", credential: "c" }] }, 201);
+  }
+  if (u.endsWith("/tracks/new")) {
+    const body = JSON.parse(opts.body);
+    const remote = body.tracks[0].location === "remote";
+    return jsonRes({
+      sessionDescription: { type: remote ? "offer" : "answer",
+        sdp: "v=0\r\n" },
+      tracks: body.tracks.map((t, i) => ({
+        mid: String(i), trackName: t.trackName,
+        sessionId: t.sessionId || "" })),
+    });
+  }
+  if (u.endsWith("/renegotiate")) return jsonRes({});
+  if (u.endsWith("/tracks/close")) return jsonRes({ tracks: [] });
+  return jsonRes({ errorCode: "not_stubbed" }, 404);
+};
+try {
+  r = await call("POST", "/api/voice-room/rtc/session",
+    { as: "u3", body: {}, useEnv: rtcEnv });
+  check("rtc session + TURN ice servers",
+    r.status === 201 && r.json.turnConfigured === true
+    && r.json.iceServers.length === 2);
+  const u3Session = r.json.sessionId;
+  r = await call("POST", "/api/voice-room/rtc/publish", {
+    as: "u3", useEnv: rtcEnv,
+    body: { sessionId: u3Session,
+      sessionDescription: { type: "offer", sdp: "v=0\r\n" },
+      tracks: [{ mid: "0", kind: "mic" },
+        { mid: "1", kind: "music" }] },
+  });
+  check("host publishes mic+music",
+    r.status === 200 && r.json.published === true
+    && r.json.sessionDescription.type === "answer");
+  r = await call("GET", "/api/voice-room/state",
+    { as: "u1", useEnv: rtcEnv });
+  const pub = r.json.state.publishers.find((p) => p.userId === "u3");
+  check("publisher discoverable with mic+music tracks",
+    Boolean(pub) && pub.tracks.length === 2);
+  r = await call("POST", "/api/voice-room/rtc/session",
+    { as: "u1", body: {}, useEnv: rtcEnv });
+  const u1Session = r.json.sessionId;
+  r = await call("POST", "/api/voice-room/rtc/subscribe", {
+    as: "u1", useEnv: rtcEnv,
+    body: { sessionId: u1Session,
+      tracks: [{ publisherUserId: "u3", kind: "mic" }] },
+  });
+  check("subscribe returns offer + mapped track",
+    r.status === 200 && r.json.requiresRenegotiation === true
+    && r.json.tracks[0].publisherUserId === "u3"
+    && r.json.tracks[0].mid === "0");
+  r = await call("POST", "/api/voice-room/rtc/renegotiate", {
+    as: "u1", useEnv: rtcEnv,
+    body: { sessionId: u1Session,
+      sessionDescription: { type: "answer", sdp: "v=0\r\n" } },
+  });
+  check("renegotiate answer accepted", r.status === 200);
+  r = await call("POST", "/api/voice-room/rtc/publish", {
+    as: "u1", useEnv: rtcEnv,
+    body: { sessionId: u1Session,
+      sessionDescription: { type: "offer", sdp: "v=0\r\n" },
+      tracks: [{ mid: "0", kind: "mic" }] },
+  });
+  check("publish without seat denied before provider",
+    r.status === 403 && r.json.error.code === "no_mic_seat");
+  check("provider called with server-side secret only",
+    seenAuth.every((a) => a === "Bearer test-secret"
+      || a === "Bearer test-turn-secret"));
+} finally {
+  globalThis.fetch = realFetch;
+}
+
+// 15. Leave removes presence.
+r = await call("POST", "/api/voice-room/leave", { as: "u1", body: {} });
+check("leave", r.status === 200 && r.json.left === true);
+r = await call("GET", "/api/voice-room/state", { as: "u2" });
+check("participant count drops after leave",
+  !r.json.state.participants.some((p) => p.userId === "u1"));
+
+console.log(failures ? `\n${failures} FAILURES` : "\nALL PASS");
+process.exit(failures ? 1 : 0);

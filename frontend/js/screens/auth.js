@@ -101,19 +101,38 @@ export function registerScreen(ctx) {
   const whatsappHint =
     `Write your full WhatsApp number with country code. Example: ${dialCode}3001234567. ` +
     `مکمل واٹس ایپ نمبر ملکی کوڈ کے ساتھ لکھیں۔ مثال: ${dialCode}3001234567۔`;
-  // Gender: one fieldset, three real radio buttons, each label is one
-  // swipe stop read as "Male مرد, radio button" etc.
-  const genderGroupName = "bcw-gender";
-  const genderRadios = GENDER_OPTIONS.map(([value, label]) => {
-    const radio = el("input", { type: "radio", name: genderGroupName, value });
-    return { value, radio, node: el("label", { class: "radio-option" }, [radio, label]) };
+  // Gender: heading + three plain buttons, each its own swipe stop,
+  // exactly like the native app. (Radio inputs inside labels in a
+  // fieldset were skipped by some screen readers' swipe order, and
+  // the legend was not a stop at all; the user then only heard
+  // "select gender" from Create account. 2026-12-18.)
+  let genderValue = "";
+  const genderHeading = el("h3", {
+    tabindex: "-1", class: "gender-heading", text: "Gender جنس",
   });
-  const genderFieldset = el("fieldset", { class: "radio-group" }, [
-    el("legend", { text: "Gender جنس" }),
-    ...genderRadios.map((g) => g.node),
-  ]);
-  const selectedGender = () =>
-    (genderRadios.find((g) => g.radio.checked) || {}).value || "";
+  const genderButtons = GENDER_OPTIONS.map(([value, label]) => {
+    const btn = button(label, () => {
+      genderValue = value;
+      paintGender();
+      announce(label + ", selected");
+    });
+    btn.classList.add("gender-option");
+    btn.setAttribute("aria-pressed", "false");
+    return { value, label, btn };
+  });
+  function paintGender() {
+    for (const g of genderButtons) {
+      const sel = g.value === genderValue;
+      g.btn.textContent = g.label + (sel ? ", selected" : "");
+      g.btn.setAttribute("aria-pressed", sel ? "true" : "false");
+    }
+  }
+  const genderNodes = [
+    genderHeading,
+    el("p", { class: "hint", text: "Choose your gender: Male, Female or Other. This is asked only once. اپنی جنس منتخب کریں: مرد، عورت یا دیگر۔ یہ صرف ایک بار پوچھا جاتا ہے۔" }),
+    ...genderButtons.map((g) => g.btn),
+  ];
+  const selectedGender = () => genderValue;
   const city = textInput({ autocomplete: "address-level2" });
   // Location asked once, optional, explained first. Decline = normal app.
   const locNodes = [];
@@ -140,7 +159,11 @@ export function registerScreen(ctx) {
     const gender = selectedGender();
     if (!gender) {
       status.err(GENDER_REQUIRED_MESSAGE);
-      genderRadios[0].radio.focus(); return;
+      // Land on the gender heading: next swipes are the hint,
+      // Male, Female, Other. Delayed so the error announcement
+      // is heard before the heading speaks over it.
+      setTimeout(() => genderHeading.focus(), 700);
+      return;
     }
     if (password.value.length < 8) { status.err(t("passwordTooShort")); password.focus(); return; }
     const data = await api.register({
@@ -162,8 +185,8 @@ export function registerScreen(ctx) {
     heading(t("register")),
     field(t("fullName"), name),
     field(t("email"), email, GMAIL_ONLY_MESSAGE),
-    genderFieldset,
     field(t("whatsapp"), whatsapp, whatsappHint),
+    ...genderNodes,
     field(t("yourCity"), city),
     ...locNodes,
     field(t("password"), password),
