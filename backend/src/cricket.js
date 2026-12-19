@@ -1,7 +1,7 @@
 // Live Blind Cricket Matches (owner order 2026-12-19).
 // Members request an event/series; only the Owner approves, after a
-// recorded call verification. The appointed scorer (an approved BCW
-// member) records ball by ball; commentary is English. History is
+// recorded call verification. Appointed event managers/scorers (approved BCW
+// members) record ball by ball; commentary is English. History is
 // retained so completed matches stay readable. Feature control key
 // "live-blind-cricket" starts OFF (coming soon) until the owner
 // turns it on after phone testing.
@@ -46,6 +46,10 @@ export async function ensureCricketTables(env) {
       status TEXT NOT NULL DEFAULT 'active'
         CHECK (status IN ('active','completed','cancelled')),
       created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
+    `CREATE TABLE IF NOT EXISTS cricket_event_managers (
+      event_id TEXT NOT NULL, user_id TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'manager_scorer',
+      created_at TEXT NOT NULL, PRIMARY KEY (event_id, user_id))`,
     `CREATE TABLE IF NOT EXISTS cricket_teams (
       id TEXT PRIMARY KEY, event_id TEXT NOT NULL, name TEXT NOT NULL,
       points INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)`,
@@ -167,12 +171,17 @@ function validatePayload(body) {
   const eventName = cleanString(pick(body, "eventName", "seriesName", "name"), 160);
   const description = cleanString(body.description, 2000);
   const contactPhone = normalizeWhatsapp(pick(body, "contactPhone", "phone"));
-  const scorerEmail = normalizeEmail(pick(body, "scorerEmail"));
+  const managerEmailsIn = Array.isArray(body.managerEmails) ? body.managerEmails
+    : Array.isArray(body.scorerEmails) ? body.scorerEmails
+    : String(pick(body, "managerEmails", "scorerEmails", "scorerEmail") || "")
+        .split(/[\n,;]+/);
+  const managerEmails = [...new Set(managerEmailsIn
+    .map((e) => normalizeEmail(e)).filter(Boolean))];
   const teamsIn = Array.isArray(body.teams) ? body.teams : [];
   const matchesIn = Array.isArray(body.matches) ? body.matches : [];
   if (eventName.length < 3) bad("event_name_required", "Enter the event or series name.");
   if (!isValidWhatsapp(contactPhone)) bad("contact_phone_invalid", "Enter a valid contact number with country code.");
-  if (!scorerEmail) bad("scorer_email_required", "Enter the scorer's BCW account email.");
+  if (!managerEmails.length || managerEmails.length > 10) bad("manager_emails_required", "Enter between 1 and 10 event manager or scorer BCW account emails, one on each line.");
   if (teamsIn.length < 2 || teamsIn.length > 16) bad("teams_invalid", "Add between 2 and 16 teams.");
   if (matchesIn.length < 1 || matchesIn.length > 100) bad("matches_invalid", "Add between 1 and 100 matches.");
   const teamNames = new Set();
@@ -210,7 +219,7 @@ function validatePayload(body) {
     }
     return { date, time, venue, overs, teamA, teamB };
   });
-  return { eventName, description, contactPhone, scorerEmail, teams, matches };
+  return { eventName, description, contactPhone, managerEmails, scorerEmail: managerEmails[0], teams, matches };
 }
 
 async function audit(env, matchId, actorId, action, detail = "") {
@@ -303,7 +312,11 @@ export async function cricketHome(request, env) {
   const mine = await all(env,
     "SELECT id, event_name, status, rejection_reason, event_id, created_at FROM cricket_requests WHERE requester_id = ? ORDER BY created_at DESC LIMIT 20",
     user.id);
-  const scorerMatches = matches.filter((m) => m.scorerUserId === user.id
+  const managed = await all(env,
+    "SELECT event_id FROM cricket_event_managers WHERE user_id = ?", user.id);
+  const managedEvents = new Set(managed.map((r) => r.event_id));
+  const scorerMatches = matches.filter((m) =>
+    (m.scorerUserId === user.id || managedEvents.has(m.eventId))
     && ["scheduled", "live", "innings_break"].includes(m.status));
   return ok({
     feature: CRICKET_LABEL,
@@ -342,7 +355,12 @@ export async function cricketEvent(request, env, eventId) {
     `SELECT p.id, p.team_id, p.name, p.category FROM cricket_players p
        JOIN cricket_teams t ON t.id = p.team_id WHERE t.event_id = ?
       ORDER BY t.name ASC, p.name ASC`, eventId);
+  const managers = await all(env,
+    `SELECT u.id, u.name FROM cricket_event_managers em
+       JOIN users u ON u.id = em.user_id WHERE em.event_id = ?
+      ORDER BY u.name ASC`, eventId);
   return ok({
+    managers: managers.map((m) => ({ id: m.id, name: m.name })),
     event: { id: event.id, name: event.name,
       description: event.description || "", status: event.status },
     liveMatches: matches.filter((m) => ["live", "innings_break"].includes(m.status)),
@@ -371,8 +389,14 @@ async function matchDetail(env, matchId, userId, afterSeq = 0) {
        LEFT JOIN cricket_players pb ON pb.id = i.current_bowler_id
       WHERE i.match_id = ? ORDER BY i.innings_number ASC`, matchId);
   const balls = await all(env,
-    `SELECT * FROM cricket_balls WHERE match_id = ? AND is_undone = 0
-       AND seq > ? ORDER BY seq DESC LIMIT 300`, matchId, afterSeq);
+    `SELECT b.*, u.name AS recorded_by_name FROM cricket_balls b
+       LEFT JOIN users u ON u.id = b.recorded_by
+      WHERE b.match_id = ? AND b.is_undone = 0
+       AND b.seq > ? ORDER BY b.seq DESC LIMIT 300`, matchId, afterSeq);
+  const managers = await all(env,
+    `SELECT u.id, u.name FROM cricket_event_managers em
+       JOIN users u ON u.id = em.user_id WHERE em.event_id = ?
+      ORDER BY u.name ASC`, row.event_id);
   const players = await all(env,
     `SELECT p.id, p.team_id, p.name, p.category FROM cricket_players p
       WHERE p.team_id IN (?, ?) ORDER BY p.name ASC`,
@@ -440,6 +464,7 @@ async function matchDetail(env, matchId, userId, afterSeq = 0) {
       runsOffBat: Number(b.runs_off_bat), extras: Number(b.extras),
       extraType: b.extra_type, isWicket: Boolean(b.is_wicket),
       wicketType: b.wicket_type || "", createdAt: b.created_at,
+      recordedBy: b.recorded_by, recordedByName: b.recorded_by_name || "",
     })),
     players: players.map((p) => ({ id: p.id, teamId: p.team_id,
       name: p.name, category: p.category || "" })),
@@ -448,7 +473,10 @@ async function matchDetail(env, matchId, userId, afterSeq = 0) {
     bowlingCard: [...bowl.values()].filter((x) => x.legalBalls || x.wickets)
       .map((x) => ({ ...x, oversText: formatOvers(x.legalBalls) })),
     following: Boolean(following),
-    isScorer: row.scorer_user_id === userId,
+    managers: managers.map((m) => ({ id: m.id, name: m.name })),
+    isScorer: row.scorer_user_id === userId
+      || managers.some((m) => m.id === userId),
+    isManager: managers.some((m) => m.id === userId),
     serverTime: nowIso(),
   };
 }
@@ -486,13 +514,18 @@ export async function cricketRequestCreate(request, env, ctx) {
   await rateLimit(env, `cricket-request:${user.id}`, 5, 86400);
   const body = await readBody(request, 200_000);
   const data = validatePayload(body);
-  const scorer = await first(env,
-    "SELECT id, name, status FROM users WHERE lower(email) = ?",
-    data.scorerEmail);
-  if (!scorer || scorer.status !== "approved") {
-    bad("scorer_not_found",
-      "The scorer must be an approved BCW member. Check the scorer email.");
+  const managers = [];
+  for (const email of data.managerEmails) {
+    const manager = await first(env,
+      "SELECT id, name, email, status FROM users WHERE lower(email) = ?",
+      email);
+    if (!manager || manager.status !== "approved") {
+      bad("manager_not_found",
+        "Every event manager or scorer must be an approved BCW member. Check every email.");
+    }
+    managers.push(manager);
   }
+  const scorer = managers[0];
   const pending = await first(env,
     "SELECT COUNT(*) AS n FROM cricket_requests WHERE requester_id = ? AND status = 'pending'",
     user.id);
@@ -507,7 +540,7 @@ export async function cricketRequestCreate(request, env, ctx) {
         scorer_user_id, payload_json, status, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
     id, user.id, data.contactPhone, data.eventName, data.description,
-    scorer.id, JSON.stringify({ teams: data.teams, matches: data.matches }),
+    scorer.id, JSON.stringify({ teams: data.teams, matches: data.matches, managers: managers.map((m) => ({ id: m.id, name: m.name, email: m.email })) }),
     now, now);
   await logSecurityEvent(env, "cricket_request_created",
     `Cricket event request ${data.eventName} by ${user.name}`,
@@ -523,7 +556,7 @@ export async function cricketRequestCreate(request, env, ctx) {
     }));
   } catch { /* best effort */ }
   return ok({ request: { id, eventName: data.eventName, status: "pending",
-      scorerName: scorer.name },
+      scorerName: scorer.name, managers: managers.map((m) => ({ id: m.id, name: m.name })) },
     message: "Request sent. The Owner will verify by call before approval." }, 201);
 }
 
@@ -537,7 +570,7 @@ function requestOut(r, isOwner) {
     requesterName: r.requester_name || "",
     contactPhone: isOwner ? r.contact_phone : "Hidden (Owner only)",
     scorerUserId: r.scorer_user_id, scorerName: r.scorer_name || "",
-    teams: payload.teams || [], matches: payload.matches || [],
+    teams: payload.teams || [], matches: payload.matches || [], managers: payload.managers || [],
     verifiedBy: r.verified_by || null, verifiedAt: r.verified_at || null,
     verificationNote: r.verification_note || "",
     rejectionReason: r.rejection_reason || "",
@@ -606,6 +639,16 @@ export async function adminCricketDecide(request, env, requestId, ctx) {
        VALUES (?, ?, ?, ?, ?, 'active', ?, ?)`,
       eventId, row.id, row.event_name, row.description || "",
       row.requester_id, now, now);
+    const managerRows = Array.isArray(payload.managers) && payload.managers.length
+      ? payload.managers : [{ id: row.scorer_user_id }];
+    for (const manager of managerRows) {
+      const approved = await first(env,
+        "SELECT id FROM users WHERE id = ? AND status = 'approved'", manager.id);
+      if (!approved) bad("manager_not_approved", "An appointed manager is no longer an approved member.");
+      await run(env,
+        "INSERT OR IGNORE INTO cricket_event_managers (event_id, user_id, role, created_at) VALUES (?, ?, 'manager_scorer', ?)",
+        eventId, manager.id, now);
+    }
     const teamIds = new Map();
     for (const team of payload.teams || []) {
       const teamId = crypto.randomUUID();
@@ -663,7 +706,10 @@ async function scorerMatch(env, matchId, userId) {
   const match = await first(env, "SELECT * FROM cricket_matches WHERE id = ?", matchId);
   if (!match) throw new ApiError(404, "match_not_found", "Match not found.");
   if (match.scorer_user_id !== userId) {
-    throw new ApiError(403, "not_scorer", "Only the appointed scorer can score this match.");
+    const manager = await first(env,
+      "SELECT 1 AS yes FROM cricket_event_managers WHERE event_id = ? AND user_id = ?",
+      match.event_id, userId);
+    if (!manager) throw new ApiError(403, "not_scorer", "Only an appointed event manager or scorer can manage or score this match.");
   }
   return match;
 }

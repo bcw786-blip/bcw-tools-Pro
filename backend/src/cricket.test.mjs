@@ -80,7 +80,7 @@ async function session(userId, role) {
 const tokens = {};
 for (const [id, name] of [
   ["organizer", "Organizer"], ["scorer", "Scorer"],
-  ["member", "Member"], ["ownermember", "Owner Member"],
+  ["member", "Member"], ["ownermember", "Owner Member"], ["manager", "Manager Two"], ["taggedadminmember", "Tagged Admin Member"],
 ]) {
   sqlite.prepare(`INSERT INTO users (id,name,email,whatsapp,gender,
     password_hash,status,email_verified_at,created_at,updated_at)
@@ -91,7 +91,7 @@ for (const [id, name] of [
 sqlite.prepare(`INSERT INTO admins
   (id,email,password_hash,role,created_at,linked_user_id,
    show_admin_tag,identity_confirmed_at)
-  VALUES ('owner1','owner@gmail.com','x','owner',?,'ownermember',1,?)`)
+  VALUES ('owner1','owner@gmail.com','x','owner',?,'ownermember',0,?)`)
   .run(now, now);
 sqlite.prepare(`INSERT INTO admins
   (id,email,password_hash,role,created_at,permissions)
@@ -101,6 +101,11 @@ sqlite.prepare(`INSERT INTO admins
   (id,email,password_hash,role,created_at,permissions)
   VALUES ('plainadmin','plain@gmail.com','x','admin',?,?)`)
   .run(now, JSON.stringify({ viewUsers: true }));
+sqlite.prepare(`INSERT INTO admins
+  (id,email,password_hash,role,created_at,linked_user_id,
+   show_admin_tag,identity_confirmed_at)
+  VALUES ('taggedadmin','tagged@gmail.com','x','admin',?,'taggedadminmember',1,?)`)
+  .run(now, now);
 for (const id of ["owner1", "cricketadmin", "plainadmin"]) {
   tokens[id] = await session(id, "admin");
 }
@@ -140,7 +145,9 @@ r = await call("GET", "/api/cricket", { as: "member" });
 assert.equal(r.status, 403, "ordinary member blocked while off");
 assert.equal(r.json.error.code, "feature_coming_soon");
 r = await call("GET", "/api/cricket", { as: "ownermember" });
-assert.equal(r.status, 200, "Admin-tagged owner member may test");
+assert.equal(r.status, 200, "Owner member may test even if Owner tag hidden");
+r = await call("GET", "/api/cricket", { as: "taggedadminmember" });
+assert.equal(r.status, 200, "Admin-tagged member may test");
 
 // Turn on for the rest of the flow (Owner does this in Admin app
 // after phone testing in real use).
@@ -152,7 +159,7 @@ const payload = {
   eventName: "Blind Cricket Cup",
   description: "Test series",
   contactPhone: "+923001234567",
-  scorerEmail: "scorer@gmail.com",
+  managerEmails: ["scorer@gmail.com", "manager@gmail.com"],
   teams: [
     { name: "Lahore", players: [
       { name: "Ali", category: "B1" }, { name: "Bilal", category: "B2" },
@@ -226,8 +233,10 @@ r = await call("POST", `/api/cricket/matches/${matchId}/setup`,
     battingFirstTeamId: teamA, strikerId: players.Ali,
     nonStrikerId: players.Bilal, bowlerId: players.Danish } });
 assert.equal(r.status, 403);
+r = await call("GET", "/api/cricket", { as: "manager" });
+assert.equal(r.json.scorerMatches.length, 1, "second manager sees match");
 r = await call("POST", `/api/cricket/matches/${matchId}/setup`,
-  { as: "scorer", body: { tossWinnerTeamId: teamA,
+  { as: "manager", body: { tossWinnerTeamId: teamA,
     battingFirstTeamId: teamA, strikerId: players.Ali,
     nonStrikerId: players.Bilal, bowlerId: players.Danish,
     playingPlayerIds: Object.values(players) } });
@@ -303,4 +312,11 @@ r = await call("GET", "/api/cricket", { as: "member" });
 assert.equal(r.json.liveMatches.length, 0);
 assert.equal(r.json.events[0].completedCount, 1);
 
+r = await call("GET", `/api/cricket/matches/${matchId}`, { as: "member" });
+assert.equal(r.json.managers.length, 2);
+assert.ok(r.json.balls.some((b) => b.recordedByName === "Scorer"));
+const auditRows = sqlite.prepare(
+  "SELECT actor_id, action FROM cricket_audit WHERE match_id = ?").all(matchId);
+assert.ok(auditRows.some((a) => a.actor_id === "manager" && a.action === "match_started"));
+assert.ok(auditRows.some((a) => a.actor_id === "scorer" && a.action === "ball_added"));
 console.log("cricket.test.mjs: all checks passed");

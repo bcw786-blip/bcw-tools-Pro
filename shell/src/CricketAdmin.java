@@ -67,7 +67,7 @@ public final class CricketAdmin {
             String label = ApiClient.s(r, "eventName") + ", "
                 + ApiClient.s(r, "status").replace('_', ' ')
                 + ", requester " + ApiClient.s(r, "requesterName")
-                + ", scorer " + ApiClient.s(r, "scorerName")
+                + ", managers and scorers " + managersText(r)
                 + (ApiClient.s(r, "verifiedAt").isEmpty()
                     ? ", call verification not recorded"
                     : ", call verified");
@@ -84,6 +84,19 @@ public final class CricketAdmin {
         }
     }
 
+    static String managersText(JSONObject r) {
+        JSONArray managers = ApiClient.arr(r, "managers");
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < managers.length(); i++) {
+            JSONObject m = managers.optJSONObject(i);
+            if (m == null) continue;
+            if (out.length() > 0) out.append(", ");
+            out.append(ApiClient.s(m, "name"));
+        }
+        return out.length() > 0 ? out.toString()
+            : ApiClient.s(r, "scorerName");
+    }
+
     public static Ui.Screen detail(final MainActivity act,
             final JSONObject r, final boolean isOwner) {
         final String requestId = ApiClient.s(r, "id");
@@ -95,7 +108,7 @@ public final class CricketAdmin {
         screen.line("Requester: " + ApiClient.s(r, "requesterName"));
         screen.line("Contact number: "
             + ApiClient.s(r, "contactPhone"));
-        screen.line("Scorer: " + ApiClient.s(r, "scorerName"));
+        screen.line("Event managers and scorers: " + managersText(r));
         if (!ApiClient.s(r, "description").isEmpty()) {
             screen.line("Description: "
                 + ApiClient.s(r, "description"));

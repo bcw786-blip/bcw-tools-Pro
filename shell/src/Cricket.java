@@ -579,7 +579,7 @@ public final class Cricket {
             addLine(act, body, line);
         }
         if (ApiClient.b(data, "isScorer")) {
-            addSub(act, body, "Scorer");
+            addSub(act, body, "Event manager and scorer");
             if ("scheduled".equals(status)) {
                 addButton(screen, body, "Start match, toss and players",
                     new Ui.Action() {
@@ -981,8 +981,11 @@ public final class Cricket {
             "Contact number with country code", Ui.INPUT_PHONE,
             "Example: +923001234567");
         final EditText scorerEmail = screen.field(
-            "Scorer BCW account email", Ui.INPUT_EMAIL,
-            "The scorer must already be an approved BCW member.");
+            "Event managers and scorers BCW account emails",
+            Ui.INPUT_MULTILINE,
+            "Write one approved BCW member email on each line. "
+            + "You can appoint several managers or scorers; any "
+            + "appointed person can manage and score the matches.");
         final EditText teams = screen.field("Teams and players",
             Ui.INPUT_MULTILINE,
             "Write team name on first line. Then one player on each "
@@ -1006,7 +1009,7 @@ public final class Cricket {
                                 description.getText().toString().trim(),
                             "contactPhone",
                                 phone.getText().toString().trim(),
-                            "scorerEmail",
+                            "managerEmails",
                                 scorerEmail.getText().toString().trim(),
                             "teams", parseTeams(
                                 teams.getText().toString()),

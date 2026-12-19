@@ -26,8 +26,8 @@ export const CHANGELOG = [
     versionCode: 41,
     seq: 38,
     date: "19 Dec 2026",
-    changes: "New: Live Blind Cricket Matches is being prepared. Live matches will appear first, tournaments and events below, and completed matches will stay inside their event with the scorecard and ball-by-ball history. Members will be able to request a tournament, and the appointed scorer will enter each ball for English commentary. For now it stays Coming soon for everyone while the admin team tests it; it will open only when the owner turns it on.",
-    changesUr: "نیا: Live Blind Cricket Matches تیار کیا جا رہا ہے۔ لائیو میچ پہلے آئیں گے، ٹورنامنٹ اور ایونٹ نیچے ہوں گے، اور مکمل میچ اپنے ایونٹ کے اندر اسکور کارڈ اور گیند بہ گیند تفصیل کے ساتھ رہے گا۔ ممبران ٹورنامنٹ کی درخواست بھیج سکیں گے، اور مقررہ اسکورر ہر گیند درج کرے گا جس سے انگریزی کمنٹری بنے گی۔ فی الحال یہ سب کے لیے Coming soon رہے گا جبکہ ایڈمن ٹیم اس کی جانچ کرے گی؛ یہ صرف اس وقت کھلے گا جب مالک اسے آن کرے گا۔",
+    changes: "New: Live Blind Cricket Matches is being prepared. Live matches will appear first, tournaments and events below, and completed matches will stay inside their event with the scorecard and ball-by-ball history. Members will be able to request a tournament, and appointed managers or scorers will enter each ball for English commentary. For now it stays Coming soon for everyone while the admin team tests it; it will open only when the owner turns it on.",
+    changesUr: "نیا: Live Blind Cricket Matches تیار کیا جا رہا ہے۔ لائیو میچ پہلے آئیں گے، ٹورنامنٹ اور ایونٹ نیچے ہوں گے، اور مکمل میچ اپنے ایونٹ کے اندر اسکور کارڈ اور گیند بہ گیند تفصیل کے ساتھ رہے گا۔ ممبران ٹورنامنٹ کی درخواست بھیج سکیں گے، اور مقررہ منتظمین یا اسکورر ہر گیند درج کریں گے جس سے انگریزی کمنٹری بنے گی۔ فی الحال یہ سب کے لیے Coming soon رہے گا جبکہ ایڈمن ٹیم اس کی جانچ کرے گی؛ یہ صرف اس وقت کھلے گا جب مالک اسے آن کرے گا۔",
   },
   {
     version: "2.7.1",

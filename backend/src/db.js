@@ -648,7 +648,8 @@ export async function setFeatureStates(env, partial) {
   return getFeatureStates(env);
 }
 
-/** Admin-tagged member? (owner rule 2026-12-18: tagged members
+/** Owner/Admin-tagged member? Owner is never excluded;
+ *  team admins need their tag on. (owner rule 2026-12-18: tagged members
  *  may open/use Off/Hidden tools and features in the public app
  *  for testing before they open for everyone; ordinary members
  *  get Coming soon / nothing. Voice room closed-state mic rule
@@ -665,7 +666,7 @@ export async function adminTaggedRole(env, userId) {
       `SELECT a.role AS role FROM admins a
         JOIN users u ON u.id = a.linked_user_id
         WHERE a.linked_user_id = ? AND a.status = 'active'
-          AND a.show_admin_tag = 1
+          AND (a.role = 'owner' OR a.show_admin_tag = 1)
           AND a.identity_confirmed_at IS NOT NULL
           AND u.email_verified_at IS NOT NULL`, userId);
     if (!row) return null;
