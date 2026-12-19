@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert";
 import { sha256Hex } from "./util.js";
 import {
-  adminLinkIdentity, adminSetAdminTag, adminUnlinkIdentity,
+  adminLinkIdentity, adminIdentityCandidates, adminSetAdminTag, adminUnlinkIdentity,
   recognizedAdminForUser, adminTagForUser,
 } from "./admin.js";
 import { saveMyProfile, memberProfile } from "./profile.js";
@@ -178,4 +178,39 @@ for (const t of ["admin_identity_linked", "admin_tag_hidden",
   "admin_identity_profile_auto_approved"]) {
   assert.ok(types.includes(t), "missing audit " + t);
 }
+
+// Manual owner link: different member email, search + confirmation.
+let cand = await json(await adminIdentityCandidates(
+  req(ownerTok), env, "admin1",
+  new URL("https://x.test/?q=other%40gmail.com")));
+assert.equal(cand.candidates[0].id, "u2");
+assert.equal(cand.candidates[0].sameEmail, false);
+await assert.rejects(
+  () => adminIdentityCandidates(req(teamAdminTok), env, "admin1",
+    new URL("https://x.test/?q=other")),
+  /Only the owner/);
+await assert.rejects(
+  () => adminLinkIdentity(req(ownerTok, { userId: "u2" }), env, "admin1"),
+  /Confirm this member first: Other Member, other@gmail.com, approved/);
+data = await json(await adminLinkIdentity(
+  req(ownerTok, { userId: "u2", confirm: true }), env, "admin1"));
+assert.equal(data.admin.identity.linked, true);
+assert.equal(data.admin.identity.linkedMemberEmail, "other@gmail.com");
+assert.equal(await adminTagForUser(env, "u2"), true);
+assert.ok(await recognizedAdminForUser(env,
+  sqlite.prepare("SELECT * FROM users WHERE id='u2'").get()));
+data = await json(await memberProfile(req(userTok), env, "u2"));
+assert.equal(data.profile.adminTag, true);
+sqlite.prepare(`INSERT INTO chat_messages (id,user_id,body,created_at)
+  VALUES ('m2','u2','manual hello',?)`).run(now);
+data = await json(await publicChatList(req(userTok), env,
+  new URL("https://x.test/api/chat/public")));
+assert.equal(data.messages.find((m) => m.id === "m2").adminTag, true);
+await adminUnlinkIdentity(req(ownerTok, {}), env, "admin1");
+assert.equal(await adminTagForUser(env, "u2"), false);
+const manualAudit = sqlite.prepare(
+  "SELECT detail FROM security_events WHERE type='admin_identity_linked'")
+  .all().map((r) => r.detail).join("\n");
+assert.match(manualAudit, /manual owner selection/);
+
 console.log("adminidentity.test.mjs: all checks passed");

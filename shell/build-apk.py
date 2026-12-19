@@ -32,7 +32,7 @@ OUT_DIR = HOME / "workspace/your_files"
 # that is fine and expected.
 VERSIONS = {
     "public": (37, "2.5.9"),
-    "admin": (34, "2.5.9"),
+    "admin": (38, "2.6.0"),
 }
 
 APPS = {

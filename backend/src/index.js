@@ -474,6 +474,7 @@ const routes = [
   ["POST", /^\/api\/admin\/admins\/([^/]+)\/role$/, (req, env, url, m) => admin.adminSetAdminRole(req, env, decodeURIComponent(m[1]))],
   ["POST", /^\/api\/admin\/admins\/([^/]+)\/permissions$/, (req, env, url, m) => admin.adminSetAdminPermissions(req, env, decodeURIComponent(m[1]))],
   ["POST", /^\/api\/admin\/admins\/([^/]+)\/remove$/, (req, env, url, m) => admin.adminRemoveAdmin(req, env, decodeURIComponent(m[1]))],
+  ["GET", /^\/api\/admin\/admins\/([^/]+)\/identity-candidates$/, (req, env, url, m) => admin.adminIdentityCandidates(req, env, decodeURIComponent(m[1]), url)],
   ["POST", /^\/api\/admin\/admins\/([^/]+)\/link-identity$/, (req, env, url, m) => admin.adminLinkIdentity(req, env, decodeURIComponent(m[1]))],
   ["POST", /^\/api\/admin\/admins\/([^/]+)\/admin-tag$/, (req, env, url, m) => admin.adminSetAdminTag(req, env, decodeURIComponent(m[1]))],
   ["POST", /^\/api\/admin\/admins\/([^/]+)\/unlink-identity$/, (req, env, url, m) => admin.adminUnlinkIdentity(req, env, decodeURIComponent(m[1]))],

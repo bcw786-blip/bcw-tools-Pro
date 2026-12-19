@@ -211,6 +211,7 @@ export function publicAdmin(a) {
       linkedUserId: a.linked_user_id || null,
       linkedMemberName: a.linked_member_name || "",
       linkedMemberStatus: a.linked_member_status || "",
+      linkedMemberEmail: a.linked_member_email || "",
       showAdminTag: Boolean(a.show_admin_tag),
       confirmedAt: a.identity_confirmed_at || null,
       confirmedBy: a.identity_confirmed_by || null,
@@ -221,9 +222,10 @@ export function publicAdmin(a) {
 /**
  * The recognized admin behind a public member account, or null.
  * Recognition needs ALL of: owner-confirmed link to this exact
- * user, admin still active, Admin tag on, admin email still equal
- * to the member email, and that member email verified. Any change
- * (tag off, unlink, disable, remove, email mismatch) revokes it.
+ * user, admin still active, Admin tag on, and that member email
+ * verified. The member email may differ from the admin email when
+ * the owner manually selected that member. Any change (tag off,
+ * unlink, disable, remove) revokes it.
  */
 export async function recognizedAdminForUser(env, user) {
   if (!user || !user.id || !user.email_verified_at) return null;
@@ -231,9 +233,8 @@ export async function recognizedAdminForUser(env, user) {
   const row = await first(env,
     `SELECT * FROM admins
      WHERE linked_user_id = ? AND status = 'active'
-       AND show_admin_tag = 1 AND identity_confirmed_at IS NOT NULL
-       AND lower(email) = ?`,
-    user.id, normalizeEmail(user.email));
+       AND show_admin_tag = 1 AND identity_confirmed_at IS NOT NULL`,
+    user.id);
   return row || null;
 }
 
@@ -244,7 +245,6 @@ export async function adminTagForUser(env, userId) {
     `SELECT a.id FROM admins a JOIN users u ON u.id = a.linked_user_id
      WHERE a.linked_user_id = ? AND a.status = 'active'
        AND a.show_admin_tag = 1 AND a.identity_confirmed_at IS NOT NULL
-       AND lower(a.email) = lower(u.email)
        AND u.email_verified_at IS NOT NULL`,
     userId);
   return Boolean(row);
@@ -543,7 +543,7 @@ export async function adminListAdmins(request, env) {
   await requirePermission(request, env, "manageAdmins");
   const rows = await all(env,
     `SELECT a.*, u.name AS linked_member_name,
-       u.status AS linked_member_status
+       u.status AS linked_member_status, u.email AS linked_member_email
      FROM admins a LEFT JOIN users u ON u.id = a.linked_user_id
      ORDER BY CASE a.role WHEN 'owner' THEN 0 ELSE 1 END,
        a.created_at ASC`);
@@ -689,18 +689,47 @@ export async function adminSetAdminRole(request, env, id) {
 }
 
 // ---------- Admin identity linking (OWNER ONLY) ----------
-// The owner confirms that an admin's public member account (same
-// Gmail, email verified) is that admin. The server finds the member
-// by exact email match itself -- no arbitrary user id is accepted,
-// so a link can never point at somebody else's account.
+// Same-email linking remains the quick path. The owner may instead
+// search and manually select a verified member whose email differs;
+// that manual choice needs an explicit confirmation after the app
+// shows the member name, email and status. Team admins cannot link.
 
 async function adminWithIdentity(env, id) {
   const row = await first(env,
     `SELECT a.*, u.name AS linked_member_name,
-       u.status AS linked_member_status
+       u.status AS linked_member_status, u.email AS linked_member_email
      FROM admins a LEFT JOIN users u ON u.id = a.linked_user_id
      WHERE a.id = ?`, id);
   return publicAdmin(row);
+}
+
+export async function adminIdentityCandidates(request, env, id, url) {
+  await requireOwner(request, env);
+  await rateLimit(env, `admin-link-identity:${clientIp(request)}`, 60, 3600);
+  const target = await getAdminById(env, id);
+  if (!target) throw new ApiError(404, "admin_not_found", "Admin not found.");
+  const q = cleanString(url?.searchParams?.get("q") || "", 120).toLowerCase();
+  const rows = q
+    ? await all(env,
+      `SELECT u.id, u.name, u.email, u.status, u.email_verified_at,
+         a.email AS linked_admin_email
+       FROM users u LEFT JOIN admins a ON a.linked_user_id = u.id
+       WHERE lower(u.name) LIKE ? OR lower(u.email) LIKE ?
+       ORDER BY CASE WHEN lower(u.email) = ? THEN 0 ELSE 1 END,
+         lower(u.name) ASC LIMIT 20`,
+      `%${q}%`, `%${q}%`, normalizeEmail(target.email))
+    : await all(env,
+      `SELECT u.id, u.name, u.email, u.status, u.email_verified_at,
+         a.email AS linked_admin_email
+       FROM users u LEFT JOIN admins a ON a.linked_user_id = u.id
+       WHERE lower(u.email) = ? LIMIT 20`,
+      normalizeEmail(target.email));
+  return ok({ candidates: rows.map((u) => ({
+    id: u.id, name: u.name || "", email: u.email || "",
+    status: u.status || "", emailVerified: Boolean(u.email_verified_at),
+    linkedAdminEmail: u.linked_admin_email || "",
+    sameEmail: normalizeEmail(u.email) === normalizeEmail(target.email),
+  })) });
 }
 
 export async function adminLinkIdentity(request, env, id) {
@@ -712,14 +741,25 @@ export async function adminLinkIdentity(request, env, id) {
     throw new ApiError(409, "admin_disabled",
       "This admin is disabled. Enable the admin first, then link.");
   }
-  const member = await first(env,
-    "SELECT * FROM users WHERE lower(email) = ?",
-    normalizeEmail(target.email));
+  const body = await readBody(request).catch(() => ({}));
+  const selectedId = cleanString(
+    pick(body, "userId", "memberUserId", "linkedUserId"), 100);
+  const member = selectedId
+    ? await first(env, "SELECT * FROM users WHERE id = ?", selectedId)
+    : await first(env,
+      "SELECT * FROM users WHERE lower(email) = ?",
+      normalizeEmail(target.email));
   if (!member) {
-    throw new ApiError(404, "member_not_found",
-      "No public member account uses this admin email yet. "
-      + "Ask them to register in BCW Tools Pro with the same Gmail, "
-      + "then link again.");
+    throw new ApiError(404, "member_not_found", selectedId
+      ? "That member account was not found. Search again and select the member."
+      : "No public member account uses this admin email yet. "
+        + "Use Link a member account to search by name or email, "
+        + "or ask them to register with the same Gmail.");
+  }
+  const manual = normalizeEmail(member.email) !== normalizeEmail(target.email);
+  if (manual && pick(body, "confirm") !== true) {
+    throw new ApiError(409, "confirmation_required",
+      `Confirm this member first: ${member.name}, ${member.email}, ${member.status}.`);
   }
   if (!member.email_verified_at) {
     throw new ApiError(409, "member_email_unverified",
@@ -743,8 +783,6 @@ export async function adminLinkIdentity(request, env, id) {
     `UPDATE admins SET linked_user_id = ?, identity_confirmed_at = ?,
        identity_confirmed_by = ?, show_admin_tag = 1 WHERE id = ?`,
     member.id, now, owner.email, target.id);
-  // Owner confirmation is approval: a still-waiting member account
-  // for this admin becomes approved (never unblocks a blocked one).
   let approvedNow = false;
   if (member.status === "pending") {
     await run(env,
@@ -753,11 +791,12 @@ export async function adminLinkIdentity(request, env, id) {
     approvedNow = true;
   }
   await logSecurityEvent(env, "admin_identity_linked",
-    `${target.email} linked to member ${member.name} by ${owner.email}`,
+    `${target.email} linked to member ${member.name} <${member.email}> `
+      + `(${manual ? "manual owner selection" : "same email"}) by ${owner.email}`,
     clientIp(request), member.id);
   return ok({
     admin: await adminWithIdentity(env, target.id),
-    message: `Linked: ${member.name} is now recognized as this admin. `
+    message: `Linked: ${member.name} (${member.email}) is now recognized as this admin. `
       + "The Admin tag is on, so members see Admin with the name and "
       + "this admin's own profile changes apply at once. Turn the tag "
       + "off any time to show an ordinary member instead."

@@ -102,6 +102,9 @@ public final class Changelog {
     static JSONArray bundled() {
         JSONArray a = new JSONArray();
         try {
+            a.put(entry("2.6.0", "19 Dec 2026",
+                "Admin improvement: if an admin's public account uses a different email, the owner can now search for that member, check the name, email and status, and link the accounts after confirming. Linking with the same email still works as before.",
+                "ایڈمن بہتری: اگر کسی ایڈمن کا پبلک اکاؤنٹ الگ ای میل سے ہو تو مالک اب اس ممبر کو تلاش کر کے نام، ای میل اور حالت دیکھ کر تصدیق کے بعد دونوں اکاؤنٹ جوڑ سکتا ہے۔ ایک جیسی ای میل سے جوڑنا پہلے کی طرح رہے گا۔"));
             a.put(entry("2.5.9", "18 Dec 2026",
                 "Bug fix: in the Live Voice Room the mic seat could show but the mic did not actually start, so no voice went to others. The app was looking for its own mic by comparing objects that are not the same object after negotiation, so it could not find the mic address and stopped before publishing. It now keeps the mic transceiver itself and reads its address directly, checks that the server answer is accepted, and records each publish step in the Voice join check line. Music into the room stays paused until two phones hear each other both ways.",
                 "خرابی کی درستگی: Live Voice Room میں مائیک سیٹ نظر آ سکتی تھی مگر مائیک اصل میں شروع نہیں ہوتا تھا، اس لیے آواز دوسروں تک نہیں جاتی تھی۔ ایپ اپنے مائیک کو ایسی چیزوں کے موازنے سے ڈھونڈ رہی تھی جو بات چیت کے بعد ایک جیسی نہیں رہتیں، اس لیے مائیک کا پتہ نہ ملتا اور نشر ہونے سے پہلے رک جاتی تھی۔ اب ایپ مائیک کا اصل حصہ اپنے پاس رکھ کر اس کا پتہ براہِ راست پڑھتی ہے، سرور کا جواب قبول ہونے کی جانچ کرتی ہے، اور ہر مرحلہ Voice join check لائن میں لکھتی ہے۔ روم میں موسیقی دو فونوں کے درمیان دونوں طرف آواز ثابت ہونے تک بند رہے گی۔"));

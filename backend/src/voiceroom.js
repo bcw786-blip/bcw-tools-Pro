@@ -826,8 +826,7 @@ async function buildState(env, room, actor) {
      JOIN users u ON u.id = a.linked_user_id
      WHERE a.status = 'active' AND a.show_admin_tag = 1
        AND a.identity_confirmed_at IS NOT NULL
-       AND lower(a.email) = lower(u.email)
-       AND u.email_verified_at IS NOT NULL`);
+          AND u.email_verified_at IS NOT NULL`);
   const taggedUsers = new Set(taggedRows.map((r) => r.user_id));
   const hostByUser = new Map(hosts.map((h) => [h.user_id, h]));
   const presenceByUser = new Map(presences.map((p) => [p.user_id, p]));

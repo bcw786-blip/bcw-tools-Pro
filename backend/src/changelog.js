@@ -12,6 +12,14 @@
 
 export const CHANGELOG = [
   {
+    version: "2.6.0",
+    versionCode: 38,
+    seq: 35,
+    date: "19 Dec 2026",
+    changes: "Admin improvement: if an admin's public account uses a different email, the owner can now search for that member, check the name, email and status, and link the accounts after confirming. Linking with the same email still works as before.",
+    changesUr: "ایڈمن بہتری: اگر کسی ایڈمن کا پبلک اکاؤنٹ الگ ای میل سے ہو تو مالک اب اس ممبر کو تلاش کر کے نام، ای میل اور حالت دیکھ کر تصدیق کے بعد دونوں اکاؤنٹ جوڑ سکتا ہے۔ ایک جیسی ای میل سے جوڑنا پہلے کی طرح رہے گا۔",
+  },
+  {
     version: "2.5.9",
     versionCode: 37,
     seq: 34,
@@ -493,7 +501,7 @@ export const CHANGELOG = [
 // build. OTA-era entries (1.4.0 chat, 1.4.1 visitors) shipped between
 // shell vc6 and vc7, so a vc6 user updating straight to latest must
 // still see them: vc6 maps to seq 1 (only 1.3 included).
-const INSTALLED_SEQ = { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33, 37: 34 };
+const INSTALLED_SEQ = { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33, 37: 34, 38: 35 };
 
 /** Entries newer than an installed versionCode, newest first. */
 export function changesSince(installedVersionCode) {

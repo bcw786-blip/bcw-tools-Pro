@@ -4131,12 +4131,14 @@ public final class AdminScreens {
         JSONObject identity = ApiClient.obj(admin, "identity");
         if (!ApiClient.b(identity, "linked")) {
             screen.line("Not linked to a public member account.");
-            screen.hint("Linking finds the member account with this "
-                + "same email. That email must be verified in the "
-                + "public app. After linking, the Admin tag turns on: "
-                + "members see Admin with the name, and this admin's "
-                + "own profile changes apply at once, with no approval "
-                + "request. You can turn the tag off any time.");
+            screen.hint("If this admin uses the same email in the "
+                + "public app, link it with the first button. If the "
+                + "public account uses a different email, use Link a "
+                + "member account, search by name or email, check the "
+                + "name, email and status, then confirm. That member "
+                + "email must be verified. After linking, the Admin "
+                + "tag turns on and this admin's own profile changes "
+                + "apply at once. You can turn the tag off any time.");
             screen.button("Link member account with same email, " + email,
                 new Ui.Action() {
                     public void run() {
@@ -4145,12 +4147,24 @@ public final class AdminScreens {
                             new JSONObject());
                     }
                 });
+            screen.button("Link a member account, search by name or email",
+                new Ui.Action() {
+                    public void run() {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return identitySearch(act, admin);
+                            }
+                        });
+                    }
+                });
             return;
         }
         String memberName = ApiClient.s(identity, "linkedMemberName");
         String memberStatus = ApiClient.s(identity, "linkedMemberStatus");
+        String memberEmail = ApiClient.s(identity, "linkedMemberEmail");
         screen.line("Linked member: "
             + (memberName.isEmpty() ? email : memberName)
+            + (memberEmail.isEmpty() ? "" : ", " + memberEmail)
             + (memberStatus.isEmpty() ? "" : ", " + memberStatus));
         final boolean tagOn = ApiClient.b(identity, "showAdminTag");
         screen.line(tagOn
@@ -4185,12 +4199,128 @@ public final class AdminScreens {
                 }
             });
     }
+    private static Ui.Screen identitySearch(final MainActivity act,
+            final JSONObject admin) {
+        final String adminId = ApiClient.s(admin, "id");
+        final String adminEmail = ApiClient.s(admin, "email");
+        final Ui.Screen screen = new Ui.Screen(act, "Link a member account");
+        screen.hint("Search the public member by name or email. "
+            + "Then tap the member and confirm the name, email and "
+            + "status before linking to " + adminEmail + ".");
+        final EditText query = screen.field("Search member name or email",
+            Ui.INPUT_TEXT);
+        final android.widget.LinearLayout listBox =
+            new android.widget.LinearLayout(act);
+        listBox.setOrientation(android.widget.LinearLayout.VERTICAL);
+        final Ui.Action load = new Ui.Action() {
+            public void run() {
+                String q = query.getText().toString().trim();
+                if (q.isEmpty()) {
+                    screen.err("Type the member name or email first.");
+                    return;
+                }
+                screen.info("Searching. Please wait.");
+                ApiClient.get(act, "/api/admin/admins/"
+                    + ApiClient.enc(adminId)
+                    + "/identity-candidates?q=" + ApiClient.enc(q),
+                    true, new ApiClient.Callback() {
+                    public void onOk(JSONObject data) {
+                        if (!act.isCurrent(screen)) return;
+                        listBox.removeAllViews();
+                        JSONArray arr = ApiClient.arr(data, "candidates");
+                        if (arr.length() == 0) {
+                            addLine(act, listBox,
+                                "No member matches that search.");
+                        }
+                        for (int i = 0; i < arr.length(); i++) {
+                            final JSONObject c = arr.optJSONObject(i);
+                            if (c == null) continue;
+                            String label = ApiClient.s(c, "name") + ", "
+                                + ApiClient.s(c, "email") + ", "
+                                + ApiClient.s(c, "status")
+                                + (ApiClient.b(c, "emailVerified")
+                                    ? ", email verified"
+                                    : ", email not verified")
+                                + (ApiClient.s(c, "linkedAdminEmail").isEmpty()
+                                    ? "" : ", already linked to "
+                                        + ApiClient.s(c, "linkedAdminEmail"));
+                            addButton(act, listBox, label, new Ui.Action() {
+                                public void run() {
+                                    act.navShow(new Ui.Factory() {
+                                        public Ui.Screen create() {
+                                            return identityConfirm(
+                                                act, admin, c);
+                                        }
+                                    });
+                                }
+                            });
+                        }
+                        screen.info("");
+                        screen.announce(arr.length()
+                            + " members found.");
+                    }
+                    public void onError(ApiClient.ApiException e) {
+                        if (!act.isCurrent(screen)) return;
+                        if (!handle401(act, e)) screen.err(e.getMessage());
+                    }
+                });
+            }
+        };
+        screen.button("Search members", load);
+        screen.subheading("Members");
+        screen.add(listBox);
+        screen.placeStatus();
+        return screen;
+    }
+
+    private static Ui.Screen identityConfirm(final MainActivity act,
+            final JSONObject admin, final JSONObject member) {
+        final String adminId = ApiClient.s(admin, "id");
+        final Ui.Screen screen = new Ui.Screen(act, "Confirm member link");
+        screen.line("Admin: " + ApiClient.s(admin, "email"));
+        screen.line("Member name: " + ApiClient.s(member, "name"));
+        screen.line("Member email: " + ApiClient.s(member, "email"));
+        screen.line("Member status: " + ApiClient.s(member, "status"));
+        screen.line(ApiClient.b(member, "emailVerified")
+            ? "Member email is verified."
+            : "Member email is not verified, so this link cannot be made.");
+        if (!ApiClient.s(member, "linkedAdminEmail").isEmpty()) {
+            screen.line("Already linked to "
+                + ApiClient.s(member, "linkedAdminEmail")
+                + ". Unlink it there first.");
+        }
+        screen.hint("Only confirm if this is the same person. "
+            + "After linking, members see Admin with this name and "
+            + "this person's own profile changes apply at once.");
+        screen.button("Confirm link, " + ApiClient.s(member, "name")
+                + ", " + ApiClient.s(member, "email")
+                + ", " + ApiClient.s(member, "status"),
+            new Ui.Action() {
+                public void run() {
+                    JSONObject body = new JSONObject();
+                    try {
+                        body.put("userId", ApiClient.s(member, "id"));
+                        body.put("confirm", true);
+                    } catch (Exception ignored) {}
+                    identityAct(act, screen, "/api/admin/admins/"
+                        + ApiClient.enc(adminId) + "/link-identity", body, 2);
+                }
+            });
+        screen.placeStatus();
+        return screen;
+    }
+
     private static void identityAct(final MainActivity act,
             final Ui.Screen screen, String path, JSONObject body) {
+        identityAct(act, screen, path, body, 1);
+    }
+    private static void identityAct(final MainActivity act,
+            final Ui.Screen screen, String path, JSONObject body,
+            final int backs) {
         ApiClient.post(act, path, body, new ApiClient.Callback() {
             public void onOk(JSONObject data) {
                 String msg = ApiClient.s(data, "message");
-                act.navBack();
+                for (int i = 0; i < backs; i++) act.navBack();
                 if (!msg.isEmpty()) act.announceCurrent(msg);
             }
             public void onError(ApiClient.ApiException e) {

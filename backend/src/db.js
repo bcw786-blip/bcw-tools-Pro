@@ -647,7 +647,6 @@ export async function isAdminTaggedUser(env, userId) {
         WHERE a.linked_user_id = ? AND a.status = 'active'
           AND a.show_admin_tag = 1
           AND a.identity_confirmed_at IS NOT NULL
-          AND lower(a.email) = lower(u.email)
           AND u.email_verified_at IS NOT NULL`, userId);
     return Boolean(row);
   } catch { return false; }

@@ -53,6 +53,33 @@ const VOICE_MIME_TYPES = [
 ];
 const PAGE = 50;
 
+// Voice-note file storage (owner order 2026-12-18): when the
+// BCW_FILES bucket is bound, audio bytes live there and only the
+// key stays in D1; without the binding the old D1 base64 path is
+// the fallback, so nothing breaks before file storage is enabled.
+function b64ToBytes(b64){const bin=atob(b64);const out=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)out[i]=bin.charCodeAt(i);return out;}
+function bytesToB64(bytes){let bin="";const CH=0x8000;for(let i=0;i<bytes.length;i+=CH)bin+=String.fromCharCode.apply(null,bytes.subarray(i,i+CH));return btoa(bin);}
+async function storeVoiceAudio(env,id,voice){
+  if(env.BCW_FILES){
+    const key=`voice-notes/${id}.m4a`;
+    try{await env.BCW_FILES.put(key,b64ToBytes(voice.audioBase64),{httpMetadata:{contentType:voice.mime}});return{key,base64:null};}
+    catch(e){/* fall through to D1 */}
+  }
+  return{key:null,base64:voice.audioBase64};
+}
+async function deleteVoiceObjects(env,keys){
+  if(!env.BCW_FILES)return;
+  for(const k of keys||[]){if(k){try{await env.BCW_FILES.delete(k);}catch(e){}}}
+}
+async function voiceAudioBase64(env,row){
+  if(row.audio_base64)return row.audio_base64;
+  if(row.audio_key&&env.BCW_FILES){
+    const obj=await env.BCW_FILES.get(row.audio_key);
+    if(obj)return bytesToB64(new Uint8Array(await obj.arrayBuffer()));
+  }
+  return null;
+}
+
 let chatTablesReady = false;
 export async function ensureChatTables(env) {
   if (chatTablesReady) return;
@@ -125,6 +152,7 @@ export async function ensureChatTables(env) {
     "PRAGMA table_info(admin_thread_messages)");
   for (const [name, def] of Object.entries({
     audio_base64: "TEXT",
+    audio_key: "TEXT",
     audio_mime: "TEXT NOT NULL DEFAULT ''",
     audio_duration_ms: "INTEGER",
     audio_size_bytes: "INTEGER",
@@ -217,7 +245,6 @@ const PUBLIC_SELECT = `SELECT m.seq, m.id, m.user_id, m.body, m.created_at,
   LEFT JOIN admins a ON a.linked_user_id = m.user_id
     AND a.status = 'active' AND a.show_admin_tag = 1
     AND a.identity_confirmed_at IS NOT NULL
-    AND lower(a.email) = lower(u.email)
     AND u.email_verified_at IS NOT NULL
   WHERE m.deleted_at IS NULL`;
 
@@ -396,20 +423,22 @@ export async function publicChatReport(request, env, messageId) {
     + (voice && reason ? " Voice note attached." : "");
   const id = crypto.randomUUID();
   const now = nowIso();
+  const stored = voice ? await storeVoiceAudio(env, id, voice)
+    : { key: null, base64: null };
   try {
     await run(env,
       `INSERT INTO admin_thread_messages
          (id, user_id, sender_type, sender_name, body, created_at,
           read_by_user_at, kind, report_message_id, report_author_id,
           report_author_name, report_body, report_message_at,
-          audio_base64, audio_mime, audio_duration_ms,
+          audio_base64, audio_key, audio_mime, audio_duration_ms,
           audio_size_bytes)
        VALUES (?, ?, 'user', ?, ?, ?, ?, 'report', ?, ?, ?, ?, ?,
-         ?, ?, ?, ?)`,
+         ?, ?, ?, ?, ?)`,
       id, user.id, user.name, reportText, now, now, target.id,
       target.user_id, authorName, String(target.body || ""),
       target.created_at || "",
-      voice ? voice.audioBase64 : null,
+      stored.base64, stored.key,
       voice ? voice.mime : "",
       voice ? voice.durationMs : null,
       voice ? voice.sizeBytes : null);
@@ -450,7 +479,7 @@ const THREAD_COLS = "seq, id, user_id, sender_type, sender_admin_id, "
   + "audio_mime, audio_duration_ms, audio_size_bytes, "
   + "kind, report_message_id, report_author_id, report_author_name, "
   + "report_body, report_message_at, "
-  + "(audio_base64 IS NOT NULL AND audio_base64 != '') AS has_audio";
+  + "((audio_base64 IS NOT NULL AND audio_base64 != '') OR (audio_key IS NOT NULL AND audio_key != '')) AS has_audio";
 
 function threadOut(row) {
   const hasAudio = Boolean(row.has_audio)
@@ -571,16 +600,22 @@ export async function cleanupOldVoiceAudio(env, userId) {
   const cutoff = new Date(
     Date.now() - VOICE_RETENTION_DAYS * 24 * 60 * 60 * 1000,
   ).toISOString();
+  const oldRows = await all(env,
+    `SELECT audio_key FROM admin_thread_messages
+     WHERE user_id = ? AND audio_key IS NOT NULL AND audio_key != ''
+       AND created_at < ?`, userId, cutoff);
+  await deleteVoiceObjects(env, oldRows.map((r) => r.audio_key));
   await run(env,
     `UPDATE admin_thread_messages
-     SET audio_base64 = NULL, audio_mime = '', audio_size_bytes = NULL,
+     SET audio_base64 = NULL, audio_key = NULL, audio_mime = '', audio_size_bytes = NULL,
        body = CASE
          WHEN TRIM(body) = ''
            THEN 'Voice note (audio deleted after 90 days)'
          ELSE body || ' (voice note audio deleted after 90 days)'
        END
-     WHERE user_id = ? AND audio_base64 IS NOT NULL
-       AND audio_base64 != '' AND created_at < ?`,
+     WHERE user_id = ? AND ((audio_base64 IS NOT NULL
+       AND audio_base64 != '') OR (audio_key IS NOT NULL
+       AND audio_key != '')) AND created_at < ?`,
     userId, cutoff);
 }
 
@@ -867,14 +902,15 @@ async function insertVoice(env, userId, senderType, senderAdminId,
                            senderName, voice, readColumn) {
   const id = crypto.randomUUID();
   const now = nowIso();
+  const stored = await storeVoiceAudio(env, id, voice);
   await run(env,
     `INSERT INTO admin_thread_messages
        (id, user_id, sender_type, sender_admin_id, sender_name, body,
-        created_at, ${readColumn}, audio_base64, audio_mime,
+        created_at, ${readColumn}, audio_base64, audio_key, audio_mime,
         audio_duration_ms, audio_size_bytes)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     id, userId, senderType, senderAdminId, senderName, voice.caption,
-    now, now, voice.audioBase64, voice.mime, voice.durationMs,
+    now, now, stored.base64, stored.key, voice.mime, voice.durationMs,
     voice.sizeBytes);
   const row = await first(env,
     `SELECT ${THREAD_COLS} FROM admin_thread_messages WHERE id = ?`, id);
@@ -892,7 +928,8 @@ async function assertVoiceDailyLimit(env, userId, sizeBytes) {
        COALESCE(SUM(audio_size_bytes), 0) AS bytes
      FROM admin_thread_messages
      WHERE user_id = ? AND sender_type = 'user'
-       AND audio_base64 IS NOT NULL
+       AND ((audio_base64 IS NOT NULL AND audio_base64 != '')
+         OR (audio_key IS NOT NULL AND audio_key != ''))
        AND date(created_at, '+5 hours') = ?`,
     userId, pakistanDate());
   if ((today?.n || 0) >= VOICE_DAILY_MAX_COUNT
@@ -931,10 +968,14 @@ export async function adminChatVoiceReply(request, env, userId) {
     voice, "read_by_admin_at");
 }
 
-function audioOut(row) {
+async function audioOut(env, row) {
+  const audioBase64 = await voiceAudioBase64(env, row);
+  if (!audioBase64) {
+    throw new ApiError(404, "voice_not_found", "Voice note not found.");
+  }
   return ok({
     id: row.id,
-    audioBase64: row.audio_base64,
+    audioBase64,
     mimeType: row.audio_mime || "audio/mp4",
     audioMime: row.audio_mime || "audio/mp4",
     durationMs: row.audio_duration_ms || 0,
@@ -947,16 +988,17 @@ export async function adminThreadVoiceAudio(request, env, messageId) {
   const { user } = await requireApprovedUser(request, env);
   await ensureChatTables(env);
   const row = await first(env,
-    `SELECT id, audio_base64, audio_mime, audio_duration_ms,
+    `SELECT id, audio_base64, audio_key, audio_mime, audio_duration_ms,
        audio_size_bytes
      FROM admin_thread_messages
      WHERE id = ? AND user_id = ?
-       AND audio_base64 IS NOT NULL AND audio_base64 != ''`,
+       AND ((audio_base64 IS NOT NULL AND audio_base64 != '')
+         OR (audio_key IS NOT NULL AND audio_key != ''))`,
     messageId, user.id);
   if (!row) {
     throw new ApiError(404, "voice_not_found", "Voice note not found.");
   }
-  return audioOut(row);
+  return audioOut(env, row);
 }
 
 /** Admin downloads voice audio (chatModeration right). */
@@ -964,29 +1006,32 @@ export async function adminChatVoiceAudio(request, env, userId,
                                           messageId) {
   await requireChatAdmin(request, env);
   const row = await first(env,
-    `SELECT id, audio_base64, audio_mime, audio_duration_ms,
+    `SELECT id, audio_base64, audio_key, audio_mime, audio_duration_ms,
        audio_size_bytes
      FROM admin_thread_messages
      WHERE id = ? AND user_id = ?
-       AND audio_base64 IS NOT NULL AND audio_base64 != ''`,
+       AND ((audio_base64 IS NOT NULL AND audio_base64 != '')
+         OR (audio_key IS NOT NULL AND audio_key != ''))`,
     messageId, userId);
   if (!row) {
     throw new ApiError(404, "voice_not_found", "Voice note not found.");
   }
-  return audioOut(row);
+  return audioOut(env, row);
 }
 
 export async function adminChatDeleteThreadMessage(request, env,
                                                    userId, messageId) {
   await requireChatAdmin(request, env);
   const row = await first(env,
-    "SELECT id, (audio_base64 IS NOT NULL AND audio_base64 != '') "
+    "SELECT id, audio_key, ((audio_base64 IS NOT NULL AND audio_base64 != '') "
+    + "OR (audio_key IS NOT NULL AND audio_key != '')) "
     + "AS has_audio FROM admin_thread_messages "
     + "WHERE id = ? AND user_id = ?",
     messageId, userId);
   if (!row) {
     throw new ApiError(404, "message_not_found", "Message not found.");
   }
+  await deleteVoiceObjects(env, [row.audio_key]);
   await run(env, "DELETE FROM admin_thread_messages WHERE id = ?",
     messageId);
   await logSecurityEvent(env, "chat_thread_message_deleted",
@@ -1009,9 +1054,15 @@ export async function adminClearThread(request, env, userId) {
   if (!target) throw new ApiError(404, "user_not_found", "User not found.");
   const count = await first(env,
     `SELECT COUNT(*) AS n,
-       SUM(CASE WHEN audio_base64 IS NOT NULL AND audio_base64 != ''
+       SUM(CASE WHEN (audio_base64 IS NOT NULL AND audio_base64 != '')
+         OR (audio_key IS NOT NULL AND audio_key != '')
          THEN 1 ELSE 0 END) AS voice
      FROM admin_thread_messages WHERE user_id = ?`, userId);
+  const keyRows = await all(env,
+    `SELECT audio_key FROM admin_thread_messages
+     WHERE user_id = ? AND audio_key IS NOT NULL AND audio_key != ''`,
+    userId);
+  await deleteVoiceObjects(env, keyRows.map((r) => r.audio_key));
   await run(env,
     "DELETE FROM admin_thread_messages WHERE user_id = ?", userId);
   const deleted = Number(count?.n) || 0;
