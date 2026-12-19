@@ -63,7 +63,16 @@ CREATE TABLE IF NOT EXISTS users (
   profile_visibility TEXT,                 -- JSON, see above
   gps_city TEXT NOT NULL DEFAULT '',
   gps_lat REAL,
-  gps_lng REAL
+  gps_lng REAL,
+  -- Presence (2026-12-19): last authenticated request (throttled),
+  -- online = within 6 minutes. presence_visibility everyone
+  -- (default) | admins | nobody hides the member from other
+  -- members; the admin team always sees it in BCW Admin. On live
+  -- databases added additively by ensurePresenceColumns
+  -- (presence.js).
+  last_seen_at TEXT,
+  presence_visibility TEXT NOT NULL DEFAULT 'everyone'
+    CHECK (presence_visibility IN ('everyone', 'admins', 'nobody'))
 );
 CREATE INDEX IF NOT EXISTS idx_users_status ON users (status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_users_device ON users (device_id);
@@ -86,7 +95,12 @@ CREATE TABLE IF NOT EXISTS admins (
   created_at TEXT NOT NULL,
   created_by TEXT,
   last_login_at TEXT,
-  permissions TEXT                          -- JSON per-admin rights; NULL = defaults, owner = all
+  permissions TEXT,                         -- JSON per-admin rights; NULL = defaults, owner = all
+  -- Presence, same meaning as users (presence.js). Also added
+  -- additively on live databases.
+  last_seen_at TEXT,
+  presence_visibility TEXT NOT NULL DEFAULT 'everyone'
+    CHECK (presence_visibility IN ('everyone', 'admins', 'nobody'))
 );
 CREATE INDEX IF NOT EXISTS idx_admins_role ON admins (role, status);
 
@@ -370,3 +384,39 @@ CREATE INDEX IF NOT EXISTS idx_community_link
 INSERT OR IGNORE INTO settings (key, value, updated_at) VALUES
   ('community_whatsapp_mode', 'off', '1970-01-01T00:00:00.000Z'),
   ('community_youtube_mode', 'off', '1970-01-01T00:00:00.000Z');
+
+-- Push notifications (2026-12-19): FCM device tokens + per-account
+-- preferences. Also created additively by ensurePushTables
+-- (push.js). Firebase credentials are Worker secrets only
+-- (FIREBASE_PROJECT_ID / FIREBASE_CLIENT_EMAIL /
+-- FIREBASE_PRIVATE_KEY); nothing secret is stored here. A token
+-- re-registered by another account is reassigned to that account.
+CREATE TABLE IF NOT EXISTS push_tokens (
+  id TEXT PRIMARY KEY,
+  owner_type TEXT NOT NULL CHECK (owner_type IN ('user', 'admin')),
+  owner_id TEXT NOT NULL,
+  app TEXT NOT NULL CHECK (app IN ('public', 'admin')),
+  token TEXT NOT NULL UNIQUE,
+  platform TEXT NOT NULL DEFAULT 'android',
+  device_id TEXT NOT NULL DEFAULT '',
+  app_version TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  last_success_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_push_tokens_owner
+  ON push_tokens (owner_type, owner_id, app);
+
+-- Every notification kind defaults ON (public chat included).
+CREATE TABLE IF NOT EXISTS push_preferences (
+  owner_type TEXT NOT NULL CHECK (owner_type IN ('user', 'admin')),
+  owner_id TEXT NOT NULL,
+  app TEXT NOT NULL CHECK (app IN ('public', 'admin')),
+  public_chat INTEGER NOT NULL DEFAULT 1,
+  admin_thread INTEGER NOT NULL DEFAULT 1,
+  admin_alerts INTEGER NOT NULL DEFAULT 1,
+  approvals INTEGER NOT NULL DEFAULT 1,
+  updates INTEGER NOT NULL DEFAULT 1,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (owner_type, owner_id, app)
+);

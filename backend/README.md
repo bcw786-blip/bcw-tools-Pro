@@ -14,6 +14,9 @@ phone is off.
 | `src/admin.js` | Admin setup (once, owner)/login/recovery, admin team management (owner-only add/reset/disable/remove; team admins forced to set own password first log in), stats, users, approve/block/unblock, visits, settings (owner-only), recovery key, test email (owner-only), OTA publishing (owner-only) |
 | `src/email.js` | Brevo sending. Key saved by the admin in BCW Admin → Email Settings, stored AES-GCM-encrypted in D1 (derived from `CODE_PEPPER`); `BREVO_API_KEY` Worker secret is fallback only; sender name always `BCW` |
 | `src/db.js` | D1 helpers, settings, sessions, rate limiting, security events |
+| `src/presence.js` | Online/last-seen presence + visibility choice (everyone default / admins / nobody) |
+| `src/push.js` | FCM HTTP v1 sender (OAuth JWT), device tokens, notification preferences, trigger helpers |
+| `src/notifications.js` | Presence + push HTTP endpoints (register/unregister/preferences/status, owner update broadcast) |
 | `src/util.js` | PBKDF2 hashing (WebCrypto), tokens, validation, exact-substring search helpers, Pakistan-time dates |
 | `schema.sql` | D1 schema (safe to re-run) |
 | `wrangler.toml` | Worker config template — placeholders only, **no secrets** |
@@ -115,7 +118,8 @@ in `.dev.vars` returns email codes in API responses for local testing —
 | `GET /api/admin/email-settings` | — | `{email:{configured, keySource, senderName:"BCW", senderEmail}, message}` — never the key |
 | `POST`/`PUT /api/admin/email-settings` | `{brevoApiKey}` from BCW Admin; stored AES-GCM-encrypted in D1; empty keeps saved key | `{email, message}` |
 | `POST /api/admin/test-email` (alias `/api/admin/settings/test-email`) | `{to?}` defaults to admin email | `{sent, to, messageId, message}` |
-| `POST /api/admin/app/version` | `{version, build?, minSupportedVersion?, minNativeVersion?, bundleUrl?, bundleSha256?, mandatory?, releaseNotes?, manifest?}` | publishes OTA info |
+| `POST /api/admin/app/version` | `{version, build?, minSupportedVersion?, minNativeVersion?, bundleUrl?, bundleSha256?, mandatory?, releaseNotes?, manifest?, notify?}` | publishes OTA info; `notify:true` also sends the app-update push |
+| `POST /api/push/register` / `/unregister`, `GET\|POST /api/push/preferences`, `GET\|POST /api/push/status`, `POST /api/me/presence` | member push token/preferences/status + presence visibility; admin equivalents under `/api/admin/push/*` and `/api/admin/me/presence`; owner-only `POST /api/admin/push/broadcast-update` | see `docs/PRESENCE-PUSH.md` — periodic checks may stop only when `periodicChecksCanStop` is true |
 
 ### Content (approved users) & public
 

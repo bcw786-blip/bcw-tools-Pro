@@ -2,60 +2,87 @@
 
 The permanent version history users read in both apps:
 
-- **Update screen** ("New update available, version X"): shows the new
-  version's release notes, then **"Changes for you in this update"** —
-  every changelog entry newer than the user's installed version, newest
-  first. A user who skipped 2–3 updates and updates straight to the
-  latest sees all the in-between changes together.
-- **Account → "What's new / Previous updates"**: full history, newest
-  first, any time. Each version is one screen-reader swipe:
+- **Update screen** ("Update required, version X"): **"Changes for you
+  in this update"** — ONLY the pending entries the installed build has
+  not seen yet, up to the update being offered, newest first, each
+  once. A user who skipped 2–3 updates and updates straight to the
+  latest sees all the missed changes together. It never shows the
+  whole history, and never a release that has not been offered to
+  this app. The offered update's own entry is part of that list, so
+  release notes are not repeated separately.
+- **Account → "What's new and previous updates"**: full history,
+  newest first, any time. Each version is one screen-reader swipe:
   "Version X, date. Changes… Urdu…"
-- The update screen also has the same "What's new / Previous updates"
-  button for the full history.
+- The update screen's "What's new in this update" button opens the
+  same pending-only list, not the full history.
 
 ## Where the data lives
 
 `backend/src/changelog.js` is the canonical list, served from hosting:
 
-- `GET /api/app/changelog?installed=<versionCode>` → full list +
-  `changesSince` (entries newer than that installed build).
+- `GET /api/app/changelog?app=public|admin&installed=<versionCode>` →
+  full list + `changesSince` (pending entries for that app's
+  installed build).
 - `GET /api/app/apk?app=public|admin&installed=<versionCode>` → update
-  info + full `changelog` + cumulative `changesSince`.
-- `shell/src/Changelog.java` carries a bundled copy as offline fallback.
+  info + full `changelog` + pending `changesSince`, capped at the
+  update being offered to that app.
+- `shell/src/Changelog.java` carries a bundled copy as offline
+  fallback, with text identical to the backend list.
 
-Entries are keyed by `versionCode` and a `seq` (release order). The
-`INSTALLED_SEQ` map in `changelog.js` records which seq each shipped
-APK versionCode already includes — needed because OTA-era entries
-(1.4.0 chat, 1.4.1 visitors) shipped between shell vc6 and vc7, so a
-vc6 user must still see them when updating straight to latest.
+Entries are keyed by `versionCode` and a `seq` (release order).
+`changesSince(installed, app, target)` compares seq, not raw
+versionCode. The per-app `INSTALLED_SEQ` maps in `changelog.js`
+(mirrored in `Changelog.java`) record which seq each shipped APK
+versionCode already includes **for that app** — the apps have
+separate versionCodes, so the same number is a different release in
+each app (Admin vc34 = 2.5.9, public vc34 = 2.5.6; reading an Admin
+install with public numbers showed already-seen versions, fixed
+2026-12-19). The maps also cover OTA-era entries (1.4.0 chat, 1.4.1
+visitors) that shipped between shell vc6 and vc7, so a vc6 user must
+still see them when updating straight to latest. A missing installed
+versionCode returns an empty pending list, never the full history.
 
 ## Rule for every future release
 
 1. Add one entry at the **top** of `CHANGELOG` in
    `backend/src/changelog.js`: version, versionCode, next `seq`, date,
-   plain-language `changes` (English) + `changesUr` (Urdu).
-2. Add the new versionCode → seq pair to `INSTALLED_SEQ`.
-3. Mirror the entry in the bundled fallback in
+   plain-language `changes` (English) + `changesUr` (Urdu), following
+   the wording rule below.
+2. Add the new versionCode → seq pair to `INSTALLED_SEQ` **for the
+   app that changed**, and mirror that pair in `Changelog.java`.
+3. Mirror the entry, identical text, in the bundled fallback in
    `shell/src/Changelog.java`.
-4. Bump `VERSION_CODE`/`VERSION_NAME` in `shell/build-apk.py` (single
-   source for manifest + code), build both APKs, deploy the backend,
-   publish both APKs to the self-update endpoint with release notes
-   matching the new entry, push one batched GitHub commit.
+4. Bump only the changed app in `VERSIONS` in `shell/build-apk.py`
+   (single source for manifest + code), build that app, rebuild
+   `backend/dist/worker.js`, deploy the backend, publish that app's
+   APK to the self-update endpoint with release notes matching the
+   new entry, push one batched GitHub commit.
+5. Run `node backend/src/changelog.test.mjs` — it checks pending-list
+   behaviour per app, backend/bundled text consistency, and that no
+   entry carries internal wording.
 
-Never edit or delete old entries — users on old versions rely on them
-for the cumulative list.
+Never delete or reorder old entries, and never change their version,
+date or seq — users on old versions rely on them for the cumulative
+list. Wording may be cleaned to the plain problem/fix rule above,
+preserving the honest user-visible facts.
 
 
 ## Transparency policy (owner, 2026-12-17)
 
-Tell users everything fair: new features AND bugs fixed are listed
-plainly in the public changelog / What's new, as done so far; this
-builds trust. Exception: very minor changes, or owner-only /
-admin-only internal changes that are not relevant or appropriate for
-public users, need not be announced publicly - use judgement. Such
-owner items can be noted in admin-facing notes instead. Public
-release notes list public-facing changes plainly, including bug
-fixes; owner-only items stay out of public notes.
+Tell users everything fair: new features AND problems fixed are
+listed plainly in the public changelog / What's new; this builds
+trust. Wording rule (owner, 2026-12-19, applied to previous entries
+too): state plainly what problem users faced or could face and that
+it is fixed, like other apps' update notes — no internal, provider,
+method, code or server detail, and nothing that teaches outsiders
+how BCW is built. Keep the honest user-visible facts: limits that
+remain, features paused or coming soon, download sizes, privacy
+facts in plain words ("BCW's own system", data not going out).
+Exception: very minor changes, or owner-only / admin-only internal
+changes that are not relevant or appropriate for public users, need
+not be announced publicly — use judgement. Such owner items can be
+noted in admin-facing notes instead; admin-rights changes stay
+hidden so admins are not embarrassed.
 
 ## Per-app updates (owner rule, 2026-12-17)
 

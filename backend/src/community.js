@@ -25,6 +25,10 @@ import {
 import { requireApprovedUser } from "./auth.js";
 import { requirePermission, maskUserContact } from "./admin.js";
 import { resolveCountry, countryFields } from "./country.js";
+import {
+  notifyAdminApproval, notifyUserApproval, schedulePush,
+} from "./push.js";
+import { presenceOut, ensurePresenceColumns } from "./presence.js";
 
 export const MAX_PENDING_PER_USER = 3;
 const RECHECK_AFTER_MS = 24 * 60 * 60 * 1000;
@@ -397,7 +401,7 @@ function parseApproxMembers(value) {
  * Only while that section's mode is "on"; otherwise 403 coming soon
  * (English + Urdu). Max 3 pending submissions per user.
  */
-export async function submitCommunity(request, env) {
+export async function submitCommunity(request, env, ctx) {
   const { user } = await requireApprovedUser(request, env);
   // Approval-request block: plain English + Urdu rejection, before
   // rate limiting so a blocked user hears this message, not 429.
@@ -473,6 +477,16 @@ export async function submitCommunity(request, env) {
     user.id, now, now, check.ok ? 1 : 0);
   await logSecurityEvent(env, "community_submitted",
     `${type} ${link} by ${user.email}`, clientIp(request), user.id);
+  await schedulePush(ctx, notifyAdminApproval(env, {
+    permissionKey: "communityModeration",
+    title: type === "youtube_channel"
+      ? "YouTube channel waiting for approval"
+      : "WhatsApp group waiting for approval",
+    message: `${user.name || "A member"} submitted `
+      + `${check.ok ? check.name : (submittedName || "a link")} `
+      + "for approval.",
+    target: "community-approvals",
+  }));
   const row = await first(env,
     "SELECT * FROM community_submissions WHERE id = ?", id);
   return ok({
@@ -519,6 +533,7 @@ export async function adminListCommunity(request, env, url) {
   await ensureCommunityTable(env);
   // The join below names users.approval_requests_blocked.
   await ensureUsersApprovalBlockedColumn(env);
+  await ensurePresenceColumns(env);
   const status = cleanString(url.searchParams.get("status") || "pending", 20)
     .toLowerCase();
   if (!ADMIN_STATUSES.includes(status)) {
@@ -539,6 +554,8 @@ export async function adminListCommunity(request, env, url) {
     `SELECT c.*, u.name AS submitter_name, u.email AS submitter_email,
             u.whatsapp AS submitter_whatsapp,
             u.last_country AS submitter_last_country,
+            u.last_seen_at AS submitter_last_seen_at,
+            u.presence_visibility AS submitter_presence_visibility,
             u.approval_requests_blocked AS submitter_approval_blocked
        FROM community_submissions c
        LEFT JOIN users u ON u.id = c.user_id
@@ -555,6 +572,10 @@ export async function adminListCommunity(request, env, url) {
         phone: r.submitter_whatsapp || "",
         // Submitter's approval-request block state, so the
         // moderation item can show Block/Unblock approval requests.
+        presence: presenceOut({
+          last_seen_at: r.submitter_last_seen_at,
+          presence_visibility: r.submitter_presence_visibility,
+        }, "admin"),
         submitterApprovalBlocked: Boolean(r.submitter_approval_blocked),
         approvalBlocked: Boolean(r.submitter_approval_blocked),
         // Submitter country (not masked; country only, see country.js).
@@ -588,7 +609,7 @@ async function loadSubmission(env, id) {
   return row;
 }
 
-async function adminDecide(request, env, id, action) {
+async function adminDecide(request, env, id, action, ctx) {
   const admin = await requirePermission(request, env, "communityModeration");
   const row = await loadSubmission(env, id);
   const next = { approve: "approved", reject: "rejected", remove: "removed" }[action];
@@ -610,6 +631,18 @@ async function adminDecide(request, env, id, action) {
   await logSecurityEvent(env, `community_${next}`,
     `${row.type} ${row.link} by ${admin.email}`,
     clientIp(request), row.user_id);
+  if (action === "approve" || action === "reject") {
+    const label = row.verified_name || row.submitted_name || row.link;
+    await schedulePush(ctx, notifyUserApproval(env, {
+      userId: row.user_id,
+      title: action === "approve"
+        ? "Submission approved" : "Submission rejected",
+      message: action === "approve"
+        ? `${label} is approved and now shows in the list.`
+        : `${label} was rejected and will not be shown.`,
+      target: "community",
+    }));
+  }
   const fresh = await first(env,
     "SELECT * FROM community_submissions WHERE id = ?", id);
   const label = row.verified_name || row.submitted_name || row.link;
@@ -620,14 +653,14 @@ async function adminDecide(request, env, id, action) {
   };
   return ok({ submission: out(fresh), message: messages[action] });
 }
-export function adminApproveCommunity(request, env, id) {
-  return adminDecide(request, env, id, "approve");
+export function adminApproveCommunity(request, env, id, ctx) {
+  return adminDecide(request, env, id, "approve", ctx);
 }
-export function adminRejectCommunity(request, env, id) {
-  return adminDecide(request, env, id, "reject");
+export function adminRejectCommunity(request, env, id, ctx) {
+  return adminDecide(request, env, id, "reject", ctx);
 }
-export function adminRemoveCommunity(request, env, id) {
-  return adminDecide(request, env, id, "remove");
+export function adminRemoveCommunity(request, env, id, ctx) {
+  return adminDecide(request, env, id, "remove", ctx);
 }
 
 /**

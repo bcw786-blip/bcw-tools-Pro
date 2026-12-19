@@ -88,11 +88,26 @@ public final class ApiClient {
     private static String tokenKey() { return isAdmin() ? "bcw_admin_token" : "bcw_user_token"; }
     public static String token(Context ctx) { return prefs(ctx).getString(tokenKey(), ""); }
     public static void setToken(Context ctx, String token) {
+        String previous = token(ctx);
         if (token == null || token.isEmpty()) clearCache(ctx);
         SharedPreferences.Editor e = prefs(ctx).edit();
         if (token == null || token.isEmpty()) e.remove(tokenKey());
         else e.putString(tokenKey(), token);
         e.apply();
+        // Push registration follows the session: register on
+        // login, unregister on logout/block/401 (previous token
+        // captured above so the unregister call still
+        // authenticates). No Firebase yet = quiet no-op with the
+        // periodic fallback retained; see PushClient.
+        try {
+            if (token == null || token.isEmpty()) {
+                if (!previous.isEmpty()) {
+                    PushClient.unregister(ctx, previous);
+                }
+            } else if (!token.equals(previous)) {
+                PushClient.register(ctx);
+            }
+        } catch (Throwable ignored) {}
     }
     public static String pref(Context ctx, String key) { return prefs(ctx).getString(key, ""); }
     public static void putPref(Context ctx, String key, String value) {
@@ -388,8 +403,21 @@ public final class ApiClient {
                                      JSONObject body, boolean auth) throws ApiException {
         return request(ctx, method, path, body, auth, 10000);
     }
+    /** Request with an explicit session token (push unregister
+     *  after the stored token has already been cleared). */
+    public static JSONObject requestWithToken(Context ctx,
+            String method, String path, JSONObject body,
+            String authToken) throws ApiException {
+        return request(ctx, method, path, body, authToken, 10000);
+    }
     public static JSONObject request(Context ctx, String method, String path,
                                      JSONObject body, boolean auth,
+                                     int readTimeoutMs) throws ApiException {
+        return request(ctx, method, path, body,
+            auth ? token(ctx) : "", readTimeoutMs);
+    }
+    private static JSONObject request(Context ctx, String method, String path,
+                                     JSONObject body, String authToken,
                                      int readTimeoutMs) throws ApiException {
         HttpURLConnection c = null;
         try {
@@ -399,9 +427,9 @@ public final class ApiClient {
             c.setRequestMethod(method);
             c.setRequestProperty("Accept", "application/json");
             c.setRequestProperty("X-BCW-Client", APP_KIND + "/" + VERSION_NAME);
-            String token = token(ctx);
-            if (auth && !token.isEmpty()) {
-                c.setRequestProperty("Authorization", "Bearer " + token);
+            if (authToken != null && !authToken.isEmpty()) {
+                c.setRequestProperty("Authorization",
+                    "Bearer " + authToken);
             }
             if (body != null && !"GET".equals(method)) {
                 byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);

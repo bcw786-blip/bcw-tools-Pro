@@ -307,6 +307,9 @@ public final class AdminScreens {
 
     // ---------- dashboard ----------
     public static Ui.Screen dashboard(final MainActivity act) {
+        // Periodic alerts only until push is active (schedule
+        // stands down then); counts below refresh on every open
+        // and resume either way - the app-open safety check.
         AdminNotify.schedule(act);
         // Opened by tapping an admin notification: go to that section
         // once the dashboard is up (Back returns to the dashboard).
@@ -432,6 +435,23 @@ public final class AdminScreens {
         } else {
             addLine(act, body, "Notifications are allowed.");
         }
+        // BCW Signature Rise notification sound: this phone only,
+        // applies at once (NotificationSounds screen).
+        addLine(act, body, "BCW has its own notification sound, "
+            + "BCW Signature Rise, the same for admin messages "
+            + "and alerts, app updates and announcements. Choose "
+            + "BCW Signature Rise, phone default sound or silent "
+            + "for each kind, and preview the sound.");
+        addButton(act, body, "Notification sounds",
+            new Ui.Action() {
+                public void run() {
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return NotificationSounds.screen(act);
+                        }
+                    });
+                }
+            });
         JSONObject cats = ApiClient.obj(stats, "categories");
         // Counts on screen = seen: seed the alert baseline from them.
         AdminNotify.seedBaseline(act,
@@ -926,9 +946,37 @@ public final class AdminScreens {
             || "whatsapp-groups".equals(section)
             || "youtube-channels".equals(section)
             || "chat".equals(section)
+            || "chat-thread".equals(section)
+            || "public-chat".equals(section)
+            || "public-chat-moderation".equals(section)
+            || "visitors".equals(section)
+            || "admin-team".equals(section)
+            || "update".equals(section)
             || "approvals".equals(section);
     }
-    /** Screen for an admin notification tap (section extra). */
+    /** Screen for an admin notification tap (section/chat extras). */
+    public static Ui.Screen sectionScreen(final MainActivity act,
+                                          String section,
+                                          String chat) {
+        if ("chat-thread".equals(section)) {
+            BcwNotifications.clearGroup(act,
+                BcwNotifications.GROUP_ADMIN_MESSAGES);
+            JSONObject thread = new JSONObject();
+            try {
+                thread.put("userId", chat == null ? "" : chat);
+                thread.put("name", "Member");
+            } catch (Exception ignored) {}
+            return chatThread(act, thread);
+        }
+        if ("public-chat".equals(section)
+                || "public-chat-moderation".equals(section)) {
+            return publicChatModeration(act);
+        }
+        if ("visitors".equals(section)) return visits(act);
+        if ("admin-team".equals(section)) return team(act);
+        if ("update".equals(section)) return dashboard(act);
+        return sectionScreen(act, section);
+    }
     public static Ui.Screen sectionScreen(final MainActivity act,
                                           String section) {
         if (section == null) return null;
@@ -1775,6 +1823,8 @@ public final class AdminScreens {
         }
         List<String[]> rows = new ArrayList<String[]>();
         addRow(rows, "Name", ApiClient.s(user, "name"));
+        String presence = Presence.label(user);
+        if (!presence.isEmpty()) addRow(rows, "Presence", presence);
         addRow(rows, "Email", ApiClient.s(user, "email"));
         addRow(rows, "WhatsApp", ApiClient.s(user, "whatsapp"));
         // Country always, right after the contact fields: connection
@@ -1787,6 +1837,22 @@ public final class AdminScreens {
         String gender = PublicScreens.genderLabel(ApiClient.s(user, "gender"));
         addRow(rows, "Gender", gender.isEmpty() ? "Not set" : gender);
         addRow(rows, "Status", statusOf(user));
+        // Presence (nested or flattened, see Presence). Admin
+        // sees it regardless of the member's everyone/admins/
+        // nobody choice; the choice itself is shown too. These
+        // rows feed detail, View profile copy, copy this page
+        // and copy all users, so presence is copied as well.
+        String presenceVis = Presence.visibilityOf(user);
+        if (!presenceVis.isEmpty()) {
+            addRow(rows, "Online and last seen visible to",
+                Presence.visibilityLabel(presenceVis));
+        }
+        Boolean publicChatNotif =
+            Presence.publicChatNotificationsOf(user);
+        if (publicChatNotif != null) {
+            addRow(rows, "Public chat notifications",
+                publicChatNotif.booleanValue() ? "On" : "Off");
+        }
         addRow(rows, "Registered", ApiClient.fmtDate(
             firstNonEmpty(ApiClient.s(user, "createdAt"),
                 ApiClient.s(user, "registeredAt"))));
@@ -1920,6 +1986,8 @@ public final class AdminScreens {
         }
         List<String[]> rows = new ArrayList<String[]>();
         addRow(rows, "Name", ApiClient.s(user, "name"));
+        String presence = Presence.label(user);
+        if (!presence.isEmpty()) addRow(rows, "Presence", presence);
         addRow(rows, "Email", ApiClient.s(user, "email")
             + ", private, never public");
         addRow(rows, "WhatsApp", ApiClient.s(user, "whatsapp")
@@ -2069,7 +2137,8 @@ public final class AdminScreens {
                                     ApiClient.s(user, "name"),
                                     ApiClient.s(user, "email"), "User");
                                 String[] crow = userCountryRow(user);
-                                String rowLabel = name + ", "
+                                String rowLabel = name
+                                    + Presence.suffix(user) + ", "
                                     + ApiClient.fmtDate(firstNonEmpty(
                                         ApiClient.s(user, "createdAt"),
                                         ApiClient.s(user, "registeredAt")))
@@ -2428,6 +2497,10 @@ public final class AdminScreens {
                 ApiClient.s(v, "country"), "");
             addRow(rows, country[0], country[1]);
             addRow(rows, "Visit time", ApiClient.fmtDate(ApiClient.s(v, "visitedAt")));
+            String presence = Presence.label(v);
+            if (!presence.isEmpty()) {
+                addRow(rows, "Presence", presence);
+            }
             addRow(rows, "Status", ApiClient.s(v, "userStatus"));
             addRow(rows, "Registered",
                 ApiClient.fmtDate(ApiClient.s(v, "registeredAt")));
@@ -2464,7 +2537,9 @@ public final class AdminScreens {
         StringBuilder sb = new StringBuilder();
         if (!ApiClient.s(v, "userId").isEmpty()) {
             sb.append(firstNonEmpty(ApiClient.s(v, "name"),
-                ApiClient.s(v, "email"), "Account holder")).append(", account holder");
+                ApiClient.s(v, "email"), "Account holder"))
+                .append(Presence.suffix(v))
+                .append(", account holder");
             if (!visitTime.isEmpty()) sb.append(". Visit time: ").append(visitTime);
             String registered = ApiClient.fmtDate(ApiClient.s(v, "registeredAt"));
             if (!registered.isEmpty()) sb.append(". Registered: ").append(registered);
@@ -2799,10 +2874,12 @@ public final class AdminScreens {
             public void run() {
                 if (stopped[0]) return;
                 if (act.isCurrent(screen)) load.run();
-                handler.postDelayed(poll[0], 30000);
+                handler.postDelayed(poll[0],
+                    PushClient.chatPollIntervalMs(act, 30000));
             }
         };
-        handler.postDelayed(poll[0], 30000);
+        handler.postDelayed(poll[0],
+                    PushClient.chatPollIntervalMs(act, 30000));
         screen.onHide = new Runnable() {
             public void run() {
                 stopped[0] = true;
@@ -2813,7 +2890,8 @@ public final class AdminScreens {
             public void run() {
                 stopped[0] = false;
                 handler.removeCallbacks(poll[0]);
-                handler.postDelayed(poll[0], 30000);
+                handler.postDelayed(poll[0],
+                    PushClient.chatPollIntervalMs(act, 30000));
                 load.run();
             }
         };
@@ -2837,6 +2915,7 @@ public final class AdminScreens {
                         final JSONObject thread = threads.optJSONObject(idx);
                         if (thread == null) continue;
                         String label = ApiClient.s(thread, "name")
+                            + Presence.suffix(thread)
                             + ". " + countryLine(thread, "", "", "")
                             + ", last message "
                             + ApiClient.fmtDate(ApiClient.s(thread, "lastMessageAt"));
@@ -2887,6 +2966,10 @@ public final class AdminScreens {
         screen.hint("Long press a message for options: copy, or "
             + "delete it for everyone.");
         screen.line(countryLine(thread, "", "", ""));
+        String threadPresence = Presence.label(thread);
+        if (!threadPresence.isEmpty()) {
+            screen.line(userName + ": " + threadPresence);
+        }
         final Button[] olderBtn = new Button[1];
         olderBtn[0] = screen.button("Load older messages", new Ui.Action() {
             public void run() {
@@ -3088,10 +3171,12 @@ public final class AdminScreens {
             public void run() {
                 if (state.stopped) return;
                 fetchNew.run();
-                handler.postDelayed(poll[0], 10000);
+                handler.postDelayed(poll[0],
+                    PushClient.chatPollIntervalMs(act, 10000));
             }
         };
-        handler.postDelayed(poll[0], 10000);
+        handler.postDelayed(poll[0],
+                    PushClient.chatPollIntervalMs(act, 10000));
         screen.onHide = new Runnable() {
             public void run() {
                 state.stopped = true;
@@ -3106,7 +3191,8 @@ public final class AdminScreens {
                 threadState.put(screen, state);
                 if (state.voice != null) state.voice.refresh();
                 handler.removeCallbacks(poll[0]);
-                handler.postDelayed(poll[0], 10000);
+                handler.postDelayed(poll[0],
+                    PushClient.chatPollIntervalMs(act, 10000));
                 fetchNew.run();
             }
         };
@@ -3193,7 +3279,8 @@ public final class AdminScreens {
             String userId) {
         String senderLabel = ApiClient.s(m, "senderLabel");
         final String who = "admin".equals(ApiClient.s(m, "senderType"))
-            ? (senderLabel.isEmpty() ? "Admin team" : senderLabel) : userName;
+            ? (senderLabel.isEmpty() ? "Admin team" : senderLabel)
+            : userName + Presence.suffix(m);
         String date = ApiClient.fmtDate(ApiClient.s(m, "createdAt"));
         final boolean voice = VoiceNote.isVoice(m);
         final String body = ApiClient.s(m, "body");
@@ -3430,15 +3517,47 @@ public final class AdminScreens {
                             }
                         });
                 }
-                handler.postDelayed(poll[0], 10000);
+                handler.postDelayed(poll[0],
+                    PushClient.chatPollIntervalMs(act, 10000));
             }
         };
-        handler.postDelayed(poll[0], 10000);
+        handler.postDelayed(poll[0],
+                    PushClient.chatPollIntervalMs(act, 10000));
         screen.onHide = new Runnable() {
             public void run() {
                 state.stopped = true;
                 handler.removeCallbacks(poll[0]);
                 threadState.remove(screen);
+            }
+        };
+        screen.onResume = new Runnable() {
+            public void run() {
+                // Fetch on resume always (push or no push); the
+                // repeating poll slows while push is active.
+                state.stopped = false;
+                threadState.put(screen, state);
+                handler.removeCallbacks(poll[0]);
+                handler.postDelayed(poll[0],
+                    PushClient.chatPollIntervalMs(act, 10000));
+                if (state.lastSeq > 0) {
+                    ApiClient.get(act,
+                        "/api/admin/chat/public?after=" + state.lastSeq,
+                        true, new ApiClient.Callback() {
+                            public void onOk(JSONObject data) {
+                                if (state.stopped
+                                        || !act.isCurrent(screen)) {
+                                    return;
+                                }
+                                appendModeration(act, screen, anchor,
+                                    ApiClient.arr(data, "messages"),
+                                    true);
+                            }
+                            public void onError(
+                                    ApiClient.ApiException e) {
+                                /* silent; poll retries */
+                            }
+                        });
+                }
             }
         };
         return screen;
@@ -3471,9 +3590,10 @@ public final class AdminScreens {
                         ? replyBody.trim().substring(0, 160) + "..."
                         : replyBody.trim())
                     + "\". Message: ";
-            final String labelBase = name + ", "
+            final String labelRest = ", "
                 + ApiClient.fmtDate(ApiClient.s(m, "createdAt"))
                 + ": " + quote + ApiClient.s(m, "body");
+            final String presenceSuffix = Presence.suffix(m);
             final boolean[] muted = {ApiClient.b(m, "muted")};
             final android.widget.TextView line = Ui.lineText(act, "");
             // One swipe stop; long press for Copy / Delete for
@@ -3481,8 +3601,9 @@ public final class AdminScreens {
             final Runnable paintLine = new Runnable() {
                 public void run() {
                     line.setText(ChatOptions.hint(name
+                        + presenceSuffix
                         + (muted[0] ? ", muted in public chat" : "")
-                        + labelBase.substring(name.length())));
+                        + labelRest));
                 }
             };
             paintLine.run();
@@ -4105,7 +4226,7 @@ public final class AdminScreens {
             tag = ApiClient.b(identity, "showAdminTag")
                 ? ", Admin tag on" : ", ordinary member";
         }
-        return ApiClient.s(a, "email") + ", "
+        return ApiClient.s(a, "email") + Presence.suffix(a) + ", "
             + ("owner".equals(ApiClient.s(a, "role")) ? "owner" : "team admin")
             + ", " + ("disabled".equals(ApiClient.s(a, "status"))
                 ? "disabled" : "active") + tag;
@@ -4164,6 +4285,7 @@ public final class AdminScreens {
         String memberEmail = ApiClient.s(identity, "linkedMemberEmail");
         screen.line("Linked member: "
             + (memberName.isEmpty() ? email : memberName)
+            + Presence.suffix(identity)
             + (memberEmail.isEmpty() ? "" : ", " + memberEmail)
             + (memberStatus.isEmpty() ? "" : ", " + memberStatus));
         final boolean tagOn = ApiClient.b(identity, "showAdminTag");
@@ -4235,7 +4357,8 @@ public final class AdminScreens {
                         for (int i = 0; i < arr.length(); i++) {
                             final JSONObject c = arr.optJSONObject(i);
                             if (c == null) continue;
-                            String label = ApiClient.s(c, "name") + ", "
+                            String label = ApiClient.s(c, "name")
+                                + Presence.suffix(c) + ", "
                                 + ApiClient.s(c, "email") + ", "
                                 + ApiClient.s(c, "status")
                                 + (ApiClient.b(c, "emailVerified")
@@ -4436,6 +4559,8 @@ public final class AdminScreens {
         if (!created.isEmpty()) screen.line("Created: " + created);
         String lastLogin = ApiClient.fmtDate(ApiClient.s(admin, "lastLoginAt"));
         if (!lastLogin.isEmpty()) screen.line("Last login: " + lastLogin);
+        String presence = Presence.label(admin);
+        if (!presence.isEmpty()) screen.line("Presence: " + presence);
         screen.placeStatus();
         if ("owner".equals(ApiClient.s(admin, "role"))) {
             identitySection(act, screen, admin);

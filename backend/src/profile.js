@@ -41,6 +41,14 @@ import {
 import { requireApprovedUser } from "./auth.js";
 import { requirePermission, maskUserContact, recognizedAdminForUser, adminTagForUser } from "./admin.js";
 import { resolveCountry, countryFields } from "./country.js";
+import {
+  presenceOut, ensurePresenceColumns, isPresenceVisibility,
+  setUserPresenceVisibility,
+} from "./presence.js";
+import {
+  notifyAdminApproval, notifyUserApproval, schedulePush,
+  getPushPreferences, setPushPreferences,
+} from "./push.js";
 
 export const QUALIFICATION_MAX = 120;
 export const ABOUT_ME_MAX = 500;
@@ -94,7 +102,8 @@ export function currentProfileValues(user) {
 }
 
 /** Own profile: everything, including the private contact fields. */
-function myProfileOut(user, pendingRequest = null, adminTag = false) {
+function myProfileOut(user, pendingRequest = null, adminTag = false,
+    publicChatNotifications = true) {
   const visibility = parseProfileVisibility(user.profile_visibility);
   return {
     id: user.id,
@@ -113,6 +122,10 @@ function myProfileOut(user, pendingRequest = null, adminTag = false) {
     profileVisibility: visibility,
     // True only while the owner shows this member with an Admin tag.
     adminTag: Boolean(adminTag),
+    // Own presence + visibility choice (everyone|admins|nobody).
+    presence: presenceOut(user, "self"),
+    presenceVisibility: presenceOut(user, "self").visibility,
+    publicChatNotifications: Boolean(publicChatNotifications),
     // Bundled changes waiting for admin approval, or null. The
     // fields above are the current approved values, not these.
     pendingRequest,
@@ -127,7 +140,10 @@ function myProfileOut(user, pendingRequest = null, adminTag = false) {
 function publicProfileOut(user, adminTag = false) {
   const visibility = parseProfileVisibility(user.profile_visibility);
   const out = { id: user.id, name: user.name, isSelf: false,
-    adminTag: Boolean(adminTag) };
+    adminTag: Boolean(adminTag),
+    // Presence under the member's own choice: hidden (visible:
+    // false, no last-seen) when they chose admins or nobody.
+    presence: presenceOut(user, "public") };
   const fields = {
     qualification: user.qualification || "",
     aboutMe: user.about_me || "",
@@ -151,6 +167,7 @@ function publicProfileOut(user, adminTag = false) {
 
 async function freshUser(env, userId) {
   await ensureUsersProfileColumns(env);
+  await ensurePresenceColumns(env);
   return (await getUserById(env, userId)) || null;
 }
 
@@ -319,7 +336,7 @@ export async function pendingProfileRequest(env, userId) {
  * submitted back at its current value is withdrawn. Returns
  * { request, withdrew } — request is null when nothing is waiting.
  */
-export async function submitProfileChanges(env, user, submitted) {
+export async function submitProfileChanges(env, user, submitted, ctx) {
   await ensureUsersProfileColumns(env);
   await migrateLegacyNameChanges(env, user.id);
   const current = currentProfileValues(
@@ -364,6 +381,15 @@ export async function submitProfileChanges(env, user, submitted) {
         + "status, created_at, updated_at) "
         + "VALUES (?, ?, ?, 'pending', ?, ?)",
         id, user.id, JSON.stringify(changes), now, now);
+      // New bundled request (not an edit of a waiting one): alert
+      // admins who can approve. Push is a no-op until FCM is set up.
+      await schedulePush(ctx, notifyAdminApproval(env, {
+        permissionKey: "approveUsers",
+        title: "Profile approval waiting",
+        message: `${user.name || "A member"} sent profile changes `
+          + "for approval.",
+        target: "profile-approvals",
+      }));
       return {
         request: pendingOut(await rawPendingRow(env, user.id)),
         withdrew: false,
@@ -484,7 +510,9 @@ export async function myProfile(request, env) {
   const pendingRequest = await pendingProfileRequest(env, user.id);
   return ok({
     profile: myProfileOut(fresh, pendingRequest,
-      await adminTagForUser(env, user.id)),
+      await adminTagForUser(env, user.id),
+      (await getPushPreferences(env, "user", user.id, "public"))
+        .publicChat),
     user: publicUser(fresh),
     pendingRequest,
     approvalBlocked: await approvalBlockedFor(env, user.id),
@@ -569,7 +597,7 @@ function visibilityField(body, currentRaw) {
  * approval. Visibility choices in the same body apply immediately.
  * A first-ever gender also applies immediately (not a change).
  */
-export async function saveMyProfile(request, env) {
+export async function saveMyProfile(request, env, ctx) {
   const { user } = await requireApprovedUser(request, env);
   await rateLimit(env, `profile:${user.id}`, 60, 3600);
   const current = await freshUser(env, user.id);
@@ -634,6 +662,25 @@ export async function saveMyProfile(request, env) {
   }
 
   const visibility = visibilityField(body, current.profile_visibility);
+  // Presence visibility is a privacy choice: applies at once in
+  // applyImmediate below, never waits for profile approval.
+  const presenceVisibilityInput = body.presenceVisibility !== undefined
+    ? body.presenceVisibility : body.presence_visibility;
+  const publicChatNotificationsInput =
+    body.publicChatNotifications !== undefined
+      ? body.publicChatNotifications
+      : body.public_chat_notifications;
+  if (publicChatNotificationsInput !== undefined
+      && typeof publicChatNotificationsInput !== "boolean") {
+    throw new ApiError(400, "notification_choice_invalid",
+      "Choose On or Off for public chat notifications.");
+  }
+  if (presenceVisibilityInput !== undefined
+      && !isPresenceVisibility(presenceVisibilityInput)) {
+    throw new ApiError(400, "presence_visibility_invalid",
+      "Choose who can see when you are online: everyone, admins "
+      + "or nobody.");
+  }
   const hasChanges = Object.entries(submitted)
     .some(([field, value]) => value !== currentValues[field]);
 
@@ -647,6 +694,14 @@ export async function saveMyProfile(request, env) {
          gender = COALESCE(NULLIF(?, ''), gender), updated_at = ?
        WHERE id = ?`,
       JSON.stringify(visibility), initialGender, nowIso(), user.id);
+    if (presenceVisibilityInput !== undefined) {
+      await setUserPresenceVisibility(env, user.id,
+        String(presenceVisibilityInput).trim().toLowerCase());
+    }
+    if (publicChatNotificationsInput !== undefined) {
+      await setPushPreferences(env, "user", user.id, "public",
+        { publicChat: publicChatNotificationsInput });
+    }
   };
   if (submitted.name !== undefined
       && submitted.name !== currentValues.name) {
@@ -679,7 +734,7 @@ export async function saveMyProfile(request, env) {
       recognizedAdmin);
   } else {
     ({ request: pendingRequest, withdrew } =
-      await submitProfileChanges(env, current, submitted));
+      await submitProfileChanges(env, current, submitted, ctx));
   }
   const fresh = await getUserById(env, user.id);
   if (initialGender) await refreshSearchText(env, fresh);
@@ -699,7 +754,9 @@ export async function saveMyProfile(request, env) {
         + "پروفائل محفوظ ہو گئی۔";
   return ok({
     profile: myProfileOut(fresh, pendingRequest,
-      await adminTagForUser(env, user.id)),
+      await adminTagForUser(env, user.id),
+      (await getPushPreferences(env, "user", user.id, "public"))
+        .publicChat),
     user: publicUser(fresh),
     pendingRequest,
     message,
@@ -719,6 +776,7 @@ export async function memberProfile(request, env, userId) {
   const profile = publicProfileOut(target,
     await adminTagForUser(env, target.id));
   profile.isSelf = target.id === user.id;
+  if (profile.isSelf) profile.presence = presenceOut(target, "self");
   return ok({ profile });
 }
 
@@ -727,10 +785,13 @@ export async function memberProfile(request, env, userId) {
 export async function adminProfileApprovals(request, env) {
   const admin = await requirePermission(request, env, "approveUsers");
   await ensureUsersProfileColumns(env);
+  await ensurePresenceColumns(env);
   await migrateLegacyNameChanges(env);
   const rows = await all(env,
     `SELECT r.*, u.name AS current_name, u.email AS email,
-       u.whatsapp AS whatsapp, u.last_country AS last_country
+       u.whatsapp AS whatsapp, u.last_country AS last_country,
+       u.last_seen_at AS last_seen_at,
+       u.presence_visibility AS presence_visibility
      FROM profile_change_requests r JOIN users u ON u.id = r.user_id
      WHERE r.status = 'pending' ORDER BY r.created_at ASC LIMIT 200`);
   return ok({
@@ -745,12 +806,13 @@ export async function adminProfileApprovals(request, env) {
       ...countryFields(resolveCountry({
         connectionCode: r.last_country, whatsapp: r.whatsapp,
       })),
+      presence: presenceOut(r, "admin"),
     }, admin)),
     pendingCount: rows.length,
   });
 }
 
-async function decideProfileApproval(request, env, id, approve) {
+async function decideProfileApproval(request, env, id, approve, ctx) {
   const admin = await requirePermission(request, env, "approveUsers");
   await ensureUsersProfileColumns(env);
   await migrateLegacyNameChanges(env);
@@ -785,6 +847,15 @@ async function decideProfileApproval(request, env, id, approve) {
   await logSecurityEvent(env,
     approve ? "profile_approval_approved" : "profile_approval_rejected",
     `${target.name} (${fields}) by ${admin.email}`, "", row.user_id);
+  await schedulePush(ctx, notifyUserApproval(env, {
+    userId: row.user_id,
+    title: approve ? "Profile approved" : "Profile request rejected",
+    message: approve
+      ? "Your profile changes are approved and now showing."
+      : "Your profile request was rejected. Your profile stays "
+        + "as it was.",
+    target: "profile",
+  }));
   return ok({
     message: approve
       ? `Profile approved for ${changes.name ? changes.name.new : target.name}. `
@@ -793,9 +864,9 @@ async function decideProfileApproval(request, env, id, approve) {
         + "The profile stays as it was.",
   });
 }
-export function adminApproveProfileApproval(request, env, id) {
-  return decideProfileApproval(request, env, id, true);
+export function adminApproveProfileApproval(request, env, id, ctx) {
+  return decideProfileApproval(request, env, id, true, ctx);
 }
-export function adminRejectProfileApproval(request, env, id) {
-  return decideProfileApproval(request, env, id, false);
+export function adminRejectProfileApproval(request, env, id, ctx) {
+  return decideProfileApproval(request, env, id, false, ctx);
 }

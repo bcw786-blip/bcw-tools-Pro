@@ -17,6 +17,8 @@ import * as namechange from "./namechange.js";
 import * as profile from "./profile.js";
 import * as community from "./community.js";
 import * as voiceroom from "./voiceroom.js";
+import * as notifications from "./notifications.js";
+import { fcmConfigured } from "./push.js";
 import { CHANGELOG, changesSince } from "./changelog.js";
 
 // ---------- CORS ----------
@@ -57,6 +59,10 @@ async function publicSettings(env) {
     communityYoutubeMode: communityModes.youtube_channel,
     communityModes,
     featureStates: await getFeatureStates(env),
+    // Push: only whether FCM is set up on the server (never secret
+    // values). Periodic checks may stop only when this is true AND
+    // this device's token is registered (POST /api/push/status).
+    pushConfigured: fcmConfigured(env),
   });
 }
 
@@ -355,12 +361,18 @@ async function appApkInfo(env, request) {
     downloadUrl: info.downloadUrl ? String(info.downloadUrl)
       : `https://bcw-tools-pro-api.bcw786.workers.dev/api/app/apk-file?app=${app}`,
     releaseNotes: info.releaseNotes ? String(info.releaseNotes) : "",
-    // Cumulative history: full list, plus only the entries newer than
-    // the caller's installed versionCode (?installed=7) so a user who
-    // skipped updates sees every in-between change on the update screen.
+    releaseNotesUr: info.releaseNotesUr ? String(info.releaseNotesUr) : "",
+    // Cumulative pending list for the update screen: only the entries
+    // this app's installed build (?installed=<vc>) has not seen yet, up
+    // to the update being offered here. Per-app versionCodes differ, so
+    // the app kind and target versionCode both matter; a user who
+    // skipped updates sees every missed change together, once each,
+    // and never the whole history or a release not offered to this app.
+    // The full list stays for the Account What's new screen.
     changelog: CHANGELOG,
     changesSince: changesSince(
-      new URL(request.url).searchParams.get("installed")),
+      new URL(request.url).searchParams.get("installed"), app,
+      info.versionCode),
     publishedAt: info.publishedAt ? String(info.publishedAt) : null,
     mandatory: Boolean(info.mandatory),
   });
@@ -428,13 +440,17 @@ async function appApkFile(env, request) {
   });
 }
 
-// Public changelog: full version history, newest first. ?installed=<vc>
-// also returns changesSince for the cumulative update screen.
+// Public changelog: full version history, newest first, for the
+// Account What's new screen. ?app=public|admin&installed=<vc> also
+// returns changesSince: only the entries that app's installed build
+// has not seen yet (per-app versionCodes, see changelog.js).
 async function appChangelog(request) {
-  const installed = new URL(request.url).searchParams.get("installed");
+  const params = new URL(request.url).searchParams;
+  const app = otaApp(request);
   return ok({
+    app,
     changelog: CHANGELOG,
-    changesSince: changesSince(installed),
+    changesSince: changesSince(params.get("installed"), app),
     latest: CHANGELOG[0] || null,
   });
 }
@@ -446,7 +462,7 @@ const routes = [
   ["GET", /^\/api\/settings$/, (req, env) => publicSettings(env)],
 
   ["POST", /^\/api\/auth\/register$/, auth.register],
-  ["POST", /^\/api\/auth\/verify$/, auth.verify],
+  ["POST", /^\/api\/auth\/verify$/, (req, env, url, m, ctx) => auth.verify(req, env, ctx)],
   ["POST", /^\/api\/auth\/resend$/, auth.resend],
   ["POST", /^\/api\/auth\/login$/, auth.login],
   ["POST", /^\/api\/auth\/forgot$/, auth.forgot],
@@ -482,7 +498,7 @@ const routes = [
   ["GET", /^\/api\/admin\/stats$/, admin.adminStats],
   ["GET", /^\/api\/admin\/users$/, (req, env, url) => admin.adminUsers(req, env, url)],
   ["GET", /^\/api\/admin\/users\/([^/]+)$/, (req, env, url, m) => admin.adminUserDetail(req, env, decodeURIComponent(m[1]))],
-  ["POST", /^\/api\/admin\/users\/([^/]+)\/approve$/, (req, env, url, m) => admin.adminApprove(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/admin\/users\/([^/]+)\/approve$/, (req, env, url, m, ctx) => admin.adminApprove(req, env, decodeURIComponent(m[1]), ctx)],
   ["POST", /^\/api\/admin\/users\/([^/]+)\/block$/, (req, env, url, m) => admin.adminBlock(req, env, decodeURIComponent(m[1]))],
   ["POST", /^\/api\/admin\/users\/([^/]+)\/unblock$/, (req, env, url, m) => admin.adminUnblock(req, env, decodeURIComponent(m[1]))],
   ["POST", /^\/api\/admin\/users\/([^/]+)\/mark-email-verified$/, (req, env, url, m) => admin.adminMarkEmailVerified(req, env, decodeURIComponent(m[1]))],
@@ -497,32 +513,56 @@ const routes = [
   ["GET", /^\/api\/admin\/email-settings$/, admin.adminGetEmailSettings],
   ["POST", /^\/api\/admin\/email-settings$/, admin.adminSaveEmailSettings],
   ["PUT", /^\/api\/admin\/email-settings$/, admin.adminSaveEmailSettings],
-  ["POST", /^\/api\/admin\/app\/version$/, admin.adminSetAppVersion],
+  ["POST", /^\/api\/admin\/app\/version$/, (req, env, url, m, ctx) => admin.adminSetAppVersion(req, env, ctx)],
 
   ["GET", /^\/api\/chat\/public$/, (req, env, url) => chat.publicChatList(req, env, url)],
-  ["POST", /^\/api\/chat\/public$/, chat.publicChatSend],
-  ["POST", /^\/api\/chat\/public\/([^/]+)\/report$/, (req, env, url, m) => chat.publicChatReport(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/chat\/public$/, (req, env, url, m, ctx) => chat.publicChatSend(req, env, ctx)],
+  ["POST", /^\/api\/chat\/public\/([^/]+)\/report$/, (req, env, url, m, ctx) => chat.publicChatReport(req, env, decodeURIComponent(m[1]), ctx)],
   ["GET", /^\/api\/chat\/admin-thread$/, (req, env, url) => chat.adminThreadList(req, env, url)],
-  ["POST", /^\/api\/chat\/admin-thread$/, chat.adminThreadSend],
-  ["POST", /^\/api\/chat\/admin-thread\/voice$/, chat.adminThreadVoiceSend],
+  ["POST", /^\/api\/chat\/admin-thread$/, (req, env, url, m, ctx) => chat.adminThreadSend(req, env, ctx)],
+  ["POST", /^\/api\/chat\/admin-thread\/voice$/, (req, env, url, m, ctx) => chat.adminThreadVoiceSend(req, env, ctx)],
   ["GET", /^\/api\/chat\/admin-thread\/messages\/([^/]+)\/audio$/, (req, env, url, m) => chat.adminThreadVoiceAudio(req, env, decodeURIComponent(m[1]))],
   ["GET", /^\/api\/chat\/summary$/, chat.chatSummary],
+
+  // Presence + push (notifications.js / push.js / presence.js).
+  // Member tokens are public-app only, admin tokens admin-app only
+  // (taken from the session). Broadcast is owner-only.
+  ["GET", /^\/api\/push\/config$/, notifications.pushConfig],
+  ["POST", /^\/api\/push\/register$/, notifications.userPushRegister],
+  ["POST", /^\/api\/push\/unregister$/, notifications.userPushUnregister],
+  ["GET", /^\/api\/push\/preferences$/, notifications.userPushPreferences],
+  ["POST", /^\/api\/push\/preferences$/, notifications.userPushPreferences],
+  ["PUT", /^\/api\/push\/preferences$/, notifications.userPushPreferences],
+  ["GET", /^\/api\/push\/status$/, notifications.userPushStatus],
+  ["POST", /^\/api\/push\/status$/, notifications.userPushStatus],
+  ["POST", /^\/api\/me\/presence$/, notifications.userSetPresence],
+  ["PUT", /^\/api\/me\/presence$/, notifications.userSetPresence],
+  ["POST", /^\/api\/admin\/push\/register$/, notifications.adminPushRegister],
+  ["POST", /^\/api\/admin\/push\/unregister$/, notifications.adminPushUnregister],
+  ["GET", /^\/api\/admin\/push\/preferences$/, notifications.adminPushPreferences],
+  ["POST", /^\/api\/admin\/push\/preferences$/, notifications.adminPushPreferences],
+  ["PUT", /^\/api\/admin\/push\/preferences$/, notifications.adminPushPreferences],
+  ["GET", /^\/api\/admin\/push\/status$/, notifications.adminPushStatus],
+  ["POST", /^\/api\/admin\/push\/status$/, notifications.adminPushStatus],
+  ["POST", /^\/api\/admin\/me\/presence$/, notifications.adminSetPresence],
+  ["PUT", /^\/api\/admin\/me\/presence$/, notifications.adminSetPresence],
+  ["POST", /^\/api\/admin\/push\/broadcast-update$/, (req, env, url, m, ctx) => notifications.adminBroadcastUpdate(req, env, ctx)],
   ["GET", /^\/api\/me\/profile$/, profile.myProfile],
-  ["PUT", /^\/api\/me\/profile$/, profile.saveMyProfile],
-  ["POST", /^\/api\/me\/profile$/, profile.saveMyProfile],
+  ["PUT", /^\/api\/me\/profile$/, (req, env, url, m, ctx) => profile.saveMyProfile(req, env, ctx)],
+  ["POST", /^\/api\/me\/profile$/, (req, env, url, m, ctx) => profile.saveMyProfile(req, env, ctx)],
   ["GET", /^\/api\/users\/([^/]+)\/profile$/, (req, env, url, m) => profile.memberProfile(req, env, decodeURIComponent(m[1]))],
   ["GET", /^\/api\/me\/name-change$/, namechange.myNameChange],
-  ["POST", /^\/api\/me\/name-change$/, namechange.requestNameChange],
+  ["POST", /^\/api\/me\/name-change$/, (req, env, url, m, ctx) => namechange.requestNameChange(req, env, ctx)],
   ["GET", /^\/api\/admin\/profile-approvals$/, profile.adminProfileApprovals],
-  ["POST", /^\/api\/admin\/profile-approvals\/([^/]+)\/approve$/, (req, env, url, m) => profile.adminApproveProfileApproval(req, env, decodeURIComponent(m[1]))],
-  ["POST", /^\/api\/admin\/profile-approvals\/([^/]+)\/reject$/, (req, env, url, m) => profile.adminRejectProfileApproval(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/admin\/profile-approvals\/([^/]+)\/approve$/, (req, env, url, m, ctx) => profile.adminApproveProfileApproval(req, env, decodeURIComponent(m[1]), ctx)],
+  ["POST", /^\/api\/admin\/profile-approvals\/([^/]+)\/reject$/, (req, env, url, m, ctx) => profile.adminRejectProfileApproval(req, env, decodeURIComponent(m[1]), ctx)],
   ["GET", /^\/api\/admin\/name-changes$/, namechange.adminNameChanges],
-  ["POST", /^\/api\/admin\/name-changes\/([^/]+)\/approve$/, (req, env, url, m) => namechange.adminApproveNameChange(req, env, decodeURIComponent(m[1]))],
-  ["POST", /^\/api\/admin\/name-changes\/([^/]+)\/reject$/, (req, env, url, m) => namechange.adminRejectNameChange(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/admin\/name-changes\/([^/]+)\/approve$/, (req, env, url, m, ctx) => namechange.adminApproveNameChange(req, env, decodeURIComponent(m[1]), ctx)],
+  ["POST", /^\/api\/admin\/name-changes\/([^/]+)\/reject$/, (req, env, url, m, ctx) => namechange.adminRejectNameChange(req, env, decodeURIComponent(m[1]), ctx)],
   ["GET", /^\/api\/admin\/chat\/threads$/, chat.adminChatThreads],
   ["GET", /^\/api\/admin\/chat\/threads\/([^/]+)$/, (req, env, url, m) => chat.adminChatThread(req, env, url, decodeURIComponent(m[1]))],
-  ["POST", /^\/api\/admin\/chat\/threads\/([^/]+)\/reply$/, (req, env, url, m) => chat.adminChatReply(req, env, decodeURIComponent(m[1]))],
-  ["POST", /^\/api\/admin\/chat\/threads\/([^/]+)\/voice$/, (req, env, url, m) => chat.adminChatVoiceReply(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/admin\/chat\/threads\/([^/]+)\/reply$/, (req, env, url, m, ctx) => chat.adminChatReply(req, env, decodeURIComponent(m[1]), ctx)],
+  ["POST", /^\/api\/admin\/chat\/threads\/([^/]+)\/voice$/, (req, env, url, m, ctx) => chat.adminChatVoiceReply(req, env, decodeURIComponent(m[1]), ctx)],
   ["GET", /^\/api\/admin\/chat\/threads\/([^/]+)\/messages\/([^/]+)\/audio$/, (req, env, url, m) => chat.adminChatVoiceAudio(req, env, decodeURIComponent(m[1]), decodeURIComponent(m[2]))],
   ["POST", /^\/api\/admin\/chat\/threads\/([^/]+)\/messages\/([^/]+)\/delete$/, (req, env, url, m) => chat.adminChatDeleteThreadMessage(req, env, decodeURIComponent(m[1]), decodeURIComponent(m[2]))],
   ["GET", /^\/api\/admin\/chat\/public$/, (req, env, url) => chat.adminPublicChatList(req, env, url)],
@@ -535,12 +575,12 @@ const routes = [
   ["POST", /^\/api\/admin\/chat\/users\/([^/]+)\/thread-unblock$/, (req, env, url, m) => chat.adminSetAdminThreadBlock(req, env, decodeURIComponent(m[1]), false)],
 
   ["GET", /^\/api\/community$/, (req, env, url) => community.listCommunity(req, env, url)],
-  ["POST", /^\/api\/community$/, community.submitCommunity],
+  ["POST", /^\/api\/community$/, (req, env, url, m, ctx) => community.submitCommunity(req, env, ctx)],
   ["GET", /^\/api\/me\/community$/, community.myCommunity],
   ["GET", /^\/api\/admin\/community$/, (req, env, url) => community.adminListCommunity(req, env, url)],
-  ["POST", /^\/api\/admin\/community\/([^/]+)\/approve$/, (req, env, url, m) => community.adminApproveCommunity(req, env, decodeURIComponent(m[1]))],
-  ["POST", /^\/api\/admin\/community\/([^/]+)\/reject$/, (req, env, url, m) => community.adminRejectCommunity(req, env, decodeURIComponent(m[1]))],
-  ["POST", /^\/api\/admin\/community\/([^/]+)\/remove$/, (req, env, url, m) => community.adminRemoveCommunity(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/admin\/community\/([^/]+)\/approve$/, (req, env, url, m, ctx) => community.adminApproveCommunity(req, env, decodeURIComponent(m[1]), ctx)],
+  ["POST", /^\/api\/admin\/community\/([^/]+)\/reject$/, (req, env, url, m, ctx) => community.adminRejectCommunity(req, env, decodeURIComponent(m[1]), ctx)],
+  ["POST", /^\/api\/admin\/community\/([^/]+)\/remove$/, (req, env, url, m, ctx) => community.adminRemoveCommunity(req, env, decodeURIComponent(m[1]), ctx)],
   ["PATCH", /^\/api\/admin\/community\/([^/]+)\/members$/, (req, env, url, m) => community.adminSetCommunityMembers(req, env, decodeURIComponent(m[1]))],
   ["POST", /^\/api\/admin\/community\/([^/]+)\/members$/, (req, env, url, m) => community.adminSetCommunityMembers(req, env, decodeURIComponent(m[1]))],
   ["POST", /^\/api\/admin\/community\/([^/]+)\/recheck$/, (req, env, url, m) => community.adminRecheckCommunity(req, env, decodeURIComponent(m[1]))],
@@ -558,8 +598,8 @@ const routes = [
   ["GET", /^\/api\/voice-room\/chat$/, (req, env, url) => voiceroom.voiceRoomChatList(req, env, url)],
   ["POST", /^\/api\/voice-room\/chat$/, voiceroom.voiceRoomChatSend],
   ["POST", /^\/api\/voice-room\/chat\/([^/]+)\/delete$/, (req, env, url, m) => voiceroom.voiceRoomChatDelete(req, env, decodeURIComponent(m[1]))],
-  ["POST", /^\/api\/voice-room\/chat\/([^/]+)\/report$/, (req, env, url, m) => voiceroom.voiceRoomReport(req, env, decodeURIComponent(m[1]))],
-  ["POST", /^\/api\/voice-room\/report$/, (req, env) => voiceroom.voiceRoomReport(req, env)],
+  ["POST", /^\/api\/voice-room\/chat\/([^/]+)\/report$/, (req, env, url, m, ctx) => voiceroom.voiceRoomReport(req, env, decodeURIComponent(m[1]), ctx)],
+  ["POST", /^\/api\/voice-room\/report$/, (req, env, url, m, ctx) => voiceroom.voiceRoomReport(req, env, null, ctx)],
   ["POST", /^\/api\/voice-room\/rtc\/session$/, voiceroom.voiceRoomRtcSession],
   ["POST", /^\/api\/voice-room\/rtc\/ice-servers$/, voiceroom.voiceRoomRtcIceServers],
   ["POST", /^\/api\/voice-room\/rtc\/publish$/, voiceroom.voiceRoomRtcPublish],
@@ -639,7 +679,7 @@ async function flagMissingClientHeader(request, env, path) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: corsHeaders(request, env) });
     }
@@ -650,7 +690,10 @@ export default {
       for (const [method, pattern, handler] of routes) {
         if (method !== request.method) continue;
         const match = path.match(pattern);
-        if (match) return withCors(await handler(request, env, url, match), request, env);
+        // ctx carries waitUntil so push sends finish after the
+        // response instead of delaying it (push.js schedulePush).
+        if (match) return withCors(
+          await handler(request, env, url, match, ctx), request, env);
       }
       const pathKnown = routes.some(([, pattern]) => pattern.test(path));
       throw new ApiError(

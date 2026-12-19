@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Build BCW Tools Pro / BCW Admin APKs from the plain native shell.
 
-No Gradle, no AndroidX, no Capacitor, no Kotlin: aapt2 + javac + d8 only,
-so there is no dependency/resource-merge step that can silently break launch.
+No Gradle, no Capacitor: aapt2 + javac + R8 only. Vendor libraries
+(WebRTC, OCR, Firebase Messaging) are pinned by version AND SHA-256
+and verified on every build, so no dependency step can silently
+change what ships.
 
 Usage:  python3 shell/build-apk.py [public|admin|both]
 Env:    ANDROID_SDK (default ~/workspace/android-toolchain/sdk)
@@ -31,8 +33,8 @@ OUT_DIR = HOME / "workspace/your_files"
 # see no update prompt at all. Version names may drift apart;
 # that is fine and expected.
 VERSIONS = {
-    "public": (37, "2.5.9"),
-    "admin": (38, "2.6.0"),
+    "public": (39, "2.7.0"),
+    "admin": (39, "2.7.0"),
 }
 
 APPS = {
@@ -112,6 +114,131 @@ WEBRTC_FILES = {
 }
 WEBRTC_JAR = VENDOR / "webrtc" / "classes.jar"
 
+# Firebase Messaging 26.0.3, dormant manual-init (2026-12-19):
+# the library ships in BOTH apps but with no baked-in config and
+# auto-init off; PushClient fetches the public config from the
+# backend after login and only then initialises Firebase and
+# registers for an FID. This is the exact 54-artifact dependency
+# graph the research prototype built and dex-checked (full POM
+# graph minus the datatransport runtime/backend telemetry chain
+# and two unused Kotlin runtimes; resources only from the three
+# AARs marked True: firebase-messaging, play-services-basement,
+# androidx.core). Every artifact is pinned by SHA-256 and
+# verified on every build; binaries are not kept in Git, they
+# download once into shell/vendor/firebase/.
+# (filename, url, sha256, include_resources)
+FIREBASE_ARTIFACTS = (
+    ("com.google.firebase-firebase-messaging-26.0.3.aar", "https://dl.google.com/dl/android/maven2/com/google/firebase/firebase-messaging/26.0.3/firebase-messaging-26.0.3.aar",
+     "ba602eaf3086ec20423470d32936899e00ce18ef981bf64c658c7a6c0869a886", True),
+    ("com.google.firebase-firebase-common-23.0.0.aar", "https://dl.google.com/dl/android/maven2/com/google/firebase/firebase-common/23.0.0/firebase-common-23.0.0.aar",
+     "f8595dd404aa37bb4a92824ffd7b0325428432079ce4908ea3f97af1c6b33f0f", False),
+    ("com.google.firebase-firebase-components-20.0.0.aar", "https://dl.google.com/dl/android/maven2/com/google/firebase/firebase-components/20.0.0/firebase-components-20.0.0.aar",
+     "1a39e0a88fe34ee4c911cb10da88488c487714692cbdfacac6015ddeffa0029b", False),
+    ("com.google.firebase-firebase-datatransport-21.0.0.aar", "https://dl.google.com/dl/android/maven2/com/google/firebase/firebase-datatransport/21.0.0/firebase-datatransport-21.0.0.aar",
+     "72b3a3265676439b21331477653023274bce4f3fb94d8b32b6d1cb0ad335b2eb", False),
+    ("com.google.firebase-firebase-encoders-18.0.0.jar", "https://dl.google.com/dl/android/maven2/com/google/firebase/firebase-encoders/18.0.0/firebase-encoders-18.0.0.jar",
+     "2f2badbf47d46a3812084f535ad6df378392c6320376bcb846b98a8351ec0f48", False),
+    ("com.google.firebase-firebase-encoders-proto-17.0.0.jar", "https://dl.google.com/dl/android/maven2/com/google/firebase/firebase-encoders-proto/17.0.0/firebase-encoders-proto-17.0.0.jar",
+     "0ca5fbf8ecd57fca9bd31c652e0c308c708bfa7ed5abb5f13ea55f1a23ac426d", False),
+    ("com.google.firebase-firebase-iid-interop-17.1.0.aar", "https://dl.google.com/dl/android/maven2/com/google/firebase/firebase-iid-interop/17.1.0/firebase-iid-interop-17.1.0.aar",
+     "0b7c3721c84b62e70415307239ed4a7f998989084bf2833f90b9f5bea3095a05", False),
+    ("com.google.firebase-firebase-installations-20.0.0.aar", "https://dl.google.com/dl/android/maven2/com/google/firebase/firebase-installations/20.0.0/firebase-installations-20.0.0.aar",
+     "30b9c50a81e706bbe7fcac0f112a11cb151afd74f339b522631b8fd2b485e82e", False),
+    ("com.google.firebase-firebase-installations-interop-18.0.0.aar", "https://dl.google.com/dl/android/maven2/com/google/firebase/firebase-installations-interop/18.0.0/firebase-installations-interop-18.0.0.aar",
+     "fab7f3633204dd1c889a2ea419bfc1937e0e3766aae236a4b9d3c665d59765eb", False),
+    ("com.google.firebase-firebase-measurement-connector-19.0.0.aar", "https://dl.google.com/dl/android/maven2/com/google/firebase/firebase-measurement-connector/19.0.0/firebase-measurement-connector-19.0.0.aar",
+     "dba74d6bf94647ee397bf7afb2ab07f6fe8d13157e56785fa540a2a13ed82c99", False),
+    ("com.google.firebase-firebase-annotations-18.0.0.jar", "https://dl.google.com/dl/android/maven2/com/google/firebase/firebase-annotations/18.0.0/firebase-annotations-18.0.0.jar",
+     "cdb20e14f4f77463f6bb6d339cf95efe132a4196eb9592bf3c4dc83856e2670d", False),
+    ("com.google.android.datatransport-transport-api-5.0.0.aar", "https://dl.google.com/dl/android/maven2/com/google/android/datatransport/transport-api/5.0.0/transport-api-5.0.0.aar",
+     "a42703ad653154bbf365731b91bce5e9313d75ebdc626f1f33d5be0393cf4124", False),
+    ("com.google.android.gms-play-services-base-18.9.0.aar", "https://dl.google.com/dl/android/maven2/com/google/android/gms/play-services-base/18.9.0/play-services-base-18.9.0.aar",
+     "a071d2f2b09a81182db7b10fe62f5ce24ec8646529400ff1423f9be1178c2cb5", False),
+    ("com.google.android.gms-play-services-basement-18.10.0.aar", "https://dl.google.com/dl/android/maven2/com/google/android/gms/play-services-basement/18.10.0/play-services-basement-18.10.0.aar",
+     "859963500c141053043e6b02ff3065609184078d8c72799f4d162058be52fff8", True),
+    ("com.google.android.gms-play-services-tasks-18.4.1.aar", "https://dl.google.com/dl/android/maven2/com/google/android/gms/play-services-tasks/18.4.1/play-services-tasks-18.4.1.aar",
+     "e8e3a012e50209f80ce2d988ad3b31927d20fee155d0b6538859bc0d903673d2", False),
+    ("com.google.android.gms-play-services-cloud-messaging-17.4.0.aar", "https://dl.google.com/dl/android/maven2/com/google/android/gms/play-services-cloud-messaging/17.4.0/play-services-cloud-messaging-17.4.0.aar",
+     "c525314ab50fb6bb915da1dab99ea71b45fdb2aeb5ea6b857e7b9562ebbb8c85", False),
+    ("com.google.android.gms-play-services-stats-17.0.2.aar", "https://dl.google.com/dl/android/maven2/com/google/android/gms/play-services-stats/17.0.2/play-services-stats-17.0.2.aar",
+     "dd4314a53f49a378ec146103d36232b96c75454d29526336ccbdf132941764d3", False),
+    ("androidx.core-core-1.9.0.aar", "https://dl.google.com/dl/android/maven2/androidx/core/core/1.9.0/core-1.9.0.aar",
+     "8bda3ee3a88887d54f6679fb6b6cd788629f73234ac91c8bbed924e721ec85b8", True),
+    ("androidx.collection-collection-1.1.0.jar", "https://dl.google.com/dl/android/maven2/androidx/collection/collection/1.1.0/collection-1.1.0.jar",
+     "632a0e5407461de774409352940e292a291037724207a787820c77daf7d33b72", False),
+    ("androidx.concurrent-concurrent-futures-1.1.0.jar", "https://dl.google.com/dl/android/maven2/androidx/concurrent/concurrent-futures/1.1.0/concurrent-futures-1.1.0.jar",
+     "0ce067c514a0d1049d1bebdf709e344ed3266fe9744275682937cdcb13334e9e", False),
+    ("androidx.annotation-annotation-jvm-1.8.1.jar", "https://dl.google.com/dl/android/maven2/androidx/annotation/annotation-jvm/1.8.1/annotation-jvm-1.8.1.jar",
+     "9aab326d9492800991854360ac248f493ce7f7c3183519309b78ace9e240f6f6", False),
+    ("androidx.annotation-annotation-experimental-1.3.0.aar", "https://dl.google.com/dl/android/maven2/androidx/annotation/annotation-experimental/1.3.0/annotation-experimental-1.3.0.aar",
+     "abfd29c8556e5bd0325a9f769ab9e9d154ff4a5515c476cdd5a2a8285b1b19dc", False),
+    ("androidx.datastore-datastore-preferences-android-1.1.7.aar", "https://dl.google.com/dl/android/maven2/androidx/datastore/datastore-preferences-android/1.1.7/datastore-preferences-android-1.1.7.aar",
+     "1b3d703abc765b60517334b04c5b520e6e25168a2f2d73d5b0cd975d20054f8d", False),
+    ("androidx.datastore-datastore-android-1.1.7.aar", "https://dl.google.com/dl/android/maven2/androidx/datastore/datastore-android/1.1.7/datastore-android-1.1.7.aar",
+     "26c12c6417e7e4cfd36386aa8cc2b9839fe87a6792f820805827bde4d27f9e6e", False),
+    ("androidx.datastore-datastore-core-android-1.1.7.aar", "https://dl.google.com/dl/android/maven2/androidx/datastore/datastore-core-android/1.1.7/datastore-core-android-1.1.7.aar",
+     "adca1d7cde73406fcca2a0eeabac63459adc9d1fe201b79ba08711fa2e331984", False),
+    ("androidx.datastore-datastore-preferences-core-android-1.1.7.aar", "https://dl.google.com/dl/android/maven2/androidx/datastore/datastore-preferences-core-android/1.1.7/datastore-preferences-core-android-1.1.7.aar",
+     "31cebf4444b1df57876e695109a0a63c9a93ff05df503d27a3927b86af0cfac0", False),
+    ("androidx.datastore-datastore-preferences-proto-1.1.7.jar", "https://dl.google.com/dl/android/maven2/androidx/datastore/datastore-preferences-proto/1.1.7/datastore-preferences-proto-1.1.7.jar",
+     "63686a612f39b8ca603bebe3376d55fb6c9ee28a4a5173efa49c89cbcca8a127", False),
+    ("androidx.datastore-datastore-preferences-external-protobuf-1.1.7.jar", "https://dl.google.com/dl/android/maven2/androidx/datastore/datastore-preferences-external-protobuf/1.1.7/datastore-preferences-external-protobuf-1.1.7.jar",
+     "fcb3f373cf743426c85ebb0d3cc644aefaf26f39b7fa55bb90238d41b689eca7", False),
+    ("androidx.datastore-datastore-core-okio-jvm-1.1.7.jar", "https://dl.google.com/dl/android/maven2/androidx/datastore/datastore-core-okio-jvm/1.1.7/datastore-core-okio-jvm-1.1.7.jar",
+     "291506b4fce398249793e327207635bd4df25181d9539808d7181a4abd0875f5", False),
+    ("com.squareup.okio-okio-jvm-3.4.0.jar", "https://repo1.maven.org/maven2/com/squareup/okio/okio-jvm/3.4.0/okio-jvm-3.4.0.jar",
+     "0139ec7a506dbbd54cad62291b019cb850534be097c8c66c1000d5fbe8edef3e", False),
+    ("org.jetbrains.kotlin-kotlin-stdlib-2.1.21.jar", "https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.1.21/kotlin-stdlib-2.1.21.jar",
+     "263bdc679e1f62012db7b091796279b6d71cf36f4797a98ff1ace05835f201c8", False),
+    ("org.jetbrains.kotlinx-kotlinx-coroutines-core-jvm-1.10.2.jar", "https://repo1.maven.org/maven2/org/jetbrains/kotlinx/kotlinx-coroutines-core-jvm/1.10.2/kotlinx-coroutines-core-jvm-1.10.2.jar",
+     "5ca175b38df331fd64155b35cd8cae1251fa9ee369709b36d42e0a288ccce3fd", False),
+    ("org.jetbrains.kotlinx-kotlinx-coroutines-android-1.10.2.jar", "https://repo1.maven.org/maven2/org/jetbrains/kotlinx/kotlinx-coroutines-android/1.10.2/kotlinx-coroutines-android-1.10.2.jar",
+     "e713f1f874244115a07571065cffa0f24f5e78300e9720fea16de3af1d75fd41", False),
+    ("org.jetbrains.kotlinx-kotlinx-coroutines-play-services-1.10.2.jar", "https://repo1.maven.org/maven2/org/jetbrains/kotlinx/kotlinx-coroutines-play-services/1.10.2/kotlinx-coroutines-play-services-1.10.2.jar",
+     "a84469d683cffc4427270b7144c62047d2a71ece703e063a4880c8dcc42caf72", False),
+    ("androidx.fragment-fragment-1.1.0.aar", "https://dl.google.com/dl/android/maven2/androidx/fragment/fragment/1.1.0/fragment-1.1.0.aar",
+     "a14c8b8f2153f128e800fbd266a6beab1c283982a29ec570d2cc05d307d81496", False),
+    ("androidx.activity-activity-1.0.0.aar", "https://dl.google.com/dl/android/maven2/androidx/activity/activity/1.0.0/activity-1.0.0.aar",
+     "d1bc9842455c2e534415d88c44df4d52413b478db9093a1ba36324f705f44c3d", False),
+    ("androidx.versionedparcelable-versionedparcelable-1.1.1.aar", "https://dl.google.com/dl/android/maven2/androidx/versionedparcelable/versionedparcelable/1.1.1/versionedparcelable-1.1.1.aar",
+     "57e8d93260d18d5b9007c9eed3c64ad159de90c8609ebfc74a347cbd514535a4", False),
+    ("androidx.lifecycle-lifecycle-runtime-2.3.1.aar", "https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-runtime/2.3.1/lifecycle-runtime-2.3.1.aar",
+     "dd294f4a689c71ff877fd41f3b67a3a62f7760d44ce420e6130f1fc3569d8f00", False),
+    ("androidx.lifecycle-lifecycle-common-2.3.1.jar", "https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-common/2.3.1/lifecycle-common-2.3.1.jar",
+     "15848fb56db32f4c7cdc72b324003183d52a4884d6bf09be708ac7f587d139b5", False),
+    ("androidx.lifecycle-lifecycle-livedata-2.0.0.aar", "https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-livedata/2.0.0/lifecycle-livedata-2.0.0.aar",
+     "c82609ced8c498f0a701a30fb6771bb7480860daee84d82e0a81ee86edf7ba39", False),
+    ("androidx.lifecycle-lifecycle-livedata-core-2.0.0.aar", "https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-livedata-core/2.0.0/lifecycle-livedata-core-2.0.0.aar",
+     "fde334ec7e22744c0f5bfe7caf1a84c9d717327044400577bdf9bd921ec4f7bc", False),
+    ("androidx.lifecycle-lifecycle-viewmodel-2.1.0.aar", "https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-viewmodel/2.1.0/lifecycle-viewmodel-2.1.0.aar",
+     "ba55fb7ac1b2828d5327cda8acf7085d990b2b4c43ef336caa67686249b8523d", False),
+    ("androidx.arch.core-core-common-2.1.0.jar", "https://dl.google.com/dl/android/maven2/androidx/arch/core/core-common/2.1.0/core-common-2.1.0.jar",
+     "fe1237bf029d063e7f29fe39aeaf73ef74c8b0a3658486fc29d3c54326653889", False),
+    ("androidx.arch.core-core-runtime-2.1.0.aar", "https://dl.google.com/dl/android/maven2/androidx/arch/core/core-runtime/2.1.0/core-runtime-2.1.0.aar",
+     "dd77615bd3dd275afb11b62df25bae46b10b4a117cd37943af45bdcbf8755852", False),
+    ("androidx.loader-loader-1.0.0.aar", "https://dl.google.com/dl/android/maven2/androidx/loader/loader/1.0.0/loader-1.0.0.aar",
+     "11f735cb3b55c458d470bed9e25254375b518b4b1bad6926783a7026db0f5025", False),
+    ("androidx.savedstate-savedstate-1.0.0.aar", "https://dl.google.com/dl/android/maven2/androidx/savedstate/savedstate/1.0.0/savedstate-1.0.0.aar",
+     "2510a5619c37579c9ce1a04574faaf323cd0ffe2fc4e20fa8f8f01e5bb402e83", False),
+    ("androidx.viewpager-viewpager-1.0.0.aar", "https://dl.google.com/dl/android/maven2/androidx/viewpager/viewpager/1.0.0/viewpager-1.0.0.aar",
+     "147af4e14a1984010d8f155e5e19d781f03c1d70dfed02a8e0d18428b8fc8682", False),
+    ("androidx.customview-customview-1.0.0.aar", "https://dl.google.com/dl/android/maven2/androidx/customview/customview/1.0.0/customview-1.0.0.aar",
+     "20e5b8f6526a34595a604f56718da81167c0b40a7a94a57daa355663f2594df2", False),
+    ("androidx.documentfile-documentfile-1.0.0.aar", "https://dl.google.com/dl/android/maven2/androidx/documentfile/documentfile/1.0.0/documentfile-1.0.0.aar",
+     "865a061ef2fad16522f8433536b8d47208c46ff7c7745197dfa1eeb481869487", False),
+    ("androidx.print-print-1.0.0.aar", "https://dl.google.com/dl/android/maven2/androidx/print/print/1.0.0/print-1.0.0.aar",
+     "1d5c7f3135a1bba661fc373fd72e11eb0a4adbb3396787826dd8e4190d5d9edd", False),
+    ("androidx.localbroadcastmanager-localbroadcastmanager-1.0.0.aar", "https://dl.google.com/dl/android/maven2/androidx/localbroadcastmanager/localbroadcastmanager/1.0.0/localbroadcastmanager-1.0.0.aar",
+     "e71c328ceef5c4a7d76f2d86df1b65d65fe2acf868b1a4efd84a3f34336186d8", False),
+    ("androidx.legacy-legacy-support-core-utils-1.0.0.aar", "https://dl.google.com/dl/android/maven2/androidx/legacy/legacy-support-core-utils/1.0.0/legacy-support-core-utils-1.0.0.aar",
+     "a7edcf01d5b52b3034073027bc4775b78a4764bb6202bb91d61c829add8dd1c7", False),
+    ("com.google.guava-listenablefuture-1.0.jar", "https://repo1.maven.org/maven2/com/google/guava/listenablefuture/1.0/listenablefuture-1.0.jar",
+     "e4ad7607e5c0477c6f890ef26a49cb8d1bb4dffb650bab4502afee64644e3069", False),
+    ("javax.inject-javax.inject-1.jar", "https://repo1.maven.org/maven2/javax/inject/javax.inject/1/javax.inject-1.jar",
+     "91c77044a50c481636c32d916fd89c9118a72195390452c81065080f957de7ff", False),
+)
+FIREBASE_DIR = VENDOR / "firebase"
+
 def _sha256(path):
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -154,6 +281,70 @@ def ensure_webrtc():
             dest.write_bytes(z.read(name))
     aar.unlink()
     ensure_webrtc()  # verify the extracted files too
+
+def ensure_firebase():
+    """Download (once) and SHA-256-verify all 54 pinned Firebase
+    Messaging artifacts. Verification runs on every build, so a
+    changed or corrupted binary fails instead of shipping; a
+    missing/corrupt file is re-downloaded once and re-verified."""
+    assert len(FIREBASE_ARTIFACTS) == 54
+    FIREBASE_DIR.mkdir(parents=True, exist_ok=True)
+    for filename, url, want, _res in FIREBASE_ARTIFACTS:
+        dest = FIREBASE_DIR / filename
+        if dest.is_file() and _sha256(dest) == want:
+            continue
+        print("Downloading Firebase vendor file:", filename)
+        tmp = dest.with_suffix(dest.suffix + ".part")
+        with urllib.request.urlopen(url, timeout=120) as response, \
+                open(tmp, "wb") as out:
+            shutil.copyfileobj(response, out)
+        got = _sha256(tmp)
+        if got != want:
+            tmp.unlink()
+            raise SystemExit(
+                f"Firebase vendor checksum mismatch: {filename}\n"
+                f"  expected {want}\n  got      {got}")
+        tmp.replace(dest)
+
+def prepare_firebase(work):
+    """Extract the verified artifacts for one build: classes.jar
+    list for javac/R8, the 3 resource dirs, consumer R8 rules,
+    and the DataStore native libraries (arm64 + armv7 only)."""
+    jars, res_dirs, rules = [], [], []
+    datastore_sos = {}
+    for filename, _url, _sha, include_res in FIREBASE_ARTIFACTS:
+        path = FIREBASE_DIR / filename
+        if filename.endswith(".jar"):
+            jars.append(path)
+            with zipfile.ZipFile(path) as z:
+                for name in z.namelist():
+                    if name == ("META-INF/com.android.tools/"
+                                "proguard/coroutines.pro"):
+                        rules.append(z.read(name).decode())
+            continue
+        extracted = work / "firebase" / filename[:-4]
+        extracted.mkdir(parents=True)
+        with zipfile.ZipFile(path) as z:
+            z.extractall(extracted)
+        classes = extracted / "classes.jar"
+        if classes.is_file():
+            jars.append(classes)
+        if include_res and (extracted / "res").is_dir():
+            res_dirs.append(extracted / "res")
+        proguard = extracted / "proguard.txt"
+        if proguard.is_file():
+            rules.append(proguard.read_text())
+        if filename.startswith("androidx.datastore-"
+                               "datastore-core-android-"):
+            for abi in ("arm64-v8a", "armeabi-v7a"):
+                so = (extracted / "jni" / abi
+                      / "libdatastore_shared_counter.so")
+                assert so.is_file(), f"DataStore .so missing: {so}"
+                datastore_sos[abi] = so
+    assert len(res_dirs) == 3, res_dirs
+    assert len(datastore_sos) == 2, datastore_sos
+    return dict(jars=jars, res_dirs=res_dirs, rules=rules,
+                datastore_sos=datastore_sos)
 
 def ensure_vendor():
     """OCR engine (Tesseract4Android AAR, free/open source) and Urdu+
@@ -201,18 +392,39 @@ def ensure_vendor():
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     dest.write_bytes(z.read(name))
 
+def ensure_sounds():
+    raw = SHELL / "res" / "raw"
+    needed = {
+        "generate-notification-sounds.py": ["bcw_sound_signature_rise.ogg"],
+        "generate-ocr-sounds.py": ["bcw_ocr_start.wav",
+            "bcw_ocr_loop.wav", "bcw_ocr_finish.wav"],
+    }
+    for script, names in needed.items():
+        if not all((raw / name).is_file() for name in names):
+            run([sys.executable, SHELL / script])
+
 def build(kind):
+    ensure_sounds()
     ensure_vendor()
     ensure_webrtc()
+    ensure_firebase()
     cfg = APPS[kind]
     VERSION_CODE, VERSION_NAME = VERSIONS[kind]
     work = Path("/tmp/bcw-shell-build") / kind
     if work.exists(): shutil.rmtree(work)
     work.mkdir(parents=True)
 
-    # 1. resources
-    res_zip = work / "res.zip"
-    run([BT / "aapt2", "compile", "--dir", SHELL / "res", "-o", res_zip])
+    firebase = prepare_firebase(work)
+
+    # 1. resources: shell res plus the 3 Firebase AAR resource
+    #    sets (messaging, play-services-basement, androidx.core).
+    res_zips = []
+    for i, res_dir in enumerate([SHELL / "res"]
+                                + firebase["res_dirs"]):
+        res_zip = work / f"res{i}.zip"
+        run([BT / "aapt2", "compile", "--dir", res_dir,
+             "-o", res_zip])
+        res_zips.append(res_zip)
 
     # 2. assets + link
     assets = work / "assets"
@@ -223,10 +435,32 @@ def build(kind):
         .replace("__VERSION_CODE__", str(VERSION_CODE))
         .replace("__VERSION_NAME__", VERSION_NAME))
     unsigned = work / "unsigned.apk"
+    # --java generates R.java for the app package plus the three
+    # library packages whose resources are linked in; library
+    # code looks its R fields up by those exact package names.
+    gen_dir = work / "gen"
     run([BT / "aapt2", "link", "-o", unsigned, "-I", ANDROID_JAR,
          "--manifest", manifest, "-A", assets,
+         "--java", gen_dir,
+         "--extra-packages",
+         "com.google.firebase.messaging:"
+         "com.google.android.gms.common:androidx.core",
+         "--auto-add-overlay", "--no-version-vectors",
          "--min-sdk-version", "24", "--target-sdk-version", "35",
-         "--version-code", str(VERSION_CODE), "--version-name", VERSION_NAME, res_zip])
+         "--version-code", str(VERSION_CODE), "--version-name", VERSION_NAME,
+         *res_zips])
+    # Dormant-push manifest check: FID mode on, auto-init off.
+    # Binary XML string pools are UTF-16LE here.
+    with zipfile.ZipFile(unsigned) as z:
+        manifest_bytes = z.read("AndroidManifest.xml")
+    for required in ("firebase_messaging_installation_id_enabled",
+                     "firebase_messaging_auto_init_enabled",
+                     "com.google.firebase.MESSAGING_EVENT",
+                     ".PushService", ".BcwApplication"):
+        if required.encode("utf-16-le") not in manifest_bytes:
+            raise SystemExit(
+                "MANIFEST CHECK FAILED: " + required
+                + " missing from linked APK. Do not ship.")
 
     # 3. java sources: every shell/src/*.java (native screens + shell),
     #    with package / app-kind / OTA manifest URL substituted.
@@ -243,10 +477,15 @@ def build(kind):
         f = src_dir / src.name
         f.write_text(text)
         java_files.append(f)
+    # Generated R.java files compile alongside the shell sources.
+    java_files += sorted(gen_dir.rglob("*.java"))
     classes = work / "classes"; classes.mkdir()
+    classpath = ":".join(str(j) for j in
+                         [TESS_JAR, ORT_JAR, WEBRTC_JAR]
+                         + firebase["jars"])
     run([JAVA / "javac", "-source", "8", "-target", "8", "-g:none",
          "-bootclasspath", ANDROID_JAR,
-         "-cp", str(TESS_JAR) + ":" + str(ORT_JAR) + ":" + str(WEBRTC_JAR),
+         "-cp", classpath,
          "-d", classes, *java_files])
 
     # 4. R8 shrink + obfuscate (code protection): class/method/field
@@ -257,7 +496,11 @@ def build(kind):
     class_files = list(classes.rglob("*.class"))
     rules = work / "r8-rules.pro"
     pkg = cfg["package"]
-    rules.write_text(f"""
+    # Consumer rules shipped inside the Firebase/AndroidX/
+    # coroutines artifacts (registrar keeps, Parcelable CREATORs,
+    # ServiceLoader names, volatile fields, ...).
+    consumer_rules = "\n".join(firebase["rules"])
+    rules.write_text(consumer_rules + f"""
 -keep class {pkg}.MainActivity {{ *; }}
 -keep class {pkg}.AdminNotify {{ *; }}
 -keep class {pkg}.AdminNotify$BootReceiver {{ *; }}
@@ -269,6 +512,11 @@ def build(kind):
 -keep class cz.adaptech.tesseract4android.** {{ *; }}
 -keep class ai.onnxruntime.** {{ *; }}
 -keep class {pkg}.VoiceRoomService {{ *; }}
+-keep class {pkg}.BcwApplication {{ *; }}
+-keep class {pkg}.PushService {{ *; }}
+-keep class com.google.firebase.iid.FirebaseInstanceIdReceiver {{ *; }}
+-keep class com.google.firebase.components.ComponentDiscoveryService {{ *; }}
+-keep class com.google.android.gms.common.api.GoogleApiActivity {{ *; }}
 -keep class org.webrtc.** {{ *; }}
 -keep class org.jni_zero.** {{ *; }}
 -keepattributes *Annotation*
@@ -277,7 +525,7 @@ def build(kind):
     run([JAVA / "java", "-cp", R8_JAR, "com.android.tools.r8.R8", "--release", "--min-api", "24",
          "--lib", ANDROID_JAR, "--pg-conf", rules,
          "--output", dexdir, *class_files, TESS_JAR, ORT_JAR,
-         WEBRTC_JAR])
+         WEBRTC_JAR, *firebase["jars"]])
 
     # PERMANENT native-name check (voice crash, Dec 2026): the
     # WebRTC native library looks classes up BY NAME at runtime
@@ -288,14 +536,41 @@ def build(kind):
     for required in (b"Lorg/jni_zero/JniZero;",
                      b"Lorg/webrtc/PeerConnectionFactory;",
                      b"Lorg/webrtc/PeerConnection;",
-                     b"Lorg/webrtc/JniHelper;"):
+                     b"Lorg/webrtc/JniHelper;",
+                     # Firebase dormant-push entry points and the
+                     # classes reached by name/reflection at
+                     # runtime (manifest components, component
+                     # registrars, ServiceLoader dispatchers).
+                     ("L" + pkg.replace(".", "/")
+                      + "/BcwApplication;").encode(),
+                     ("L" + pkg.replace(".", "/")
+                      + "/PushService;").encode(),
+                     # Only names reached from outside the dex
+                     # must survive verbatim: manifest components,
+                     # registrars named in manifest meta-data
+                     # (loaded by Class.forName), and coroutines
+                     # ServiceLoader factories. Other library
+                     # classes are renamed consistently inside
+                     # the dex, as in any R8 Firebase build.
+                     b"Lcom/google/firebase/iid/FirebaseInstanceIdReceiver;",
+                     b"Lcom/google/firebase/components/ComponentDiscoveryService;",
+                     b"Lcom/google/firebase/messaging/FirebaseMessagingRegistrar;",
+                     b"Lcom/google/firebase/installations/FirebaseInstallationsRegistrar;",
+                     b"Lcom/google/firebase/installations/FirebaseInstallationsKtxRegistrar;",
+                     b"Lcom/google/firebase/FirebaseCommonKtxRegistrar;",
+                     b"Lcom/google/android/gms/common/api/GoogleApiActivity;",
+                     b"Lkotlinx/coroutines/android/AndroidDispatcherFactory;",
+                     b"Lkotlinx/coroutines/android/AndroidExceptionPreHandler;",
+                     b"onRegistered",
+                     b"firebase_messaging_installation_id_enabled"):
         if required not in dex_bytes:
             raise SystemExit(
                 "NATIVE NAME CHECK FAILED: " + required.decode()
                 + " missing from dex; R8 renamed a class the "
                 "native voice library looks up by name. "
                 "Do not ship this build.")
-    print("Native name check ok: JniZero and WebRTC names present")
+    print("Native name check ok: JniZero, WebRTC and Firebase "
+          "push names present")
 
     # 5. package dex, align, sign (same debug keystore as v1/v2)
     final = work / "final-unsigned.apk"
@@ -303,6 +578,29 @@ def build(kind):
     with zipfile.ZipFile(final, "a", zipfile.ZIP_DEFLATED) as z:
         for dex in sorted(dexdir.glob("*.dex")):
             z.write(dex, dex.name)
+        # Non-dex R8 outputs are jar resources the libraries read
+        # at runtime (play-services/Firebase .properties, proto
+        # descriptors, DebugProbesKt.bin); package them at their
+        # original paths.
+        for extra in sorted(dexdir.rglob("*")):
+            if not extra.is_file() or extra.suffix == ".dex":
+                continue
+            rel = str(extra.relative_to(dexdir))
+            # Build-time-only jar metadata stays out (signing
+            # owns META-INF/MANIFEST.MF). Runtime resources stay:
+            # coroutines ServiceLoader registrations under
+            # META-INF/services/, .version files, .properties,
+            # proto descriptors, kotlin_builtins.
+            if rel == "META-INF/MANIFEST.MF" or rel.startswith(
+                    ("META-INF/proguard/",
+                     "META-INF/com.android.tools/",
+                     "META-INF/maven/", "META-INF/versions/")):
+                continue
+            z.write(extra, rel)
+        # DataStore shared-counter native library, both ABIs the
+        # apps ship (x86/x86_64 stay out, as with WebRTC).
+        for abi, so in sorted(firebase["datastore_sos"].items()):
+            z.write(so, f"lib/{abi}/{so.name}")
         # OCR native libraries inside the public APK (Admin has no
         # Document Reader). Deflated + extractNativeLibs=true keeps
         # the self-update download as small as possible.
@@ -320,6 +618,22 @@ def build(kind):
                 # MIT); the model itself downloads once in-app.
                 for so in sorted((VENDOR / "onnxruntime" / "jni" / abi).glob("*.so")):
                     z.write(so, f"lib/{abi}/{so.name}")
+    with zipfile.ZipFile(final) as z:
+        names = set(z.namelist())
+    for required in (
+            "META-INF/services/"
+            "kotlinx.coroutines.internal.MainDispatcherFactory",
+            "META-INF/services/"
+            "kotlinx.coroutines.CoroutineExceptionHandler",
+            "lib/arm64-v8a/libdatastore_shared_counter.so",
+            "lib/armeabi-v7a/libdatastore_shared_counter.so",
+            "classes.dex"):
+        if required not in names:
+            raise SystemExit(
+                "APK CONTENT CHECK FAILED: " + required
+                + " missing. Do not ship this build.")
+    print("APK content check ok: dex, coroutines services, "
+          "DataStore native libraries present")
     aligned = work / "aligned.apk"
     run([BT / "zipalign", "-f", "-p", "4", final, aligned])
     OUT_DIR.mkdir(parents=True, exist_ok=True)

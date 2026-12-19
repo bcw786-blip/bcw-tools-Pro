@@ -7,6 +7,11 @@
 #   BREVO_API_KEY      optional fallback only; normally the owner saves
 #                      the Brevo key inside BCW Admin, no dashboard needed
 #   ADMIN_PASSWORD_HASH optional bootstrap hash (normally set via admin setup)
+#   FIREBASE_PROJECT_ID / FIREBASE_CLIENT_EMAIL / FIREBASE_PRIVATE_KEY
+#                      push notifications (FCM HTTP v1 service
+#                      account). All three or none: until set, push
+#                      sends are quiet no-ops and the apps keep
+#                      their periodic checks (see src/push.js)
 
 name = "bcw-tools-pro-api"
 main = "src/index.js"
@@ -38,3 +43,14 @@ binding = "DB"
 database_name = "bcw-tools-pro"
 # Replace after: wrangler d1 create bcw-tools-pro
 database_id = "a39e173c-8d93-4c06-bf89-85f15b28e3b9"
+
+[[kv_namespaces]]
+binding = "BCW_KV"
+id = "b6fafbba49bc451c9c02b1dc58aafa47"
+
+# Voice-note file storage: enable R2 in the dashboard first, create
+# bucket "bcw-files", then uncomment and redeploy. Until then voice
+# notes fall back to D1 base64 automatically (chat.js storeVoiceAudio).
+# [[r2_buckets]]
+# binding = "BCW_FILES"
+# bucket_name = "bcw-files"

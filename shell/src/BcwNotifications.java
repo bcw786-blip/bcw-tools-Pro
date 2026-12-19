@@ -1,0 +1,769 @@
+package __PACKAGE__;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.media.AudioAttributes;
+import android.media.MediaPlayer;
+import android.media.RingtoneManager;
+import android.net.Uri;
+import android.os.Build;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+/**
+ * One place that displays notifications for both apps, WhatsApp
+ * style: chat messages use MessagingStyle (sender + text, several
+ * messages from one conversation stack into one notification),
+ * conversations and alert kinds are grouped under a summary
+ * notification with InboxStyle lines, and every notification
+ * carries tap extras naming where it should open:
+ *   EXTRA_SECTION ("bcw_section") - public-chat, admin-thread,
+ *     chat, waiting-users, profile-approvals, whatsapp-groups,
+ *     youtube-channels, approvals, public-chat-moderation,
+ *     visitors, admin-team, update
+ *   EXTRA_CHAT ("bcw_chat") - conversation id where one applies
+ *     (admin thread user id, public chat room id).
+ * Admin notifications also carry the older AdminNotify extra so
+ * existing routing keeps working. MainActivity consumes the
+ * extras on cold start and on a tap while running; a tap before
+ * login stays pending and opens after login.
+ *
+ * BCW's own notification sound (owner request 2026-12-19):
+ * one original synthesized sound in res/raw, "BCW Signature
+ * Rise" (see shell/generate-notification-sounds.py - no other
+ * app's sound). The owner chose this one sound for every kind
+ * for now - public chat, admin messages/alerts, app updates
+ * and announcements all play it; more choices may come later.
+ * The channels stay distinct, so each kind keeps its own
+ * Android Settings control. Per kind the member chooses in
+ * the app (NotificationSounds screen): BCW Signature Rise
+ * (the default), phone default sound, or silent. The choice
+ * is this phone only, applies at once, and is remembered in
+ * bcw_notif_sound_<kind>.
+ *
+ * Android fixes a channel's sound when the channel is first
+ * created; the app can never change it afterwards. So each
+ * choice posts on its own channel id: phone default keeps the
+ * pre-existing ids (bcw_public_chat, bcw_admin_alerts,
+ * bcw_updates, ...) so a user's existing Settings choices for
+ * them survive, while BCW sound and silent use versioned ids
+ * (<id>_bcw1 / <id>_silent1). If a BCW sound file ever changes,
+ * bump that suffix or phones keep playing the old channel's
+ * sound. Only the chosen variant of each channel is created, so
+ * Android Settings is not filled with unused channels; a variant
+ * the user later switches away from stays listed there (Android
+ * keeps it, and switching back reuses it with its Settings
+ * choices intact).
+ *
+ * Migration: with no choice saved yet, a pre-existing channel the
+ * user had already changed in Android Settings is respected -
+ * turned off or given a custom sound means the phone choice
+ * (that same channel keeps working as before), set to no sound
+ * means silent. Everyone else gets BCW Signature Rise.
+ *
+ * Group history is kept in memory only, never written to disk:
+ * other people's message text must not be cached on the phone
+ * (same privacy rule as the API cache). After a process restart
+ * the summary simply starts again from the next message; the
+ * child notifications already in the shade are untouched.
+ */
+public final class BcwNotifications {
+    private BcwNotifications() {}
+
+    public static final String EXTRA_SECTION = "bcw_section";
+    public static final String EXTRA_CHAT = "bcw_chat";
+
+    // Logical channels callers ask for; the real channel id also
+    // depends on the member's sound choice (channelIdFor).
+    public static final String CHANNEL_PUBLIC_CHAT =
+        "bcw_public_chat";
+    public static final String CHANNEL_ADMIN_MESSAGES =
+        "bcw_admin_messages";
+    public static final String CHANNEL_ADMIN_ALERTS =
+        "bcw_admin_alerts";
+    public static final String CHANNEL_UPDATES = "bcw_updates";
+    public static final String CHANNEL_GENERAL = "bcw_general";
+
+    private static final String[] LOGICAL_CHANNELS = {
+        CHANNEL_PUBLIC_CHAT, CHANNEL_ADMIN_MESSAGES,
+        CHANNEL_ADMIN_ALERTS, CHANNEL_UPDATES, CHANNEL_GENERAL,
+    };
+
+    // Sound kinds the member chooses between. Admin messages and
+    // admin alerts share one kind; every kind plays the same
+    // BCW Signature Rise sound (channels stay distinct).
+    public static final String CATEGORY_PUBLIC = "public";
+    public static final String CATEGORY_ADMIN = "admin";
+    public static final String CATEGORY_UPDATE = "update";
+    public static final String CATEGORY_GENERAL = "general";
+    public static final String[] CATEGORIES = {
+        CATEGORY_PUBLIC, CATEGORY_ADMIN, CATEGORY_UPDATE,
+        CATEGORY_GENERAL,
+    };
+
+    public static final String MODE_BCW = "bcw";
+    public static final String MODE_PHONE = "phone";
+    public static final String MODE_SILENT = "silent";
+    public static final String[] MODES = {
+        MODE_BCW, MODE_PHONE, MODE_SILENT,
+    };
+
+    private static final String PREF_SOUND_PREFIX =
+        "bcw_notif_sound_";
+
+    public static final String GROUP_PUBLIC_CHAT = "bcw_group_public_chat";
+    public static final String GROUP_ADMIN_MESSAGES =
+        "bcw_group_admin_messages";
+    public static final String GROUP_ADMIN_ALERTS =
+        "bcw_group_admin_alerts";
+
+    /** Recent lines per group, memory only (see class comment). */
+    private static final Map<String, List<String>> GROUP_LINES =
+        new HashMap<String, List<String>>();
+    /** Recent messages per conversation, for MessagingStyle. */
+    private static final Map<String, List<String[]>> CONVERSATIONS =
+        new HashMap<String, List<String[]>>();
+    private static final int MAX_LINES = 7;
+
+    // ---------- sound choice (pure helpers, unit-tested) ----------
+
+    /** Unknown / empty means BCW Signature Rise, the default. */
+    static String normalizeMode(String value) {
+        if (value == null) return MODE_BCW;
+        String v = value.trim().toLowerCase(Locale.ENGLISH);
+        if (MODE_PHONE.equals(v) || "default".equals(v)
+                || "phone_default".equals(v)) {
+            return MODE_PHONE;
+        }
+        if (MODE_SILENT.equals(v) || "none".equals(v)
+                || "off".equals(v)) {
+            return MODE_SILENT;
+        }
+        return MODE_BCW;
+    }
+
+    /** Sound kind a logical channel belongs to. */
+    static String categoryOf(String logicalChannel) {
+        if (CHANNEL_PUBLIC_CHAT.equals(logicalChannel)) {
+            return CATEGORY_PUBLIC;
+        }
+        if (CHANNEL_ADMIN_MESSAGES.equals(logicalChannel)
+                || CHANNEL_ADMIN_ALERTS.equals(logicalChannel)) {
+            return CATEGORY_ADMIN;
+        }
+        if (CHANNEL_UPDATES.equals(logicalChannel)) {
+            return CATEGORY_UPDATE;
+        }
+        return CATEGORY_GENERAL;
+    }
+
+    /**
+     * Real Android channel id for a logical channel + choice.
+     * Phone default reuses the pre-existing id (Settings choices
+     * survive); BCW / silent are versioned because a channel's
+     * sound cannot be changed after creation.
+     */
+    static String channelIdFor(String logicalChannel, String mode) {
+        String m = normalizeMode(mode);
+        if (MODE_BCW.equals(m)) return logicalChannel + "_bcw1";
+        if (MODE_SILENT.equals(m)) {
+            return logicalChannel + "_silent1";
+        }
+        return logicalChannel;
+    }
+
+    /**
+     * res/raw file of the one BCW sound, Signature Rise. Every
+     * kind plays this same file for now; the category stays in
+     * the signature so a future per-kind choice needs no caller
+     * changes.
+     */
+    static String soundRawName(String category) {
+        return "bcw_sound_signature_rise";
+    }
+
+    /** "BCW Signature Rise" / "Phone default sound" / silent. */
+    public static String modeLabel(String mode) {
+        String m = normalizeMode(mode);
+        if (MODE_PHONE.equals(m)) return "Phone default sound";
+        if (MODE_SILENT.equals(m)) return "Silent, no sound";
+        return "BCW Signature Rise";
+    }
+
+    /** Kind name for the settings screen, per app. */
+    public static String categoryLabel(String category,
+                                       boolean adminApp) {
+        if (CATEGORY_PUBLIC.equals(category)) {
+            return "Public chat messages";
+        }
+        if (CATEGORY_ADMIN.equals(category)) {
+            return adminApp ? "Admin messages and alerts"
+                : "Admin team messages";
+        }
+        if (CATEGORY_UPDATE.equals(category)) {
+            return "App updates";
+        }
+        return "Announcements and other BCW messages";
+    }
+
+    /** The member's saved choice for a kind (BCW by default). */
+    public static String mode(Context ctx, String category) {
+        try {
+            String saved = ApiClient.pref(ctx,
+                PREF_SOUND_PREFIX + category);
+            if (!saved.isEmpty()) return normalizeMode(saved);
+        } catch (Exception ignored) {}
+        return migratedMode(ctx, category);
+    }
+
+    /**
+     * No saved choice yet: respect a pre-existing channel the
+     * user already changed in Android Settings (see class
+     * comment); otherwise BCW Signature Rise is the default.
+     */
+    private static String migratedMode(Context ctx,
+                                       String category) {
+        if (ctx == null || Build.VERSION.SDK_INT < 26) {
+            return MODE_BCW;
+        }
+        try {
+            NotificationManager nm = (NotificationManager)
+                ctx.getSystemService(
+                    Context.NOTIFICATION_SERVICE);
+            if (nm == null) return MODE_BCW;
+            Uri phoneDefault = RingtoneManager.getDefaultUri(
+                RingtoneManager.TYPE_NOTIFICATION);
+            boolean sawSilent = false;
+            for (String logical : LOGICAL_CHANNELS) {
+                if (!category.equals(categoryOf(logical))) {
+                    continue;
+                }
+                NotificationChannel old =
+                    nm.getNotificationChannel(logical);
+                if (old == null) continue;
+                if (old.getImportance()
+                        == NotificationManager.IMPORTANCE_NONE) {
+                    // Turned off in Settings: keep that channel.
+                    return MODE_PHONE;
+                }
+                Uri sound = old.getSound();
+                if (sound == null) {
+                    sawSilent = true;
+                } else if (phoneDefault == null
+                        || !phoneDefault.equals(sound)) {
+                    // Their own chosen sound: keep that channel.
+                    return MODE_PHONE;
+                }
+            }
+            if (sawSilent) return MODE_SILENT;
+        } catch (Exception ignored) {}
+        return MODE_BCW;
+    }
+
+    /** Save a choice and create its channels at once. */
+    public static String setMode(Context ctx, String category,
+                                 String mode) {
+        String chosen = normalizeMode(mode);
+        ApiClient.putPref(ctx, PREF_SOUND_PREFIX + category,
+            chosen);
+        ensureChannels(ctx);
+        return chosen;
+    }
+
+    /** android.resource URI of the BCW Signature Rise file. */
+    static Uri soundUri(Context ctx, String category) {
+        String name = soundRawName(category);
+        String pkg = ctx.getPackageName();
+        int id = ctx.getResources().getIdentifier(name, "raw",
+            pkg);
+        return id != 0
+            ? Uri.parse("android.resource://" + pkg + "/" + id)
+            : Uri.parse("android.resource://" + pkg + "/raw/"
+                + name);
+    }
+
+    // ---------- preview (settings screen) ----------
+
+    private static MediaPlayer previewPlayer;
+
+    /**
+     * Play the sound currently chosen for a kind, at notification
+     * volume. False when silent or playback failed (the caller
+     * announces that in words; a preview must never be silent
+     * without saying why).
+     */
+    public static boolean preview(Context ctx, String category) {
+        String chosen = mode(ctx, category);
+        if (MODE_SILENT.equals(chosen)) return false;
+        Uri uri = MODE_BCW.equals(chosen)
+            ? soundUri(ctx, category)
+            : RingtoneManager.getDefaultUri(
+                RingtoneManager.TYPE_NOTIFICATION);
+        if (uri == null) return false;
+        synchronized (BcwNotifications.class) {
+            stopPreviewLocked();
+            try {
+                MediaPlayer player = new MediaPlayer();
+                player.setAudioAttributes(
+                    new AudioAttributes.Builder()
+                        .setUsage(
+                            AudioAttributes.USAGE_NOTIFICATION)
+                        .setContentType(AudioAttributes
+                            .CONTENT_TYPE_SONIFICATION)
+                        .build());
+                player.setDataSource(ctx, uri);
+                player.setOnCompletionListener(
+                    new MediaPlayer.OnCompletionListener() {
+                        public void onCompletion(MediaPlayer mp) {
+                            synchronized (BcwNotifications.class) {
+                                if (previewPlayer == mp) {
+                                    previewPlayer = null;
+                                }
+                            }
+                            mp.release();
+                        }
+                    });
+                player.setOnErrorListener(
+                    new MediaPlayer.OnErrorListener() {
+                        public boolean onError(MediaPlayer mp,
+                                int what, int extra) {
+                            synchronized (BcwNotifications.class) {
+                                if (previewPlayer == mp) {
+                                    previewPlayer = null;
+                                }
+                            }
+                            mp.release();
+                            return true;
+                        }
+                    });
+                player.prepare();
+                previewPlayer = player;
+                player.start();
+                return true;
+            } catch (Exception e) {
+                stopPreviewLocked();
+                return false;
+            }
+        }
+    }
+
+    /** Stop a preview still playing (settings screen closed). */
+    public static void stopPreview() {
+        synchronized (BcwNotifications.class) {
+            stopPreviewLocked();
+        }
+    }
+
+    private static void stopPreviewLocked() {
+        if (previewPlayer == null) return;
+        try { previewPlayer.stop(); } catch (Exception ignored) {}
+        try { previewPlayer.release(); } catch (Exception ignored) {}
+        previewPlayer = null;
+    }
+
+    // ---------- channels ----------
+
+    /** True when a notification would actually be shown. */
+    public static boolean allowed(Context ctx) {
+        try {
+            NotificationManager nm = (NotificationManager)
+                ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null || !nm.areNotificationsEnabled()) {
+                return false;
+            }
+            if (Build.VERSION.SDK_INT >= 33) {
+                return ctx.checkSelfPermission(
+                        "android.permission.POST_NOTIFICATIONS")
+                    == PackageManager.PERMISSION_GRANTED;
+            }
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /**
+     * Create the chosen variant of every channel (safe to call
+     * repeatedly; existing channels keep their Settings choices,
+     * only name and description refresh).
+     */
+    public static void ensureChannels(Context ctx) {
+        if (ctx == null || Build.VERSION.SDK_INT < 26) return;
+        NotificationManager nm = (NotificationManager)
+            ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) return;
+        Map<String, String> chosenByCategory =
+            new HashMap<String, String>();
+        for (String category : CATEGORIES) {
+            chosenByCategory.put(category, mode(ctx, category));
+        }
+        for (String logical : LOGICAL_CHANNELS) {
+            String category = categoryOf(logical);
+            channel(ctx, nm, logical, category,
+                chosenByCategory.get(category));
+        }
+    }
+
+    private static String channelName(String logical) {
+        if (CHANNEL_PUBLIC_CHAT.equals(logical)) {
+            return "Public chat messages";
+        }
+        if (CHANNEL_ADMIN_MESSAGES.equals(logical)) {
+            return "Admin team messages";
+        }
+        if (CHANNEL_ADMIN_ALERTS.equals(logical)) {
+            return "BCW Admin alerts";
+        }
+        if (CHANNEL_UPDATES.equals(logical)) {
+            return "App updates";
+        }
+        return ApiClient.isAdmin() ? "BCW Admin" : "BCW Tools Pro";
+    }
+
+    private static String channelDescription(String logical) {
+        if (CHANNEL_PUBLIC_CHAT.equals(logical)) {
+            return "New messages in BCW public chat. You can turn "
+                + "these off in My profile, or here in Settings.";
+        }
+        if (CHANNEL_ADMIN_MESSAGES.equals(logical)) {
+            return "Replies from the BCW admin team, and member "
+                + "messages in the BCW Admin app.";
+        }
+        if (CHANNEL_ADMIN_ALERTS.equals(logical)) {
+            return "New users waiting for approval, profile "
+                + "approvals, WhatsApp group and YouTube channel "
+                + "submissions, admin chat messages and message "
+                + "reports. Each kind has its own notification.";
+        }
+        if (CHANNEL_UPDATES.equals(logical)) {
+            return "A new BCW app version is available to install.";
+        }
+        return "Announcements and other BCW messages.";
+    }
+
+    private static void channel(Context ctx, NotificationManager nm,
+            String logical, String category, String chosen) {
+        String suffix = MODE_BCW.equals(chosen)
+            ? " (BCW Signature Rise)"
+            : MODE_SILENT.equals(chosen) ? " (silent)"
+            : " (phone sound)";
+        String where = ApiClient.isAdmin()
+            ? "Change the sound in BCW Admin: Dashboard, then "
+                + "Notification sounds."
+            : "Change the sound in BCW Tools Pro: My profile, "
+                + "then Notification sounds.";
+        String soundWords = MODE_BCW.equals(chosen)
+            ? " Sound: BCW Signature Rise, BCW's own sound. "
+                + where
+            : MODE_SILENT.equals(chosen)
+            ? " Silent: these notifications appear with no "
+                + "sound. " + where
+            : " Sound: your phone's notification sound. " + where;
+        NotificationChannel channel = new NotificationChannel(
+            channelIdFor(logical, chosen),
+            channelName(logical) + suffix,
+            NotificationManager.IMPORTANCE_DEFAULT);
+        channel.setDescription(
+            channelDescription(logical) + soundWords);
+        AudioAttributes attrs = new AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+            .setContentType(
+                AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build();
+        if (MODE_BCW.equals(chosen)) {
+            channel.setSound(soundUri(ctx, category), attrs);
+        } else if (MODE_SILENT.equals(chosen)) {
+            channel.setSound(null, null);
+            channel.enableVibration(false);
+        }
+        // Phone default: leave the channel sound untouched, so it
+        // follows the phone's notification sound setting as it
+        // changes, exactly as the pre-existing channels did.
+        nm.createNotificationChannel(channel);
+    }
+
+    // ---------- posting ----------
+
+    /**
+     * One chat message, WhatsApp style. Messages for the same
+     * conversationKey stack into a single MessagingStyle
+     * notification; conversations group under one summary.
+     * section/chat are the tap extras (see class comment).
+     * channelId is a logical channel; the member's sound choice
+     * picks the real channel it posts on.
+     */
+    public static void showMessage(Context ctx, String channelId,
+            String groupKey, String conversationKey,
+            String conversationTitle, String sender, String text,
+            String section, String chat, long whenMillis) {
+        if (ctx == null || !allowed(ctx)) return;
+        ensureChannels(ctx);
+        String who = sender == null || sender.trim().isEmpty()
+            ? conversationTitle : sender.trim();
+        String body = text == null ? "" : text.trim();
+        long when = whenMillis > 0
+            ? whenMillis : System.currentTimeMillis();
+        String key = groupKey + "/" + conversationKey;
+        List<String[]> history;
+        synchronized (CONVERSATIONS) {
+            history = CONVERSATIONS.get(key);
+            if (history == null) {
+                history = new ArrayList<String[]>();
+                CONVERSATIONS.put(key, history);
+            }
+            history.add(new String[]{who, body,
+                String.valueOf(when)});
+            while (history.size() > MAX_LINES) history.remove(0);
+            history = new ArrayList<String[]>(history);
+        }
+        // MessagingStyle with the plain-name overloads: present
+        // since API 24 (our minimum), no AndroidX Person needed.
+        Notification.MessagingStyle style =
+            new Notification.MessagingStyle("You");
+        style.setConversationTitle(conversationTitle);
+        for (String[] entry : history) {
+            style.addMessage(entry[1],
+                Long.parseLong(entry[2]), entry[0]);
+        }
+        Notification.Builder builder = builder(ctx, channelId)
+            .setSmallIcon(android.R.drawable.sym_action_chat)
+            .setContentTitle(conversationTitle)
+            .setContentText(who + ": " + body)
+            .setStyle(style)
+            .setGroup(groupKey)
+            .setWhen(when)
+            .setShowWhen(true)
+            .setContentIntent(tapIntent(ctx, section, chat,
+                notificationId(key)))
+            .setAutoCancel(true);
+        notify(ctx, notificationId(key), builder.build());
+        rememberLine(groupKey, who + ": " + body);
+        postSummary(ctx, channelId, groupKey,
+            summaryTitle(groupKey), section, chat);
+    }
+
+    /** Public-chat message (respecting the member's own toggle). */
+    public static void showPublicChatMessage(Context ctx,
+            String sender, String text, long whenMillis) {
+        // Server should already respect publicChatNotifications;
+        // this is the on-phone second check from My profile.
+        if (!ApiClient.prefs(ctx).getBoolean(
+                "bcw_public_chat_notifications", true)) {
+            return;
+        }
+        showMessage(ctx, CHANNEL_PUBLIC_CHAT, GROUP_PUBLIC_CHAT,
+            "public", "Public chat", sender, text,
+            "public-chat", "public", whenMillis);
+    }
+
+    /** Admin-team reply to a member, or member message to admin. */
+    public static void showAdminMessage(Context ctx,
+            String conversationKey, String conversationTitle,
+            String sender, String text, String section, String chat,
+            long whenMillis) {
+        showMessage(ctx, CHANNEL_ADMIN_MESSAGES,
+            GROUP_ADMIN_MESSAGES, conversationKey,
+            conversationTitle, sender, text, section, chat,
+            whenMillis);
+    }
+
+    /**
+     * One admin alert kind (waiting users, reports, ...), grouped
+     * under the BCW Admin summary. Keeps the caller's stable
+     * notification id so each kind replaces only itself.
+     */
+    public static void showAdminAlert(Context ctx, int id,
+                                      String section, String text) {
+        if (ctx == null || !allowed(ctx)) return;
+        ensureChannels(ctx);
+        Notification.Builder builder =
+            builder(ctx, CHANNEL_ADMIN_ALERTS)
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle("BCW Admin")
+                .setContentText(text)
+                .setStyle(new Notification.BigTextStyle()
+                    .bigText(text))
+                .setGroup(GROUP_ADMIN_ALERTS)
+                .setContentIntent(tapIntent(ctx, section, "", id))
+                .setAutoCancel(true);
+        notify(ctx, id, builder.build());
+        rememberLine(GROUP_ADMIN_ALERTS, text);
+        postSummary(ctx, CHANNEL_ADMIN_ALERTS, GROUP_ADMIN_ALERTS,
+            "BCW Admin", section, "");
+    }
+
+    /** Plain one-off notification (update available, announcement). */
+    public static void showSimple(Context ctx, String channelId,
+            int id, String title, String text, String section,
+            String chat) {
+        if (ctx == null || !allowed(ctx)) return;
+        ensureChannels(ctx);
+        Notification.Builder builder = builder(ctx, channelId)
+            .setSmallIcon(
+                android.R.drawable.stat_sys_download_done)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(new Notification.BigTextStyle().bigText(text))
+            .setContentIntent(tapIntent(ctx, section, chat, id))
+            .setAutoCancel(true);
+        notify(ctx, id, builder.build());
+    }
+
+    /** Forget a group's stacked lines (chat opened / cleared). */
+    public static void clearGroup(Context ctx, String groupKey) {
+        synchronized (GROUP_LINES) { GROUP_LINES.remove(groupKey); }
+        synchronized (CONVERSATIONS) {
+            List<String> drop = new ArrayList<String>();
+            for (String key : CONVERSATIONS.keySet()) {
+                if (key.startsWith(groupKey + "/")) drop.add(key);
+            }
+            for (String key : drop) CONVERSATIONS.remove(key);
+        }
+        try {
+            NotificationManager nm = (NotificationManager)
+                ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) nm.cancel(summaryId(groupKey));
+        } catch (Exception ignored) {}
+    }
+
+    // ---------- internals ----------
+
+    private static String summaryTitle(String groupKey) {
+        if (GROUP_PUBLIC_CHAT.equals(groupKey)) return "Public chat";
+        if (GROUP_ADMIN_MESSAGES.equals(groupKey)) {
+            return ApiClient.isAdmin()
+                ? "Admin team messages" : "Message Admin team";
+        }
+        return "BCW Admin";
+    }
+
+    private static void rememberLine(String groupKey, String line) {
+        synchronized (GROUP_LINES) {
+            List<String> lines = GROUP_LINES.get(groupKey);
+            if (lines == null) {
+                lines = new ArrayList<String>();
+                GROUP_LINES.put(groupKey, lines);
+            }
+            lines.remove(line);
+            lines.add(line);
+            while (lines.size() > MAX_LINES) lines.remove(0);
+        }
+    }
+
+    /** Group summary with InboxStyle lines, WhatsApp style. */
+    private static void postSummary(Context ctx, String channelId,
+            String groupKey, String title, String section,
+            String chat) {
+        List<String> lines;
+        synchronized (GROUP_LINES) {
+            List<String> stored = GROUP_LINES.get(groupKey);
+            lines = stored == null
+                ? new ArrayList<String>()
+                : new ArrayList<String>(stored);
+        }
+        if (lines.isEmpty()) return;
+        Notification.InboxStyle inbox =
+            new Notification.InboxStyle();
+        inbox.setBigContentTitle(title);
+        for (String line : lines) inbox.addLine(line);
+        inbox.setSummaryText(lines.size() == 1
+            ? "1 new message" : lines.size() + " new messages");
+        Notification.Builder builder = builder(ctx, channelId)
+            .setSmallIcon(android.R.drawable.sym_action_chat)
+            .setContentTitle(title)
+            .setContentText(lines.get(lines.size() - 1))
+            .setStyle(inbox)
+            .setGroup(groupKey)
+            .setGroupSummary(true)
+            .setContentIntent(tapIntent(ctx, section, chat,
+                summaryId(groupKey)))
+            .setAutoCancel(true);
+        // The message itself makes the sound; the summary must
+        // not chime a second time for the same message.
+        builder.setSound(null);
+        if (Build.VERSION.SDK_INT >= 26) {
+            builder.setGroupAlertBehavior(
+                Notification.GROUP_ALERT_CHILDREN);
+        } else {
+            builder.setOnlyAlertOnce(true);
+        }
+        notify(ctx, summaryId(groupKey), builder.build());
+    }
+
+    /**
+     * Builder on the real channel for the member's sound choice.
+     * Before Android 8 there are no channels, so the chosen sound
+     * is set on the notification itself.
+     */
+    private static Notification.Builder builder(Context ctx,
+                                                String logical) {
+        String category = categoryOf(logical);
+        String chosen = mode(ctx, category);
+        if (Build.VERSION.SDK_INT >= 26) {
+            return new Notification.Builder(ctx,
+                channelIdFor(logical, chosen));
+        }
+        Notification.Builder builder =
+            new Notification.Builder(ctx);
+        if (MODE_BCW.equals(chosen)) {
+            builder.setSound(soundUri(ctx, category));
+        } else if (MODE_PHONE.equals(chosen)) {
+            Uri phone = RingtoneManager.getDefaultUri(
+                RingtoneManager.TYPE_NOTIFICATION);
+            if (phone != null) builder.setSound(phone);
+        }
+        // Silent: no sound set, the notification still appears.
+        return builder;
+    }
+
+    private static void notify(Context ctx, int id,
+                               Notification notification) {
+        NotificationManager nm = (NotificationManager)
+            ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm != null) nm.notify(id, notification);
+    }
+
+    /**
+     * Tap intent: opens MainActivity with section/chat extras.
+     * A data URI per destination keeps PendingIntents distinct;
+     * admin taps also carry the legacy section extra.
+     */
+    static PendingIntent tapIntent(Context ctx, String section,
+                                   String chat, int requestCode) {
+        Intent open = new Intent(ctx, MainActivity.class);
+        open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+            | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        String safeSection = section == null ? "" : section;
+        String safeChat = chat == null ? "" : chat;
+        open.putExtra(EXTRA_SECTION, safeSection);
+        open.putExtra(EXTRA_CHAT, safeChat);
+        if (ApiClient.isAdmin() && !safeSection.isEmpty()) {
+            open.putExtra(AdminNotify.EXTRA_SECTION, safeSection);
+        }
+        open.setData(Uri.parse("bcw://notification/"
+            + Uri.encode(safeSection) + "/" + Uri.encode(safeChat)));
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= 23) {
+            flags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+        return PendingIntent.getActivity(ctx, requestCode, open,
+            flags);
+    }
+
+    /** Stable positive id per conversation (never the summary id). */
+    static int notificationId(String key) {
+        return 6000 + (Math.abs(key.hashCode()) % 90000);
+    }
+
+    static int summaryId(String groupKey) {
+        return 1000 + (Math.abs(groupKey.hashCode()) % 900);
+    }
+}

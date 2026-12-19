@@ -1,0 +1,750 @@
+// Push notifications (2026-12-19): FCM HTTP v1 sender + device
+// token store + notification preferences + trigger helpers.
+//
+// Sender configuration is Worker secrets ONLY (never in code, D1
+// or any response): FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL,
+// FIREBASE_PRIVATE_KEY (the service-account private key; literal
+// "\n" escapes are accepted). Until all three are set, every send
+// is a quiet no-op ({ configured: false }) and nothing breaks --
+// the apps keep their periodic checks.
+//
+// Client configuration (public identifiers, the same values a
+// google-services.json would carry; NOT secrets) is served by
+// GET /api/push/config?app=public|admin from FIREBASE_PROJECT_ID,
+// FIREBASE_API_KEY, FIREBASE_GCM_SENDER_ID and
+// FIREBASE_PUBLIC_APP_ID / FIREBASE_ADMIN_APP_ID. The apps ship
+// with Firebase Messaging dormant (manual init, auto-init off, no
+// baked-in config): only a complete, enabled config answer makes
+// a phone initialise Firebase and register. Until then nothing
+// on the phone contacts Firebase at all.
+//
+// Devices register their Firebase Installation ID (FID, from
+// FirebaseMessaging.register() -> onRegistered), carried in the
+// existing `token` field and stored in push_tokens.token. Sends
+// target it as the FCM v1 `fid` message field, never `token`.
+//
+// The status shape below is what lets a client stop periodic checks safely: only when FCM is
+// configured AND this device's token is registered
+// (periodicChecksCanStop). App-open and chat-open fetches always
+// stay as the safety net (appOpenCheckRequired /
+// chatOpenFetchRequired are always true).
+//
+// Messages are DATA-ONLY (no FCM notification block) with high
+// Android priority, so the app itself builds WhatsApp-style grouped
+// notifications: one group per conversation, each line
+// "Name: message". Data payload (all strings, per FCM rules):
+//   kind    public_chat | admin_thread | admin_reply |
+//           message_report | voice_room_report | approval |
+//           admin_alert | app_update
+//   group   grouping key, e.g. "public-chat", "admin-team",
+//           "admin-thread:<userId>", "admin-alerts", "app-update"
+//   target  where a tap goes, e.g. "public-chat", "admin-thread",
+//           "admin-chat:<userId>", "update", "profile", "home"
+//   name    sender/display name ("Owner"/"Admin team" for admin
+//           replies -- never a team admin's own name)
+//   message the message text (truncated), or "Voice note"
+//   title, body  ready-made notification title/body
+//   messageId / senderId / createdAt when known
+//
+// Tokens: push_tokens, one row per device token, owner_type
+// user|admin, app public|admin. Registering a token that belonged
+// to another account reassigns it (a phone changing hands must not
+// keep receiving the previous account's messages). Preferences:
+// push_preferences per account+app, every kind default ON
+// (public chat included, per owner). Tokens FCM reports as
+// unregistered/invalid-for-this-project are deleted at send time.
+//
+// Sends are batched (PUSH_BATCH_SIZE in flight) and recipient
+// queries are capped (PUSH_MAX_RECIPIENTS) so one public-chat
+// message cannot explode into unbounded requests. Callers hand the
+// send promise to schedulePush(ctx, promise): with a Worker ctx it
+// runs in waitUntil after the response; without one (tests, direct
+// handler calls) the caller awaits it, which keeps tests exact.
+import { all, first, run } from "./db.js";
+import { ApiError, cleanString, nowIso } from "./util.js";
+import { ensurePresenceColumns } from "./presence.js";
+
+export const PUSH_APPS = ["public", "admin"];
+export const PUSH_PREFERENCE_KEYS = [
+  "publicChat", "adminThread", "adminAlerts", "approvals", "updates",
+];
+const PREF_COLUMNS = {
+  publicChat: "public_chat",
+  adminThread: "admin_thread",
+  adminAlerts: "admin_alerts",
+  approvals: "approvals",
+  updates: "updates",
+};
+export const PUSH_MAX_TOKENS_PER_ACCOUNT = 10;
+export const PUSH_MAX_RECIPIENTS = 5000;
+export const PUSH_BATCH_SIZE = 20;
+
+// ---------- Tables (additive; live D1 needs no manual migration) ----------
+
+let pushTablesReady = false;
+
+export async function ensurePushTables(env) {
+  if (pushTablesReady) return;
+  await run(env, `CREATE TABLE IF NOT EXISTS push_tokens (
+    id TEXT PRIMARY KEY,
+    owner_type TEXT NOT NULL CHECK (owner_type IN ('user', 'admin')),
+    owner_id TEXT NOT NULL,
+    app TEXT NOT NULL CHECK (app IN ('public', 'admin')),
+    token TEXT NOT NULL UNIQUE,
+    platform TEXT NOT NULL DEFAULT 'android',
+    device_id TEXT NOT NULL DEFAULT '',
+    app_version TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    last_success_at TEXT
+  )`);
+  await run(env, "CREATE INDEX IF NOT EXISTS idx_push_tokens_owner "
+    + "ON push_tokens (owner_type, owner_id, app)");
+  await run(env, `CREATE TABLE IF NOT EXISTS push_preferences (
+    owner_type TEXT NOT NULL CHECK (owner_type IN ('user', 'admin')),
+    owner_id TEXT NOT NULL,
+    app TEXT NOT NULL CHECK (app IN ('public', 'admin')),
+    public_chat INTEGER NOT NULL DEFAULT 1,
+    admin_thread INTEGER NOT NULL DEFAULT 1,
+    admin_alerts INTEGER NOT NULL DEFAULT 1,
+    approvals INTEGER NOT NULL DEFAULT 1,
+    updates INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (owner_type, owner_id, app)
+  )`);
+  pushTablesReady = true;
+}
+
+// ---------- Configuration / status ----------
+
+/** True only when all three Firebase secrets are present. */
+export function fcmConfigured(env) {
+  return Boolean(
+    cleanString(env?.FIREBASE_PROJECT_ID, 200)
+    && cleanString(env?.FIREBASE_CLIENT_EMAIL, 320)
+    && String(env?.FIREBASE_PRIVATE_KEY || "").trim());
+}
+
+/**
+ * Public client configuration for one app, for manual Firebase
+ * initialisation on the phone. These are public identifiers (as
+ * in google-services.json), never secrets: the service-account
+ * values above are never included. `enabled` is true only when
+ * every value for that app is present; while disabled every
+ * field is empty so the phone stays dormant and keeps its
+ * periodic checks. Each app gets its own applicationId.
+ */
+export function pushClientConfig(env, app) {
+  const kind = cleanString(app, 20).toLowerCase();
+  if (!PUSH_APPS.includes(kind)) {
+    throw new ApiError(400, "push_config_app_invalid",
+      "Choose which app this is for: public or admin.");
+  }
+  const projectId = cleanString(env?.FIREBASE_PROJECT_ID, 200);
+  const apiKey = cleanString(env?.FIREBASE_API_KEY, 200);
+  const gcmSenderId = cleanString(env?.FIREBASE_GCM_SENDER_ID, 40);
+  const applicationId = cleanString(
+    kind === "admin"
+      ? env?.FIREBASE_ADMIN_APP_ID
+      : env?.FIREBASE_PUBLIC_APP_ID, 200);
+  const enabled = Boolean(
+    projectId && apiKey && gcmSenderId && applicationId);
+  return enabled
+    ? { enabled: true, app: kind, projectId, apiKey,
+        gcmSenderId, applicationId }
+    : { enabled: false, app: kind, projectId: "", apiKey: "",
+        gcmSenderId: "", applicationId: "" };
+}
+
+/**
+ * Config + registration status for one account. Pass `token` (this
+ * device's token) so tokenRegistered means THIS device; without it,
+ * any token on the account counts, which must not be used to stop
+ * periodic checks on a device that never registered.
+ * Never contains secret values.
+ */
+export async function pushStatus(env, ownerType, ownerId, app, token = "") {
+  await ensurePushTables(env);
+  const configured = fcmConfigured(env);
+  let tokenRegistered = false;
+  let tokenCount = 0;
+  if (ownerId) {
+    const rows = await all(env,
+      `SELECT token FROM push_tokens
+        WHERE owner_type = ? AND owner_id = ? AND app = ?`,
+      ownerType, ownerId, app);
+    tokenCount = rows.length;
+    tokenRegistered = token
+      ? rows.some((r) => r.token === token)
+      : tokenCount > 0;
+  }
+  const canStop = configured && tokenRegistered;
+  return {
+    configured,
+    provider: "fcm",
+    app,
+    tokenRegistered,
+    tokenCount,
+    // The client may disable periodic update/chat checks ONLY when
+    // this is true. Before Firebase setup or token registration it
+    // stays false and polling continues unchanged.
+    periodicChecksCanStop: canStop,
+    chatPollingCanStop: canStop,
+    // Safety net that always stays, push or no push.
+    appOpenCheckRequired: true,
+    chatOpenFetchRequired: true,
+    preferences: ownerId
+      ? await getPushPreferences(env, ownerType, ownerId, app)
+      : defaultPushPreferences(),
+  };
+}
+
+export function defaultPushPreferences() {
+  return Object.fromEntries(PUSH_PREFERENCE_KEYS.map((k) => [k, true]));
+}
+
+export async function getPushPreferences(env, ownerType, ownerId, app) {
+  await ensurePushTables(env);
+  const row = await first(env,
+    `SELECT * FROM push_preferences
+      WHERE owner_type = ? AND owner_id = ? AND app = ?`,
+    ownerType, ownerId, app);
+  const out = defaultPushPreferences();
+  if (row) {
+    for (const key of PUSH_PREFERENCE_KEYS) {
+      out[key] = Boolean(row[PREF_COLUMNS[key]]);
+    }
+  }
+  return out;
+}
+
+/** Save a partial preferences object; returns the full stored set. */
+export async function setPushPreferences(env, ownerType, ownerId, app, input) {
+  await ensurePushTables(env);
+  const current = await getPushPreferences(env, ownerType, ownerId, app);
+  if (input && typeof input === "object" && !Array.isArray(input)) {
+    for (const key of PUSH_PREFERENCE_KEYS) {
+      const snake = PREF_COLUMNS[key];
+      const value = input[key] !== undefined ? input[key] : input[snake];
+      if (value !== undefined) {
+        current[key] = value === true || value === 1
+          || ["true", "1", "yes", "on"].includes(
+            String(value).trim().toLowerCase());
+      }
+    }
+  }
+  await run(env,
+    `INSERT INTO push_preferences
+       (owner_type, owner_id, app, public_chat, admin_thread,
+        admin_alerts, approvals, updates, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(owner_type, owner_id, app) DO UPDATE SET
+       public_chat = excluded.public_chat,
+       admin_thread = excluded.admin_thread,
+       admin_alerts = excluded.admin_alerts,
+       approvals = excluded.approvals,
+       updates = excluded.updates,
+       updated_at = excluded.updated_at`,
+    ownerType, ownerId, app,
+    current.publicChat ? 1 : 0, current.adminThread ? 1 : 0,
+    current.adminAlerts ? 1 : 0, current.approvals ? 1 : 0,
+    current.updates ? 1 : 0, nowIso());
+  return current;
+}
+
+// ---------- Token register / unregister ----------
+
+export function cleanPushToken(value) {
+  const token = String(value ?? "").trim();
+  if (token.length < 20 || token.length > 4096 || /\s/.test(token)) {
+    throw new ApiError(400, "push_token_invalid",
+      "Notification token could not be read. Please try again.");
+  }
+  return token;
+}
+
+/**
+ * Register (or refresh) one device token for an account. A token
+ * previously registered to another account/app is reassigned.
+ * Oldest tokens beyond PUSH_MAX_TOKENS_PER_ACCOUNT are dropped.
+ */
+export async function registerPushToken(env, ownerType, ownerId, app, body = {}) {
+  await ensurePushTables(env);
+  const token = cleanPushToken(
+    body.token ?? body.fid ?? body.pushToken ?? body.fcmToken);
+  const now = nowIso();
+  await run(env,
+    `INSERT INTO push_tokens
+       (id, owner_type, owner_id, app, token, platform, device_id,
+        app_version, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(token) DO UPDATE SET
+       owner_type = excluded.owner_type,
+       owner_id = excluded.owner_id,
+       app = excluded.app,
+       platform = excluded.platform,
+       device_id = excluded.device_id,
+       app_version = excluded.app_version,
+       updated_at = excluded.updated_at`,
+    crypto.randomUUID(), ownerType, ownerId, app, token,
+    cleanString(body.platform, 40) || "android",
+    cleanString(body.deviceId ?? body.device_id, 200),
+    cleanString(body.appVersion ?? body.app_version, 40),
+    now, now);
+  const rows = await all(env,
+    `SELECT id FROM push_tokens
+      WHERE owner_type = ? AND owner_id = ? AND app = ?
+      ORDER BY updated_at DESC, created_at DESC`,
+    ownerType, ownerId, app);
+  for (const extra of rows.slice(PUSH_MAX_TOKENS_PER_ACCOUNT)) {
+    await run(env, "DELETE FROM push_tokens WHERE id = ?", extra.id);
+  }
+  if (body.preferences && typeof body.preferences === "object") {
+    await setPushPreferences(env, ownerType, ownerId, app, body.preferences);
+  }
+  return token;
+}
+
+/** Remove one of the account's own tokens. Returns true if removed. */
+export async function unregisterPushToken(env, ownerType, ownerId, app, token) {
+  await ensurePushTables(env);
+  const clean = String(token ?? "").trim();
+  if (!clean) return false;
+  const row = await first(env,
+    `SELECT id FROM push_tokens
+      WHERE token = ? AND owner_type = ? AND owner_id = ? AND app = ?`,
+    clean, ownerType, ownerId, app);
+  if (!row) return false;
+  await run(env, "DELETE FROM push_tokens WHERE id = ?", row.id);
+  return true;
+}
+
+// ---------- FCM HTTP v1 sender (OAuth2 JWT, RS256) ----------
+
+let oauthCache = { key: "", token: "", expiresAt: 0 };
+export function _resetFcmTokenCacheForTests() {
+  oauthCache = { key: "", token: "", expiresAt: 0 };
+}
+
+function base64Url(bytes) {
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_")
+    .replace(/=+$/, "");
+}
+
+async function importPrivateKey(pem) {
+  const body = String(pem)
+    .replace(/\\n/g, "\n")
+    .replace(/-----BEGIN [^-]+-----/g, "")
+    .replace(/-----END [^-]+-----/g, "")
+    .replace(/\s+/g, "");
+  const bin = atob(body);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return crypto.subtle.importKey(
+    "pkcs8", bytes,
+    { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+    false, ["sign"]);
+}
+
+/** Signed service-account JWT for the OAuth2 token exchange. */
+export async function buildServiceAccountJwt(env, nowMs = Date.now()) {
+  const iat = Math.floor(nowMs / 1000);
+  const header = { alg: "RS256", typ: "JWT" };
+  const claims = {
+    iss: cleanString(env.FIREBASE_CLIENT_EMAIL, 320),
+    sub: cleanString(env.FIREBASE_CLIENT_EMAIL, 320),
+    aud: "https://oauth2.googleapis.com/token",
+    scope: "https://www.googleapis.com/auth/firebase.messaging",
+    iat,
+    exp: iat + 3600,
+  };
+  const enc = new TextEncoder();
+  const unsigned = `${base64Url(enc.encode(JSON.stringify(header)))}.`
+    + base64Url(enc.encode(JSON.stringify(claims)));
+  const key = await importPrivateKey(env.FIREBASE_PRIVATE_KEY);
+  const signature = await crypto.subtle.sign(
+    "RSASSA-PKCS1-v1_5", key, enc.encode(unsigned));
+  return `${unsigned}.${base64Url(new Uint8Array(signature))}`;
+}
+
+async function fcmAccessToken(env, fetchImpl, forceRefresh = false) {
+  const cacheKey = `${env.FIREBASE_PROJECT_ID}|${env.FIREBASE_CLIENT_EMAIL}`;
+  if (!forceRefresh && oauthCache.key === cacheKey && oauthCache.token
+      && oauthCache.expiresAt > Date.now() + 60_000) {
+    return oauthCache.token;
+  }
+  const jwt = await buildServiceAccountJwt(env);
+  const res = await fetchImpl("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+      assertion: jwt,
+    }).toString(),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.access_token) {
+    throw new Error(`fcm oauth failed (${res.status})`);
+  }
+  oauthCache = {
+    key: cacheKey,
+    token: data.access_token,
+    expiresAt: Date.now() + (Number(data.expires_in) || 3600) * 1000,
+  };
+  return oauthCache.token;
+}
+
+/** Data payload: every value a string, as FCM requires. */
+export function pushDataPayload(input = {}) {
+  const data = {};
+  const fields = {
+    kind: input.kind, group: input.group, target: input.target,
+    name: input.name, message: input.message,
+    title: input.title, body: input.body,
+    messageId: input.messageId, senderId: input.senderId,
+    createdAt: input.createdAt, version: input.version,
+    app: input.app,
+  };
+  for (const [key, value] of Object.entries(fields)) {
+    if (value !== undefined && value !== null && value !== "") {
+      data[key] = String(value).slice(0, key === "message" || key === "body"
+        ? 500 : 200);
+    }
+  }
+  if (!data.kind) data.kind = "admin_alert";
+  if (!data.group) data.group = data.kind;
+  if (!data.target) data.target = "home";
+  if (!data.title) data.title = data.name || "BCW Tools Pro";
+  if (!data.body) {
+    data.body = data.name && data.message
+      ? `${data.name}: ${data.message}` : (data.message || "");
+  }
+  return data;
+}
+
+/** True when an FCM error means this token will never work again. */
+export function isInvalidTokenError(status, data) {
+  const error = data?.error || {};
+  const details = Array.isArray(error.details) ? error.details : [];
+  const codes = details.map((d) => String(d?.errorCode || ""));
+  if (codes.includes("UNREGISTERED")
+      || codes.includes("SENDER_ID_MISMATCH")) return true;
+  const message = String(error.message || "");
+  if (/not a valid FCM registration token/i.test(message)) return true;
+  // FID targets: a malformed/dead installation id is named as
+  // such; other INVALID_ARGUMENT errors stay payload problems.
+  if (/invalid fid|fid is not valid|not a valid fid/i.test(message)) {
+    return true;
+  }
+  // FCM returns 404 UNREGISTERED for dead tokens; a bare 404 with
+  // that wording is the same thing. Other INVALID_ARGUMENT errors
+  // (payload problems) must NOT delete healthy tokens.
+  if (status === 404 && /requested entity was not found/i.test(message)
+      && String(error.status || "") === "NOT_FOUND") return true;
+  return false;
+}
+
+/**
+ * Send one data payload to token rows [{id, token}]. Batched,
+ * invalid tokens deleted, counts only in the result (never tokens).
+ * Not configured -> { configured: false, attempted: 0, ... }.
+ */
+export async function sendPushToTokens(env, tokenRows, payload, opts = {}) {
+  const result = {
+    configured: fcmConfigured(env),
+    attempted: 0, sent: 0, failed: 0, removedInvalid: 0,
+  };
+  const rows = (tokenRows || []).filter((r) => r?.token)
+    .slice(0, PUSH_MAX_RECIPIENTS);
+  if (!result.configured || !rows.length) return result;
+  const fetchImpl = opts.fetchImpl || globalThis.fetch;
+  const data = pushDataPayload(payload);
+  const project = encodeURIComponent(
+    cleanString(env.FIREBASE_PROJECT_ID, 200));
+  const url = `https://fcm.googleapis.com/v1/projects/${project}/messages:send`;
+  let accessToken;
+  try {
+    accessToken = await fcmAccessToken(env, fetchImpl);
+  } catch {
+    result.attempted = rows.length;
+    result.failed = rows.length;
+    return result;
+  }
+  const sendOne = async (row, retriedAuth = false) => {
+    result.attempted += 1;
+    try {
+      const res = await fetchImpl(url, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${accessToken}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          message: {
+            // Stored value is the device FID (see header).
+            fid: row.token,
+            data,
+            android: {
+              priority: "high",
+              ttl: opts.ttl || "86400s",
+              ...(opts.collapseKey
+                ? { collapse_key: opts.collapseKey } : {}),
+            },
+          },
+        }),
+      });
+      if (res.ok) {
+        result.sent += 1;
+        if (row.id) {
+          await run(env,
+            "UPDATE push_tokens SET last_success_at = ? WHERE id = ?",
+            nowIso(), row.id).catch(() => {});
+        }
+        return;
+      }
+      const errData = await res.json().catch(() => ({}));
+      if (res.status === 401 && !retriedAuth) {
+        accessToken = await fcmAccessToken(env, fetchImpl, true);
+        result.attempted -= 1;
+        return sendOne(row, true);
+      }
+      result.failed += 1;
+      if (isInvalidTokenError(res.status, errData)) {
+        await run(env, "DELETE FROM push_tokens WHERE token = ?",
+          row.token).catch(() => {});
+        result.removedInvalid += 1;
+      }
+    } catch {
+      result.failed += 1;
+    }
+  };
+  for (let i = 0; i < rows.length; i += PUSH_BATCH_SIZE) {
+    await Promise.all(rows.slice(i, i + PUSH_BATCH_SIZE).map(
+      (row) => sendOne(row)));
+  }
+  return result;
+}
+
+/**
+ * Hand a send to the Worker's waitUntil when a ctx is available so
+ * the response is not delayed; otherwise return the promise for the
+ * caller to await (tests / direct calls). Never throws.
+ */
+export async function schedulePush(ctx, promise) {
+  const safe = Promise.resolve(promise).catch(() => null);
+  if (ctx && typeof ctx.waitUntil === "function") {
+    ctx.waitUntil(safe);
+    return null;
+  }
+  return safe;
+}
+
+// ---------- Recipient selection ----------
+
+function prefClause(prefKey) {
+  const column = PREF_COLUMNS[prefKey];
+  return column ? `COALESCE(p.${column}, 1) = 1` : "1 = 1";
+}
+
+/** Public-app tokens of approved members (optionally excluding one). */
+export async function publicChatTokenRows(env, excludeUserId = null) {
+  await ensurePushTables(env);
+  return all(env,
+    `SELECT t.id, t.token FROM push_tokens t
+      JOIN users u ON u.id = t.owner_id AND u.status = 'approved'
+      LEFT JOIN push_preferences p
+        ON p.owner_type = 'user' AND p.owner_id = t.owner_id
+        AND p.app = 'public'
+      WHERE t.owner_type = 'user' AND t.app = 'public'
+        AND ${prefClause("publicChat")}
+        ${excludeUserId ? "AND t.owner_id != ?" : ""}
+      LIMIT ?`,
+    ...(excludeUserId ? [excludeUserId] : []), PUSH_MAX_RECIPIENTS);
+}
+
+/** One member's public-app tokens, honoring one preference. */
+export async function userTokenRows(env, userId, prefKey) {
+  await ensurePushTables(env);
+  return all(env,
+    `SELECT t.id, t.token FROM push_tokens t
+      LEFT JOIN push_preferences p
+        ON p.owner_type = 'user' AND p.owner_id = t.owner_id
+        AND p.app = 'public'
+      WHERE t.owner_type = 'user' AND t.owner_id = ? AND t.app = 'public'
+        AND ${prefClause(prefKey)}
+      LIMIT ?`,
+    userId, PUSH_MAX_RECIPIENTS);
+}
+
+// Permission defaults for the rights push routing depends on,
+// mirroring admin.js DEFAULT_PERMISSIONS (a stored permissions JSON
+// missing a key means OFF; no stored JSON means these defaults;
+// owner always passes). Kept small and explicit to avoid an import
+// cycle (admin.js imports this module for triggers).
+const PUSH_PERMISSION_DEFAULTS = {
+  chatModeration: false,
+  approveUsers: true,
+  communityModeration: false,
+  voiceRoomModeration: false,
+};
+export function adminHasPushPermission(admin, key) {
+  if (!admin || admin.status !== "active") return false;
+  if (admin.role === "owner") return true;
+  let stored = null;
+  if (admin.permissions && typeof admin.permissions === "object") {
+    stored = admin.permissions;
+  } else if (typeof admin.permissions === "string"
+      && admin.permissions.trim()) {
+    try { stored = JSON.parse(admin.permissions); } catch { stored = null; }
+  }
+  if (stored) return Boolean(stored[key]);
+  return Boolean(PUSH_PERMISSION_DEFAULTS[key]);
+}
+
+/**
+ * Admin-app tokens of active admins holding one right (owner
+ * always), honoring one preference. excludeAdminId skips the actor.
+ */
+export async function adminTokenRows(env, permissionKey, prefKey,
+                                     excludeAdminId = null) {
+  await ensurePushTables(env);
+  const rows = await all(env,
+    `SELECT t.id, t.token, a.role, a.status, a.permissions
+       FROM push_tokens t
+       JOIN admins a ON a.id = t.owner_id
+       LEFT JOIN push_preferences p
+         ON p.owner_type = 'admin' AND p.owner_id = t.owner_id
+         AND p.app = 'admin'
+      WHERE t.owner_type = 'admin' AND t.app = 'admin'
+        AND a.status = 'active'
+        AND ${prefClause(prefKey)}
+        ${excludeAdminId ? "AND t.owner_id != ?" : ""}
+      LIMIT ?`,
+    ...(excludeAdminId ? [excludeAdminId] : []), PUSH_MAX_RECIPIENTS);
+  return rows.filter((r) => adminHasPushPermission(r, permissionKey));
+}
+
+/** Every token for one app (update broadcast), honoring 'updates'. */
+export async function broadcastTokenRows(env, app) {
+  await ensurePushTables(env);
+  return all(env,
+    `SELECT t.id, t.token FROM push_tokens t
+      LEFT JOIN push_preferences p
+        ON p.owner_type = t.owner_type AND p.owner_id = t.owner_id
+        AND p.app = t.app
+      WHERE t.app = ? AND ${prefClause("updates")}
+      LIMIT ?`,
+    app, PUSH_MAX_RECIPIENTS);
+}
+
+// ---------- Trigger helpers (one per event; all best-effort) ----------
+
+function shortMessage(text, fallback = "") {
+  const clean = cleanString(text, 220);
+  return clean || fallback;
+}
+
+export async function notifyPublicChat(env, { sender, text, messageId }, opts = {}) {
+  const rows = await publicChatTokenRows(env, sender.id);
+  return sendPushToTokens(env, rows, {
+    kind: "public_chat", group: "public-chat", target: "public-chat",
+    name: sender.name || "Member", message: shortMessage(text),
+    title: "Public chat", messageId, senderId: sender.id,
+    createdAt: nowIso(), app: "public",
+  }, opts);
+}
+
+export async function notifyAdminThreadFromUser(env, { user, text, voice = false, messageId }, opts = {}) {
+  const rows = await adminTokenRows(env, "chatModeration", "adminThread");
+  return sendPushToTokens(env, rows, {
+    kind: "admin_thread", group: `admin-thread:${user.id}`,
+    target: `admin-chat:${user.id}`,
+    name: user.name || "Member",
+    message: voice ? "Voice note" : shortMessage(text),
+    title: user.name || "Message Admin team",
+    messageId, senderId: user.id, createdAt: nowIso(), app: "admin",
+  }, opts);
+}
+
+export async function notifyAdminReplyToUser(env, { userId, adminRole, text, voice = false, messageId }, opts = {}) {
+  const rows = await userTokenRows(env, userId, "adminThread");
+  // Owner rule: replies show "Owner" or "Admin team", never a name.
+  const name = adminRole === "owner" ? "Owner" : "Admin team";
+  return sendPushToTokens(env, rows, {
+    kind: "admin_reply", group: "admin-team", target: "admin-thread",
+    name, message: voice ? "Voice note" : shortMessage(text),
+    title: name, messageId, createdAt: nowIso(), app: "public",
+  }, opts);
+}
+
+export async function notifyMessageReport(env, { reporter, authorName, reason, voice = false }, opts = {}) {
+  const rows = await adminTokenRows(env, "chatModeration", "adminAlerts");
+  const message = `Report by ${reporter.name || "Member"} about `
+    + `${authorName || "Member"}: `
+    + (shortMessage(reason) || (voice ? "Voice note attached" : ""));
+  return sendPushToTokens(env, rows, {
+    kind: "message_report", group: "admin-alerts",
+    target: `admin-chat:${reporter.id}`,
+    name: reporter.name || "Member", message,
+    title: "Message report", senderId: reporter.id,
+    createdAt: nowIso(), app: "admin",
+  }, opts);
+}
+
+export async function notifyVoiceRoomReport(env, { reporterName, targetName, reason }, opts = {}) {
+  const rows = await adminTokenRows(
+    env, "voiceRoomModeration", "adminAlerts");
+  return sendPushToTokens(env, rows, {
+    kind: "voice_room_report", group: "admin-alerts",
+    target: "voice-room-reports",
+    name: reporterName || "Member",
+    message: `Report about ${targetName || "Member"}: `
+      + shortMessage(reason),
+    title: "Live Voice Room report",
+    createdAt: nowIso(), app: "admin",
+  }, opts);
+}
+
+/**
+ * Admin alert for something waiting for approval (new waiting
+ * member, profile request, community submission). permissionKey is
+ * the right that can act on it.
+ */
+export async function notifyAdminApproval(env, { permissionKey, title, message, target }, opts = {}) {
+  const rows = await adminTokenRows(env, permissionKey, "adminAlerts");
+  return sendPushToTokens(env, rows, {
+    kind: "admin_alert", group: "admin-alerts",
+    target: target || "approvals",
+    name: title, message: shortMessage(message), title,
+    createdAt: nowIso(), app: "admin",
+  }, opts);
+}
+
+/** Decision/result notice to one member (approved, profile, ...). */
+export async function notifyUserApproval(env, { userId, title, message, target }, opts = {}) {
+  const rows = await userTokenRows(env, userId, "approvals");
+  return sendPushToTokens(env, rows, {
+    kind: "approval", group: "account", target: target || "home",
+    name: title, message: shortMessage(message), title,
+    createdAt: nowIso(), app: "public",
+  }, opts);
+}
+
+/** App-update broadcast to one app's tokens ('updates' preference). */
+export async function notifyAppUpdate(env, { app, version = "", title, message }, opts = {}) {
+  const rows = await broadcastTokenRows(env, app);
+  return sendPushToTokens(env, rows, {
+    kind: "app_update", group: "app-update", target: "update",
+    name: title || "BCW Tools Pro update",
+    message: shortMessage(message,
+      version ? `Version ${version} is available. Please update.`
+        : "A new update is available. Please update."),
+    title: title || "BCW Tools Pro update",
+    version, createdAt: nowIso(), app,
+  }, { ttl: "604800s", collapseKey: "bcw-app-update", ...opts });
+}
+
+// Presence columns ride along with push setup in a few places.
+export { ensurePresenceColumns };

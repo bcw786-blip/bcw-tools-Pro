@@ -46,6 +46,7 @@ import { requireApprovedUser } from "./auth.js";
 import { requireAdmin, requirePermission, effectivePermissions,
   ensureAdminsTable, adminTagForUser }
   from "./admin.js";
+import { notifyVoiceRoomReport, schedulePush } from "./push.js";
 
 export const VOICE_ROOM_ID = "main";
 export const VOICE_FEATURE_KEY = "live-voice-room";
@@ -1521,7 +1522,7 @@ export async function voiceRoomChatDelete(request, env, messageId) {
  * blocked account is rejected, by the auth guard. One report per
  * member per message; 5 reports per hour.
  */
-export async function voiceRoomReport(request, env, messageId = null) {
+export async function voiceRoomReport(request, env, messageId = null, ctx) {
   // No feature gate: a safety report must work even if the room was
   // just switched off.
   const { actor } = await roomContext(request, env, { gate: false });
@@ -1614,6 +1615,9 @@ export async function voiceRoomReport(request, env, messageId = null) {
   }
   await logSecurityEvent(env, "voice_room_reported",
     `${kind}:${targetUserId}`, "", actor.kind === "user" ? actor.id : null);
+  await schedulePush(ctx, notifyVoiceRoomReport(env, {
+    reporterName: actor.name, targetName, reason,
+  }));
   return ok({
     reported: true, alreadyReported: false, reportId: id,
     message: "Report sent to the admin team. "

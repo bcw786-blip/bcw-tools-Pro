@@ -27,8 +27,11 @@ import org.json.JSONObject;
  * Settings; we explain that in plain words and open the exact Settings
  * page. Any failure leaves the current version untouched.
  *
- * Backend: GET /api/app/apk?app=public|admin ->
- *   {versionName, versionCode, sha256, size, downloadUrl, releaseNotes}
+ * Backend: GET /api/app/apk?app=public|admin&installed=<vc> ->
+ *   {versionName, versionCode, sha256, size, downloadUrl, releaseNotes,
+ *    changesSince} where changesSince is only the pending entries this
+ *   app's installed build has not seen yet, up to the offered update
+ *   (per-app versionCodes; see Changelog / backend changelog.js).
  *          GET /api/app/apk-file?app=public|admin -> APK bytes
  */
 public final class SelfUpdater {

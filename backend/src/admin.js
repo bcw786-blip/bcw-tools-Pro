@@ -27,6 +27,12 @@ import {
   resolveCountry, countryFields, countrySearchSql,
 } from "./country.js";
 import { emailStatus, emailDiagnostics, saveBrevoApiKey, saveSenderEmail, sendTestEmail } from "./email.js";
+import {
+  presenceOut, touchAdminPresence, ensurePresenceColumns,
+} from "./presence.js";
+import {
+  notifyUserApproval, notifyAppUpdate, schedulePush, pushStatus,
+} from "./push.js";
 
 function adminEmail(env) {
   return normalizeEmail(env.ADMIN_EMAIL || "");
@@ -149,6 +155,7 @@ async function storedAdminHash(env) {
 let adminsTableReady = false;
 export async function ensureAdminsTable(env) {
   await ensureUsersEmailVerifiedColumn(env);
+  await ensurePresenceColumns(env);
   if (adminsTableReady) return;
   await run(env, `CREATE TABLE IF NOT EXISTS admins (
     id TEXT PRIMARY KEY,
@@ -204,6 +211,11 @@ export function publicAdmin(a) {
     recoveryKeySet: Boolean(a.recovery_key_hash),
     createdAt: a.created_at, createdBy: a.created_by || null,
     lastLoginAt: a.last_login_at || null,
+    // Presence: publicAdmin is only returned inside BCW Admin
+    // (manageAdmins / own adminMe), so the full admin shape with
+    // the visibility choice is correct here.
+    presence: presenceOut(a, "admin"),
+    lastSeenAt: a.last_seen_at || null,
     permissions: effectivePermissions(a),
     // Identity link state (Admin app only; never sent to members).
     identity: {
@@ -315,6 +327,9 @@ export async function requireAdmin(request, env, { allowMustChange = false } = {
       "Please set your own new password first, then the Admin Panel will open.",
       { mustChangePassword: true, email: admin.email, role: admin.role });
   }
+  // Central presence touch: every authenticated admin request
+  // refreshes last-seen (throttled inside, best-effort).
+  await touchAdminPresence(env, admin);
   admin.session = session;
   return admin;
 }
@@ -344,8 +359,16 @@ export async function requirePermission(request, env, ...keys) {
 /** Who am I (used by BCW Admin to show/hide sections by rights). */
 export async function adminMe(request, env) {
   const admin = await requireAdmin(request, env, { allowMustChange: true });
+  // App-open safety check carries push status too, so BCW Admin
+  // knows whether its periodic checks may stop (see push.js).
+  let push = null;
+  try {
+    push = await pushStatus(env, "admin", admin.id, "admin");
+  } catch { /* null = keep periodic checks */ }
   return ok({ admin: publicAdmin(admin), email: admin.email, role: admin.role,
     permissions: effectivePermissions(admin),
+    presence: presenceOut(admin, "self"),
+    push,
     mustChangePassword: Boolean(admin.must_change_password) });
 }
 
@@ -437,6 +460,7 @@ export async function adminLogin(request, env) {
     throw new ApiError(401, "admin_login_failed", "Admin email or password is wrong.");
   }
   await run(env, "UPDATE admins SET last_login_at = ? WHERE id = ?", nowIso(), admin.id);
+  await touchAdminPresence(env, admin);
   const token = await createSession(env, admin.id, "admin", request, ADMIN_SESSION_DAYS);
   const mustChange = Boolean(admin.must_change_password);
   return ok({ token, role: admin.role, email: admin.email,
@@ -1016,6 +1040,7 @@ export async function adminUserDetail(request, env, userId) {
   // column exists so the value is the real stored state.
   await ensureUsersApprovalBlockedColumn(env);
   await ensureUsersProfileColumns(env);
+  await ensurePresenceColumns(env);
   const user = await getUserById(env, userId);
   if (!user) throw new ApiError(404, "user_not_found", "User not found.");
   const [full] = await enrichUsers(env, [user], admin);
@@ -1032,6 +1057,7 @@ export async function adminUsers(request, env, url) {
   // and the profile fields (qualification / about me / hobbies).
   await ensureUsersApprovalBlockedColumn(env);
   await ensureUsersProfileColumns(env);
+  await ensurePresenceColumns(env);
   const category = (url.searchParams.get("category") || "all").toLowerCase();
   if (!(category in CATEGORIES)) {
     throw new ApiError(400, "category_invalid",
@@ -1121,7 +1147,7 @@ export async function adminUsers(request, env, url) {
   });
 }
 
-async function setUserStatus(request, env, userId, action) {
+async function setUserStatus(request, env, userId, action, ctx) {
   const actor = await requirePermission(request, env,
     action === "approve" ? "approveUsers" : "blockUsers");
   const user = await getUserById(env, userId);
@@ -1152,6 +1178,15 @@ async function setUserStatus(request, env, userId, action) {
     buildSearchText(userSearchFields(fresh)), userId);
   await logSecurityEvent(env, `user_${action}`,
     `${user.email} by ${actor.email}`, clientIp(request), userId);
+  if (action === "approve") {
+    await schedulePush(ctx, notifyUserApproval(env, {
+      userId,
+      title: "Account approved",
+      message: "Your BCW Tools Pro account is approved. "
+        + "Open the app to enter.",
+      target: "home",
+    }));
+  }
   const messages = {
     approve: "User approved. Their app will enter automatically on its next check.",
     block: "User blocked.",
@@ -1161,9 +1196,9 @@ async function setUserStatus(request, env, userId, action) {
     status: fresh.status, message: messages[action] });
 }
 
-export function adminApprove(request, env, userId) { return setUserStatus(request, env, userId, "approve"); }
-export function adminBlock(request, env, userId) { return setUserStatus(request, env, userId, "block"); }
-export function adminUnblock(request, env, userId) { return setUserStatus(request, env, userId, "unblock"); }
+export function adminApprove(request, env, userId, ctx) { return setUserStatus(request, env, userId, "approve", ctx); }
+export function adminBlock(request, env, userId, ctx) { return setUserStatus(request, env, userId, "block", ctx); }
+export function adminUnblock(request, env, userId, ctx) { return setUserStatus(request, env, userId, "unblock", ctx); }
 
 /**
  * Manual email verification override: for a user whose code email never
@@ -1244,6 +1279,7 @@ export async function adminSetApprovalBlock(request, env, userId) {
 
 export async function adminVisits(request, env, url) {
   const admin = await requirePermission(request, env, "viewVisits");
+  await ensurePresenceColumns(env);
   const perms = effectivePermissions(admin);
   const page = Math.max(1, Number.parseInt(url.searchParams.get("page") || "1", 10) || 1);
   const pageSize = 20;
@@ -1290,7 +1326,9 @@ export async function adminVisits(request, env, url) {
     ...params);
   const rows = await all(env,
     `SELECT v.*, u.name AS user_name, u.email AS user_email, u.status AS user_status, u.created_at AS user_created_at,
-            u.whatsapp AS user_whatsapp, u.last_country AS user_last_country
+            u.whatsapp AS user_whatsapp, u.last_country AS user_last_country,
+            u.last_seen_at AS user_last_seen_at,
+            u.presence_visibility AS user_presence_visibility
      FROM visits v LEFT JOIN users u ON u.id = v.user_id
      ${where}
      ORDER BY v.visited_at DESC LIMIT ? OFFSET ?`,
@@ -1324,6 +1362,12 @@ export async function adminVisits(request, env, url) {
       // masked without viewEmail, so copy built from this is masked.
       email: v.user_id ? maskContact(v.user_email || "", perms.viewEmail) : "",
       userStatus: v.user_status || "", registeredAt: v.user_created_at || "",
+      // Presence for account holders (viewVisits surface; admin
+      // shape). Guests have no account, so no presence.
+      presence: v.user_id ? presenceOut({
+        last_seen_at: v.user_last_seen_at,
+        presence_visibility: v.user_presence_visibility,
+      }, "admin") : null,
       datePk: v.visit_date_pk, visitedAt: v.visited_at,
     })),
     page, pageSize, total: totalRow?.n || 0,
@@ -1561,8 +1605,15 @@ export async function adminEmailDiagnostics(request, env) {
     message: [...diagnostics.lines, diagnostics.nextStep].filter(Boolean).join(" ") });
 }
 
-/** Publish OTA version info / bundle manifest (see README "OTA design"). */
-export async function adminSetAppVersion(request, env) {
+/**
+ * Publish OTA version info / bundle manifest (see README "OTA design").
+ * Push: only when the body explicitly says notify: true (or
+ * broadcastPush: true) does publishing also send the app-update
+ * notification, so routine publishes never surprise members. The
+ * owner-only POST /api/admin/push/broadcast-update sends it on its
+ * own, e.g. after an APK publish that bypasses this endpoint.
+ */
+export async function adminSetAppVersion(request, env, ctx) {
   await requirePermission(request, env, "otaPublish");
   const body = await readBody(request);
   const version = cleanString(pick(body, "version"), 40);
@@ -1584,5 +1635,16 @@ export async function adminSetAppVersion(request, env) {
     await setSetting(env, app === "admin" ? "ota_manifest_admin" : "ota_manifest",
       JSON.stringify(body.manifest).slice(0, 200_000));
   }
-  return ok({ appVersion: info, message: `Version ${version} published.` });
+  let push = null;
+  if (body.notify === true || body.broadcastPush === true) {
+    push = await notifyAppUpdate(env, {
+      app, version,
+      title: cleanString(pick(body, "pushTitle", "title"), 120),
+      message: cleanString(pick(body, "pushMessage"), 500)
+        || info.releaseNotes,
+    });
+  }
+  void ctx;
+  return ok({ appVersion: info, push,
+    message: `Version ${version} published.` });
 }

@@ -3,6 +3,10 @@ import { ApiError, nowIso, randomToken, sha256Hex, buildSearchText, companyFromM
 import {
   resolveCountry, countryFields, countryNameForCode, countrySearchTerms,
 } from "./country.js";
+// Presence shape for publicUser. presence.js imports the D1 helpers
+// above; this cycle is safe because neither module calls the other
+// during initialisation (same pattern as chat.js <-> admin.js).
+import { presenceOut } from "./presence.js";
 
 export const ADMIN_USER_ID = "__admin__";
 export const SESSION_DAYS = 90;
@@ -421,6 +425,13 @@ export function publicUser(u) {
       language: u.language || "",
     },
     approvedAt: u.approved_at || null,
+    // Presence (presence.js): publicUser is only returned to the
+    // member themself or to an admin, so the full shape (including
+    // the visibility choice) is correct here. Admin copy actions are
+    // built from this response, so copy data carries presence too.
+    // Other members get the filtered shape (profile.js / chat.js).
+    presence: presenceOut(u, "admin"),
+    lastSeenAt: u.last_seen_at || null,
   };
 }
 

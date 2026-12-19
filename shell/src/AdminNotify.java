@@ -36,7 +36,12 @@ import org.json.JSONObject;
  *
  * Declared in both manifests (same shell sources), but schedule()
  * only ever runs in the Admin app with an admin token present, so the
- * public app never schedules or posts anything. Categories respect
+ * public app never schedules or posts anything. Once push is
+ * active (PushClient.isPushActive) this periodic check stands
+ * down completely - schedule() cancels the job and checkNow()
+ * refuses to run - and only the app-open dashboard counts remain
+ * as safety. Before push setup it is the fallback and runs as
+ * before. Categories respect
  * the admin's rights: waiting users need viewUsers or approveUsers,
  * profile approvals need approveUsers, WhatsApp/YouTube submissions
  * need communityModeration, chat needs chatModeration; the owner
@@ -44,7 +49,8 @@ import org.json.JSONObject;
  */
 public class AdminNotify extends JobService {
     private static final int JOB_ID = 4711;
-    private static final String CHANNEL_ID = "bcw_admin_alerts";
+    // Channel + sound choice live in BcwNotifications
+    // (CHANNEL_ADMIN_ALERTS logical channel).
     private static final long PERIOD_MS = 15L * 60L * 1000L; // Android minimum
 
     public static final String EXTRA_SECTION = "bcw_admin_section";
@@ -72,8 +78,14 @@ public class AdminNotify extends JobService {
     private static final String LAST_NAMES_OLD =
         "bcw_notify_last_name_changes";
 
-    /** Schedule the periodic check (admin app + logged in only). */
+    /** Schedule the periodic check (admin app + logged in only).
+     *  Push active: cancel instead - no periodic checks once
+     *  push works (owner rule); dashboard-on-open stays. */
     public static void schedule(Context ctx) {
+        if (PushClient.isPushActive(ctx)) {
+            cancelPeriodic(ctx);
+            return;
+        }
         if (!ApiClient.isAdmin() || ApiClient.token(ctx).isEmpty()) return;
         try {
             JobScheduler scheduler = (JobScheduler)
@@ -90,6 +102,16 @@ public class AdminNotify extends JobService {
         } catch (Exception ignored) {
             /* alerts are best-effort; the dashboard still shows counts */
         }
+    }
+
+    /** Cancel only the periodic job, keeping baselines (push
+     *  took over; if push later stops, alerts resume cleanly). */
+    public static void cancelPeriodic(Context ctx) {
+        try {
+            JobScheduler scheduler = (JobScheduler)
+                ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE);
+            if (scheduler != null) scheduler.cancel(JOB_ID);
+        } catch (Exception ignored) {}
     }
 
     /** Stop alerts and forget the baselines (admin log out). */
@@ -131,25 +153,17 @@ public class AdminNotify extends JobService {
 
     /** True when a notification would actually be shown. */
     public static boolean notificationsAllowed(Context ctx) {
-        try {
-            NotificationManager nm = (NotificationManager)
-                ctx.getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm == null || !nm.areNotificationsEnabled()) return false;
-            if (Build.VERSION.SDK_INT >= 33) {
-                return ctx.checkSelfPermission(
-                        "android.permission.POST_NOTIFICATIONS")
-                    == PackageManager.PERMISSION_GRANTED;
-            }
-            return true;
-        } catch (Exception e) {
-            return false;
-        }
+        return BcwNotifications.allowed(ctx);
     }
 
     /** Reschedule after reboot / app update (persisted job backup). */
     public static class BootReceiver extends BroadcastReceiver {
         @Override
         public void onReceive(Context context, Intent intent) {
+            // Push token may need refreshing after reboot/update;
+            // register() keeps the periodic fallback when push is
+            // not set up, and schedule() stands down when it is.
+            PushClient.register(context);
             schedule(context);
             UpdateNotify.schedule(context);
         }
@@ -178,6 +192,9 @@ public class AdminNotify extends JobService {
      * Each kind that grew posts its own notification.
      */
     static void checkNow(Context ctx) {
+        // Push active: never run, even if an old job fires once
+        // more before its cancellation lands.
+        if (PushClient.isPushActive(ctx)) return;
         if (!ApiClient.isAdmin() || ApiClient.token(ctx).isEmpty()) return;
         boolean wantWaiting = ApiClient.can(ctx, "viewUsers")
             || ApiClient.can(ctx, "approveUsers");
@@ -283,42 +300,8 @@ public class AdminNotify extends JobService {
 
     private static void postNotification(Context ctx, int id,
                                          String section, String text) {
-        NotificationManager nm = (NotificationManager)
-            ctx.getSystemService(Context.NOTIFICATION_SERVICE);
-        if (nm == null) return;
-        if (Build.VERSION.SDK_INT >= 26) {
-            NotificationChannel channel = new NotificationChannel(
-                CHANNEL_ID, "BCW Admin alerts",
-                NotificationManager.IMPORTANCE_DEFAULT);
-            channel.setDescription(
-                "New users waiting for approval, profile approvals, "
-                    + "WhatsApp group and YouTube channel submissions, "
-                    + "admin chat messages and message reports. "
-                    + "Each kind has its own notification.");
-            nm.createNotificationChannel(channel);
-        }
-        Intent open = new Intent(ctx, MainActivity.class);
-        open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK
-            | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        open.putExtra(EXTRA_SECTION, section);
-        // A data URI per section keeps each PendingIntent distinct.
-        open.setData(android.net.Uri.parse("bcwadmin://section/"
-            + section));
-        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
-        if (Build.VERSION.SDK_INT >= 23) flags |= PendingIntent.FLAG_IMMUTABLE;
-        PendingIntent tap = PendingIntent.getActivity(
-            ctx, id, open, flags);
-        Notification.Builder builder = Build.VERSION.SDK_INT >= 26
-            ? new Notification.Builder(ctx, CHANNEL_ID)
-            : new Notification.Builder(ctx);
-        Notification notification = builder
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("BCW Admin")
-            .setContentText(text)
-            .setStyle(new Notification.BigTextStyle().bigText(text))
-            .setContentIntent(tap)
-            .setAutoCancel(true)
-            .build();
-        nm.notify(id, notification);
+        // Grouped display (InboxStyle summary + tap extras) lives
+        // in BcwNotifications; ids/sections/wording stay here.
+        BcwNotifications.showAdminAlert(ctx, id, section, text);
     }
 }

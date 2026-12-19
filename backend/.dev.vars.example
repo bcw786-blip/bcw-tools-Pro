@@ -6,6 +6,19 @@ BREVO_API_KEY=replace-with-brevo-api-key
 ADMIN_SETUP_TOKEN=replace-with-a-long-random-setup-token
 CODE_PEPPER=replace-with-a-long-random-string
 
+# Push notifications (optional; leave unset and push stays off).
+# Service-account values from the Firebase console, local dev only.
+# FIREBASE_PROJECT_ID=replace-with-project-id
+# FIREBASE_CLIENT_EMAIL=replace-with-service-account-email
+# FIREBASE_PRIVATE_KEY=replace-with-private-key-pem
+# Public client identifiers for manual Firebase init in the apps
+# (google-services.json values, not secrets). Push stays dormant
+# on phones until all of these plus the sender values are set.
+# FIREBASE_API_KEY=replace-with-api-key
+# FIREBASE_GCM_SENDER_ID=replace-with-sender-id
+# FIREBASE_PUBLIC_APP_ID=replace-with-public-app-id
+# FIREBASE_ADMIN_APP_ID=replace-with-admin-app-id
+
 # Local-only convenience: return email codes in API responses so flows can be
 # tested without real email. NEVER set this in production.
 # DEV_RETURN_CODES=true

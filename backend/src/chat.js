@@ -31,6 +31,11 @@ import { all, first, run, rateLimit, logSecurityEvent, getUserById, assertFeatur
 import { requireApprovedUser } from "./auth.js";
 import { requirePermission, ensureAdminsTable } from "./admin.js";
 import { resolveCountry, countryFields } from "./country.js";
+import { presenceOut, ensurePresenceColumns } from "./presence.js";
+import {
+  notifyPublicChat, notifyAdminThreadFromUser,
+  notifyAdminReplyToUser, notifyMessageReport, schedulePush,
+} from "./push.js";
 
 export const CHAT_MAX_LENGTH = 1000;
 export const VOICE_MAX_DURATION_MS = 120_000; // 2 minutes
@@ -181,6 +186,8 @@ export async function ensureChatTables(env) {
   // Public chat joins admins for the Admin tag; make sure the
   // identity columns exist before any PUBLIC_SELECT runs.
   await ensureAdminsTable(env);
+  // PUBLIC_SELECT also names the presence columns.
+  await ensurePresenceColumns(env);
   chatTablesReady = true;
 }
 
@@ -212,12 +219,16 @@ function cleanBody(body) {
   return text;
 }
 
-function publicOut(row, meId) {
+function publicOut(row, meId, viewer = "public") {
   const replyToId = row.reply_to_id || "";
   return {
     id: row.id, seq: row.seq, userId: row.user_id,
     name: row.name || "Member", body: row.body,
     adminTag: Boolean(row.admin_tag),
+    // Author presence. Members see the public shape (hidden when
+    // the author chose admins/nobody); the BCW Admin public-chat
+    // list passes viewer "admin" and always sees it.
+    presence: presenceOut(row, row.user_id === meId ? "self" : viewer),
     createdAt: row.created_at, mine: row.user_id === meId,
     muted: Boolean(row.muted),
     // Reply quote snapshot (empty strings when not a reply).
@@ -237,7 +248,9 @@ function publicOut(row, meId) {
 // "Admin team" (owner rule 2026-12-18).
 const PUBLIC_SELECT = `SELECT m.seq, m.id, m.user_id, m.body, m.created_at,
     m.reply_to_id, m.reply_to_name, m.reply_to_body,
-    u.name AS name, (mu.user_id IS NOT NULL) AS muted,
+    u.name AS name, u.last_seen_at AS last_seen_at,
+    u.presence_visibility AS presence_visibility,
+    (mu.user_id IS NOT NULL) AS muted,
     (a.id IS NOT NULL) AS admin_tag
   FROM chat_messages m
   JOIN users u ON u.id = m.user_id
@@ -281,7 +294,7 @@ export async function publicChatList(request, env, url) {
   });
 }
 
-export async function publicChatSend(request, env) {
+export async function publicChatSend(request, env, ctx) {
   const { user } = await requireApprovedUser(request, env);
   await assertFeatureOn(env, "public-chat", "Public chat", user.id);
   await ensureChatTables(env);
@@ -321,6 +334,10 @@ export async function publicChatSend(request, env) {
      VALUES (?, ?, ?, ?, ?, ?, ?)`,
     id, user.id, text, now, replyToId || null, replyToName, replyToBody);
   const row = await first(env, `${PUBLIC_SELECT} AND m.id = ?`, id);
+  // Push to other approved members (publicChat preference, default
+  // on), grouped as "Public chat" with "Name: message" lines.
+  await schedulePush(ctx, notifyPublicChat(env,
+    { sender: user, text, messageId: id }));
   return ok({ message: publicOut(row, user.id) }, 201);
 }
 
@@ -358,7 +375,7 @@ function pakistanDateTime(iso) {
  * counts toward the same daily voice cap as thread voice notes.
  * At least one of a written reason / a voice note is required.
  */
-export async function publicChatReport(request, env, messageId) {
+export async function publicChatReport(request, env, messageId, ctx) {
   const { user } = await requireApprovedUser(request, env);
   await ensureChatTables(env);
   const target = await first(env,
@@ -456,6 +473,9 @@ export async function publicChatReport(request, env, messageId) {
   }
   await logSecurityEvent(env, "message_reported", target.id, "",
     user.id);
+  await schedulePush(ctx, notifyMessageReport(env, {
+    reporter: user, authorName, reason, voice: Boolean(voice),
+  }));
   const row = await first(env,
     `SELECT ${THREAD_COLS} FROM admin_thread_messages WHERE id = ?`,
     id);
@@ -664,7 +684,7 @@ export async function adminThreadList(request, env, url) {
   });
 }
 
-export async function adminThreadSend(request, env) {
+export async function adminThreadSend(request, env, ctx) {
   const { user } = await requireApprovedUser(request, env);
   await assertFeatureOn(env, "message-admin-team", "Message Admin team", user.id);
   await ensureChatTables(env);
@@ -680,6 +700,8 @@ export async function adminThreadSend(request, env) {
      VALUES (?, ?, 'user', ?, ?, ?, ?)`,
     id, user.id, user.name, text, nowIso(), nowIso());
   const row = await first(env, `SELECT ${THREAD_COLS} FROM admin_thread_messages WHERE id = ?`, id);
+  await schedulePush(ctx, notifyAdminThreadFromUser(env,
+    { user, text, messageId: id }));
   return ok({ message: threadOut(row) }, 201);
 }
 
@@ -716,6 +738,8 @@ export async function adminChatThreads(request, env) {
   const rows = await all(env,
     `SELECT u.id AS user_id, u.name AS name, u.status AS status,
        u.last_country AS last_country, u.whatsapp AS whatsapp,
+       u.last_seen_at AS last_seen_at,
+       u.presence_visibility AS presence_visibility,
        MAX(m.seq) AS last_seq, MAX(m.created_at) AS last_at,
        SUM(CASE WHEN m.sender_type = 'user' AND m.read_by_admin_at IS NULL THEN 1 ELSE 0 END) AS unread,
        SUM(CASE WHEN m.kind = 'report' AND m.sender_type = 'user' AND m.read_by_admin_at IS NULL THEN 1 ELSE 0 END) AS unread_reports,
@@ -726,6 +750,7 @@ export async function adminChatThreads(request, env) {
      LEFT JOIN chat_mutes mu ON mu.user_id = m.user_id
      LEFT JOIN admin_thread_blocks tb ON tb.user_id = m.user_id
      GROUP BY u.id, u.name, u.status, u.last_country, u.whatsapp,
+       u.last_seen_at, u.presence_visibility,
        mu.user_id, tb.user_id
      ORDER BY last_seq DESC LIMIT 200`);
   const unreadTotal = rows.reduce((a, r) => a + (Number(r.unread) || 0), 0);
@@ -736,6 +761,8 @@ export async function adminChatThreads(request, env) {
   return ok({
     threads: rows.map((r) => ({
       userId: r.user_id, name: r.name, status: r.status,
+      // Member presence (chatModeration surface; admin shape).
+      presence: presenceOut(r, "admin"),
       // Country only (never the number; see country.js).
       ...countryFields(resolveCountry({
         connectionCode: r.last_country, whatsapp: r.whatsapp,
@@ -788,14 +815,15 @@ export async function adminChatThread(request, env, url, userId) {
     hasOlder = Boolean(older);
   }
   return ok({
-    user: { id: target.id, name: target.name, status: target.status },
+    user: { id: target.id, name: target.name, status: target.status,
+      presence: presenceOut(target, "admin") },
     muted: await isMuted(env, userId),
     adminThreadBlocked: await isAdminThreadBlocked(env, userId),
     messages: rows.map(threadOut), hasOlder, maxLength: CHAT_MAX_LENGTH,
   });
 }
 
-export async function adminChatReply(request, env, userId) {
+export async function adminChatReply(request, env, userId, ctx) {
   const admin = await requireChatAdmin(request, env);
   const target = await getUserById(env, userId);
   if (!target) throw new ApiError(404, "user_not_found", "User not found.");
@@ -809,6 +837,9 @@ export async function adminChatReply(request, env, userId) {
      VALUES (?, ?, 'admin', ?, 'Admin team', ?, ?, ?)`,
     id, userId, admin.id, text, now, now);
   const row = await first(env, `SELECT ${THREAD_COLS} FROM admin_thread_messages WHERE id = ?`, id);
+  await schedulePush(ctx, notifyAdminReplyToUser(env, {
+    userId, adminRole: admin.role, text, messageId: id,
+  }));
   return ok({ message: threadOut(row) }, 201);
 }
 
@@ -833,7 +864,10 @@ export async function adminPublicChatList(request, env, url) {
       "SELECT seq FROM chat_messages WHERE deleted_at IS NULL AND seq < ? LIMIT 1", rows[0].seq);
     hasOlder = Boolean(older);
   }
-  return ok({ messages: rows.map((r) => publicOut(r, "")), hasOlder });
+  return ok({
+    messages: rows.map((r) => publicOut(r, "", "admin")),
+    hasOlder,
+  });
 }
 
 /**
@@ -899,7 +933,7 @@ export async function adminSetMute(request, env, userId, muted) {
 // No public-chat voice endpoint exists on purpose.
 
 async function insertVoice(env, userId, senderType, senderAdminId,
-                           senderName, voice, readColumn) {
+                           senderName, voice, readColumn, ctx, notify) {
   const id = crypto.randomUUID();
   const now = nowIso();
   const stored = await storeVoiceAudio(env, id, voice);
@@ -914,6 +948,7 @@ async function insertVoice(env, userId, senderType, senderAdminId,
     voice.sizeBytes);
   const row = await first(env,
     `SELECT ${THREAD_COLS} FROM admin_thread_messages WHERE id = ?`, id);
+  if (notify) await schedulePush(ctx, notify(id));
   return ok({ message: threadOut(row) }, 201);
 }
 
@@ -943,7 +978,7 @@ async function assertVoiceDailyLimit(env, userId, sizeBytes) {
 }
 
 /** Member sends a voice note to the admin team. */
-export async function adminThreadVoiceSend(request, env) {
+export async function adminThreadVoiceSend(request, env, ctx) {
   const { user } = await requireApprovedUser(request, env);
   await assertFeatureOn(env, "message-admin-team", "Message Admin team", user.id);
   await ensureChatTables(env);
@@ -954,18 +989,22 @@ export async function adminThreadVoiceSend(request, env) {
   const voice = cleanVoice(await readBody(request, 1_700_000));
   await assertVoiceDailyLimit(env, user.id, voice.sizeBytes);
   return insertVoice(env, user.id, "user", null, user.name, voice,
-    "read_by_user_at");
+    "read_by_user_at", ctx, (messageId) => notifyAdminThreadFromUser(
+      env, { user, voice: true, messageId }));
 }
 
 /** Admin replies with a voice note in one member's thread. */
-export async function adminChatVoiceReply(request, env, userId) {
+export async function adminChatVoiceReply(request, env, userId, ctx) {
   const admin = await requireChatAdmin(request, env);
   const target = await getUserById(env, userId);
   if (!target) throw new ApiError(404, "user_not_found", "User not found.");
   await rateLimit(env, `chat-admin-voice-reply:${admin.id}`, 60, 60);
   const voice = cleanVoice(await readBody(request, 1_700_000));
   return insertVoice(env, userId, "admin", admin.id, "Admin team",
-    voice, "read_by_admin_at");
+    voice, "read_by_admin_at", ctx, (messageId) =>
+      notifyAdminReplyToUser(env, {
+        userId, adminRole: admin.role, voice: true, messageId,
+      }));
 }
 
 async function audioOut(env, row) {

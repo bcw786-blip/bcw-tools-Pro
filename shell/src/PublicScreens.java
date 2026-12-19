@@ -347,6 +347,9 @@ public final class PublicScreens {
             act.navReset(new Ui.Factory() {
                 public Ui.Screen create() { return home(act); }
             });
+            // Notification tapped before login/boot: open its
+            // section now, on top of Home (Back returns there).
+            act.openPendingSectionLater();
         } else if (status.equals("blocked")) {
             ApiClient.setToken(act, "");
                 ApiClient.putPref(act, "bcw_user_status", "");
@@ -1415,6 +1418,28 @@ public final class PublicScreens {
                     ? ", selected" : ""));
         }
     }
+    // Online / last seen privacy choices, WhatsApp style.
+    private static final String[][] PRESENCE_CHOICES = {
+        {Presence.EVERYONE, "Everyone"},
+        {Presence.ADMINS, "Admin team only"},
+        {Presence.NOBODY, "Nobody"},
+    };
+    private static void paintPresenceButtons(Button[] btns,
+                                             String selected) {
+        for (int i = 0; i < PRESENCE_CHOICES.length
+                && i < btns.length; i++) {
+            if (btns[i] == null) continue;
+            btns[i].setText("Who can see my online and last seen: "
+                + PRESENCE_CHOICES[i][1]
+                + (PRESENCE_CHOICES[i][0].equals(selected)
+                    ? ", selected" : ""));
+        }
+    }
+    private static String publicChatNotifLabel(boolean on) {
+        return "Public chat notifications: " + (on
+            ? "On. Tap to turn off" : "Off. Tap to turn on");
+    }
+
     /** Yes / No / Prefer not to say selector, one swipe per choice. */
     private static void addYesNoField(final Ui.Screen screen,
             final String[] spec, boolean[] visibility, Button[] toggles,
@@ -1585,6 +1610,93 @@ public final class PublicScreens {
             + ". " + Lang.t(act, "privateNeverShown"));
         final android.widget.TextView pendingLine = screen.line("");
         pendingLine.setVisibility(View.GONE);
+        // Own presence + who may see it + public chat
+        // notifications. Sent with the profile payload as
+        // presenceVisibility / publicChatNotifications; like the
+        // public/private choices these apply immediately when
+        // sent, never waiting for profile approval.
+        final android.widget.TextView presenceLine = screen.line("");
+        presenceLine.setVisibility(View.GONE);
+        screen.subheading("Online and last seen");
+        screen.hint("Choose who can see when you are online and "
+            + "when you were last seen, like WhatsApp. Everyone "
+            + "means all approved members. Admin team only means "
+            + "only the admin team. Nobody means no one sees it. "
+            + "Public chat notifications tell you when a new "
+            + "message comes in public chat; turn them off if you "
+            + "do not want them. Tap Send profile for approval to "
+            + "save these choices. "
+            + "\u0627\u0646\u062a\u062e\u0627\u0628 \u06a9\u0631\u06cc\u06ba \u06a9\u06c1 \u0622\u067e \u06a9\u06cc online \u0627\u0648\u0631 last seen \u06a9\u0648\u0646 \u062f\u06cc\u06a9\u06be \u0633\u06a9\u062a\u0627 \u06c1\u06d2\u060c WhatsApp \u06a9\u06cc \u0637\u0631\u062d\u06d4 Everyone \u06a9\u0627 \u0645\u0637\u0644\u0628 \u062a\u0645\u0627\u0645 \u0645\u0646\u0638\u0648\u0631 \u0634\u062f\u06c1 \u0645\u0645\u0628\u0631\u0632\u060c Admin team only \u06a9\u0627 \u0645\u0637\u0644\u0628 \u0635\u0631\u0641 \u0627\u06cc\u0688\u0645\u0646 \u0679\u06cc\u0645\u060c \u0627\u0648\u0631 Nobody \u06a9\u0627 \u0645\u0637\u0644\u0628 \u06a9\u0648\u0626\u06cc \u0646\u06c1\u06cc\u06ba\u06d4 Public chat notifications \u0622\u067e \u06a9\u0648 public chat \u06a9\u06d2 \u0646\u0626\u06d2 \u067e\u06cc\u063a\u0627\u0645 \u06a9\u06cc \u0627\u0637\u0644\u0627\u0639 \u062f\u06cc\u062a\u06cc \u06c1\u06cc\u06ba\u061b \u0646\u06c1 \u0686\u0627\u06c1\u06cc\u06ba \u062a\u0648 off \u06a9\u0631 \u062f\u06cc\u06ba\u06d4 \u06cc\u06c1 \u0627\u0646\u062a\u062e\u0627\u0628 \u0645\u062d\u0641\u0648\u0638 \u06a9\u0631\u0646\u06d2 \u06a9\u06d2 \u0644\u06cc\u06d2 Send profile for approval \u067e\u0631 \u0679\u06cc\u067e \u06a9\u0631\u06cc\u06ba\u06d4");
+        final String[] presenceVisibility = {
+            Presence.normalizeVisibility(ApiClient.pref(act,
+                "bcw_presence_visibility"))};
+        final Button[] presenceBtns =
+            new Button[PRESENCE_CHOICES.length];
+        for (int i = 0; i < PRESENCE_CHOICES.length; i++) {
+            final String value = PRESENCE_CHOICES[i][0];
+            final String valueLabel = PRESENCE_CHOICES[i][1];
+            presenceBtns[i] = screen.button(
+                "Who can see my online and last seen: " + valueLabel,
+                new Ui.Action() {
+                    public void run() {
+                        presenceVisibility[0] = value;
+                        paintPresenceButtons(presenceBtns, value);
+                        screen.announce("Who can see my online and "
+                            + "last seen: " + valueLabel
+                            + ", selected. Tap Send profile for "
+                            + "approval to save this choice.");
+                    }
+                });
+        }
+        paintPresenceButtons(presenceBtns, presenceVisibility[0]);
+        final boolean[] publicChatNotifications = {
+            ApiClient.prefs(act).getBoolean(
+                "bcw_public_chat_notifications", true)};
+        final Button[] publicChatNotifBtn = new Button[1];
+        publicChatNotifBtn[0] = screen.button(
+            publicChatNotifLabel(publicChatNotifications[0]),
+            new Ui.Action() {
+                public void run() {
+                    publicChatNotifications[0] =
+                        !publicChatNotifications[0];
+                    publicChatNotifBtn[0].setText(publicChatNotifLabel(
+                        publicChatNotifications[0]));
+                    screen.announce("Public chat notifications: "
+                        + (publicChatNotifications[0] ? "On" : "Off")
+                        + ". Tap Send profile for approval to save "
+                        + "this choice.");
+                }
+            });
+        // BCW Signature Rise notification sound: this phone only,
+        // applies at once, never part of the profile approval.
+        screen.button("Notification sounds", new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return NotificationSounds.screen(act);
+                    }
+                });
+            }
+        });
+        screen.hint("Choose BCW Signature Rise, phone default "
+            + "sound or "
+            + "silent for public chat, admin team messages, app "
+            + "updates and announcements, and preview each sound. "
+            + "This applies at once on this phone; you do not "
+            + "need to send your profile for it. "
+            + "\u0646\u0648\u0679\u06cc\u0641\u06a9\u06cc\u0634\u0646 "
+            + "\u06a9\u06cc \u0622\u0648\u0627\u0632 "
+            + "\u0645\u0646\u062a\u062e\u0628 "
+            + "\u06a9\u0631\u06cc\u06ba: BCW \u06a9\u06cc "
+            + "\u0627\u067e\u0646\u06cc \u0622\u0648\u0627\u0632\u060c "
+            + "\u0641\u0648\u0646 \u06a9\u06cc default "
+            + "\u0622\u0648\u0627\u0632\u060c \u06cc\u0627 "
+            + "silent\u06d4 \u06cc\u06c1 \u0627\u0633\u06cc "
+            + "\u0641\u0648\u0646 \u067e\u0631 \u0641\u0648\u0631\u0627\u064b "
+            + "\u0644\u0627\u06af\u0648 \u06c1\u0648 "
+            + "\u062c\u0627\u062a\u0627 \u06c1\u06d2\u060c profile "
+            + "\u0628\u06be\u06cc\u062c\u0646\u06d2 \u06a9\u06cc "
+            + "\u0636\u0631\u0648\u0631\u062a \u0646\u06c1\u06cc\u06ba\u06d4");
 
         final boolean[] visibility = PROFILE_PUBLIC_DEFAULTS.clone();
         final Button[] toggles = new Button[PROFILE_KEYS.length];
@@ -1730,6 +1842,10 @@ public final class PublicScreens {
                             visibility[i] ? "public" : "private");
                     }
                     payload.put("visibility", vis);
+                    payload.put("presenceVisibility",
+                        presenceVisibility[0]);
+                    payload.put("publicChatNotifications",
+                        publicChatNotifications[0]);
                 } catch (Exception e) {
                     screen.err("Profile could not be sent. "
                         + "Please try again.");
@@ -1748,9 +1864,18 @@ public final class PublicScreens {
                                     emailLine, whatsappLine, fields,
                                     answers, answerBtns,
                                     selectedGender, genderBtns,
-                                    visibility, toggles);
+                                    visibility, toggles, presenceLine,
+                                    presenceVisibility, presenceBtns,
+                                    publicChatNotifications,
+                                    publicChatNotifBtn[0]);
                             }
                             paintPendingProfile(pendingLine, data);
+                            ApiClient.putPref(act,
+                                "bcw_presence_visibility",
+                                presenceVisibility[0]);
+                            ApiClient.prefs(act).edit().putBoolean(
+                                "bcw_public_chat_notifications",
+                                publicChatNotifications[0]).apply();
                             String msg = ApiClient.s(data, "message");
                             screen.ok(msg.isEmpty()
                                 ? "Profile sent for approval. "
@@ -1793,7 +1918,10 @@ public final class PublicScreens {
                                     emailLine, whatsappLine, fields,
                                     answers, answerBtns,
                                     selectedGender, genderBtns,
-                                    visibility, toggles);
+                                    visibility, toggles, presenceLine,
+                                    presenceVisibility, presenceBtns,
+                                    publicChatNotifications,
+                                    publicChatNotifBtn[0]);
                             }
                             paintPendingProfile(pendingLine, data);
                             loaded[0] = true;
@@ -1831,7 +1959,11 @@ public final class PublicScreens {
             java.util.Map<String, String[]> answers,
             java.util.Map<String, Button[]> answerBtns,
             String[] selectedGender, Button[] genderBtns,
-            boolean[] visibility, Button[] toggles) {
+            boolean[] visibility, Button[] toggles,
+            android.widget.TextView presenceLine,
+            String[] presenceVisibility, Button[] presenceBtns,
+            boolean[] publicChatNotifications,
+            Button publicChatNotifBtn) {
         String name = ApiClient.s(profile, "name");
         if (!name.isEmpty()) {
             nameLine.setText(Lang.t(act, "name") + ": " + name);
@@ -1885,6 +2017,32 @@ public final class PublicScreens {
                 toggles[i].setText(
                     visibilityLabel(PROFILE_LABELS[i], visibility[i]));
             }
+        }
+        // Own presence + privacy/notification choices, when the
+        // backend sends them (nested or flattened, see Presence).
+        String ownPresence = Presence.label(profile);
+        if (!ownPresence.isEmpty() && presenceLine != null) {
+            presenceLine.setText("You: " + ownPresence);
+            presenceLine.setVisibility(View.VISIBLE);
+        }
+        String savedVisibility = Presence.visibilityOf(profile);
+        if (!savedVisibility.isEmpty()) {
+            presenceVisibility[0] = savedVisibility;
+            paintPresenceButtons(presenceBtns, savedVisibility);
+            ApiClient.putPref(act, "bcw_presence_visibility",
+                savedVisibility);
+        }
+        Boolean savedNotif =
+            Presence.publicChatNotificationsOf(profile);
+        if (savedNotif != null) {
+            publicChatNotifications[0] = savedNotif.booleanValue();
+            if (publicChatNotifBtn != null) {
+                publicChatNotifBtn.setText(publicChatNotifLabel(
+                    publicChatNotifications[0]));
+            }
+            ApiClient.prefs(act).edit().putBoolean(
+                "bcw_public_chat_notifications",
+                publicChatNotifications[0]).apply();
         }
     }
 
@@ -2031,6 +2189,14 @@ public final class PublicScreens {
                         + (ApiClient.b(profile, "adminTag")
                             ? ", Admin" : "")),
                     bodyLineParams(act));
+                // WhatsApp-style presence, only when this member's
+                // privacy choice allows us to see it (backend
+                // omits it otherwise; nothing is shown then).
+                String presence = Presence.label(profile);
+                if (!presence.isEmpty()) {
+                    body.addView(Ui.lineText(act, presence),
+                        bodyLineParams(act));
+                }
                 int shown = 0;
                 // Server already filtered to public + filled fields;
                 // email/WhatsApp are never in this response.
@@ -2524,6 +2690,33 @@ public final class PublicScreens {
     }
 
     // ---------- chat ----------
+    /** Notification tap sections (BcwNotifications extras). */
+    public static boolean isKnownSection(String section) {
+        return "public-chat".equals(section)
+            || "admin-thread".equals(section)
+            || "message-admin-team".equals(section)
+            || "chat".equals(section)
+            || "home".equals(section)
+            || "update".equals(section);
+    }
+    public static Ui.Screen sectionScreen(final MainActivity act,
+                                          String section,
+                                          String chat) {
+        if ("public-chat".equals(section)) {
+            BcwNotifications.clearGroup(act,
+                BcwNotifications.GROUP_PUBLIC_CHAT);
+            return publicChat(act);
+        }
+        if ("admin-thread".equals(section)
+                || "message-admin-team".equals(section)) {
+            BcwNotifications.clearGroup(act,
+                BcwNotifications.GROUP_ADMIN_MESSAGES);
+            return adminThread(act);
+        }
+        if ("chat".equals(section)) return chatHub(act);
+        return home(act);
+    }
+
     public static Ui.Screen chatHub(final MainActivity act) {
         final Ui.Screen screen =
             new Ui.Screen(act, Lang.t(act, "chat"));
@@ -2817,14 +3010,18 @@ public final class PublicScreens {
         };
         final Handler handler = new Handler(Looper.getMainLooper());
         final Runnable[] poll = new Runnable[1];
+        // Polling while open: 8s normally, slow safety interval
+        // once push is active (fetch on open/resume unchanged).
         poll[0] = new Runnable() {
             public void run() {
                 if (state.stopped) return;
                 fetchNew.run();
-                handler.postDelayed(poll[0], 8000);
+                handler.postDelayed(poll[0],
+                    PushClient.chatPollIntervalMs(act, 8000));
             }
         };
-        handler.postDelayed(poll[0], 8000);
+        handler.postDelayed(poll[0],
+                    PushClient.chatPollIntervalMs(act, 8000));
         screen.onHide = new Runnable() {
             public void run() {
                 state.stopped = true;
@@ -2839,7 +3036,8 @@ public final class PublicScreens {
                 screenState.put(screen, state);
                 if (state.voice != null) state.voice.refresh();
                 handler.removeCallbacks(poll[0]);
-                handler.postDelayed(poll[0], 8000);
+                handler.postDelayed(poll[0],
+                    PushClient.chatPollIntervalMs(act, 8000));
                 if (state.loaded) fetchNew.run();
                 else loadInitial.run();
             }
@@ -2912,6 +3110,12 @@ public final class PublicScreens {
             String name = ApiClient.s(m, "name");
             if (name.isEmpty()) name = "Member";
             who = ApiClient.b(m, "mine") ? "You, " + name : name;
+            // WhatsApp style, same one swipe: "Name, Online,
+            // Admin, date: text". Own messages skip presence;
+            // hidden presence is simply absent (see Presence).
+            if (!ApiClient.b(m, "mine")) {
+                who = who + Presence.suffix(m);
+            }
             if (ApiClient.b(m, "adminTag")) who = who + ", Admin";
         } else {
             String senderLabel = ApiClient.s(m, "senderLabel");

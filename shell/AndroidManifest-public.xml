@@ -3,6 +3,7 @@
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="35" />
 
     <application
+        android:name=".BcwApplication"
         android:allowBackup="true"
         android:extractNativeLibs="true"
         android:icon="@drawable/ic_launcher"
@@ -90,6 +91,63 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+
+        <!-- Firebase Messaging, dormant manual init: no baked-in
+             config, auto-init off. PushClient fetches the public
+             config from the backend after login, caches it, and
+             only then initialises Firebase and registers for an
+             FID (PushService.onRegistered). BcwApplication
+             re-initialises from that cache on process start. -->
+        <service
+            android:name=".PushService"
+            android:exported="false">
+            <intent-filter android:priority="-500">
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+        <receiver
+            android:name="com.google.firebase.iid.FirebaseInstanceIdReceiver"
+            android:exported="true"
+            android:permission="com.google.android.c2dm.permission.SEND">
+            <intent-filter>
+                <action android:name="com.google.android.c2dm.intent.RECEIVE" />
+            </intent-filter>
+            <meta-data
+                android:name="com.google.android.gms.cloudmessaging.FINISHED_AFTER_HANDLED"
+                android:value="true" />
+        </receiver>
+        <service
+            android:name="com.google.firebase.components.ComponentDiscoveryService"
+            android:exported="false">
+            <meta-data
+                android:name="com.google.firebase.components:com.google.firebase.FirebaseCommonKtxRegistrar"
+                android:value="com.google.firebase.components.ComponentRegistrar" />
+            <meta-data
+                android:name="com.google.firebase.components:com.google.firebase.messaging.FirebaseMessagingRegistrar"
+                android:value="com.google.firebase.components.ComponentRegistrar" />
+            <meta-data
+                android:name="com.google.firebase.components:com.google.firebase.installations.FirebaseInstallationsRegistrar"
+                android:value="com.google.firebase.components.ComponentRegistrar" />
+            <meta-data
+                android:name="com.google.firebase.components:com.google.firebase.installations.FirebaseInstallationsKtxRegistrar"
+                android:value="com.google.firebase.components.ComponentRegistrar" />
+        </service>
+        <activity
+            android:name="com.google.android.gms.common.api.GoogleApiActivity"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:exported="false" />
+        <meta-data
+            android:name="com.google.android.gms.version"
+            android:value="@integer/google_play_services_version" />
+        <meta-data
+            android:name="firebase_messaging_installation_id_enabled"
+            android:value="true" />
+        <meta-data
+            android:name="firebase_messaging_auto_init_enabled"
+            android:value="false" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_channel_id"
+            android:value="bcw_general" />
     </application>
 
     <!-- Permissions: maximal set declared now so future OTA tools can
@@ -98,6 +156,12 @@
          See docs/PERMISSIONS.md. Play Store note: SMS/call-log group will
          need removal or a policy declaration before Play submission. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Firebase Messaging (dormant until backend config enables it) -->
+    <uses-permission android:name="com.google.android.c2dm.permission.RECEIVE" />
+    <permission
+        android:name="com.blindcommunicationworld.bcwtoolspro.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="com.blindcommunicationworld.bcwtoolspro.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" />
     <!-- In-app self-update: install the newer APK downloaded from
          our own backend (user still confirms in Android installer
          and must allow installs for this app once in Settings). -->

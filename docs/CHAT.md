@@ -134,3 +134,7 @@ posts a separate "new message report" notification kind (own
 notification ID/baseline in `AdminNotify`), so one report alerts
 once as a report, not again as a chat message. Opening the
 reporter's thread marks the report read.
+
+Presence (online/last seen on chat messages and profiles) and push
+notifications for chat/reports/approvals/updates are documented in
+`docs/PRESENCE-PUSH.md`.

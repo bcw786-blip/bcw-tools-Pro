@@ -23,18 +23,27 @@ import org.json.JSONObject;
  * 12 hours (owner decision 2026-12-17) to protect the free hosting
  * request budget: 15 minutes meant about 96 requests a day from
  * every phone, 12 hours means about 2. Opening the app still
- * checks for an update immediately. Battery settings can delay
+ * checks for an update immediately, push or no push - that
+ * app-open check is the safety net. Once push is active
+ * (PushClient.isPushActive) this periodic job stands down and
+ * update news arrives by push instead; before push setup it
+ * remains the fallback. Battery settings can delay
  * the background check further. Respects notification permission:
  * no permission, no notification.
  */
 public class UpdateNotify extends JobService {
     private static final int JOB_ID = 4712;
     private static final int NOTIFICATION_ID = 4712;
-    private static final String CHANNEL_ID = "bcw_updates";
+    // Channel + sound choice live in BcwNotifications
+    // (CHANNEL_UPDATES logical channel).
     private static final String LAST_NOTIFIED = "bcw_update_notified_vc";
     private static final long PERIOD_MS = 12L * 60L * 60L * 1000L;
 
     public static void schedule(Context ctx) {
+        if (PushClient.isPushActive(ctx)) {
+            cancelPeriodic(ctx);
+            return;
+        }
         try {
             JobScheduler scheduler = (JobScheduler)
                 ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE);
@@ -50,6 +59,15 @@ public class UpdateNotify extends JobService {
                 .setPersisted(true)
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                 .build());
+        } catch (Exception ignored) {}
+    }
+
+    /** Cancel only the periodic job (push took over). */
+    public static void cancelPeriodic(Context ctx) {
+        try {
+            JobScheduler scheduler = (JobScheduler)
+                ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE);
+            if (scheduler != null) scheduler.cancel(JOB_ID);
         } catch (Exception ignored) {}
     }
 
@@ -69,6 +87,7 @@ public class UpdateNotify extends JobService {
     public boolean onStopJob(JobParameters params) { return true; }
 
     static void checkNow(Context ctx) {
+        if (PushClient.isPushActive(ctx)) return;
         if (!AdminNotify.notificationsAllowed(ctx)) return;
         try {
             JSONObject info = ApiClient.request(ctx, "GET",
@@ -81,31 +100,12 @@ public class UpdateNotify extends JobService {
             if (vc <= last) return; // once per version, no spam
             String appName = ApiClient.isAdmin() ? "BCW Admin" : "BCW Tools Pro";
             String version = ApiClient.s(info, "versionName");
-            NotificationManager nm = (NotificationManager)
-                ctx.getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm == null) return;
-            if (Build.VERSION.SDK_INT >= 26) {
-                nm.createNotificationChannel(new NotificationChannel(
-                    CHANNEL_ID, "App updates",
-                    NotificationManager.IMPORTANCE_DEFAULT));
-            }
-            Intent open = new Intent(ctx, MainActivity.class);
-            open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK
-                | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-            int flags = PendingIntent.FLAG_UPDATE_CURRENT
-                | (Build.VERSION.SDK_INT >= 23
-                    ? PendingIntent.FLAG_IMMUTABLE : 0);
-            PendingIntent pi = PendingIntent.getActivity(ctx, 0, open, flags);
-            Notification.Builder b = Build.VERSION.SDK_INT >= 26
-                ? new Notification.Builder(ctx, CHANNEL_ID)
-                : new Notification.Builder(ctx);
-            b.setSmallIcon(android.R.drawable.stat_sys_download_done)
-                .setContentTitle(appName + " update available")
-                .setContentText((version.isEmpty() ? "" : "Version " + version + ". ")
-                    + "Open app to update")
-                .setContentIntent(pi)
-                .setAutoCancel(true);
-            nm.notify(NOTIFICATION_ID, b.build());
+            BcwNotifications.showSimple(ctx,
+                BcwNotifications.CHANNEL_UPDATES, NOTIFICATION_ID,
+                appName + " update available",
+                (version.isEmpty() ? "" : "Version " + version + ". ")
+                    + "Open app to update",
+                "update", "");
             ApiClient.prefs(ctx).edit().putLong(LAST_NOTIFIED, vc).apply();
         } catch (Exception ignored) {}
     }

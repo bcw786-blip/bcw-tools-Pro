@@ -119,9 +119,12 @@ public class MainActivity extends Activity {
         // currently showing.
         return updateGate;
     }
-    // Admin notification tap: section to open once the dashboard is
-    // up (or immediately, when the app is already running).
-    private String pendingAdminSection = "";
+    // Notification tap: section/chat to open once boot/login is
+    // done (or immediately, when the app is already running).
+    // Extras come from BcwNotifications (bcw_section / bcw_chat);
+    // the older admin-only extra is still honoured.
+    private String pendingSection = "";
+    private String pendingChat = "";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -145,10 +148,18 @@ public class MainActivity extends Activity {
             new android.os.Handler(android.os.Looper.getMainLooper())
                 .postDelayed(new Runnable() {
                     public void run() {
-                        if (!self.isFinishing()) UpdateNotify.schedule(self);
+                        if (!self.isFinishing()) {
+                            BcwNotifications.ensureChannels(self);
+                            // Push registration on boot; no-op
+                            // without login/Firebase, periodic
+                            // fallback retained (PushClient).
+                            PushClient.register(self);
+                            UpdateNotify.schedule(self);
+                        }
                     }
                 }, 2500);
-            pendingAdminSection = adminSectionOf(getIntent());
+            pendingSection = sectionOf(getIntent());
+            pendingChat = chatOf(getIntent());
             pendingDocUri = ApiClient.isAdmin() ? null
                 : DocReader.intentUri(getIntent());
             start();
@@ -164,12 +175,14 @@ public class MainActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         handleInstallIntent(intent);
-        String section = adminSectionOf(intent);
+        String section = sectionOf(intent);
         if (!section.isEmpty()) {
-            pendingAdminSection = section;
+            pendingSection = section;
+            pendingChat = chatOf(intent);
             // Already booted and logged in: open the section now.
-            // Otherwise the dashboard consumes it after boot/login.
-            if (bootContinued) openPendingAdminSectionLater();
+            // Otherwise boot/login consumes it (dashboard for
+            // Admin, home routing for the public app).
+            if (bootContinued) openPendingSectionLater();
         }
         Uri docUri = ApiClient.isAdmin() ? null : DocReader.intentUri(intent);
         if (docUri != null) {
@@ -179,38 +192,69 @@ public class MainActivity extends Activity {
         }
     }
 
-    private static String adminSectionOf(Intent intent) {
-        if (intent == null || !ApiClient.isAdmin()) return "";
+    private static String sectionOf(Intent intent) {
+        if (intent == null) return "";
         String section = intent.getStringExtra(
-            AdminNotify.EXTRA_SECTION);
+            BcwNotifications.EXTRA_SECTION);
+        if ((section == null || section.trim().isEmpty())
+                && ApiClient.isAdmin()) {
+            section = intent.getStringExtra(
+                AdminNotify.EXTRA_SECTION);
+        }
         return section == null ? "" : section.trim();
     }
 
+    private static String chatOf(Intent intent) {
+        if (intent == null) return "";
+        String chat = intent.getStringExtra(
+            BcwNotifications.EXTRA_CHAT);
+        return chat == null ? "" : chat.trim();
+    }
+
     /**
-     * Open the section an admin notification pointed at, on top of
-     * the dashboard so Back returns there. Called by the dashboard
-     * after boot/login and directly on a notification tap while the
-     * app is running. No token yet: keep it pending for after login.
+     * Open the section a notification pointed at, on top of the
+     * current screen so Back returns there. Called after
+     * boot/login and directly on a tap while running. No token
+     * yet, or the forced-update gate is up: keep it pending.
      */
-    void openPendingAdminSectionLater() {
-        if (pendingAdminSection.isEmpty() || !ApiClient.isAdmin()) {
+    void openPendingSectionLater() {
+        if (pendingSection.isEmpty() || updateGate) return;
+        if (ApiClient.token(this).isEmpty()) return;
+        final String section = pendingSection;
+        final String chat = pendingChat;
+        if (ApiClient.isAdmin()
+                && !AdminScreens.isKnownSection(section)) {
+            pendingSection = "";
+            pendingChat = "";
             return;
         }
-        if (ApiClient.token(this).isEmpty()) return;
-        final String section = pendingAdminSection;
-        pendingAdminSection = "";
+        if (!ApiClient.isAdmin()
+                && !PublicScreens.isKnownSection(section)) {
+            pendingSection = "";
+            pendingChat = "";
+            return;
+        }
+        pendingSection = "";
+        pendingChat = "";
         handler.postDelayed(new Runnable() {
             public void run() {
-                if (isFinishing()) return;
-                if (!AdminScreens.isKnownSection(section)) return;
+                if (isFinishing() || updateGate) return;
                 navShow(new Ui.Factory() {
                     public Ui.Screen create() {
-                        return AdminScreens.sectionScreen(
-                            MainActivity.this, section);
+                        return ApiClient.isAdmin()
+                            ? AdminScreens.sectionScreen(
+                                MainActivity.this, section, chat)
+                            : PublicScreens.sectionScreen(
+                                MainActivity.this, section, chat);
                     }
                 });
             }
         }, 400);
+    }
+
+    /** Dashboard hook (name kept for existing call sites). */
+    void openPendingAdminSectionLater() {
+        openPendingSectionLater();
     }
 
     private void start() {
@@ -377,11 +421,27 @@ public class MainActivity extends Activity {
             + "\u067e\u06be\u0631 \u0628\u06be\u06cc \u06a9\u06be\u0644\u06d2 "
             + "\u06af\u06cc \u0627\u0648\u0631 \u0622\u0641 \u0644\u0627\u0626\u0646 "
             + "\u0679\u0648\u0644\u0632 \u0686\u0644\u06cc\u06ba \u06af\u06d2\u06d4");
-        String notes = ApiClient.s(update, "releaseNotes");
-        if (!notes.isEmpty()) screen.line(notes);
-        // Cumulative: every change since the installed version, so a
-        // user who skipped 2-3 updates sees them all together here.
-        org.json.JSONArray since = ApiClient.arr(update, "changesSince");
+        // Pending only: every change this installed build has not seen
+        // yet, up to the update being offered, so a user who skipped
+        // 2-3 updates sees them all together here, once each — never
+        // the whole history (Account What's new keeps the full list).
+        // Per-app versionCodes are resolved inside Changelog, so an
+        // Admin install is not read with public version numbers.
+        final org.json.JSONArray since = Changelog.pendingEntries(this,
+            ApiClient.arr(update, "changesSince"),
+            update.optLong("versionCode", 0));
+        if (since.length() == 0) {
+            // No pending list (older data): the offered update's own
+            // notes, English + Urdu, as one swipe stop. When the
+            // pending list exists it already contains this update's
+            // entry, so showing the notes too would repeat it.
+            String notes = ApiClient.s(update, "releaseNotes");
+            String notesUr = ApiClient.s(update, "releaseNotesUr");
+            if (!notes.isEmpty()) {
+                screen.line(notesUr.isEmpty() ? notes
+                    : notes + " " + notesUr);
+            }
+        }
         if (since.length() > 0) {
             screen.subheading("Changes for you in this update");
             screen.hint("All changes since your version "
@@ -407,12 +467,14 @@ public class MainActivity extends Activity {
         updateBtn[0] = screen.button("Update now", new Ui.Action() {
             public void run() { startUpdate(screen, updateBtn[0]); }
         });
-        screen.button(Changelog.BUTTON_LABEL, new Ui.Action() {
-            public void run() {
-                allowUpdateChildNav = true;
-                Changelog.open(MainActivity.this);
-            }
-        });
+        if (since.length() > 0) {
+            screen.button(Changelog.PENDING_BUTTON_LABEL, new Ui.Action() {
+                public void run() {
+                    allowUpdateChildNav = true;
+                    Changelog.openPending(MainActivity.this, since);
+                }
+            });
+        }
         screen.button("Check connection and try again", new Ui.Action() {
             public void run() { startUpdate(screen, updateBtn[0]); }
         });

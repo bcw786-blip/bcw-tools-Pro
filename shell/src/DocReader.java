@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
 import android.provider.OpenableColumns;
+import android.widget.Button;
 import android.widget.EditText;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
@@ -69,11 +70,65 @@ public final class DocReader {
     private static int ocrTotal = 0;
     private static int priorityPage = -1;  // page user jumped to
     private static int waitingPage = -1;   // page user is waiting on
+    // OCR sounds follow the waited-on page only (OcrSounds):
+    // the waiting screen and its sound key, so Back / cancel /
+    // a stale completion can never leave the loop running or
+    // play the finish cue for a page nobody is waiting on.
+    private static Ui.Screen waitingScreen;
+    private static long waitingSoundKey = 0;
     private static boolean bgRunning = false;
     private static boolean bgStopped = false;
 
+    // ---------- OCR sounds setting ----------
+    private static String soundToggleLabel(MainActivity act) {
+        return OcrSounds.enabled(act)
+            ? "OCR sounds: On. Tap to turn off"
+            : "OCR sounds: Off. Tap to turn on";
+    }
+
+    /** One-swipe on/off choice, applied at once on this phone.
+     *  On the intro screen and on the waiting screen itself, so
+     *  it can be silenced mid-wait without leaving the page. */
+    private static void addSoundToggle(final Ui.Screen screen,
+            final MainActivity act) {
+        final Button[] btn = new Button[1];
+        btn[0] = screen.button(soundToggleLabel(act),
+            new Ui.Action() {
+                public void run() {
+                    boolean on = !OcrSounds.enabled(act);
+                    OcrSounds.setEnabled(act, on);
+                    btn[0].setText(soundToggleLabel(act));
+                    screen.announce(on
+                        ? "OCR sounds on. A soft sound plays "
+                            + "while a page is being read with "
+                            + "OCR, and another sound when the "
+                            + "page is ready."
+                        : "OCR sounds off. Pages are still read "
+                            + "with OCR, with no waiting sound.");
+                }
+            });
+    }
+
+    /** Sound key for one wait: document generation + page. */
+    private static long soundKey(int generation, int pageNo) {
+        return ((long) generation << 32) | (pageNo & 0xffffffffL);
+    }
+
+    /**
+     * Finish cue only when the waited-on page became readable:
+     * a real OCR result (including a provisional page, readable
+     * now and re-read later in silence), or a failed re-read
+     * that kept the provisional text already shown. A page that
+     * failed outright gets words, not a success sound.
+     */
+    static boolean finishSoundFor(boolean hasResult,
+            boolean wasProvisional) {
+        return hasResult || wasProvisional;
+    }
+
     // ---------- entry screens ----------
     public static Ui.Screen intro(final MainActivity act) {
+        OcrSounds.preload(act);
         Ui.Screen screen = new Ui.Screen(act, "Document Reader");
         screen.line("Read documents as clear text, page by page.");
         screen.hint("Supports PDF, Word, Excel, PowerPoint, OpenDocument, "
@@ -90,18 +145,35 @@ public final class DocReader {
         screen.hint("You can also open a document from your Files app "
             + "with Open with, or share a document to BCW Tools Pro.");
         screen.hint("Choose any pages: type one or more page numbers from anywhere in this book or document, for example 5, 7, 13. This is only an example. If you read the book before and remember something is on this page and something on that page, open those pages together instead of opening them one by one. Next page and Previous page then move only among your chosen pages, like a small book of chosen pages.");
+        screen.hint("OCR sounds: a soft sound when a page starts "
+            + "reading with OCR, a quiet sound while you wait "
+            + "for that page, and a sound when the page is "
+            + "ready. Background loading of other pages makes "
+            + "no sound. You can turn OCR sounds off below; "
+            + "the choice is remembered on this phone.");
         screen.placeStatus();
         screen.button("Open a document", new Ui.Action() {
             public void run() { act.pickDocument(); }
         });
+        addSoundToggle(screen, act);
         screen.button("Back", new Ui.Action() {
-            public void run() { act.docBack(); }
+            public void run() {
+                OcrSounds.cancelAny();
+                act.docBack();
+            }
         });
         return screen;
     }
 
     /** Load + parse off the UI thread, then show page 1 (or remembered). */
     public static void open(final MainActivity act, final Uri uri) {
+        // A new document supersedes any wait on the old one:
+        // its loop stops, with no finish cue. Parsing itself
+        // makes no sound; only a waited-on OCR page does.
+        OcrSounds.cancelAny();
+        OcrSounds.preload(act);
+        waitingScreen = null;
+        waitingSoundKey = 0;
         final Ui.Screen loading = new Ui.Screen(act, "Document Reader");
         loading.line("Opening document, please wait");
         act.navShowScreen(loading);
@@ -154,6 +226,8 @@ public final class DocReader {
                             ocrTotal = needed.size();
                             priorityPage = -1;
                             waitingPage = -1;
+                            waitingScreen = null;
+                            waitingSoundKey = 0;
                             bgStopped = false;
                             ocrGeneration++;
                             final int gen = ocrGeneration;
@@ -414,15 +488,61 @@ public final class DocReader {
                         }
                         if (!rereadNow
                                 && waitingPage == doneIdx + 1) {
+                            // The waited-on page settled. A
+                            // provisional page is readable now
+                            // (finish cue; its later re-read is
+                            // silent), a failed re-read kept its
+                            // text (finish cue), a page that
+                            // failed outright gets no success
+                            // sound. rereadNow never reaches
+                            // here: the wait, and its loop,
+                            // continue into the re-read with no
+                            // duplicate start cue.
                             waitingPage = -1;
+                            final boolean success = finishSoundFor(
+                                done != null, wasProvisional);
+                            final long key = waitingSoundKey;
+                            final Ui.Screen waitedOn = waitingScreen;
                             act.runOnUiThread(new Runnable() {
                                 public void run() {
-                                    if (gen != ocrGeneration) return;
+                                    if (gen != ocrGeneration) {
+                                        OcrSounds.cancelWait(key);
+                                        return;
+                                    }
+                                    if (waitedOn != null
+                                            && !act.isCurrent(
+                                                waitedOn)) {
+                                        // Member left the waiting
+                                        // screen: do not hijack
+                                        // the screen they are on,
+                                        // and no finish cue for a
+                                        // wait they abandoned.
+                                        if (waitingSoundKey == key) {
+                                            waitingScreen = null;
+                                            waitingSoundKey = 0;
+                                        }
+                                        OcrSounds.cancelWait(key);
+                                        return;
+                                    }
+                                    waitingScreen = null;
+                                    waitingSoundKey = 0;
+                                    // Finish cue first, in the
+                                    // same UI moment the page
+                                    // replaces the waiting
+                                    // screen: loop fades under
+                                    // it, no gap, no delay.
+                                    OcrSounds.finishWait(act, key,
+                                        success);
                                     act.replaceCurrent(
                                         readerScreen(act));
-                                    act.announceCurrent("Page "
-                                        + (doneIdx + 1) + " is ready. "
-                                        + progressLine());
+                                    act.announceCurrent(success
+                                        ? "Page " + (doneIdx + 1)
+                                            + " is ready. "
+                                            + progressLine()
+                                        : "Page " + (doneIdx + 1)
+                                            + " could not be read "
+                                            + "with OCR. "
+                                            + progressLine());
                                 }
                             });
                         }
@@ -457,7 +577,12 @@ public final class DocReader {
         if (position >= list.size()) position = list.size() - 1;
         final int pageNo = list.get(position);
         if (!ocrNeeded.contains(pageNo - 1) || pdfFile == null) {
+            // Ready page: no sound, and any earlier wait's loop
+            // stops. Background OCR of other pages is silent.
             waitingPage = -1;
+            waitingScreen = null;
+            waitingSoundKey = 0;
+            OcrSounds.cancelAny();
             act.replaceCurrent(readerScreen(act));
             startBackground(act);
             return;
@@ -465,7 +590,8 @@ public final class DocReader {
         priorityPage = pageNo - 1;
         waitingPage = pageNo;
         bgStopped = false;
-        Ui.Screen loading = new Ui.Screen(act, docName);
+        final long key = soundKey(ocrGeneration, pageNo);
+        final Ui.Screen loading = new Ui.Screen(act, docName);
         loading.line("Page " + pageNo + " of " + doc.pages.size() + ".");
         loading.line("Reading this page with OCR, please wait.");
         loading.line(progressLine());
@@ -476,6 +602,9 @@ public final class DocReader {
         loading.button("Cancel waiting for this page", new Ui.Action() {
             public void run() {
                 waitingPage = -1;
+                waitingScreen = null;
+                waitingSoundKey = 0;
+                OcrSounds.cancelWait(key);
                 act.replaceCurrent(readerScreen(act));
                 act.announceCurrent("You can read ready pages. "
                     + "Loading continues in the background. "
@@ -486,13 +615,38 @@ public final class DocReader {
             public void run() {
                 bgStopped = true;
                 waitingPage = -1;
+                waitingScreen = null;
+                waitingSoundKey = 0;
+                OcrSounds.cancelWait(key);
                 act.replaceCurrent(readerScreen(act));
                 act.announceCurrent("Background loading stopped.");
             }
         });
+        addSoundToggle(loading, act);
+        // Back (or any navigation away) abandons the wait: the
+        // loop stops and the page, when it lands, neither
+        // hijacks the new screen nor plays the finish cue.
+        // Identity check: completion / cancel / a superseding
+        // wait clear or replace waitingScreen first, so their
+        // replaceCurrent makes this a no-op.
+        loading.onHide = new Runnable() {
+            public void run() {
+                if (waitingScreen != loading) return;
+                waitingScreen = null;
+                waitingSoundKey = 0;
+                if (waitingPage == pageNo) waitingPage = -1;
+                OcrSounds.cancelWait(key);
+            }
+        };
+        waitingScreen = loading;
+        waitingSoundKey = key;
         act.replaceCurrent(loading);
         act.announceCurrent("Reading page " + pageNo + " with OCR, "
             + "please wait. " + progressLine());
+        // Start cue + loop before the OCR thread can possibly
+        // finish this page, so start always precedes finish.
+        // Same page re-shown: beginWait is a no-op, no duplicate.
+        OcrSounds.beginWait(act, key);
         startBackground(act);
     }
 
@@ -648,6 +802,9 @@ public final class DocReader {
             screen.button("Stop background loading", new Ui.Action() {
                 public void run() {
                     bgStopped = true;
+                    // Reading a ready page: no loop should be
+                    // running; stop one defensively.
+                    OcrSounds.cancelAny();
                     act.replaceCurrent(readerScreen(act));
                     act.announceCurrent("Background loading stopped.");
                 }
@@ -658,6 +815,8 @@ public final class DocReader {
                 public void run() {
                     bgStopped = false;
                     act.replaceCurrent(readerScreen(act));
+                    // Resumed background loading is silent; the
+                    // loop is only for a page being waited on.
                     startBackground(act);
                     act.announceCurrent("Background loading resumed. "
                         + progressLine());
@@ -665,10 +824,16 @@ public final class DocReader {
             });
         }
         screen.button("Open another document", new Ui.Action() {
-            public void run() { act.pickDocument(); }
+            public void run() {
+                OcrSounds.cancelAny();
+                act.pickDocument();
+            }
         });
         screen.button("Back", new Ui.Action() {
-            public void run() { act.docBack(); }
+            public void run() {
+                OcrSounds.cancelAny();
+                act.docBack();
+            }
         });
         lastReaderScreen = screen;
         lastReaderPage = pageNo;

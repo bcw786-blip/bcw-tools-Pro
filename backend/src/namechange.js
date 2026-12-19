@@ -97,7 +97,7 @@ export async function myNameChange(request, env) {
   });
 }
 
-export async function requestNameChange(request, env) {
+export async function requestNameChange(request, env, ctx) {
   const { user } = await requireApprovedUser(request, env);
   // Approval-request block: plain English + Urdu rejection.
   await assertFeatureOn(env, "name-change", "Name change", user.id);
@@ -128,7 +128,7 @@ export async function requestNameChange(request, env) {
     });
   }
   const { request: pending } =
-    await submitProfileChanges(env, user, { name: newName });
+    await submitProfileChanges(env, user, { name: newName }, ctx);
   return ok({
     message: "Name change sent for profile approval. Your name will "
       + "change only after the admin approves it.",
@@ -158,11 +158,11 @@ export async function adminNameChanges(request, env) {
 
 // Approving/rejecting by the old endpoint decides the whole bundled
 // profile request that contains the name change.
-export function adminApproveNameChange(request, env, id) {
-  return adminApproveProfileApproval(request, env, id);
+export function adminApproveNameChange(request, env, id, ctx) {
+  return adminApproveProfileApproval(request, env, id, ctx);
 }
-export function adminRejectNameChange(request, env, id) {
-  return adminRejectProfileApproval(request, env, id);
+export function adminRejectNameChange(request, env, id, ctx) {
+  return adminRejectProfileApproval(request, env, id, ctx);
 }
 
 export async function pendingNameChangeCount(env) {

@@ -17,6 +17,8 @@ import {
 // registrations: the owner declined approval-notification email
 // (2026-12-17), so sendOwnerApprovalAlert is deliberately not called.
 import { sendVerificationCode, sendPasswordResetCode } from "./email.js";
+import { touchUserPresence, presenceOut } from "./presence.js";
+import { fcmConfigured } from "./push.js";
 
 export const GMAIL_ONLY_MESSAGE =
   "Please use a Gmail address ending in @gmail.com. " +
@@ -39,6 +41,9 @@ export async function requireUser(request, env) {
   }
   const user = await getUserById(env, session.user_id);
   if (!user) throw new ApiError(401, "not_logged_in", "Please log in again. براہ کرم دوبارہ لاگ ان کریں۔");
+  // Central presence touch: every authenticated member request
+  // refreshes last-seen (throttled inside, best-effort).
+  await touchUserPresence(env, user);
   return { session, user };
 }
 
@@ -62,6 +67,11 @@ async function publicSettings(env) {
     // Owner toggle (Admin settings), default false. This only tells the
     // client whether VPN use is allowed; the server does not detect VPNs.
     allowVpn: await getBoolSetting(env, "allow_vpn", false),
+    // Push: only whether FCM is set up on the server (never secret
+    // values). The client may stop periodic checks only when this
+    // is true AND this device's token is registered -- see
+    // POST /api/push/status (notifications.js).
+    pushConfigured: fcmConfigured(env),
   };
 }
 
@@ -270,6 +280,7 @@ export async function register(request, env) {
   // A session now lets the app poll /api/me through verify + waiting states.
   const token = await createSession(env, user.id, "user", request);
   const fresh = await getUserById(env, user.id);
+  await touchUserPresence(env, fresh);
   return ok({
     token,
     user: publicUser(fresh),
@@ -288,7 +299,7 @@ export async function register(request, env) {
   }, 201);
 }
 
-export async function verify(request, env) {
+export async function verify(request, env, ctx) {
   await rateLimit(env, `verify:${clientIp(request)}`, 30, 900);
   const body = await readBody(request);
   const email = normalizeEmail(pick(body, "email"));
@@ -319,6 +330,16 @@ export async function verify(request, env) {
     buildSearchText(userSearchFields(fresh)), user.id);
   // No owner notification email here (owner declined it, 2026-12-17):
   // new waiting users are seen in BCW Admin, not by Brevo mail.
+  // Push alert to admins who can approve (no-op until FCM is set up).
+  try {
+    const push = await import("./push.js");
+    await push.schedulePush(ctx, push.notifyAdminApproval(env, {
+      permissionKey: "approveUsers",
+      title: "New member waiting for approval",
+      message: `${fresh.name} is waiting for approval.`,
+      target: "waiting-users",
+    }));
+  } catch { /* push must never break verification */ }
   const sessionToken = token || (await createSession(env, user.id, "user", request));
   return ok({
     token: sessionToken,
@@ -431,6 +452,7 @@ export async function login(request, env) {
     gps.gpsCity, gps.gpsLat, gps.gpsLng, user.id,
   );
   const fresh = await getUserById(env, user.id);
+  await touchUserPresence(env, fresh);
   await run(env, "UPDATE users SET search_text = ? WHERE id = ?",
     buildSearchText(userSearchFields(fresh)), user.id);
   const token = await createSession(env, user.id, "user", request);
@@ -501,9 +523,19 @@ export async function reset(request, env) {
 export async function me(request, env) {
   const { user } = await requireUser(request, env);
   const { isAdminTaggedUser } = await import("./db.js");
+  // App-open safety check: also carries push status so the client
+  // knows whether periodic checks may stop (configured + a token
+  // registered; this-device exactness is POST /api/push/status).
+  let push = null;
+  try {
+    push = await (await import("./push.js"))
+      .pushStatus(env, "user", user.id, "public");
+  } catch { /* status stays null; client keeps periodic checks */ }
   return ok({
     user: { ...publicUser(user),
       adminTag: await isAdminTaggedUser(env, user.id) },
+    presence: presenceOut(user, "self"),
+    push,
     status: user.status, // waiting screen polls this until "approved"
     ...(await publicSettings(env)),
   });
@@ -574,6 +606,17 @@ export async function updateCity(request, env) {
 }
 
 export async function logout(request, env) {
+  // Optional { pushToken }: stop notifications to this phone for
+  // this account at logout, so a shared phone goes quiet at once.
+  try {
+    const body = await readBody(request, 16384).catch(() => ({}));
+    const token = pick(body, "pushToken", "token", "fcmToken");
+    const session = await getSession(env, bearerToken(request));
+    if (token && session && session.role === "user") {
+      await (await import("./push.js")).unregisterPushToken(
+        env, "user", session.user_id, "public", token);
+    }
+  } catch { /* logout must always succeed */ }
   await deleteSession(env, bearerToken(request));
   return ok({ message: "Logged out." });
 }
@@ -639,6 +682,11 @@ export async function recordVisit(request, env) {
       gpsFields(body).gpsCity, gpsFields(body).gpsLat, gpsFields(body).gpsLng, userId);
   }
   if (userId) {
+    // App open counts as seen (throttled, best-effort).
+    try {
+      const seenUser = await getUserById(env, userId);
+      if (seenUser) await touchUserPresence(env, seenUser);
+    } catch { /* presence is best-effort */ }
     // Keep search_text current (country name/code terms included),
     // so Admin country search works for users who only ever open
     // the app and never log in again. Best-effort: a visit must
