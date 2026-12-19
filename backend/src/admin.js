@@ -928,7 +928,23 @@ const ACTIVITY_TYPES = [
   "chat_thread_cleared", "admin_thread_blocked",
   "admin_thread_unblocked", "push_update_broadcast",
   "report_seen", "report_resolved", "message_report_seen",
+  "admin_activity_log_cleared",
 ];
+export async function adminClearActivityLog(request, env) {
+  const owner = await requireOwner(request, env);
+  const marks = ACTIVITY_TYPES.map(() => "?").join(",");
+  await run(env,
+    `DELETE FROM security_events
+     WHERE type IN (${marks}) OR type LIKE 'voice_room_%'`,
+    ...ACTIVITY_TYPES);
+  await logSecurityEvent(env, "admin_activity_log_cleared",
+    `Admin activity log cleared by ${owner.email}`,
+    clientIp(request));
+  return ok({ cleared: true,
+    message: "Admin activity log cleared. This clearing is "
+      + "recorded as the first new entry." });
+}
+
 export async function adminActivityLog(request, env, url) {
   await requireOwner(request, env);
   const page = Math.max(1,
@@ -1012,6 +1028,11 @@ export async function adminStats(request, env) {
     unreadVoiceRoomReports = await (await import("./voiceroom.js"))
       .unreadVoiceRoomReportCount(env);
   } catch { /* voice tables unavailable: count stays 0 */ }
+  let pendingEventRequests = 0;
+  try {
+    pendingEventRequests = await (await import("./voiceroom.js"))
+      .pendingEventRequestCount(env);
+  } catch { /* count stays 0 */ }
   return ok({
     totalUsers: total,
     registeredUsers: total,
@@ -1043,14 +1064,17 @@ export async function adminStats(request, env) {
     pendingCommunityWhatsapp: pendingCommunity.whatsapp_group,
     pendingCommunityYoutube: pendingCommunity.youtube_channel,
     pendingCommunity: pendingCommunity.total,
+    pendingEventRequests,
     // Hub total excludes waiting new users (own Users section).
     pendingApprovalsTotal: pendingProfileApprovals
-      + pendingCommunity.total,
+      + pendingCommunity.total + pendingEventRequests,
     approvalsHub: {
       profileApprovals: pendingProfileApprovals,
       whatsappGroups: pendingCommunity.whatsapp_group,
       youtubeChannels: pendingCommunity.youtube_channel,
-      total: pendingProfileApprovals + pendingCommunity.total,
+      eventRequests: pendingEventRequests,
+      total: pendingProfileApprovals + pendingCommunity.total
+        + pendingEventRequests,
     },
     email: hasPermission(me, "emailSettings") ? await emailStatus(env) : null,
   });

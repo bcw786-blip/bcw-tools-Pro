@@ -27,7 +27,7 @@ import org.json.JSONObject;
  * the same rights on every call):
  *   voiceRoomModeration - mute, kick, ban, seat/hand, reports,
  *                         room chat delete/clear
- *   voiceRoomEvent      - event schedule, start and end
+ *   voiceRoomEvent      - approve event requests, end events
  *   voiceRoomRecording  - record the room on this phone
  *   voiceRoomHostGrant  - grant/revoke hosts and music permission
  *   voiceRoomSettings   - seats, idle time, bitrate, warnings
@@ -146,7 +146,7 @@ public final class VoiceRoomAdmin {
             }
         });
         if (ApiClient.can(act, "voiceRoomEvent")) {
-            screen.button("Event schedule, start and end",
+            screen.button("Event status and end event",
                 new Ui.Action() {
                     public void run() {
                         act.navShow(new Ui.Factory() {
@@ -343,37 +343,29 @@ public final class VoiceRoomAdmin {
     }
 
     private static Ui.Screen eventMode(final MainActivity act) {
-        final Ui.Screen screen =
-            new Ui.Screen(act, "Event schedule, start and end");
+        final Ui.Screen screen = new Ui.Screen(act,
+            "Event status and end event");
         final TextView status = screen.loading();
-        screen.hint("While an event is live, only granted hosts "
-            + "can use the mic and music. Everyone else can "
-            + "listen, write in chat and raise a hand.");
-        final EditText title = screen.field("Event title",
-            Ui.INPUT_TEXT);
-        final EditText starts = screen.field("Event starts",
-            Ui.INPUT_TEXT,
-            "Write like 2026-12-20 20:00. Pakistan time. "
-            + "Leave empty to start at once when saved.");
-        final EditText ends = screen.field("Event ends",
-            Ui.INPUT_TEXT,
-            "Write like 2026-12-20 22:00. Pakistan time. "
-            + "Leave empty for no fixed end.");
+        screen.hint("Events are added only by approving a "
+            + "member event request in Approvals, Event "
+            + "requests. Direct event scheduling is off. "
+            + "While an event is live, only granted hosts can "
+            + "use the mic and music. Server auto-recording "
+            + "is not available yet; recording stays on the "
+            + "Admin phone as before, and ending the event "
+            + "stops recording state.");
         screen.placeStatus();
-        screen.button("Save event schedule", new Ui.Action() {
-            public void run() {
-                saveEvent(act, screen, title, starts, ends, true);
-            }
-        });
-        screen.button("Start event now", new Ui.Action() {
-            public void run() {
-                // Start at once: no start time, keep the end
-                // time from the field when one is written.
-                EditText noStart = new EditText(act);
-                saveEvent(act, screen, title, noStart, ends, true);
-            }
-        });
-        screen.button("End event, open the room to all",
+        screen.button("Open event requests in Approvals",
+            new Ui.Action() {
+                public void run() {
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return AdminScreens.eventRequests(act);
+                        }
+                    });
+                }
+            });
+        screen.button("End event early, open the room to all",
             new Ui.Action() {
                 public void run() {
                     post(act, screen, "/api/admin/voice-room/event",
@@ -390,15 +382,13 @@ public final class VoiceRoomAdmin {
             public void run() { act.navBack(); }
         });
         load(act, screen, new DataCallback() {
-            public void onData(JSONObject data, VoiceRoom.State state) {
+            public void onData(JSONObject data,
+                    VoiceRoom.State state) {
                 StringBuilder sb = new StringBuilder();
-                if (state.eventActive()) {
-                    sb.append("Event is live");
-                } else if (state.eventScheduled()) {
+                if (state.eventActive()) sb.append("Event is live");
+                else if (state.eventScheduled()) {
                     sb.append("Event is scheduled");
-                } else {
-                    sb.append("No event running");
-                }
+                } else sb.append("No event running");
                 if (!state.eventTitle().isEmpty()) {
                     sb.append(": ").append(state.eventTitle());
                 }
@@ -408,7 +398,8 @@ public final class VoiceRoomAdmin {
                 String endsAt = ApiClient.fmtDate(
                     VoiceEngine.firstStr(state.event, "endsAt"));
                 if (!startsAt.isEmpty()) {
-                    sb.append(" Starts ").append(startsAt).append(".");
+                    sb.append(" Starts ").append(startsAt)
+                        .append(".");
                 }
                 if (!endsAt.isEmpty()) {
                     sb.append(" Ends ").append(endsAt).append(".");
@@ -416,47 +407,11 @@ public final class VoiceRoomAdmin {
                 status.setText(sb.toString());
                 status.setFocusable(true);
                 status.setImportantForAccessibility(
-                    android.view.View.IMPORTANT_FOR_ACCESSIBILITY_YES);
-                title.setText(state.eventTitle());
-                starts.setText(isoToPakistanField(
-                    VoiceEngine.firstStr(state.event, "startsAt")));
-                ends.setText(isoToPakistanField(
-                    VoiceEngine.firstStr(state.event, "endsAt")));
+                    android.view.View
+                        .IMPORTANT_FOR_ACCESSIBILITY_YES);
             }
         });
         return screen;
-    }
-
-    private static void saveEvent(MainActivity act, Ui.Screen screen,
-                                  EditText title, EditText starts,
-                                  EditText ends, boolean enabled) {
-        String eventTitle = title.getText().toString().trim();
-        if (enabled && eventTitle.isEmpty()) {
-            screen.err("Write the event title first.");
-            return;
-        }
-        String startsAt = pakistanToIso(starts.getText().toString());
-        String endsAt = pakistanToIso(ends.getText().toString());
-        if ((startsAt != null && startsAt.isEmpty())
-                || (endsAt != null && endsAt.isEmpty())) {
-            screen.err("Write the event times like "
-                + "2026-12-20 20:00, Pakistan time, "
-                + "or leave them empty.");
-            return;
-        }
-        JSONObject body = new JSONObject();
-        try {
-            body.put("enabled", enabled);
-            body.put("title", eventTitle);
-            body.put("startsAt",
-                startsAt == null ? JSONObject.NULL : startsAt);
-            body.put("endsAt",
-                endsAt == null ? JSONObject.NULL : endsAt);
-        } catch (Exception ignored) {}
-        post(act, screen, "/api/admin/voice-room/event", body,
-            "Event saved.", new Ui.Factory() {
-                public Ui.Screen create() { return eventMode(act); }
-            });
     }
 
     // ---------- hosts / music ----------

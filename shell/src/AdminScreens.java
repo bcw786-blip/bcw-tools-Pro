@@ -52,7 +52,7 @@ public final class AdminScreens {
         {"voiceRoomModeration",
             "Live Voice Room: mute, remove and ban people, reports and room chat", "0"},
         {"voiceRoomEvent",
-            "Live Voice Room: event schedule, start and end", "0"},
+            "Live Voice Room: approve event requests and end events", "0"},
         {"voiceRoomRecording",
             "Live Voice Room: record the room on this phone", "0"},
         {"voiceRoomHostGrant",
@@ -868,7 +868,8 @@ public final class AdminScreens {
         if (stats == null) return 0;
         return pendingProfileApprovals(stats)
             + Math.max(0, stats.optInt("pendingCommunityWhatsapp", 0))
-            + Math.max(0, stats.optInt("pendingCommunityYoutube", 0));
+            + Math.max(0, stats.optInt("pendingCommunityYoutube", 0))
+            + Math.max(0, stats.optInt("pendingEventRequests", 0));
     }
 
     public static Ui.Screen approvals(final MainActivity act,
@@ -925,6 +926,21 @@ public final class AdminScreens {
                                     public Ui.Screen create() {
                                         return communityModeration(act,
                                             "youtube_channel");
+                                    }
+                                });
+                            }
+                        });
+                }
+                if (ApiClient.can(act, "voiceRoomEvent")) {
+                    any = true;
+                    addButton(act, body, "Event requests, "
+                        + Math.max(0,
+                            stats.optInt("pendingEventRequests", 0))
+                        + " waiting", new Ui.Action() {
+                            public void run() {
+                                act.navShow(new Ui.Factory() {
+                                    public Ui.Screen create() {
+                                        return eventRequests(act);
                                     }
                                 });
                             }
@@ -4631,12 +4647,14 @@ public final class AdminScreens {
 
     /** Owner-only Admin activity log: newest first, one swipe per
      *  entry, 50 per page. Team admins never see this button and
-     *  the server refuses them; nobody can delete entries. */
+     *  the server refuses them. Only the owner can clear it,
+     *  after confirmation, and clearing is recorded first. */
     public static Ui.Screen activityLog(final MainActivity act) {
         final Ui.Screen screen = new Ui.Screen(act,
             "Admin activity log");
         screen.hint("Owner only. Admin actions, newest first. "
             + "Entries cannot be deleted by the admin team. "
+            + "Only you, the owner, can clear this log. "
             + "Kept for one year. Actions can be checked here; "
             + "any ban for a false accusation or false report "
             + "is the owner's decision, never automatic.");
@@ -4702,6 +4720,44 @@ public final class AdminScreens {
         });
         screen.button("Next page", new Ui.Action() {
             public void run() { page[0]++; load.run(); }
+        });
+        screen.button("Clear Admin activity log", new Ui.Action() {
+            public void run() {
+                new android.app.AlertDialog.Builder(act)
+                    .setTitle("Clear Admin activity log?")
+                    .setMessage("All entries will be cleared. "
+                        + "This clearing itself will be recorded "
+                        + "as the first new entry. Team admins "
+                        + "cannot clear this log.")
+                    .setPositiveButton("Clear log",
+                        new android.content.DialogInterface
+                            .OnClickListener() {
+                            public void onClick(
+                                    android.content.DialogInterface d,
+                                    int which) {
+                                ApiClient.post(act,
+                                    "/api/admin/activity-log/clear",
+                                    new JSONObject(),
+                                    new ApiClient.Callback() {
+                                        public void onOk(
+                                                JSONObject data) {
+                                            page[0] = 1;
+                                            screen.ok(ApiClient.s(
+                                                data, "message"));
+                                            load.run();
+                                        }
+                                        public void onError(
+                                                ApiClient
+                                                    .ApiException e) {
+                                            screen.err(
+                                                e.getMessage());
+                                        }
+                                    });
+                            }
+                        })
+                    .setNegativeButton("Cancel", null)
+                    .show();
+            }
         });
         screen.placeStatus();
         screen.button("Back", new Ui.Action() {
@@ -4942,5 +4998,120 @@ public final class AdminScreens {
                 if (!handle401(act, e)) screen.err(e.getMessage());
             }
         });
+    }
+
+    // ---------- event request approvals ----------
+    public static Ui.Screen eventRequests(final MainActivity act) {
+        final Ui.Screen screen = new Ui.Screen(act,
+            "Event requests");
+        screen.hint("Events are added only by approving a "
+            + "member event request here. Direct event "
+            + "scheduling is off. Server auto-recording is not "
+            + "available yet; recording stays on the Admin "
+            + "phone as before.");
+        final android.widget.LinearLayout box =
+            new android.widget.LinearLayout(act);
+        box.setOrientation(android.widget.LinearLayout.VERTICAL);
+        screen.add(box);
+        box.addView(Ui.loadingText(act));
+        screen.placeStatus();
+        screen.button("Back", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        ApiClient.get(act, "/api/admin/voice-room/event-requests",
+            true, new ApiClient.Callback() {
+                public void onOk(JSONObject data) {
+                    if (!act.isCurrent(screen)) return;
+                    box.removeAllViews();
+                    org.json.JSONArray arr =
+                        ApiClient.arr(data, "requests");
+                    if (arr.length() == 0) {
+                        box.addView(Ui.lineText(act,
+                            "No event requests."));
+                        return;
+                    }
+                    for (int i = 0; i < arr.length(); i++) {
+                        final JSONObject r =
+                            arr.optJSONObject(i);
+                        if (r == null) continue;
+                        String label = ApiClient.s(r, "title")
+                            + ", requested by "
+                            + ApiClient.s(r, "userName")
+                            + ", " + ApiClient.s(r, "status")
+                            + ", starts " + ApiClient.fmtDate(
+                                ApiClient.s(r, "startsAt"));
+                        addButton(act, box, label, new Ui.Action() {
+                            public void run() {
+                                act.navShow(new Ui.Factory() {
+                                    public Ui.Screen create() {
+                                        return eventRequestDetail(
+                                            act, r);
+                                    }
+                                });
+                            }
+                        });
+                    }
+                }
+                public void onError(ApiClient.ApiException e) {
+                    if (act.isCurrent(screen)) {
+                        screen.err(e.getMessage());
+                    }
+                }
+            });
+        return screen;
+    }
+
+    private static Ui.Screen eventRequestDetail(
+            final MainActivity act, final JSONObject r) {
+        final Ui.Screen screen = new Ui.Screen(act,
+            "Event request");
+        screen.line("Title: " + ApiClient.s(r, "title"));
+        screen.line("Requested by: "
+            + ApiClient.s(r, "userName"));
+        String desc = ApiClient.s(r, "description");
+        screen.line("Description: "
+            + (desc.isEmpty() ? "none" : desc));
+        screen.line("Starts: " + ApiClient.fmtDate(
+            ApiClient.s(r, "startsAt")));
+        String ends = ApiClient.s(r, "endsAt");
+        screen.line("Ends: " + (ends.isEmpty()
+            ? "no fixed end" : ApiClient.fmtDate(ends)));
+        screen.line("Status: " + ApiClient.s(r, "status"));
+        screen.placeStatus();
+        if ("pending".equals(ApiClient.s(r, "status"))) {
+            screen.button("Approve event and schedule it",
+                new Ui.Action() {
+                    public void run() {
+                        decideEvent(act, screen, r, true);
+                    }
+                });
+            screen.button("Reject event request",
+                new Ui.Action() {
+                    public void run() {
+                        decideEvent(act, screen, r, false);
+                    }
+                });
+        }
+        screen.button("Back", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        return screen;
+    }
+
+    private static void decideEvent(final MainActivity act,
+            final Ui.Screen screen, JSONObject r,
+            final boolean approve) {
+        ApiClient.post(act,
+            "/api/admin/voice-room/event-requests/"
+                + ApiClient.enc(ApiClient.s(r, "id"))
+                + (approve ? "/approve" : "/reject"),
+            new JSONObject(), new ApiClient.Callback() {
+                public void onOk(JSONObject data) {
+                    screen.ok(ApiClient.s(data, "message"));
+                }
+                public void onError(ApiClient.ApiException e) {
+                    screen.err(e.getMessage());
+                }
+            });
     }
 }

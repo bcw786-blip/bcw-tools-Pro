@@ -520,6 +520,27 @@ public final class VoiceRoom {
                     });
             }
 
+            if (!ApiClient.isAdmin()) {
+                screen.subheading("Events");
+                screen.button("Request an event", new Ui.Action() {
+                    public void run() {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return eventRequest(act);
+                            }
+                        });
+                    }
+                });
+                screen.button("My event requests", new Ui.Action() {
+                    public void run() {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return myEventRequests(act);
+                            }
+                        });
+                    }
+                });
+            }
             screen.subheading("People in the room");
             peopleBox = new LinearLayout(act);
             peopleBox.setOrientation(LinearLayout.VERTICAL);
@@ -1835,6 +1856,193 @@ public final class VoiceRoom {
         screen.button("Back", new Ui.Action() {
             public void run() { act.navBack(); }
         });
+        return screen;
+    }
+
+    // ---------- member event requests ----------
+    private static String isoOf(long millis) {
+        java.text.SimpleDateFormat f =
+            new java.text.SimpleDateFormat(
+                "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+                java.util.Locale.ENGLISH);
+        f.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+        return f.format(new java.util.Date(millis));
+    }
+
+    private static void pickDateTime(final MainActivity act,
+            final long[] value, final Button button,
+            final String label) {
+        java.util.Calendar cal = java.util.Calendar.getInstance();
+        if (value[0] > 0) cal.setTimeInMillis(value[0]);
+        new android.app.DatePickerDialog(act,
+            new android.app.DatePickerDialog.OnDateSetListener() {
+                public void onDateSet(android.widget.DatePicker v,
+                        final int year, final int month,
+                        final int day) {
+                    java.util.Calendar c =
+                        java.util.Calendar.getInstance();
+                    if (value[0] > 0) c.setTimeInMillis(value[0]);
+                    new android.app.TimePickerDialog(act,
+                        new android.app.TimePickerDialog
+                            .OnTimeSetListener() {
+                            public void onTimeSet(
+                                    android.widget.TimePicker tv,
+                                    int hour, int minute) {
+                                java.util.Calendar chosen =
+                                    java.util.Calendar.getInstance();
+                                chosen.set(year, month, day, hour,
+                                    minute, 0);
+                                chosen.set(
+                                    java.util.Calendar.MILLISECOND, 0);
+                                value[0] = chosen.getTimeInMillis();
+                                Ui.relabel(button, label + ": "
+                                    + ApiClient.fmtDate(
+                                        isoOf(value[0])));
+                            }
+                        }, c.get(java.util.Calendar.HOUR_OF_DAY),
+                        c.get(java.util.Calendar.MINUTE),
+                        false).show();
+                }
+            }, cal.get(java.util.Calendar.YEAR),
+            cal.get(java.util.Calendar.MONTH),
+            cal.get(java.util.Calendar.DAY_OF_MONTH)).show();
+    }
+
+    public static Ui.Screen eventRequest(final MainActivity act) {
+        final Ui.Screen screen = new Ui.Screen(act,
+            "Request an event");
+        screen.hint("Your event request goes to the admin team "
+            + "for approval. If approved, the event is scheduled "
+            + "and you host it. You will be told the decision.");
+        final EditText title = screen.field("Event title",
+            Ui.INPUT_TEXT);
+        final EditText description = screen.field(
+            "Event description", Ui.INPUT_MULTILINE);
+        final long[] starts = {0};
+        final long[] ends = {0};
+        final Button[] startBtnHolder = new Button[1];
+        startBtnHolder[0] = screen.button(
+            "Choose start date and time", new Ui.Action() {
+                public void run() {
+                    pickDateTime(act, starts, startBtnHolder[0],
+                        "Start");
+                }
+            });
+        final Button[] endBtnHolder = new Button[1];
+        final Button endBtn = screen.button(
+            "Choose end date and time, optional", new Ui.Action() {
+                public void run() {
+                    pickDateTime(act, ends, endBtnHolder[0], "End");
+                }
+            });
+        endBtnHolder[0] = endBtn;
+        screen.button("Clear end time", new Ui.Action() {
+            public void run() {
+                ends[0] = 0;
+                Ui.relabel(endBtn,
+                    "Choose end date and time, optional");
+            }
+        });
+        screen.placeStatus();
+        final Button[] sendBtn = new Button[1];
+        sendBtn[0] = screen.button("Send event request",
+            new Ui.Action() {
+                public void run() {
+                    String eventTitle =
+                        title.getText().toString().trim();
+                    if (eventTitle.isEmpty()) {
+                        screen.err("Write the event title first.");
+                        return;
+                    }
+                    if (starts[0] <= System.currentTimeMillis()) {
+                        screen.err("Choose a future start date "
+                            + "and time.");
+                        return;
+                    }
+                    if (ends[0] > 0 && ends[0] <= starts[0]) {
+                        screen.err("End must be after start.");
+                        return;
+                    }
+                    JSONObject body = new JSONObject();
+                    try {
+                        body.put("title", eventTitle);
+                        body.put("description",
+                            description.getText().toString().trim());
+                        body.put("startsAt", isoOf(starts[0]));
+                        body.put("endsAt", ends[0] > 0
+                            ? isoOf(ends[0]) : JSONObject.NULL);
+                    } catch (Exception ignored) {}
+                    screen.busy(sendBtn[0], true);
+                    ApiClient.post(act,
+                        "/api/voice-room/event-requests", body,
+                        new ApiClient.Callback() {
+                            public void onOk(JSONObject data) {
+                                screen.busy(sendBtn[0], false);
+                                screen.ok(ApiClient.s(data,
+                                    "message"));
+                            }
+                            public void onError(
+                                    ApiClient.ApiException e) {
+                                screen.busy(sendBtn[0], false);
+                                screen.err(e.getMessage());
+                            }
+                        });
+                }
+            });
+        screen.button("Back", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        return screen;
+    }
+
+    public static Ui.Screen myEventRequests(
+            final MainActivity act) {
+        final Ui.Screen screen = new Ui.Screen(act,
+            "My event requests");
+        final LinearLayout box = new LinearLayout(act);
+        box.setOrientation(LinearLayout.VERTICAL);
+        screen.add(box);
+        box.addView(Ui.loadingText(act));
+        screen.placeStatus();
+        screen.button("Back", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        ApiClient.get(act, "/api/voice-room/event-requests/mine",
+            true, new ApiClient.Callback() {
+                public void onOk(JSONObject data) {
+                    if (!act.isCurrent(screen)) return;
+                    box.removeAllViews();
+                    JSONArray arr =
+                        ApiClient.arr(data, "requests");
+                    if (arr.length() == 0) {
+                        box.addView(Ui.lineText(act,
+                            "No event requests yet."));
+                        return;
+                    }
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject r = arr.optJSONObject(i);
+                        if (r == null) continue;
+                        String label = ApiClient.s(r, "title")
+                            + ", " + ApiClient.s(r, "status")
+                            + ", starts " + ApiClient.fmtDate(
+                                ApiClient.s(r, "startsAt"));
+                        String endsAt = ApiClient.s(r, "endsAt");
+                        if (!endsAt.isEmpty()) {
+                            label += ", ends "
+                                + ApiClient.fmtDate(endsAt);
+                        }
+                        String desc =
+                            ApiClient.s(r, "description");
+                        if (!desc.isEmpty()) label += ". " + desc;
+                        box.addView(Ui.lineText(act, label));
+                    }
+                }
+                public void onError(ApiClient.ApiException e) {
+                    if (act.isCurrent(screen)) {
+                        screen.err(e.getMessage());
+                    }
+                }
+            });
         return screen;
     }
 }

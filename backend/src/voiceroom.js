@@ -261,6 +261,20 @@ export async function ensureVoiceRoomTables(env) {
     updated_at TEXT NOT NULL,
     PRIMARY KEY (date_pk, room_id)
   )`);
+  await run(env, `CREATE TABLE IF NOT EXISTS voice_room_event_requests (
+    id TEXT PRIMARY KEY,
+    room_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    user_name TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    starts_at TEXT NOT NULL,
+    ends_at TEXT,
+    status TEXT NOT NULL DEFAULT 'pending',
+    decided_by TEXT,
+    decided_at TEXT,
+    created_at TEXT NOT NULL
+  )`);
   await run(env,
     `INSERT OR IGNORE INTO voice_room_state (room_id, updated_at)
      VALUES (?, ?)`, VOICE_ROOM_ID, nowIso());
@@ -2148,6 +2162,15 @@ export async function adminVoiceRoomEvent(request, env) {
     throw new ApiError(400, "event_time_invalid",
       "Event start and end must be valid dates and times.");
   }
+  if (enabled) {
+    // Owner order: no direct admin event add/schedule. Events
+    // come only from approved member event requests; admins with
+    // the event right approve/reject and may end an event early.
+    throw new ApiError(403, "event_request_only",
+      "Events are added only by approving a member event request "
+      + "in Approvals, Event requests. Direct event scheduling "
+      + "is off.");
+  }
   if (enabled && !title) {
     throw new ApiError(400, "event_title_required",
       "Write the event title first.");
@@ -2163,6 +2186,7 @@ export async function adminVoiceRoomEvent(request, env) {
   await run(env,
     `UPDATE voice_room_state SET event_enabled = ?,
         event_title = ?, event_starts_at = ?, event_ends_at = ?,
+        recording_active = 0,
         updated_at = ?, updated_by = ?
       WHERE room_id = ?`,
     enabled ? 1 : 0, enabled ? title : (title || room.event_title || ""),
@@ -2636,4 +2660,175 @@ export async function adminVoiceRoomChatClear(request, env) {
     cleared: true, deletedMessages: count?.n || 0,
     message: "Room chat cleared.",
   });
+}
+
+// ---------- Member event requests ----------
+// Member requests an event inside the room; admin/owner with the
+// voiceRoomEvent right approves or rejects in Approvals. Approval
+// schedules the event and makes the requester a host for it.
+// Server auto-recording is NOT possible with current recording
+// infrastructure (recording is Admin-phone only, no server egress
+// recorder), so approval does not fake it: recording stays the
+// existing Admin-phone recording, ended early with the event.
+function eventRequestOut(r) {
+  return {
+    id: r.id, userId: r.user_id, userName: r.user_name || "",
+    title: r.title, description: r.description || "",
+    startsAt: r.starts_at, endsAt: r.ends_at || null,
+    status: r.status, decidedBy: r.decided_by || null,
+    decidedAt: r.decided_at || null, createdAt: r.created_at,
+  };
+}
+
+export async function voiceRoomEventRequestCreate(request, env, ctx) {
+  const actor = await requireRoomActor(request, env);
+  if (actor.kind !== "user") {
+    throw new ApiError(403, "member_only",
+      "Event requests are sent from a member account.");
+  }
+  await ensureVoiceRoomTables(env);
+  await rateLimit(env, `event-request:${actor.id}`, 5, 86400);
+  const body = await readBody(request, 8192);
+  const title = cleanString(pick(body, "title"), 160);
+  const description = cleanString(
+    pick(body, "description", "details"), 2000);
+  const startsAt = parseIso(pick(body, "startsAt", "starts_at"));
+  const endsAt = parseIso(pick(body, "endsAt", "ends_at"));
+  if (!title) throw new ApiError(400, "event_title_required",
+    "Write the event title first.");
+  if (!startsAt || startsAt === undefined || endsAt === undefined) {
+    throw new ApiError(400, "event_time_invalid",
+      "Choose the event start date and time.");
+  }
+  if (startsAt <= nowIso()) {
+    throw new ApiError(400, "event_time_invalid",
+      "Event start must be in the future.");
+  }
+  if (endsAt && endsAt <= startsAt) {
+    throw new ApiError(400, "event_time_invalid",
+      "Event end must be after the event start.");
+  }
+  const id = crypto.randomUUID();
+  await run(env,
+    `INSERT INTO voice_room_event_requests
+       (id, room_id, user_id, user_name, title, description,
+        starts_at, ends_at, status, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
+    id, VOICE_ROOM_ID, actor.id, actor.name, title, description,
+    startsAt, endsAt, nowIso());
+  await logSecurityEvent(env, "voice_room_event_requested",
+    `${title} by ${actor.name}`, "", actor.id);
+  const { notifyAdminApproval } = await import("./push.js");
+  await schedulePush(ctx, notifyAdminApproval(env, {
+    permissionKey: "voiceRoomEvent",
+    title: "Event request waiting",
+    message: `${actor.name} requested event "${title}".`,
+    target: "approvals",
+  }));
+  const row = await first(env,
+    "SELECT * FROM voice_room_event_requests WHERE id = ?", id);
+  return ok({ request: eventRequestOut(row),
+    message: "Event request sent. It is waiting for approval. "
+      + "You will be told the decision. ایونٹ کی درخواست بھیج "
+      + "دی گئی ہے۔ یہ منظوری کے انتظار میں ہے۔" }, 201);
+}
+
+export async function voiceRoomMyEventRequests(request, env) {
+  const actor = await requireRoomActor(request, env);
+  await ensureVoiceRoomTables(env);
+  const rows = actor.kind === "user" ? await all(env,
+    `SELECT * FROM voice_room_event_requests WHERE user_id = ?
+     ORDER BY created_at DESC LIMIT 50`, actor.id) : [];
+  return ok({ requests: rows.map(eventRequestOut) });
+}
+
+export async function pendingEventRequestCount(env) {
+  try {
+    await ensureVoiceRoomTables(env);
+    const row = await first(env,
+      `SELECT COUNT(*) AS n FROM voice_room_event_requests
+       WHERE status = 'pending'`);
+    return Number(row?.n) || 0;
+  } catch { return 0; }
+}
+
+export async function adminEventRequests(request, env) {
+  await adminRoomContext(request, env, "voiceRoomEvent");
+  const rows = await all(env,
+    `SELECT * FROM voice_room_event_requests
+     ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END,
+       created_at DESC LIMIT 200`);
+  return ok({ requests: rows.map(eventRequestOut),
+    pending: rows.filter((r) => r.status === "pending").length });
+}
+
+export async function adminEventRequestDecide(request, env, id,
+    approve, ctx) {
+  const { admin, room } = await adminRoomContext(
+    request, env, "voiceRoomEvent");
+  const row = await first(env,
+    "SELECT * FROM voice_room_event_requests WHERE id = ?", id);
+  if (!row) throw new ApiError(404, "event_request_not_found",
+    "Event request not found.");
+  if (row.status !== "pending") {
+    throw new ApiError(409, "already_decided",
+      `This event request is already ${row.status}.`);
+  }
+  const now = nowIso();
+  if (approve) {
+    if (row.starts_at <= now && row.ends_at && row.ends_at <= now) {
+      throw new ApiError(400, "event_time_invalid",
+        "This event time has already passed.");
+    }
+    await run(env,
+      `UPDATE voice_room_state SET event_enabled = 1,
+         event_title = ?, event_starts_at = ?, event_ends_at = ?,
+         updated_at = ?, updated_by = ? WHERE room_id = ?`,
+      row.title, row.starts_at, row.ends_at, now, admin.id,
+      VOICE_ROOM_ID);
+    // Requester hosts their approved event (mic, no music unless
+    // separately granted).
+    await run(env,
+      `INSERT INTO voice_room_hosts
+         (room_id, user_id, music_allowed, granted_by, granted_at,
+          expires_at)
+       VALUES (?, ?, 0, ?, ?, ?)
+       ON CONFLICT(room_id, user_id) DO UPDATE SET
+         granted_by = excluded.granted_by,
+         granted_at = excluded.granted_at,
+         expires_at = excluded.expires_at`,
+      VOICE_ROOM_ID, row.user_id, admin.id, now,
+      row.ends_at || new Date(Date.parse(row.starts_at)
+        + 12 * 3600_000).toISOString());
+    const fresh = await roomRow(env);
+    await sweepRoom(env, fresh);
+    void room;
+  }
+  await run(env,
+    `UPDATE voice_room_event_requests
+     SET status = ?, decided_by = ?, decided_at = ? WHERE id = ?`,
+    approve ? "approved" : "rejected", admin.email, now, id);
+  await logSecurityEvent(env,
+    approve ? "voice_room_event_approved"
+      : "voice_room_event_rejected",
+    `${row.title} requested by ${row.user_name}, decided by `
+    + admin.email, "", row.user_id);
+  await schedulePush(ctx, notifyUserApproval(env, {
+    userId: row.user_id,
+    title: approve ? "Event approved" : "Event request rejected",
+    message: approve
+      ? `Your event "${row.title}" is approved and scheduled. `
+        + "You will host it."
+      : `Your event request "${row.title}" was not approved.`,
+    target: "voice-room",
+  }));
+  const freshRow = await first(env,
+    "SELECT * FROM voice_room_event_requests WHERE id = ?", id);
+  return ok({ request: eventRequestOut(freshRow),
+    message: approve
+      ? `Event "${row.title}" approved and scheduled. `
+        + "Server auto-recording is not available; recording "
+        + "stays on the Admin phone as before."
+      : `Event request "${row.title}" rejected. `
+        + "The member has been told." });
 }
