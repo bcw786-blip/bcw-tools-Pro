@@ -158,6 +158,17 @@ export async function ensureCricketTables(env) {
   await addColumn("cricket_events", "player_of_tournament_id", "TEXT");
   await addColumn("cricket_events", "player_of_tournament_reason",
     "TEXT NOT NULL DEFAULT ''");
+  await addColumn("cricket_events", "pot_b1_id", "TEXT");
+  await addColumn("cricket_events", "pot_b1_reason",
+    "TEXT NOT NULL DEFAULT ''");
+  await addColumn("cricket_events", "pot_b2_id", "TEXT");
+  await addColumn("cricket_events", "pot_b2_reason",
+    "TEXT NOT NULL DEFAULT ''");
+  await addColumn("cricket_events", "pot_b3_id", "TEXT");
+  await addColumn("cricket_events", "pot_b3_reason",
+    "TEXT NOT NULL DEFAULT ''");
+  await addColumn("cricket_matches", "stage",
+    "TEXT NOT NULL DEFAULT 'league'");
   await addColumn("cricket_matches", "revised_overs", "INTEGER");
   await addColumn("cricket_matches", "revised_target", "INTEGER");
   await addColumn("cricket_matches", "revision_note",
@@ -328,7 +339,8 @@ function validatePayload(body) {
         || teamA.toLowerCase() === teamB.toLowerCase()) {
       bad("match_teams_invalid", "Every match needs two different teams from the team list.");
     }
-    return { date, time, venue, overs, scheduleNote, teamA, teamB };
+    return { date, time, venue, overs, scheduleNote, teamA, teamB,
+      stage: normalizeStage(m?.stage) };
   });
   return { eventName, description, rulesDescription, contactPhone, managerEmails, scorerEmail: managerEmails[0], defaultOvers, teams, matches };
 }
@@ -374,12 +386,33 @@ async function notifyFollowers(env, match, title, message, ctx) {
   } catch { /* push is best-effort; live screen also refreshes */ }
 }
 
+const STAGES = { league: "League or Group", group: "League or Group",
+  semi_final: "Semi-final", semifinal: "Semi-final",
+  final: "Final", friendly: "Friendly or Series",
+  series: "Friendly or Series" };
+function normalizeStage(value) {
+  const raw = cleanString(value, 30).toLowerCase()
+    .replace(/[\s/-]+/g, "_");
+  if (!raw) return "league";
+  if (raw === "group") return "league";
+  if (raw === "semifinal") return "semi_final";
+  if (raw === "series") return "friendly";
+  if (["league", "semi_final", "final", "friendly"].includes(raw)) {
+    return raw;
+  }
+  bad("stage_invalid",
+    "Choose League or Group, Semi-final, Final, or Friendly or Series.");
+}
+function stageLabel(stage) {
+  return STAGES[normalizeStage(stage)] || "League or Group";
+}
 function matchSummary(m, isManager = false) {
   return {
     id: m.id, eventId: m.event_id, eventName: m.event_name || "",
     teamAId: m.team_a_id, teamBId: m.team_b_id,
     teamA: m.team_a_name || "", teamB: m.team_b_name || "",
     date: m.match_date, time: m.match_time, venue: m.venue || "",
+    stage: normalizeStage(m.stage), stageLabel: stageLabel(m.stage),
     // overs is the effective allocation (revised when rain-shortened).
     overs: Number(m.revised_overs || m.overs),
     originalOvers: Number(m.overs),
@@ -450,6 +483,25 @@ function officialPlayer(id, name, reason) {
   return id ? { id, playerId: id, name: name || "",
     reason: reason || "" } : null;
 }
+async function tournamentAwards(env, event, stats) {
+  const out = {};
+  for (const cat of ["B1", "B2", "B3"]) {
+    const id = event[`pot_${cat.toLowerCase()}_id`];
+    let name = "";
+    if (id) {
+      const row = await first(env,
+        "SELECT name FROM cricket_players WHERE id = ?", id)
+        .catch(() => null);
+      name = row?.name || "";
+    }
+    const official = officialPlayer(id, name,
+      event[`pot_${cat.toLowerCase()}_reason`]);
+    out[cat] = { category: cat, ...(official || {}),
+      suggestion: stats?.suggestedPlayerOfTournamentByCategory
+        ?.[cat] || null };
+  }
+  return out;
+}
 async function managersList(env, eventId) {
   const rows = await all(env,
     `SELECT u.id, u.name FROM cricket_event_managers em
@@ -515,12 +567,16 @@ async function pointsTable(env, eventId, teams) {
   const rows = new Map(teams.map((t) => [t.id, blankTableRow(t)]));
   const matches = await all(env,
     `SELECT * FROM cricket_matches
-      WHERE event_id = ? AND status = 'completed'`, eventId);
+      WHERE event_id = ? AND status = 'completed'
+        AND (stage IS NULL OR stage = '' OR stage = 'league')`,
+    eventId);
   if (matches.length) {
     const innings = await all(env,
       `SELECT i.* FROM cricket_innings i
          JOIN cricket_matches m ON m.id = i.match_id
         WHERE m.event_id = ? AND m.status = 'completed'
+          AND (m.stage IS NULL OR m.stage = ''
+            OR m.stage = 'league')
         ORDER BY i.match_id, i.innings_number`, eventId);
     const byMatch = new Map();
     for (const inn of innings) {
@@ -558,7 +614,8 @@ async function pointsTable(env, eventId, teams) {
 }
 // One completed match's points/NRR effect, for the match summary.
 function matchPointsEffect(match, inningsList, teamNames) {
-  if (match.status !== "completed") return [];
+  if (match.status !== "completed"
+      || normalizeStage(match.stage) !== "league") return [];
   const rows = new Map([match.team_a_id, match.team_b_id].map((id) =>
     [id, blankTableRow({ id, name: teamNames.get(id) || "" })]));
   for (const row of rows.values()) row.played = 1;
@@ -804,6 +861,17 @@ async function eventStats(env, eventId, teams) {
       oversBowled: formatOvers(t.ballsBowled) })),
     suggestedPlayerOfTournament:
       playerSuggestion(playerList, "in the tournament"),
+    suggestedPlayerOfTournamentByCategory: {
+      B1: playerSuggestion(
+        playerList.filter((p) => p.category === "B1"),
+        "in the tournament, B1 category"),
+      B2: playerSuggestion(
+        playerList.filter((p) => p.category === "B2"),
+        "in the tournament, B2 category"),
+      B3: playerSuggestion(
+        playerList.filter((p) => p.category === "B3"),
+        "in the tournament, B3 category"),
+    },
   };
 }
 
@@ -907,6 +975,8 @@ export async function cricketEvent(request, env, eventId) {
   const playerOfTournament = officialPlayer(
     event.player_of_tournament_id, event.player_of_tournament_name,
     event.player_of_tournament_reason);
+  const playerOfTournamentByCategory =
+    await tournamentAwards(env, event, stats);
   return ok({
     managers,
     isManager,
@@ -915,13 +985,19 @@ export async function cricketEvent(request, env, eventId) {
     pointsTable: table,
     stats,
     playerOfTournament,
+    playerOfTournamentByCategory,
     suggestedPlayerOfTournament: stats.suggestedPlayerOfTournament,
+    suggestedPlayerOfTournamentByCategory:
+      stats.suggestedPlayerOfTournamentByCategory,
     event: { id: event.id, name: event.name,
       description: event.description || "", status: event.status,
       defaultOvers: defaultOversOf(event.default_overs),
       rulesDescription: event.rules_description || "",
       playerOfTournament,
+      playerOfTournamentByCategory,
       suggestedPlayerOfTournament: stats.suggestedPlayerOfTournament,
+      suggestedPlayerOfTournamentByCategory:
+        stats.suggestedPlayerOfTournamentByCategory,
       pointsTable: table,
       isManager, managers },
     liveMatches: matches.filter((m) => ["live", "innings_break"].includes(m.status)),
@@ -1476,16 +1552,16 @@ export async function adminCricketDecide(request, env, requestId, ctx) {
       await run(env,
         `INSERT INTO cricket_matches
            (id, event_id, team_a_id, team_b_id, match_date, match_time,
-            venue, overs, schedule_note, scorer_user_id, status,
+            venue, overs, schedule_note, scorer_user_id, status, stage,
             created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', ?, ?, ?)`,
         crypto.randomUUID(), eventId,
         teamIds.get(match.teamA.toLowerCase()),
         teamIds.get(match.teamB.toLowerCase()),
         match.date, match.time, match.venue || "",
         optionalOvers(match.overs, defaultOvers),
         cleanString(match.scheduleNote, 1000),
-        row.scorer_user_id, now, now);
+        row.scorer_user_id, normalizeStage(match.stage), now, now);
     }
   }
   await run(env,
@@ -1561,6 +1637,7 @@ export async function cricketEventMatchAdd(request, env, eventId) {
   const overs = optionalOvers(body.overs, event.default_overs);
   const scheduleNote = cleanString(
     pick(body, "scheduleNote", "schedule_note", "rescheduleReason"), 1000);
+  const stage = normalizeStage(body.stage);
   if (!validDate(date)) bad("match_date_invalid", "Match date must be YYYY-MM-DD.");
   if (!validTime(time)) bad("match_time_invalid", "Match time must be HH:MM.");
   if (!teamAId || !teamBId || teamAId === teamBId) {
@@ -1582,11 +1659,11 @@ export async function cricketEventMatchAdd(request, env, eventId) {
   await run(env,
     `INSERT INTO cricket_matches
        (id, event_id, team_a_id, team_b_id, match_date, match_time,
-        venue, overs, schedule_note, scorer_user_id, status,
+        venue, overs, schedule_note, scorer_user_id, status, stage,
         created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', ?, ?, ?)`,
     matchId, eventId, teamAId, teamBId, date, time, venue, overs,
-    scheduleNote, user.id, now, now);
+    scheduleNote, user.id, stage, now, now);
   const teamName = (id) => teams.find((t) => t.id === id)?.name || "";
   await audit(env, matchId, user.id, "match_added",
     `${teamName(teamAId)} vs ${teamName(teamBId)} ${date} ${time} ${overs} overs`);
@@ -1687,17 +1764,19 @@ export async function cricketMatchSchedule(request, env, matchId) {
     "reason", "note"].find((k) => has(k));
   const scheduleNote = noteKey
     ? cleanString(body[noteKey], 1000) : (match.schedule_note || "");
+  const stage = has("stage") ? normalizeStage(body.stage)
+    : normalizeStage(match.stage);
   if (!validDate(date)) bad("match_date_invalid", "Match date must be YYYY-MM-DD.");
   if (!validTime(time)) bad("match_time_invalid", "Match time must be HH:MM.");
   await run(env,
     // Setting overs through the schedule replaces any earlier
     // rain revision for this still-scheduled match.
     `UPDATE cricket_matches SET match_date = ?, match_time = ?,
-       venue = ?, overs = ?, schedule_note = ?,
+       venue = ?, overs = ?, schedule_note = ?, stage = ?,
        revised_overs = CASE WHEN ? THEN NULL ELSE revised_overs END,
        revision_note = CASE WHEN ? THEN '' ELSE revision_note END,
        version = version + 1, updated_at = ? WHERE id = ?`,
-    date, time, venue, overs, scheduleNote,
+    date, time, venue, overs, scheduleNote, stage,
     has("overs") ? 1 : 0, has("overs") ? 1 : 0, nowIso(), matchId);
   await audit(env, matchId, user.id, "match_schedule_updated",
     `${match.match_date} ${match.match_time} -> ${date} ${time}, ${overs} overs`
@@ -2326,21 +2405,38 @@ export async function cricketPlayerOfTournament(request, env, eventId) {
   const playerId = cleanString(body[playerKey], 80) || null;
   const reason = cleanString(
     pick(body, "reason", "playerOfTournamentReason", "note"), 1000);
+  const category = cleanString(body.category, 10).toUpperCase();
+  if (category && !["B1", "B2", "B3"].includes(category)) {
+    bad("category_invalid", "Choose B1, B2 or B3.");
+  }
   let player = null;
   if (playerId) {
     player = await first(env,
-      `SELECT p.id, p.name FROM cricket_players p
+      `SELECT p.id, p.name, p.category FROM cricket_players p
          JOIN cricket_teams t ON t.id = p.team_id
         WHERE p.id = ? AND t.event_id = ?`, playerId, eventId);
     if (!player) {
       bad("player_not_in_event",
         "Player of the Tournament must be from this event's squads.");
     }
+    if (category && player.category !== category) {
+      bad("player_category_mismatch",
+        `The ${category} Player of the Tournament must be a `
+        + `${category} player.`);
+    }
   }
-  await run(env,
-    `UPDATE cricket_events SET player_of_tournament_id = ?,
-       player_of_tournament_reason = ?, updated_at = ? WHERE id = ?`,
-    playerId, playerId ? reason : "", nowIso(), eventId);
+  if (category) {
+    const col = `pot_${category.toLowerCase()}`;
+    await run(env,
+      `UPDATE cricket_events SET ${col}_id = ?,
+         ${col}_reason = ?, updated_at = ? WHERE id = ?`,
+      playerId, playerId ? reason : "", nowIso(), eventId);
+  } else {
+    await run(env,
+      `UPDATE cricket_events SET player_of_tournament_id = ?,
+         player_of_tournament_reason = ?, updated_at = ? WHERE id = ?`,
+      playerId, playerId ? reason : "", nowIso(), eventId);
+  }
   await audit(env, null, user.id, "player_of_tournament_selected",
     `event ${eventId} ${player ? player.name : "cleared"}`
     + (reason ? `: ${reason}` : ""));
@@ -2350,11 +2446,17 @@ export async function cricketPlayerOfTournament(request, env, eventId) {
   const teams = await all(env,
     "SELECT id, name FROM cricket_teams WHERE event_id = ?", eventId);
   const stats = await eventStats(env, eventId, teams);
-  return ok({ eventId,
+  const fresh = await first(env,
+    "SELECT * FROM cricket_events WHERE id = ?", eventId);
+  return ok({ eventId, category: category || null,
     playerOfTournament: officialPlayer(playerId, player?.name, reason),
+    playerOfTournamentByCategory:
+      await tournamentAwards(env, fresh || event, stats),
     suggestedPlayerOfTournament: stats.suggestedPlayerOfTournament,
+    suggestedPlayerOfTournamentByCategory:
+      stats.suggestedPlayerOfTournamentByCategory,
     isManager: true,
-    message: player ? "Player of the Tournament saved."
+    message: player ? (category ? `${category} Player of the Tournament saved.` : "Player of the Tournament saved.")
       : "Player of the Tournament cleared." });
 }
 

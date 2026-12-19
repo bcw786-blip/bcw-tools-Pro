@@ -168,6 +168,10 @@ public final class Cricket {
         String event = ApiClient.s(m, "eventName");
         if (!event.isEmpty()) sb.append(", ").append(event);
         String status = ApiClient.s(m, "status");
+        String stageLabel = ApiClient.s(m, "stageLabel");
+        if (!stageLabel.isEmpty()) {
+            sb.append(", ").append(stageLabel);
+        }
         if ("live".equals(status) || "innings_break".equals(status)) {
             sb.append(", live");
             if (!ApiClient.s(m, "battingTeam").isEmpty()) {
@@ -462,13 +466,17 @@ public final class Cricket {
                 addLine(act, body, ApiClient.s(manager, "name"));
             }
         }
-        addAwardLines(act, body, "Player of the Tournament",
-            awardObject(data, e, "playerOfTournament"));
+        for (String cat : new String[] {"B1", "B2", "B3"}) {
+            addAwardLines(act, body,
+                cat + " Player of the Tournament",
+                categoryAward(data, e, cat));
+        }
         if (ApiClient.b(data, "isManager")) {
             addSub(act, body, "Event manager");
             addLine(act, body, "You are a manager of this event. "
                 + "You can add matches, manage managers and "
-                + "choose the Player of the Tournament.");
+                + "choose the B1, B2 and B3 Players of the "
+                + "Tournament.");
             addButton(screen, body, "Add a match", new Ui.Action() {
                 public void run() {
                     act.navShow(new Ui.Factory() {
@@ -489,19 +497,22 @@ public final class Cricket {
                     });
                 }
             });
-            addButton(screen, body, awardButtonLabel(
-                    "Player of the Tournament",
-                    awardObject(data, e, "playerOfTournament")),
-                new Ui.Action() {
-                    public void run() {
-                        act.navShow(new Ui.Factory() {
-                            public Ui.Screen create() {
-                                return playerOfTournamentScreen(
-                                    act, data);
-                            }
-                        });
-                    }
-                });
+            for (final String cat
+                    : new String[] {"B1", "B2", "B3"}) {
+                addButton(screen, body, awardButtonLabel(
+                        cat + " Player of the Tournament",
+                        categoryAward(data, e, cat)),
+                    new Ui.Action() {
+                        public void run() {
+                            act.navShow(new Ui.Factory() {
+                                public Ui.Screen create() {
+                                    return playerOfTournamentScreen(
+                                        act, data, cat);
+                                }
+                            });
+                        }
+                    });
+            }
         }
         JSONArray live = ApiClient.arr(data, "liveMatches");
         addSub(act, body, "Live matches");
@@ -599,6 +610,8 @@ public final class Cricket {
         if (teamB.ids.size() > 1) teamB.index = 1;
         teamA.attach(screen);
         teamB.attach(screen);
+        final Selector stage = stageSelector("league");
+        stage.attach(screen);
         final EditText date = screen.field("Match date",
             Ui.INPUT_TEXT, "Example: 2026-12-25");
         final EditText time = screen.field("Match time",
@@ -639,6 +652,7 @@ public final class Cricket {
                         "date", trim(date),
                         "time", trim(time),
                         "overs", oversValue,
+                        "stage", stage.id(),
                         "venue", trim(venue)),
                     new ApiClient.Callback() {
                         public void onOk(JSONObject out) {
@@ -1436,6 +1450,23 @@ public final class Cricket {
             return label + ": " + name() + ". Tap to change";
         }
     }
+    private static Selector stageSelector(String selected) {
+        Selector s = new Selector("Match stage");
+        s.add("league", "League or Group, points and net run rate count");
+        s.add("semi_final", "Semi-final, points do not count");
+        s.add("final", "Final, points do not count");
+        s.add("friendly", "Friendly or Series, points do not count");
+        if (selected != null && !selected.isEmpty()) {
+            s.selectId(selected);
+        }
+        return s;
+    }
+    private static String stageLabelOf(String stage) {
+        if ("semi_final".equals(stage)) return "Semi-final";
+        if ("final".equals(stage)) return "Final";
+        if ("friendly".equals(stage)) return "Friendly or Series";
+        return "League or Group";
+    }
     private static Selector playerSelector(String label,
             List<JSONObject> players) {
         Selector s = new Selector(label);
@@ -2096,9 +2127,13 @@ public final class Cricket {
         final Ui.Screen screen = new Ui.Screen(act,
             "Change match schedule");
         screen.line(matchLabel(m));
-        screen.hint("Change the date, time, venue or overs. "
+        screen.hint("Change the stage, date, time, venue or overs. "
+            + "Stage can change only before the match starts. "
             + "Write the reason in the schedule note, for example "
             + "rain delay, so everyone can hear why it changed.");
+        final Selector stage = stageSelector(
+            ApiClient.s(m, "stage"));
+        stage.attach(screen);
         final EditText date = screen.field("Match date",
             Ui.INPUT_TEXT, "Example: 2026-12-25");
         date.setText(ApiClient.s(m, "date"));
@@ -2137,6 +2172,7 @@ public final class Cricket {
                         "time", trim(time),
                         "venue", trim(venue),
                         "overs", oversValue,
+                        "stage", stage.id(),
                         "scheduleNote", trim(note)),
                     new ApiClient.Callback() {
                         public void onOk(JSONObject out) {
@@ -2321,6 +2357,16 @@ public final class Cricket {
         }
         return new JSONObject();
     }
+    static JSONObject categoryAward(JSONObject data, JSONObject e,
+                                    String category) {
+        JSONObject byCat = ApiClient.obj(data,
+            "playerOfTournamentByCategory");
+        if (byCat.length() == 0) {
+            byCat = ApiClient.obj(e, "playerOfTournamentByCategory");
+        }
+        JSONObject award = ApiClient.obj(byCat, category);
+        return award;
+    }
     private static String awardSavedName(JSONObject award) {
         String name = ApiClient.s(award, "name").trim();
         if (name.isEmpty()) {
@@ -2490,7 +2536,8 @@ public final class Cricket {
                 + "/control", true);
     }
     public static Ui.Screen playerOfTournamentScreen(
-            final MainActivity act, final JSONObject data) {
+            final MainActivity act, final JSONObject data,
+            final String category) {
         final JSONObject e = ApiClient.obj(data, "event");
         final String eventId = ApiClient.s(e, "id");
         List<JSONObject> players = new ArrayList<JSONObject>();
@@ -2501,26 +2548,40 @@ public final class Cricket {
             if (team == null) continue;
             JSONArray teamPlayers = ApiClient.arr(team, "players");
             for (int p = 0; p < teamPlayers.length(); p++) {
-                addAwardPlayer(players, labels,
-                    teamPlayers.optJSONObject(p),
-                    ApiClient.s(team, "name"));
+                JSONObject tp = teamPlayers.optJSONObject(p);
+                if (tp != null && category.equals(
+                        ApiClient.s(tp, "category"))) {
+                    addAwardPlayer(players, labels, tp,
+                        ApiClient.s(team, "name"));
+                }
             }
         }
         for (JSONObject player : allPlayers(data)) {
-            addAwardPlayer(players, labels, player, "");
+            if (category.equals(ApiClient.s(player, "category"))) {
+                addAwardPlayer(players, labels, player, "");
+            }
         }
-        return awardScreen(act, "Player of the Tournament",
+        return awardScreen(act,
+            category + " Player of the Tournament",
             ApiClient.s(e, "name"),
-            awardObject(data, e, "playerOfTournament"),
+            categoryAward(data, e, category),
             players, labels,
             "/api/cricket/events/" + ApiClient.enc(eventId)
-                + "/player-of-tournament", false);
+                + "/player-of-tournament", false, category);
     }
     private static Ui.Screen awardScreen(final MainActivity act,
             final String title, String context,
             final JSONObject award, List<JSONObject> players,
             List<String> labels, final String path,
             final boolean matchControl) {
+        return awardScreen(act, title, context, award, players,
+            labels, path, matchControl, "");
+    }
+    private static Ui.Screen awardScreen(final MainActivity act,
+            final String title, String context,
+            final JSONObject award, List<JSONObject> players,
+            List<String> labels, final String path,
+            final boolean matchControl, final String category) {
         final Ui.Screen screen = new Ui.Screen(act, title);
         if (context != null && !context.trim().isEmpty()) {
             screen.line(context.trim());
@@ -2592,6 +2653,7 @@ public final class Cricket {
                         "playerId", player.id(),
                         "reason", trim(reason))
                     : ApiClient.body("playerId", player.id(),
+                        "category", category,
                         "reason", trim(reason));
                 ApiClient.post(act, path, body,
                     new ApiClient.Callback() {
@@ -3309,6 +3371,7 @@ public final class Cricket {
         String time = "";
         int overs = 20;
         String venue = "";
+        String stage = "league";
         ReqMatch copy() {
             ReqMatch out = new ReqMatch();
             out.teamA = teamA;
@@ -3317,10 +3380,12 @@ public final class Cricket {
             out.time = time;
             out.overs = overs;
             out.venue = venue;
+            out.stage = stage;
             return out;
         }
         String label() {
-            return teamA + " versus " + teamB + ", " + date + ", "
+            return teamA + " versus " + teamB + ", "
+                + stageLabelOf(stage) + ", " + date + ", "
                 + time + ", total " + overs + " overs"
                 + (venue.isEmpty() ? "" : ", " + venue);
         }
@@ -3865,6 +3930,8 @@ public final class Cricket {
         else if (teamB.ids.size() > 1) teamB.index = 1;
         teamA.attach(screen);
         teamB.attach(screen);
+        final Selector stage = stageSelector(draft.stage);
+        stage.attach(screen);
         final EditText date = screen.field("Match date",
             Ui.INPUT_TEXT, "Example: 2026-12-25");
         date.setText(draft.date);
@@ -3900,6 +3967,7 @@ public final class Cricket {
                 draft.time = trim(time);
                 draft.overs = oversValue;
                 draft.venue = trim(venue);
+                draft.stage = stage.id();
                 if (editIndex >= 0
                         && editIndex < state.matches.size()) {
                     state.matches.set(editIndex, draft);
@@ -4057,6 +4125,7 @@ public final class Cricket {
             matchOut.put("time", match.time);
             matchOut.put("overs", match.overs);
             matchOut.put("venue", match.venue);
+            matchOut.put("stage", match.stage);
             matches.put(matchOut);
         }
         return ApiClient.body(
