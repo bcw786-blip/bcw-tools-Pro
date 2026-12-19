@@ -290,6 +290,11 @@ assert.equal(r.json.applicationId, "1:123:android:adminapp",
 const partialEnv = { ...fcmEnv, FIREBASE_ADMIN_APP_ID: "" };
 assert.equal(pushClientConfig(partialEnv, "admin").enabled, false);
 assert.equal(pushClientConfig(partialEnv, "public").enabled, true);
+// Public identifiers alone must not wake phones before the sender
+// service-account secrets are installed in the Worker.
+assert.equal(pushClientConfig(
+  { ...fcmEnv, FIREBASE_CLIENT_EMAIL: "", FIREBASE_PRIVATE_KEY: "" },
+  "public").enabled, false);
 
 const fetchCalls = [];
 let fcmBehaviour = () => ({ ok: true, status: 200, json: async () => ({}) });

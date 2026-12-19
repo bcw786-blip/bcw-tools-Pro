@@ -148,7 +148,8 @@ export function pushClientConfig(env, app) {
       ? env?.FIREBASE_ADMIN_APP_ID
       : env?.FIREBASE_PUBLIC_APP_ID, 200);
   const enabled = Boolean(
-    projectId && apiKey && gcmSenderId && applicationId);
+    fcmConfigured(env)
+    && projectId && apiKey && gcmSenderId && applicationId);
   return enabled
     ? { enabled: true, app: kind, projectId, apiKey,
         gcmSenderId, applicationId }

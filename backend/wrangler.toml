@@ -7,11 +7,12 @@
 #   BREVO_API_KEY      optional fallback only; normally the owner saves
 #                      the Brevo key inside BCW Admin, no dashboard needed
 #   ADMIN_PASSWORD_HASH optional bootstrap hash (normally set via admin setup)
-#   FIREBASE_PROJECT_ID / FIREBASE_CLIENT_EMAIL / FIREBASE_PRIVATE_KEY
+#   FIREBASE_CLIENT_EMAIL / FIREBASE_PRIVATE_KEY
 #                      push notifications (FCM HTTP v1 service
-#                      account). All three or none: until set, push
+#                      account). Both or none: until set, push
 #                      sends are quiet no-ops and the apps keep
-#                      their periodic checks (see src/push.js)
+#                      their periodic checks (see src/push.js).
+#                      FIREBASE_PROJECT_ID is a public var below.
 
 name = "bcw-tools-pro-api"
 main = "src/index.js"
@@ -32,6 +33,13 @@ YOUTUBE_CHANNEL_ID = ""
 # YOUTUBE_RSS_URL = "https://www.youtube.com/feeds/videos.xml?channel_id=UC..."
 # Comma-separated browser origins, or "*" (Bearer-token API, no cookies).
 ALLOWED_ORIGINS = "*"
+# Firebase client identifiers (public, as in google-services.json; not
+# secrets). The service-account email/private key stay Worker secrets.
+FIREBASE_PROJECT_ID = "bcw-tools-pro"
+FIREBASE_API_KEY = "AIzaSyBnDq3QH-fNUfOFOIU4_ytpr2aFC8-sv7k"
+FIREBASE_GCM_SENDER_ID = "390868961442"
+FIREBASE_PUBLIC_APP_ID = "1:390868961442:android:b59ecf2c6d696c0756effb"
+FIREBASE_ADMIN_APP_ID = "1:390868961442:android:36c7288596156e0f56effb"
 # OTA defaults, used until a version is published from the Admin Panel.
 APP_VERSION = "1.0.0"
 APP_BUILD = "1"
