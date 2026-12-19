@@ -651,16 +651,23 @@ export async function setFeatureStates(env, partial) {
  *  get Coming soon / nothing. Voice room closed-state mic rule
  *  is separate, in voiceroom.js.) */
 export async function isAdminTaggedUser(env, userId) {
-  if (!userId) return false;
+  return Boolean(await adminTaggedRole(env, userId));
+}
+
+/** Actual role of a tagged member: "owner", "admin", or null. */
+export async function adminTaggedRole(env, userId) {
+  if (!userId) return null;
   try {
     const row = await first(env,
-      `SELECT a.id FROM admins a JOIN users u ON u.id = a.linked_user_id
+      `SELECT a.role AS role FROM admins a
+        JOIN users u ON u.id = a.linked_user_id
         WHERE a.linked_user_id = ? AND a.status = 'active'
           AND a.show_admin_tag = 1
           AND a.identity_confirmed_at IS NOT NULL
           AND u.email_verified_at IS NOT NULL`, userId);
-    return Boolean(row);
-  } catch { return false; }
+    if (!row) return null;
+    return row.role === "owner" ? "owner" : "admin";
+  } catch { return null; }
 }
 
 /** Throw a plain coming-soon error when a feature is not on.

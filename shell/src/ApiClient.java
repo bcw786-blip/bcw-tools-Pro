@@ -501,6 +501,22 @@ public final class ApiClient {
     public static boolean b(JSONObject o, String key) {
         return o != null && o.optBoolean(key, false);
     }
+    /**
+     * Public tag suffix showing the actual role: ", Owner" for the
+     * owner, ", Admin" for a team admin, "" when no tag shows.
+     * Falls back to the old boolean for older responses.
+     */
+    public static String tagSuffix(JSONObject o) {
+        if (o == null) return "";
+        String label = s(o, "adminTagLabel");
+        if ("Owner".equals(label) || "Admin".equals(label)) {
+            return ", " + label;
+        }
+        String role = s(o, "adminRole");
+        if ("owner".equals(role)) return ", Owner";
+        if ("admin".equals(role)) return ", Admin";
+        return b(o, "adminTag") ? ", Admin" : "";
+    }
     public static JSONArray arr(JSONObject o, String key) {
         JSONArray a = o == null ? null : o.optJSONArray(key);
         return a == null ? new JSONArray() : a;

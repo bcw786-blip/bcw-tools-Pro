@@ -39,7 +39,7 @@ import {
   approvalBlockedFor, assertFeatureOn, APPROVAL_BLOCKED_MESSAGE,
 } from "./db.js";
 import { requireApprovedUser } from "./auth.js";
-import { requirePermission, maskUserContact, recognizedAdminForUser, adminTagForUser } from "./admin.js";
+import { requirePermission, maskUserContact, recognizedAdminForUser, adminTagForUser, adminRoleForUser, tagLabelForRole } from "./admin.js";
 import { resolveCountry, countryFields } from "./country.js";
 import {
   presenceOut, ensurePresenceColumns, isPresenceVisibility,
@@ -120,8 +120,13 @@ function myProfileOut(user, pendingRequest = null, adminTag = false,
     dateOfBirth: user.date_of_birth || "",
     visibility,
     profileVisibility: visibility,
-    // True only while the owner shows this member with an Admin tag.
+    // Tag shows the actual role: Owner for owner, Admin for team.
     adminTag: Boolean(adminTag),
+    adminRole: adminTag === "owner" || adminTag === "admin"
+      ? adminTag : (adminTag ? "admin" : null),
+    adminTagLabel: tagLabelForRole(
+      adminTag === "owner" || adminTag === "admin" ? adminTag
+        : (adminTag ? "admin" : null)),
     // Own presence + visibility choice (everyone|admins|nobody).
     presence: presenceOut(user, "self"),
     presenceVisibility: presenceOut(user, "self").visibility,
@@ -141,6 +146,11 @@ function publicProfileOut(user, adminTag = false) {
   const visibility = parseProfileVisibility(user.profile_visibility);
   const out = { id: user.id, name: user.name, isSelf: false,
     adminTag: Boolean(adminTag),
+    adminRole: adminTag === "owner" || adminTag === "admin"
+      ? adminTag : (adminTag ? "admin" : null),
+    adminTagLabel: tagLabelForRole(
+      adminTag === "owner" || adminTag === "admin" ? adminTag
+        : (adminTag ? "admin" : null)),
     // Presence under the member's own choice: hidden (visible:
     // false, no last-seen) when they chose admins or nobody.
     presence: presenceOut(user, "public") };
@@ -510,7 +520,7 @@ export async function myProfile(request, env) {
   const pendingRequest = await pendingProfileRequest(env, user.id);
   return ok({
     profile: myProfileOut(fresh, pendingRequest,
-      await adminTagForUser(env, user.id),
+      await adminRoleForUser(env, user.id),
       (await getPushPreferences(env, "user", user.id, "public"))
         .publicChat),
     user: publicUser(fresh),
@@ -754,7 +764,7 @@ export async function saveMyProfile(request, env, ctx) {
         + "پروفائل محفوظ ہو گئی۔";
   return ok({
     profile: myProfileOut(fresh, pendingRequest,
-      await adminTagForUser(env, user.id),
+      await adminRoleForUser(env, user.id),
       (await getPushPreferences(env, "user", user.id, "public"))
         .publicChat),
     user: publicUser(fresh),
@@ -774,7 +784,7 @@ export async function memberProfile(request, env, userId) {
     throw new ApiError(404, "user_not_found", "Member not found.");
   }
   const profile = publicProfileOut(target,
-    await adminTagForUser(env, target.id));
+    await adminRoleForUser(env, target.id));
   profile.isSelf = target.id === user.id;
   if (profile.isSelf) profile.presence = presenceOut(target, "self");
   return ok({ profile });

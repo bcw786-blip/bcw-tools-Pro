@@ -522,7 +522,7 @@ export async function reset(request, env) {
 
 export async function me(request, env) {
   const { user } = await requireUser(request, env);
-  const { isAdminTaggedUser } = await import("./db.js");
+  const { adminTaggedRole } = await import("./db.js");
   // App-open safety check: also carries push status so the client
   // knows whether periodic checks may stop (configured + a token
   // registered; this-device exactness is POST /api/push/status).
@@ -531,9 +531,12 @@ export async function me(request, env) {
     push = await (await import("./push.js"))
       .pushStatus(env, "user", user.id, "public");
   } catch { /* status stays null; client keeps periodic checks */ }
+  const adminRole = await adminTaggedRole(env, user.id);
   return ok({
     user: { ...publicUser(user),
-      adminTag: await isAdminTaggedUser(env, user.id) },
+      adminTag: Boolean(adminRole), adminRole,
+      adminTagLabel: adminRole === "owner" ? "Owner"
+        : adminRole === "admin" ? "Admin" : "" },
     presence: presenceOut(user, "self"),
     push,
     status: user.status, // waiting screen polls this until "approved"

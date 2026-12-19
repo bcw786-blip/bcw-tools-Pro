@@ -1554,7 +1554,7 @@ public final class PublicScreens {
             .append("approves them. Your current profile is shown ")
             .append("below. Sending again replaces the waiting ")
             .append("changes. ")
-            .append("\u06cc\u06c1 \u062a\u0628\u062f\u06cc\u0644\u06cc\u0627\u06ba \u0627\u06cc\u0688\u0645\u0646 \u06a9\u06cc \u0645\u0646\u0638\u0648\u0631\u06cc \u06a9\u06d2 \u0628\u0639\u062f \u0646\u0638\u0631 \u0622\u0626\u06cc\u06ba \u06af\u06cc\u06d4 \u062f\u0648\u0628\u0627\u0631\u06c1 \u0628\u06be\u06cc\u062c\u0646\u06d2 \u0633\u06d2 \u0627\u0646\u062a\u0638\u0627\u0631 \u0648\u0627\u0644\u06cc \u062a\u0628\u062f\u06cc\u0644\u06cc\u0627\u06ba \u0628\u062f\u0644 \u062c\u0627\u0626\u06cc\u06ba \u06af\u06cc\u06d4");
+            .append("\u06cc\u06c1 \u062a\u0628\u062f\u06cc\u0644\u06cc\u0627\u06ba \u0627\u06cc\u0688\u0645\u0646 \u06a9\u06cc \u0645\u0646\u0638\u0648\u0631\u06cc \u06a9\u06d2 \u0628\u0639\u062f \u0646\u0638\u0631 \u0622\u0626\u06cc\u06ba \u06af\u06cc\u06d4 \u062f\u0648\u0628\u0627\u0631\u06c1 \u0628\u06be\u06cc\u062c\u0646\u06d2 \u0633\u06d2 \u0627\u0646\u062a\u0638\u0627\u0631 \u0648\u0627\u0644\u06cc \u062a\u0628\u062f\u06cc\u0644\u06cc\u0627\u06ba \u0628\u062f\u0644 \u062c\u0627\u0626\u06cc\u06ba \u06af\u06cc\u06d4 \u06a9\u0627\u0645\u0648\u06ba \u06a9\u06cc \u062c\u0627\u0646\u0686 \u06c1\u0648 \u0633\u06a9\u062a\u06cc \u06c1\u06d2\u060c \u0627\u0633 \u0644\u06cc\u06d2 \u0635\u0631\u0641 \u0633\u0686 \u0631\u067e\u0648\u0631\u0679 \u06a9\u0631\u06cc\u06ba\u061b \u062c\u06be\u0648\u0679\u0627 \u0627\u0644\u0632\u0627\u0645 \u06cc\u0627 \u062c\u06be\u0648\u0679\u06cc \u0631\u067e\u0648\u0631\u0679 \u067e\u0631 \u0645\u0627\u0644\u06a9 \u06a9\u06d2 \u0641\u06cc\u0635\u0644\u06d2 \u0633\u06d2 \u067e\u0627\u0628\u0646\u062f\u06cc \u0644\u06af \u0633\u06a9\u062a\u06cc \u06c1\u06d2\u06d4");
         return sb.toString();
     }
     private static void paintPendingProfile(
@@ -2186,8 +2186,7 @@ public final class PublicScreens {
                 String name = ApiClient.s(profile, "name");
                 if (name.isEmpty()) name = titleName;
                 body.addView(Ui.lineText(act, "Name: " + name
-                        + (ApiClient.b(profile, "adminTag")
-                            ? ", Admin" : "")),
+                        + ApiClient.tagSuffix(profile)),
                     bodyLineParams(act));
                 // WhatsApp-style presence, only when this member's
                 // privacy choice allows us to see it (backend
@@ -3116,11 +3115,17 @@ public final class PublicScreens {
             if (!ApiClient.b(m, "mine")) {
                 who = who + Presence.suffix(m);
             }
-            if (ApiClient.b(m, "adminTag")) who = who + ", Admin";
+            who = who + ApiClient.tagSuffix(m);
         } else {
             String senderLabel = ApiClient.s(m, "senderLabel");
             who = "admin".equals(ApiClient.s(m, "senderType"))
                 ? (senderLabel.isEmpty() ? "Admin team" : senderLabel) : "You";
+            if ("report".equals(ApiClient.s(m, "kind"))) {
+                who = who + ("seen".equals(
+                    ApiClient.s(m, "reportStatus"))
+                    ? ", report seen by admin team"
+                    : ", report sent, not seen yet");
+            }
         }
         String base = who + ", "
             + ApiClient.fmtDate(ApiClient.s(m, "createdAt")) + ": ";
@@ -3414,7 +3419,10 @@ public final class PublicScreens {
         screen.hint("This report goes privately to the admin team. "
             + "It will appear in your Message Admin team thread, "
             + "and the admin team reply will appear there. It is "
-            + "not shown in public chat. "
+            + "not shown in public chat. Actions can be checked, "
+            + "so report only what is true: a false accusation or "
+            + "false report may lead to a ban, by the owner's "
+            + "decision. "
             + "\u06cc\u06c1 \u0631\u067e\u0648\u0631\u0679 \u0646\u062c\u06cc \u0637\u0648\u0631 \u067e\u0631 \u0627\u06cc\u0688\u0645\u0646 \u0679\u06cc\u0645 \u06a9\u0648 \u062c\u0627\u0626\u06d2 \u06af\u06cc\u06d4 \u06cc\u06c1 \u0622\u067e \u06a9\u06d2 Message Admin team \u0645\u06cc\u06ba \u0646\u0638\u0631 \u0622\u0626\u06d2 \u06af\u06cc \u0627\u0648\u0631 \u0627\u06cc\u0688\u0645\u0646 \u0679\u06cc\u0645 \u06a9\u0627 \u062c\u0648\u0627\u0628 \u0628\u06be\u06cc \u0648\u06c1\u06cc\u06ba \u0622\u0626\u06d2 \u06af\u0627\u06d4 \u06cc\u06c1 Public chat \u0645\u06cc\u06ba \u0646\u06c1\u06cc\u06ba \u062f\u06a9\u06be\u0627\u0626\u06cc \u062c\u0627\u0626\u06d2 \u06af\u06cc\u06d4");
         String when = ApiClient.fmtDate(createdAt);
         screen.line("Reported message by " + authorName

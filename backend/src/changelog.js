@@ -22,6 +22,14 @@
 
 export const CHANGELOG = [
   {
+    version: "2.7.1",
+    versionCode: 40,
+    seq: 37,
+    date: "19 Dec 2026",
+    changes: "Problems fixed: BCW Admin could still say it checks about every 15 minutes even when notifications now arrive straight away on that phone; the dashboard now says what is true for that phone. Also, the owner could show with an Admin tag beside the name instead of Owner; the tag now shows the actual place: Owner for the owner and Admin for team admins, in Public chat, on profiles and in the Live Voice Room. An admin who has not opened the updated app yet now shows online status not known yet instead of a blank, and opening either app counts as seen. New for the owner: Admin activity log on the dashboard shows admin actions, newest first, and team admins cannot delete it. The Notifications are allowed line is removed when notifications are already allowed. Report wording now says actions can be checked and a false accusation or false report may lead to a ban by the owner's decision, never automatically. When a message or Live Voice Room report is seen by the admin team, the reporter is now told, and told again when a voice-room report is resolved. New Reports section in Admin Chat lists message and Live Voice Room reports together with status, and marking seen or resolved tells the reporter. Per-mic audio evidence is not available yet.",
+    changesUr: "مسائل حل ہو گئے: BCW Admin اب بھی کہہ سکتا تھا کہ یہ تقریباً ہر پندرہ منٹ بعد جانچ کرتا ہے، حالانکہ اس فون پر اطلاعات اب فوراً آتی ہیں؛ ڈیش بورڈ اب وہی کہے گا جو اس فون کے لیے درست ہے۔ اس کے علاوہ مالک کے نام کے ساتھ Owner کے بجائے Admin ٹیگ آ سکتا تھا؛ اب ٹیگ اصل حیثیت دکھائے گا: مالک کے لیے Owner اور ٹیم ایڈمن کے لیے Admin، Public chat، profile اور Live Voice Room میں۔ جس ایڈمن نے ابھی اپڈیٹ شدہ ایپ نہیں کھولی، اس کے لیے خالی جگہ کے بجائے اب لکھا آئے گا کہ online status ابھی معلوم نہیں، اور دونوں میں سے کوئی بھی ایپ کھولنا دیکھا جانا شمار ہوگا۔ مالک کے لیے نیا: ڈیش بورڈ پر Admin activity log ایڈمن کے کام نئے پہلے دکھائے گا، اور ٹیم ایڈمن اسے مٹا نہیں سکے گا۔ اطلاعات پہلے سے اجازت یافتہ ہوں تو Notifications are allowed والی سطر ہٹا دی گئی ہے۔ رپورٹ کے الفاظ اب بتاتے ہیں کہ کاموں کی جانچ ہو سکتی ہے اور جھوٹے الزام یا جھوٹی رپورٹ پر مالک کے فیصلے سے پابندی لگ سکتی ہے، خودکار طور پر کبھی نہیں۔ جب پیغام یا Live Voice Room کی رپورٹ ایڈمن ٹیم دیکھ لے تو رپورٹ کرنے والے کو اب بتایا جائے گا، اور voice-room رپورٹ حل ہونے پر دوبارہ بتایا جائے گا۔ Admin Chat میں نیا Reports سیکشن پیغام اور Live Voice Room رپورٹیں حالت کے ساتھ ایک ساتھ دکھائے گا، اور دیکھا یا حل شدہ نشان لگانے پر رپورٹ کرنے والے کو بتایا جائے گا۔ فی مائیک آڈیو ثبوت ابھی دستیاب نہیں ہے۔",
+  },
+  {
     version: "2.7.0",
     versionCode: 39,
     seq: 36,
@@ -323,8 +331,8 @@ export const CHANGELOG = [
 // visitors) shipped between shell vc6 and vc7, so a vc6 user updating
 // straight to latest must still see them: vc6 maps to seq 1.
 export const INSTALLED_SEQ = {
-  public: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33, 37: 34, 39: 36 },
-  admin: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 23: 20, 24: 23, 25: 25, 26: 26, 27: 27, 28: 28, 29: 29, 30: 30, 31: 31, 32: 32, 33: 33, 34: 34, 38: 35, 39: 36 },
+  public: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33, 37: 34, 39: 36, 40: 37 },
+  admin: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 23: 20, 24: 23, 25: 25, 26: 26, 27: 27, 28: 28, 29: 29, 30: 30, 31: 31, 32: 32, 33: 33, 34: 34, 38: 35, 39: 36, 40: 37 },
 };
 
 /**

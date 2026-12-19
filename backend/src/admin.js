@@ -213,9 +213,16 @@ export function publicAdmin(a) {
     lastLoginAt: a.last_login_at || null,
     // Presence: publicAdmin is only returned inside BCW Admin
     // (manageAdmins / own adminMe), so the full admin shape with
-    // the visibility choice is correct here.
-    presence: presenceOut(a, "admin"),
-    lastSeenAt: a.last_seen_at || null,
+    // the visibility choice is correct here. Person-level: the
+    // latest of Admin-app use and linked member-account use, so
+    // an admin who opened only the public app still shows seen.
+    presence: presenceOut({
+      last_seen_at: [a.last_seen_at, a.linked_last_seen_at]
+        .filter(Boolean).sort().pop() || null,
+      presence_visibility: a.presence_visibility,
+    }, "admin"),
+    lastSeenAt: [a.last_seen_at, a.linked_last_seen_at]
+      .filter(Boolean).sort().pop() || null,
     permissions: effectivePermissions(a),
     // Identity link state (Admin app only; never sent to members).
     identity: {
@@ -225,6 +232,9 @@ export function publicAdmin(a) {
       linkedMemberStatus: a.linked_member_status || "",
       linkedMemberEmail: a.linked_member_email || "",
       showAdminTag: Boolean(a.show_admin_tag),
+      // Tag wording follows the actual role: Owner for the owner,
+      // Admin for team admins. No custom tags.
+      tagLabel: a.role === "owner" ? "Owner" : "Admin",
       confirmedAt: a.identity_confirmed_at || null,
       confirmedBy: a.identity_confirmed_by || null,
     },
@@ -250,16 +260,32 @@ export async function recognizedAdminForUser(env, user) {
   return row || null;
 }
 
-/** Whether members see the Admin tag for this member account. */
+/** Whether members see the tag for this member account. */
 export async function adminTagForUser(env, userId) {
+  return Boolean(await adminRoleForUser(env, userId));
+}
+
+/**
+ * Actual role behind a tagged member account: "owner" for the
+ * owner, "admin" for a team admin, null when no tag shows. The
+ * public tag wording is this role (Owner/Admin), never a fixed
+ * "Admin" for everyone and never a custom tag.
+ */
+export async function adminRoleForUser(env, userId) {
   await ensureAdminsTable(env);
   const row = await first(env,
-    `SELECT a.id FROM admins a JOIN users u ON u.id = a.linked_user_id
+    `SELECT a.role AS role FROM admins a
+     JOIN users u ON u.id = a.linked_user_id
      WHERE a.linked_user_id = ? AND a.status = 'active'
        AND a.show_admin_tag = 1 AND a.identity_confirmed_at IS NOT NULL
        AND u.email_verified_at IS NOT NULL`,
     userId);
-  return Boolean(row);
+  if (!row) return null;
+  return row.role === "owner" ? "owner" : "admin";
+}
+
+export function tagLabelForRole(role) {
+  return role === "owner" ? "Owner" : role === "admin" ? "Admin" : "";
 }
 
 async function getAdminById(env, id) {
@@ -460,6 +486,7 @@ export async function adminLogin(request, env) {
     throw new ApiError(401, "admin_login_failed", "Admin email or password is wrong.");
   }
   await run(env, "UPDATE admins SET last_login_at = ? WHERE id = ?", nowIso(), admin.id);
+  await logSecurityEvent(env, "admin_login", admin.email, clientIp(request));
   await touchAdminPresence(env, admin);
   const token = await createSession(env, admin.id, "admin", request, ADMIN_SESSION_DAYS);
   const mustChange = Boolean(admin.must_change_password);
@@ -567,7 +594,8 @@ export async function adminListAdmins(request, env) {
   await requirePermission(request, env, "manageAdmins");
   const rows = await all(env,
     `SELECT a.*, u.name AS linked_member_name,
-       u.status AS linked_member_status, u.email AS linked_member_email
+       u.status AS linked_member_status, u.email AS linked_member_email,
+       u.last_seen_at AS linked_last_seen_at
      FROM admins a LEFT JOIN users u ON u.id = a.linked_user_id
      ORDER BY CASE a.role WHEN 'owner' THEN 0 ELSE 1 END,
        a.created_at ASC`);
@@ -721,7 +749,8 @@ export async function adminSetAdminRole(request, env, id) {
 async function adminWithIdentity(env, id) {
   const row = await first(env,
     `SELECT a.*, u.name AS linked_member_name,
-       u.status AS linked_member_status, u.email AS linked_member_email
+       u.status AS linked_member_status, u.email AS linked_member_email,
+       u.last_seen_at AS linked_last_seen_at
      FROM admins a LEFT JOIN users u ON u.id = a.linked_user_id
      WHERE a.id = ?`, id);
   return publicAdmin(row);
@@ -821,7 +850,7 @@ export async function adminLinkIdentity(request, env, id) {
   return ok({
     admin: await adminWithIdentity(env, target.id),
     message: `Linked: ${member.name} (${member.email}) is now recognized as this admin. `
-      + "The Admin tag is on, so members see Admin with the name and "
+      + `The tag is on, so members see ${target.role === "owner" ? "Owner" : "Admin"} with the name and `
       + "this admin's own profile changes apply at once. Turn the tag "
       + "off any time to show an ordinary member instead."
       + (approvedNow ? " The member account was waiting and is now approved." : ""),
@@ -847,7 +876,7 @@ export async function adminSetAdminTag(request, env, id) {
   return ok({
     admin: await adminWithIdentity(env, target.id),
     message: show
-      ? "Admin tag is on. Members see Admin with this name, and this "
+      ? `Tag is on. Members see ${target.role === "owner" ? "Owner" : "Admin"} with this name, and this `
         + "admin's own profile changes apply at once."
       : "Admin tag is off. This admin now shows as an ordinary "
         + "member, and their profile changes need approval again.",
@@ -872,6 +901,62 @@ export async function adminUnlinkIdentity(request, env, id) {
   });
 }
 
+
+// ---------- Admin activity log (OWNER ONLY) ----------
+// Reads the security_events audit rows admin actions already write
+// (approvals, blocks, rights, identity, feature/settings changes,
+// chat moderation, community decisions, voice-room actions, admin
+// replies/logins). No delete endpoint exists for anyone, team
+// admins get 403 from requireOwner, and rows older than one year
+// are pruned when the owner opens the log (sensible retention).
+const ACTIVITY_TYPES = [
+  "admin_login", "admin_login_failed", "admin_added",
+  "admin_removed", "admin_permissions_changed",
+  "admin_role_changed", "admin_password_reset_by_owner",
+  "admin_identity_linked", "admin_tag_shown", "admin_tag_hidden",
+  "admin_identity_unlinked", "user_approve", "user_block",
+  "user_unblock", "email_marked_verified",
+  "approval_requests_blocked", "approval_requests_unblocked",
+  "profile_approval_approved", "profile_approval_rejected",
+  "community_approved", "community_rejected", "community_removed",
+  "community_members_set", "community_mode_changed",
+  "feature_states_changed", "allow_vpn_changed",
+  "announcement_settings_changed", "brevo_key_saved",
+  "brevo_sender_saved", "chat_admin_reply", "chat_admin_voice_reply",
+  "chat_message_deleted", "chat_public_cleared", "chat_user_muted",
+  "chat_user_unmuted", "chat_thread_message_deleted",
+  "chat_thread_cleared", "admin_thread_blocked",
+  "admin_thread_unblocked", "push_update_broadcast",
+  "report_seen", "report_resolved", "message_report_seen",
+];
+export async function adminActivityLog(request, env, url) {
+  await requireOwner(request, env);
+  const page = Math.max(1,
+    Number.parseInt(url?.searchParams?.get("page") || "1", 10) || 1);
+  const perPage = 50;
+  try {
+    await run(env,
+      "DELETE FROM security_events WHERE created_at < datetime('now', '-365 days')");
+  } catch { /* retention prune is best-effort */ }
+  const marks = ACTIVITY_TYPES.map(() => "?").join(",");
+  const where = `(type IN (${marks}) OR type LIKE 'voice_room_%')`;
+  const totalRow = await first(env,
+    `SELECT COUNT(*) AS n FROM security_events WHERE ${where}`,
+    ...ACTIVITY_TYPES);
+  const rows = await all(env,
+    `SELECT id, type, detail, created_at FROM security_events
+     WHERE ${where} ORDER BY created_at DESC, id DESC
+     LIMIT ? OFFSET ?`,
+    ...ACTIVITY_TYPES, perPage, (page - 1) * perPage);
+  return ok({
+    entries: rows.map((r) => ({
+      id: r.id, type: r.type, detail: r.detail || "",
+      createdAt: r.created_at,
+    })),
+    page, perPage, total: Number(totalRow?.n) || 0,
+    retentionDays: 365,
+  });
+}
 
 // ---------- Stats / users ----------
 
@@ -1506,6 +1591,13 @@ export async function adminSetSettings(request, env) {
   if (typeof brevoKey === "string" && brevoKey.trim()) {
     await saveBrevoApiKey(env, brevoKey);
     await logSecurityEvent(env, "brevo_key_saved", "", clientIp(request));
+  }
+  if (body.announcement !== undefined
+      || body.announcementTitle !== undefined
+      || body.announcementBody !== undefined
+      || body.emailVerificationEnabled !== undefined) {
+    await logSecurityEvent(env, "announcement_settings_changed",
+      `by ${actor.email}`, clientIp(request));
   }
   const tools = pick(body, "toolVisibility", "tool_visibility", "tools");
   if (tools !== undefined) {

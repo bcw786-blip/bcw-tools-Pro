@@ -44,9 +44,11 @@ import {
 } from "./db.js";
 import { requireApprovedUser } from "./auth.js";
 import { requireAdmin, requirePermission, effectivePermissions,
-  ensureAdminsTable, adminTagForUser }
+  ensureAdminsTable, adminTagForUser, adminRoleForUser,
+  tagLabelForRole }
   from "./admin.js";
-import { notifyVoiceRoomReport, schedulePush } from "./push.js";
+import { notifyVoiceRoomReport, notifyUserApproval,
+  schedulePush } from "./push.js";
 
 export const VOICE_ROOM_ID = "main";
 export const VOICE_FEATURE_KEY = "live-voice-room";
@@ -294,9 +296,10 @@ async function requireRoomActor(request, env) {
   // come with the tag; full rights exist only for an Admin-panel
   // session (kind "admin" above). The tag's only other right is
   // auto-approving their own profile changes (profile.js).
-  const adminTag = await adminTagForUser(env, user.id).catch(() => false);
+  const adminRole = await adminRoleForUser(env, user.id)
+    .catch(() => null);
   return { kind: "user", id: user.id, name: user.name || "Member",
-    user, adminTag };
+    user, adminTag: Boolean(adminRole), adminRole };
 }
 
 async function assertRoomOpenFor(env, actor) {
@@ -823,12 +826,13 @@ async function buildState(env, room, actor) {
   // shown as own name plus Admin tag, name never replaced.
   await ensureAdminsTable(env);
   const taggedRows = await all(env,
-    `SELECT a.linked_user_id AS user_id FROM admins a
+    `SELECT a.linked_user_id AS user_id, a.role AS role FROM admins a
      JOIN users u ON u.id = a.linked_user_id
      WHERE a.status = 'active' AND a.show_admin_tag = 1
        AND a.identity_confirmed_at IS NOT NULL
           AND u.email_verified_at IS NOT NULL`);
-  const taggedUsers = new Set(taggedRows.map((r) => r.user_id));
+  const taggedUsers = new Map(taggedRows.map((r) =>
+    [r.user_id, r.role === "owner" ? "owner" : "admin"]));
   const hostByUser = new Map(hosts.map((h) => [h.user_id, h]));
   const presenceByUser = new Map(presences.map((p) => [p.user_id, p]));
   const seatByUser = new Map(seats.map((s) => [s.user_id, s]));
@@ -854,6 +858,8 @@ async function buildState(env, room, actor) {
       userId: p.user_id, name: p.name || "Member",
       isAdmin: Boolean(p.is_admin),
       adminTag: taggedUsers.has(p.user_id),
+      adminRole: taggedUsers.get(p.user_id) || null,
+      adminTagLabel: tagLabelForRole(taggedUsers.get(p.user_id)),
       joinedAt: p.joined_at,
       seatNo: seat ? seat.seat_no : null,
       adminMic: Boolean(seat && seat.seat_no >= 1000),
@@ -885,6 +891,8 @@ async function buildState(env, room, actor) {
       name: p?.name || "Member",
       isAdmin: Boolean(p?.is_admin),
       adminTag: taggedUsers.has(seat.user_id),
+      adminRole: taggedUsers.get(seat.user_id) || null,
+      adminTagLabel: tagLabelForRole(taggedUsers.get(seat.user_id)),
       claimedAt: seat.claimed_at,
       speaking: speakingOf(p),
       micMuted: Boolean(seat.mic_muted),
@@ -968,6 +976,8 @@ async function buildState(env, room, actor) {
     me: {
       userId: actor.id, name: actor.name, isAdmin: actor.kind === "admin",
       adminTag: Boolean(actor.adminTag),
+      adminRole: actor.adminRole || null,
+      adminTagLabel: tagLabelForRole(actor.adminRole),
       listenOnly: Boolean(actor.listenOnly),
       joined: Boolean(myPresence),
       seatNo: mySeat ? mySeat.seat_no : null,
@@ -2439,7 +2449,7 @@ function reportOut(row) {
 }
 
 /** Reports list; opening it marks open reports read (not resolved). */
-export async function adminVoiceRoomReports(request, env, url) {
+export async function adminVoiceRoomReports(request, env, url, ctx) {
   const { admin } = await adminRoomContext(
     request, env, "voiceRoomModeration");
   const status = cleanString(url.searchParams.get("status"), 20)
@@ -2451,10 +2461,22 @@ export async function adminVoiceRoomReports(request, env, url) {
     : await all(env,
       `SELECT * FROM voice_room_reports
         ORDER BY created_at DESC LIMIT 200`);
+  const unseen = await all(env,
+    `SELECT reporter_id FROM voice_room_reports
+     WHERE status = 'open' AND read_by_admin_at IS NULL`);
   await run(env,
     `UPDATE voice_room_reports SET read_by_admin_at = ?
       WHERE status = 'open' AND read_by_admin_at IS NULL`,
     nowIso());
+  for (const reporterId of [...new Set(
+      unseen.map((r) => r.reporter_id))]) {
+    await schedulePush(ctx, notifyUserApproval(env, {
+      userId: reporterId, title: "Report seen",
+      message: "Your Live Voice Room report has been seen by "
+        + "the admin team. Action will be taken as needed.",
+      target: "voice-room",
+    }));
+  }
   void admin;
   return ok({
     reports: rows.map(reportOut),
@@ -2463,7 +2485,7 @@ export async function adminVoiceRoomReports(request, env, url) {
   });
 }
 
-export async function adminVoiceRoomReportResolve(request, env, id, resolve) {
+export async function adminVoiceRoomReportResolve(request, env, id, resolve, ctx) {
   const { admin } = await adminRoomContext(
     request, env, "voiceRoomModeration");
   const row = await first(env,
@@ -2484,6 +2506,21 @@ export async function adminVoiceRoomReportResolve(request, env, id, resolve) {
   }
   const fresh = await first(env,
     "SELECT * FROM voice_room_reports WHERE id = ?", id);
+  await schedulePush(ctx, notifyUserApproval(env, {
+    userId: row.reporter_id,
+    title: resolve ? "Report resolved" : "Report seen",
+    message: resolve
+      ? "Your Live Voice Room report has been resolved. "
+        + "Action has been taken as needed. Thank you for "
+        + "reporting."
+      : "Your Live Voice Room report has been seen by the "
+        + "admin team. Action will be taken as needed.",
+    target: "voice-room",
+  }));
+  await logSecurityEvent(env,
+    resolve ? "voice_room_report_resolved"
+      : "voice_room_report_seen",
+    `report ${id} by ${admin.email}`, "", row.reporter_id);
   return ok({
     report: reportOut(fresh),
     unreadReports: await unreadVoiceRoomReportCount(env),

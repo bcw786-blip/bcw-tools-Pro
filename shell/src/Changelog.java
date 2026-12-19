@@ -81,14 +81,14 @@ public final class Changelog {
         {18, 15}, {19, 16}, {20, 17}, {21, 18}, {22, 19}, {23, 20},
         {24, 21}, {25, 22}, {26, 23}, {27, 24}, {28, 25}, {29, 26},
         {30, 27}, {31, 28}, {32, 29}, {33, 30}, {34, 31}, {35, 32},
-        {36, 33}, {37, 34}, {39, 36},
+        {36, 33}, {37, 34}, {39, 36}, {40, 37},
     };
     private static final int[][] ADMIN_SEQ = {
         {5, 1}, {6, 1}, {7, 4}, {8, 5}, {9, 6}, {10, 7}, {11, 8},
         {12, 9}, {13, 10}, {14, 11}, {15, 12}, {16, 13}, {17, 14},
         {18, 15}, {19, 16}, {20, 17}, {21, 18}, {23, 20}, {24, 23},
         {25, 25}, {26, 26}, {27, 27}, {28, 28}, {29, 29}, {30, 30},
-        {31, 31}, {32, 32}, {33, 33}, {34, 34}, {38, 35}, {39, 36},
+        {31, 31}, {32, 32}, {33, 33}, {34, 34}, {38, 35}, {39, 36}, {40, 37},
     };
 
     /**
@@ -235,6 +235,9 @@ public final class Changelog {
     static JSONArray bundled() {
         JSONArray a = new JSONArray();
         try {
+            a.put(entry("2.7.1", 37, "19 Dec 2026",
+                "Problems fixed: BCW Admin could still say it checks about every 15 minutes even when notifications now arrive straight away on that phone; the dashboard now says what is true for that phone. Also, the owner could show with an Admin tag beside the name instead of Owner; the tag now shows the actual place: Owner for the owner and Admin for team admins, in Public chat, on profiles and in the Live Voice Room. An admin who has not opened the updated app yet now shows online status not known yet instead of a blank, and opening either app counts as seen. New for the owner: Admin activity log on the dashboard shows admin actions, newest first, and team admins cannot delete it. The Notifications are allowed line is removed when notifications are already allowed. Report wording now says actions can be checked and a false accusation or false report may lead to a ban by the owner's decision, never automatically. When a message or Live Voice Room report is seen by the admin team, the reporter is now told, and told again when a voice-room report is resolved. New Reports section in Admin Chat lists message and Live Voice Room reports together with status, and marking seen or resolved tells the reporter. Per-mic audio evidence is not available yet.",
+                "مسائل حل ہو گئے: BCW Admin اب بھی کہہ سکتا تھا کہ یہ تقریباً ہر پندرہ منٹ بعد جانچ کرتا ہے، حالانکہ اس فون پر اطلاعات اب فوراً آتی ہیں؛ ڈیش بورڈ اب وہی کہے گا جو اس فون کے لیے درست ہے۔ اس کے علاوہ مالک کے نام کے ساتھ Owner کے بجائے Admin ٹیگ آ سکتا تھا؛ اب ٹیگ اصل حیثیت دکھائے گا: مالک کے لیے Owner اور ٹیم ایڈمن کے لیے Admin، Public chat، profile اور Live Voice Room میں۔ جس ایڈمن نے ابھی اپڈیٹ شدہ ایپ نہیں کھولی، اس کے لیے خالی جگہ کے بجائے اب لکھا آئے گا کہ online status ابھی معلوم نہیں، اور دونوں میں سے کوئی بھی ایپ کھولنا دیکھا جانا شمار ہوگا۔ مالک کے لیے نیا: ڈیش بورڈ پر Admin activity log ایڈمن کے کام نئے پہلے دکھائے گا، اور ٹیم ایڈمن اسے مٹا نہیں سکے گا۔ اطلاعات پہلے سے اجازت یافتہ ہوں تو Notifications are allowed والی سطر ہٹا دی گئی ہے۔ رپورٹ کے الفاظ اب بتاتے ہیں کہ کاموں کی جانچ ہو سکتی ہے اور جھوٹے الزام یا جھوٹی رپورٹ پر مالک کے فیصلے سے پابندی لگ سکتی ہے، خودکار طور پر کبھی نہیں۔ جب پیغام یا Live Voice Room کی رپورٹ ایڈمن ٹیم دیکھ لے تو رپورٹ کرنے والے کو اب بتایا جائے گا، اور voice-room رپورٹ حل ہونے پر دوبارہ بتایا جائے گا۔ Admin Chat میں نیا Reports سیکشن پیغام اور Live Voice Room رپورٹیں حالت کے ساتھ ایک ساتھ دکھائے گا، اور دیکھا یا حل شدہ نشان لگانے پر رپورٹ کرنے والے کو بتایا جائے گا۔ فی مائیک آڈیو ثبوت ابھی دستیاب نہیں ہے۔"));
             a.put(entry("2.7.0", 36, "19 Dec 2026",
                 "New: names in Public chat and profiles now show Online or when the person was last seen, with a choice in My profile for who can see it. Message and update notifications can now arrive straight away with the sender name and message grouped together, using BCW Signature Rise sound or your phone sound or silent, as you choose in Notification sounds. Document Reader now plays a start sound, a soft sound while a page is being read, and a finish sound when the page is ready; this can be turned off in the reader. Problem fixed: the Admin update screen could show the whole long update history; now it shows only the changes missed since the installed version. Older update notes have also been made plain and simple.",
                 "نیا: Public chat اور profile میں نام کے ساتھ اب Online یا آخری بار دیکھے جانے کا وقت نظر آئے گا، اور My profile میں انتخاب ہوگا کہ یہ کون دیکھ سکتا ہے۔ پیغام اور اپڈیٹ کی اطلاع اب فوراً آ سکتی ہے، بھیجنے والے کے نام اور پیغام کے ساتھ ایک گروپ میں، BCW Signature Rise آواز، فون کی آواز یا خاموشی کے ساتھ، جیسا آپ Notification sounds میں منتخب کریں۔ Document Reader اب صفحہ پڑھنا شروع ہونے، پڑھائی کے دوران اور صفحہ تیار ہونے پر آواز دے گا؛ یہ reader میں بند بھی کی جا سکتی ہے۔ مسئلہ حل ہو گیا: Admin update screen پوری لمبی update history دکھا سکتی تھی؛ اب صرف موجودہ ورژن کے بعد چھوٹی ہوئی تبدیلیاں نظر آئیں گی۔ پرانی update تفصیلات بھی سادہ اور آسان کر دی گئی ہیں۔"));

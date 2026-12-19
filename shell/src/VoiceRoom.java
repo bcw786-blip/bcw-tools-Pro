@@ -321,8 +321,8 @@ public final class VoiceRoom {
             sb.append(", host");
         }
         if (VoiceEngine.firstBool(p, "adminTag")) {
-            // Own name plus Admin tag; name is never replaced.
-            sb.append(", Admin");
+            // Own name plus actual-role tag (Owner/Admin).
+            sb.append(ApiClient.tagSuffix(p));
         } else if (VoiceEngine.firstBool(p, "isAdmin")) {
             sb.append(", admin team");
         }

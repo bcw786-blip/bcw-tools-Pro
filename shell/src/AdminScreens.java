@@ -394,14 +394,28 @@ public final class AdminScreens {
         }
         act.maybeAskNotifications();
         addSub(act, body, "Notifications");
-        addLine(act, body, "BCW Admin checks about every 15 minutes "
-            + "and sends a separate notification for each kind: new "
-            + "users waiting for approval, profile approvals, "
-            + "WhatsApp group submissions, YouTube channel "
-            + "submissions, chat messages and message reports. "
-            + "Tapping a notification "
-            + "opens that section. 15 minutes is the shortest time "
-            + "Android allows.");
+        // Wording must match this phone's real state: with push
+        // active on this phone notifications arrive straight away
+        // and the periodic check has stood down; without it the
+        // 15-minute periodic check is still the fallback.
+        if (PushClient.isPushActive(act)) {
+            addLine(act, body, "Notifications now arrive straight "
+                + "away on this phone, with a separate notification "
+                + "for each kind: new users waiting for approval, "
+                + "profile approvals, WhatsApp group submissions, "
+                + "YouTube channel submissions, chat messages and "
+                + "message reports. Tapping a notification opens "
+                + "that section.");
+        } else {
+            addLine(act, body, "BCW Admin checks about every 15 "
+                + "minutes and sends a separate notification for "
+                + "each kind: new users waiting for approval, "
+                + "profile approvals, WhatsApp group submissions, "
+                + "YouTube channel submissions, chat messages and "
+                + "message reports. Tapping a notification "
+                + "opens that section. 15 minutes is the shortest "
+                + "time Android allows.");
+        }
         if (Build.VERSION.SDK_INT >= 33
                 && !AdminNotify.notificationsAllowed(act)) {
             addButton(act, body, "Allow notifications", new Ui.Action() {
@@ -432,9 +446,10 @@ public final class AdminScreens {
                         });
                 }
             });
-        } else {
-            addLine(act, body, "Notifications are allowed.");
         }
+        // Allowed: no status line (owner order). Not allowed: the
+        // Allow button above, and maybeAskNotifications() already
+        // requests the permission normally on open.
         // BCW Signature Rise notification sound: this phone only,
         // applies at once (NotificationSounds screen).
         addLine(act, body, "BCW has its own notification sound, "
@@ -588,6 +603,17 @@ public final class AdminScreens {
                 public void run() {
                     act.navShow(new Ui.Factory() {
                         public Ui.Screen create() { return team(act); }
+                    });
+                }
+            });
+        }
+        if ("owner".equals(ApiClient.pref(act, "bcw_admin_role"))) {
+            addButton(act, body, "Admin activity log", new Ui.Action() {
+                public void run() {
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return activityLog(act);
+                        }
                     });
                 }
             });
@@ -2824,6 +2850,13 @@ public final class AdminScreens {
             }
             public void onError(ApiClient.ApiException e) { /* plain label */ }
         });
+        screen.button("Reports", new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() { return reports(act); }
+                });
+            }
+        });
         screen.button("Public chat moderation", new Ui.Action() {
             public void run() {
                 act.navShow(new Ui.Factory() {
@@ -2848,6 +2881,140 @@ public final class AdminScreens {
             public void run() { act.navBack(); }
         });
         return screen;
+    }
+
+
+    /** Reports section: all report types together with status.
+     *  Opening a report shows detail and Mark seen / Mark
+     *  resolved; the reporter is told either way. Voice-room
+     *  per-mic audio evidence is not built yet. */
+    public static Ui.Screen reports(final MainActivity act) {
+        final Ui.Screen screen = new Ui.Screen(act, "Reports");
+        screen.hint("Message reports and Live Voice Room reports "
+            + "together, newest first. Tap a report to see it and "
+            + "mark it seen or resolved; the reporter is told. "
+            + "Per-mic audio evidence is not available yet.");
+        final android.widget.LinearLayout box =
+            new android.widget.LinearLayout(act);
+        box.setOrientation(android.widget.LinearLayout.VERTICAL);
+        screen.add(box);
+        box.addView(Ui.loadingText(act));
+        screen.placeStatus();
+        screen.button("Refresh reports", new Ui.Action() {
+            public void run() { act.replaceCurrent(reports(act)); }
+        });
+        screen.button("Back", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        ApiClient.get(act, "/api/admin/reports", true,
+            new ApiClient.Callback() {
+                public void onOk(JSONObject data) {
+                    if (!act.isCurrent(screen)) return;
+                    box.removeAllViews();
+                    JSONArray arr = ApiClient.arr(data, "reports");
+                    if (arr.length() == 0) {
+                        addLine(act, box, "No reports yet.");
+                        return;
+                    }
+                    for (int i = 0; i < arr.length(); i++) {
+                        final JSONObject r = arr.optJSONObject(i);
+                        if (r == null) continue;
+                        String type = "voice-room".equals(
+                            ApiClient.s(r, "type"))
+                            ? "Live Voice Room report"
+                            : "Message report";
+                        String label = type + " from "
+                            + ApiClient.s(r, "reporterName")
+                            + " about "
+                            + ApiClient.s(r, "targetName")
+                            + ", status "
+                            + ApiClient.s(r, "status") + ", "
+                            + ApiClient.fmtDate(
+                                ApiClient.s(r, "createdAt"));
+                        addButton(act, box, label, new Ui.Action() {
+                            public void run() {
+                                act.navShow(new Ui.Factory() {
+                                    public Ui.Screen create() {
+                                        return reportDetail(act, r);
+                                    }
+                                });
+                            }
+                        });
+                    }
+                    screen.announce("Reports. " + arr.length()
+                        + " reports, " + data.optInt("open", 0)
+                        + " open.");
+                }
+                public void onError(ApiClient.ApiException e) {
+                    if (!act.isCurrent(screen)) return;
+                    if (!handle401(act, e)) {
+                        screen.err(e.getMessage());
+                    }
+                }
+            });
+        return screen;
+    }
+
+    private static Ui.Screen reportDetail(final MainActivity act,
+                                          final JSONObject r) {
+        final Ui.Screen screen = new Ui.Screen(act, "Report");
+        String type = ApiClient.s(r, "type");
+        screen.line(("voice-room".equals(type)
+            ? "Live Voice Room report" : "Message report")
+            + " from " + ApiClient.s(r, "reporterName")
+            + " about " + ApiClient.s(r, "targetName"));
+        screen.line("Status: " + ApiClient.s(r, "status"));
+        screen.line("Sent: " + ApiClient.fmtDate(
+            ApiClient.s(r, "createdAt")));
+        String detail = ApiClient.s(r, "detail");
+        if (!detail.isEmpty()) screen.line(detail);
+        String snapshot = ApiClient.s(r, "snapshotBody");
+        if (!snapshot.isEmpty()) {
+            screen.line("Reported message was: " + snapshot);
+        }
+        final String path = "/api/admin/reports/"
+            + ApiClient.enc(type) + "/"
+            + ApiClient.enc(ApiClient.s(r, "id"));
+        if (!"resolved".equals(ApiClient.s(r, "status"))) {
+            screen.button("Mark seen, tell reporter",
+                new Ui.Action() {
+                    public void run() {
+                        reportAct(act, screen, path + "/seen");
+                    }
+                });
+            screen.button("Mark resolved, tell reporter",
+                new Ui.Action() {
+                    public void run() {
+                        reportAct(act, screen, path + "/resolve");
+                    }
+                });
+        }
+        screen.placeStatus();
+        screen.button("Back", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        return screen;
+    }
+
+    private static void reportAct(final MainActivity act,
+                                  final Ui.Screen screen,
+                                  String path) {
+        screen.info("Please wait.");
+        ApiClient.post(act, path, new JSONObject(),
+            new ApiClient.Callback() {
+                public void onOk(JSONObject data) {
+                    if (!act.isCurrent(screen)) return;
+                    screen.info(ApiClient.s(data, "message"));
+                    act.announceCurrent(ApiClient.s(data, "message"));
+                    act.replaceCurrent(reports(act));
+                }
+                public void onError(ApiClient.ApiException e) {
+                    if (!act.isCurrent(screen)) return;
+                    if (!handle401(act, e)) {
+                        screen.err(e.getMessage());
+                    }
+                }
+            });
     }
 
     public static Ui.Screen chatThreads(final MainActivity act) {
@@ -4226,7 +4393,11 @@ public final class AdminScreens {
             tag = ApiClient.b(identity, "showAdminTag")
                 ? ", Admin tag on" : ", ordinary member";
         }
-        return ApiClient.s(a, "email") + Presence.suffix(a) + ", "
+        String presence = Presence.suffix(a);
+        if (presence.isEmpty()) {
+            presence = ", online status not known yet";
+        }
+        return ApiClient.s(a, "email") + presence + ", "
             + ("owner".equals(ApiClient.s(a, "role")) ? "owner" : "team admin")
             + ", " + ("disabled".equals(ApiClient.s(a, "status"))
                 ? "disabled" : "active") + tag;
@@ -4289,12 +4460,17 @@ public final class AdminScreens {
             + (memberEmail.isEmpty() ? "" : ", " + memberEmail)
             + (memberStatus.isEmpty() ? "" : ", " + memberStatus));
         final boolean tagOn = ApiClient.b(identity, "showAdminTag");
+        String tagLabel = ApiClient.s(identity, "tagLabel");
+        if (tagLabel.isEmpty()) {
+            tagLabel = "owner".equals(ApiClient.s(admin, "role"))
+                ? "Owner" : "Admin";
+        }
         screen.line(tagOn
-            ? "Admin tag: on. Members see Admin with this name, and "
-                + "this admin's own profile changes apply at once."
-            : "Admin tag: off. This admin shows as an ordinary "
+            ? "Tag: on. Members see " + tagLabel + " with this name, "
+                + "and this admin's own profile changes apply at once."
+            : "Tag: off. This admin shows as an ordinary "
                 + "member, and profile changes need approval.");
-        screen.button((tagOn ? "Turn Admin tag off, " : "Turn Admin tag on, ")
+        screen.button((tagOn ? "Turn tag off, " : "Turn tag on, ")
                 + email, new Ui.Action() {
             public void run() {
                 identityAct(act, screen, "/api/admin/admins/"
@@ -4450,6 +4626,89 @@ public final class AdminScreens {
                 if (!handle401(act, e)) screen.err(e.getMessage());
             }
         });
+    }
+
+
+    /** Owner-only Admin activity log: newest first, one swipe per
+     *  entry, 50 per page. Team admins never see this button and
+     *  the server refuses them; nobody can delete entries. */
+    public static Ui.Screen activityLog(final MainActivity act) {
+        final Ui.Screen screen = new Ui.Screen(act,
+            "Admin activity log");
+        screen.hint("Owner only. Admin actions, newest first. "
+            + "Entries cannot be deleted by the admin team. "
+            + "Kept for one year. Actions can be checked here; "
+            + "any ban for a false accusation or false report "
+            + "is the owner's decision, never automatic.");
+        final int[] page = {1};
+        final android.widget.LinearLayout listBox =
+            new android.widget.LinearLayout(act);
+        listBox.setOrientation(android.widget.LinearLayout.VERTICAL);
+        screen.add(listBox);
+        final android.widget.TextView pageLine = Ui.lineText(act, "");
+        screen.add(pageLine);
+        final Ui.Action load = new Ui.Action() {
+            public void run() {
+                screen.info("Loading. Please wait.");
+                ApiClient.get(act,
+                    "/api/admin/activity-log?page=" + page[0], true,
+                    new ApiClient.Callback() {
+                        public void onOk(JSONObject data) {
+                            if (!act.isCurrent(screen)) return;
+                            listBox.removeAllViews();
+                            JSONArray arr =
+                                ApiClient.arr(data, "entries");
+                            int total = data.optInt("total", 0);
+                            if (arr.length() == 0) {
+                                addLine(act, listBox,
+                                    "No admin activity yet.");
+                            }
+                            for (int i = 0; i < arr.length(); i++) {
+                                JSONObject e = arr.optJSONObject(i);
+                                if (e == null) continue;
+                                String type = ApiClient.s(e, "type")
+                                    .replace('_', ' ');
+                                String detail =
+                                    ApiClient.s(e, "detail");
+                                addLine(act, listBox,
+                                    ApiClient.fmtDate(
+                                        ApiClient.s(e, "createdAt"))
+                                    + ": " + type
+                                    + (detail.isEmpty() ? ""
+                                        : ". " + detail));
+                            }
+                            int pages = Math.max(1,
+                                (total + 49) / 50);
+                            pageLine.setText(Ui.pageLine(page[0],
+                                pages, total, "entries"));
+                            screen.info("");
+                            screen.announce("Admin activity log. "
+                                + pageLine.getText() + ".");
+                        }
+                        public void onError(
+                                ApiClient.ApiException e) {
+                            if (!act.isCurrent(screen)) return;
+                            if (!handle401(act, e)) {
+                                screen.err(e.getMessage());
+                            }
+                        }
+                    });
+            }
+        };
+        screen.button("Previous page", new Ui.Action() {
+            public void run() {
+                if (page[0] > 1) { page[0]--; load.run(); }
+            }
+        });
+        screen.button("Next page", new Ui.Action() {
+            public void run() { page[0]++; load.run(); }
+        });
+        screen.placeStatus();
+        screen.button("Back", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        load.run();
+        return screen;
     }
 
     public static Ui.Screen team(final MainActivity act) {
