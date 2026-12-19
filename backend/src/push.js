@@ -405,6 +405,9 @@ export function pushDataPayload(input = {}) {
     name: input.name, message: input.message,
     title: input.title, body: input.body,
     messageId: input.messageId, senderId: input.senderId,
+    chat: input.chat, matchId: input.matchId, seq: input.seq,
+    status: input.status, scoreText: input.scoreText,
+    commentary: input.commentary,
     createdAt: input.createdAt, version: input.version,
     app: input.app,
   };

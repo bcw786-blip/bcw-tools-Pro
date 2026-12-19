@@ -22,6 +22,7 @@ import java.util.Date;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Locale;
 import java.util.Set;
 import java.util.TimeZone;
@@ -3027,10 +3028,56 @@ public final class PublicScreens {
         };
         handler.postDelayed(poll[0],
                     PushClient.chatPollIntervalMs(act, 8000));
+        // Direct push-payload update for this open chat only:
+        // append in place, focus/scroll untouched; a voice note
+        // (no playable data in payload) triggers one catch-up.
+        final PushClient.ChatPushHandler pushHandler =
+            new PushClient.ChatPushHandler() {
+                public boolean apply(Map<String, String> data) {
+                    String kind = data.get("kind");
+                    boolean mine = publicRoom
+                        ? "public_chat".equals(kind)
+                        : "admin_reply".equals(kind);
+                    if (!mine || state.stopped || !state.loaded
+                            || !act.isCurrent(screen)) return false;
+                    String bodyText = data.get("message");
+                    if (bodyText == null) bodyText = "";
+                    if ("Voice note".equals(bodyText)) {
+                        fetchNew.run();
+                        return true;
+                    }
+                    try {
+                        JSONObject m = new JSONObject();
+                        m.put("id", data.containsKey("messageId")
+                            ? data.get("messageId") : "");
+                        m.put("name", data.containsKey("name")
+                            ? data.get("name") : "Member");
+                        m.put("body", bodyText);
+                        m.put("createdAt",
+                            data.containsKey("createdAt")
+                                ? data.get("createdAt") : "");
+                        if (!publicRoom) {
+                            m.put("senderType", "admin");
+                            m.put("senderLabel",
+                                data.containsKey("name")
+                                    ? data.get("name")
+                                    : "Admin team");
+                        }
+                        appendMessages(act, screen, notice,
+                            publicRoom, single(m), true);
+                    } catch (Exception e) { fetchNew.run(); }
+                    handler.removeCallbacks(poll[0]);
+                    handler.postDelayed(poll[0],
+                        PushClient.chatPollIntervalMs(act, 8000));
+                    return true;
+                }
+            };
+        PushClient.registerChatPush(pushHandler);
         screen.onHide = new Runnable() {
             public void run() {
                 state.stopped = true;
                 handler.removeCallbacks(poll[0]);
+                PushClient.unregisterChatPush(pushHandler);
                 if (state.voice != null) state.voice.cleanup();
                 screenState.remove(screen);
             }
@@ -3038,6 +3085,7 @@ public final class PublicScreens {
         screen.onResume = new Runnable() {
             public void run() {
                 state.stopped = false;
+                PushClient.registerChatPush(pushHandler);
                 screenState.put(screen, state);
                 if (state.voice != null) state.voice.refresh();
                 handler.removeCallbacks(poll[0]);

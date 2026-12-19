@@ -109,6 +109,17 @@ public final class CricketAdmin {
         screen.line("Contact number: "
             + ApiClient.s(r, "contactPhone"));
         screen.line("Event managers and scorers: " + managersText(r));
+        if (!ApiClient.s(r, "rules").isEmpty()
+                || !ApiClient.s(r, "rulesDescription").isEmpty()) {
+            screen.line("Event rules: "
+                + (!ApiClient.s(r, "rules").isEmpty()
+                    ? ApiClient.s(r, "rules")
+                    : ApiClient.s(r, "rulesDescription")));
+        }
+        if (ApiClient.i(r, "defaultOvers") > 0) {
+            screen.line("Default overs: total "
+                + ApiClient.i(r, "defaultOvers") + " overs");
+        }
         if (!ApiClient.s(r, "description").isEmpty()) {
             screen.line("Description: "
                 + ApiClient.s(r, "description"));
@@ -134,6 +145,14 @@ public final class CricketAdmin {
         }
         JSONArray matches = ApiClient.arr(r, "matches");
         screen.subheading("Matches");
+        if (matches.length() == 0) {
+            screen.line("No matches in this request yet. "
+                + "A manager can add matches later.");
+        }
+        if (matches.length() == 0) {
+            screen.line("No match schedule given yet. Managers can "
+                + "add matches after approval.");
+        }
         for (int idx = 0; idx < matches.length(); idx++) {
             JSONObject m = matches.optJSONObject(idx);
             if (m == null) continue;

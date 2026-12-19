@@ -15,6 +15,7 @@ import android.widget.EditText;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -3385,10 +3386,48 @@ public final class AdminScreens {
         };
         handler.postDelayed(poll[0],
                     PushClient.chatPollIntervalMs(act, 10000));
+        final PushClient.ChatPushHandler pushHandler =
+            new PushClient.ChatPushHandler() {
+                public boolean apply(Map<String, String> data) {
+                    if (!"admin_thread".equals(data.get("kind"))
+                            || state.stopped
+                            || !act.isCurrent(screen)) return false;
+                    String group = data.get("group");
+                    if (group == null
+                            || !group.equals(
+                                "admin-thread:" + userId)) {
+                        return false;
+                    }
+                    String bodyText = data.get("message");
+                    if (bodyText == null) bodyText = "";
+                    if ("Voice note".equals(bodyText)) {
+                        fetchNew.run();
+                        return true;
+                    }
+                    try {
+                        JSONObject m = new JSONObject();
+                        m.put("id", data.containsKey("messageId")
+                            ? data.get("messageId") : "");
+                        m.put("body", bodyText);
+                        m.put("createdAt",
+                            data.containsKey("createdAt")
+                                ? data.get("createdAt") : "");
+                        m.put("senderType", "user");
+                        appendThreadMessages(act, screen, anchor,
+                            userName, single(m), true);
+                    } catch (Exception e) { fetchNew.run(); }
+                    handler.removeCallbacks(poll[0]);
+                    handler.postDelayed(poll[0],
+                        PushClient.chatPollIntervalMs(act, 10000));
+                    return true;
+                }
+            };
+        PushClient.registerChatPush(pushHandler);
         screen.onHide = new Runnable() {
             public void run() {
                 state.stopped = true;
                 handler.removeCallbacks(poll[0]);
+                PushClient.unregisterChatPush(pushHandler);
                 if (state.voice != null) state.voice.cleanup();
                 threadState.remove(screen);
             }
@@ -3396,6 +3435,7 @@ public final class AdminScreens {
         screen.onResume = new Runnable() {
             public void run() {
                 state.stopped = false;
+                PushClient.registerChatPush(pushHandler);
                 threadState.put(screen, state);
                 if (state.voice != null) state.voice.refresh();
                 handler.removeCallbacks(poll[0]);

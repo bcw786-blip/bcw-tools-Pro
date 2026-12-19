@@ -1,14 +1,22 @@
 package __PACKAGE__;
 
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.MotionEvent;
+import android.view.View;
 import android.widget.Button;
 import android.widget.CheckBox;
+import android.widget.CompoundButton;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -34,12 +42,32 @@ public final class Cricket {
     // cricket screen registers itself; PushClient calls onPush.
     private static Runnable pushRefresh;
     private static String pushMatchId = "";
+    public interface PushUpdate { boolean apply(Map<String, String> data); }
+    private static PushUpdate pushUpdate;
+    private static final TextView[] liveLineHolder = {null};
+    private static final TextView[] scoreLineHolder = {null};
+    private static final LinearLayout[] ballsBoxHolder = {null};
+    private static Runnable manualRefresh;
+    private static Runnable resetFallback;
 
     public static boolean onPush(String matchId) {
+        return onPush(matchId, null);
+    }
+    public static boolean onPush(String matchId,
+                                 Map<String, String> data) {
         if (pushRefresh == null) return false;
         if (matchId != null && !matchId.isEmpty()
                 && !pushMatchId.isEmpty()
                 && !matchId.equals(pushMatchId)) return false;
+        // Latest score/ball rides in the push: apply in place when
+        // the sequence is consecutive; any gap falls back to fetch.
+        if (data != null && pushUpdate != null
+                && matchId != null && matchId.equals(pushMatchId)
+                && pushUpdate.apply(data)) {
+            if (resetFallback != null) resetFallback.run();
+            return true;
+        }
+        if (resetFallback != null) resetFallback.run();
         pushRefresh.run();
         return true;
     }
@@ -51,6 +79,7 @@ public final class Cricket {
         if (pushRefresh == refresh) {
             pushRefresh = null;
             pushMatchId = "";
+            pushUpdate = null;
         }
     }
 
@@ -160,16 +189,48 @@ public final class Cricket {
         } else if ("completed".equals(status)) {
             sb.append(", completed. ")
               .append(ApiClient.s(m, "resultText"));
+            if (!ApiClient.s(m, "endDescription").isEmpty()) {
+                sb.append(". ").append(ApiClient.s(m, "endDescription"));
+            }
         } else if ("scheduled".equals(status)) {
-            sb.append(", upcoming, ").append(ApiClient.s(m, "date"))
+            sb.append(", upcoming");
+            if (ApiClient.b(m, "delayed")) sb.append(", delayed");
+            sb.append(", ").append(ApiClient.s(m, "date"))
               .append(", ").append(ApiClient.s(m, "time"));
             if (!ApiClient.s(m, "venue").isEmpty()) {
                 sb.append(", ").append(ApiClient.s(m, "venue"));
             }
             sb.append(", total ").append(ApiClient.i(m, "overs"))
               .append(" overs");
+            if (!ApiClient.s(m, "scheduleNote").isEmpty()) {
+                sb.append(". Schedule note: ")
+                  .append(ApiClient.s(m, "scheduleNote"));
+            }
         } else {
             sb.append(", ").append(status.replace('_', ' '));
+            if (!ApiClient.s(m, "endDescription").isEmpty()) {
+                sb.append(". ").append(ApiClient.s(m, "endDescription"));
+            }
+        }
+        if (ApiClient.i(m, "adjustedTarget") > 0) {
+            sb.append(". Rain adjusted target, total ")
+              .append(ApiClient.i(m, "adjustedTarget"))
+              .append(" runs");
+            if (ApiClient.i(m, "adjustedOvers") > 0) {
+                sb.append(" in total ")
+                  .append(ApiClient.i(m, "adjustedOvers"))
+                  .append(" overs");
+            }
+        }
+        if (!rainNote(m).isEmpty()) {
+            sb.append(". Rain adjustment: ").append(rainNote(m));
+        }
+        if (ApiClient.b(m, "delayed")
+                && !"scheduled".equals(status)) {
+            sb.append(". Delayed");
+            if (!ApiClient.s(m, "scheduleNote").isEmpty()) {
+                sb.append(": ").append(ApiClient.s(m, "scheduleNote"));
+            }
         }
         return sb.toString();
     }
@@ -220,6 +281,17 @@ public final class Cricket {
             }
         };
         registerPush(matchId, refresh);
+        if (matchId != null && !matchId.isEmpty()) {
+            // Push is primary: this timer is only a 90-second
+            // catch-up if no push/update arrives; every push
+            // update resets it (see onPush).
+            resetFallback = new Runnable() {
+                public void run() {
+                    handler.removeCallbacks(poll[0]);
+                    handler.postDelayed(poll[0], intervalMs);
+                }
+            };
+        }
         handler.postDelayed(poll[0], intervalMs);
     }
 
@@ -253,7 +325,7 @@ public final class Cricket {
             }
         };
         backButton(act, screen);
-        startPolling(act, screen, "", refresh, 15000);
+        startPolling(act, screen, "", refresh, 30000);
         refresh.run();
         return screen;
     }
@@ -359,17 +431,77 @@ public final class Cricket {
             }
         };
         backButton(act, screen);
-        startPolling(act, screen, "", refresh, 15000);
+        startPolling(act, screen, "", refresh, 30000);
         refresh.run();
         return screen;
     }
     private static void paintEvent(final MainActivity act,
             final Ui.Screen screen, LinearLayout body, JSONObject data) {
         body.removeAllViews();
-        JSONObject e = ApiClient.obj(data, "event");
+        final JSONObject e = ApiClient.obj(data, "event");
+        final String eventId = ApiClient.s(e, "id");
         addSub(act, body, ApiClient.s(e, "name"));
         if (!ApiClient.s(e, "description").isEmpty()) {
             addLine(act, body, ApiClient.s(e, "description"));
+        }
+        if (ApiClient.i(e, "defaultOvers") > 0) {
+            addLine(act, body, "Default overs: total "
+                + ApiClient.i(e, "defaultOvers")
+                + " overs for each match");
+        }
+        if (!eventRules(e).isEmpty()) {
+            addSub(act, body, "Event rules");
+            addLine(act, body, eventRules(e));
+        }
+        final JSONArray managers = ApiClient.arr(data, "managers");
+        if (managers.length() > 0) {
+            addSub(act, body, "Event managers and scorers");
+            for (int idx = 0; idx < managers.length(); idx++) {
+                JSONObject manager = managers.optJSONObject(idx);
+                if (manager == null) continue;
+                addLine(act, body, ApiClient.s(manager, "name"));
+            }
+        }
+        addAwardLines(act, body, "Player of the Tournament",
+            awardObject(data, e, "playerOfTournament"));
+        if (ApiClient.b(data, "isManager")) {
+            addSub(act, body, "Event manager");
+            addLine(act, body, "You are a manager of this event. "
+                + "You can add matches, manage managers and "
+                + "choose the Player of the Tournament.");
+            addButton(screen, body, "Add a match", new Ui.Action() {
+                public void run() {
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return addMatchScreen(act, eventId, data);
+                        }
+                    });
+                }
+            });
+            addButton(screen, body, "Manage managers, total "
+                + managers.length() + " managers", new Ui.Action() {
+                public void run() {
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return manageManagersScreen(act, eventId,
+                                data);
+                        }
+                    });
+                }
+            });
+            addButton(screen, body, awardButtonLabel(
+                    "Player of the Tournament",
+                    awardObject(data, e, "playerOfTournament")),
+                new Ui.Action() {
+                    public void run() {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return playerOfTournamentScreen(
+                                    act, data);
+                            }
+                        });
+                    }
+                });
         }
         JSONArray live = ApiClient.arr(data, "liveMatches");
         addSub(act, body, "Live matches");
@@ -385,13 +517,51 @@ public final class Cricket {
         if (completed.length() == 0) {
             addLine(act, body, "No completed match yet.");
         } else matchButtons(act, screen, body, completed);
-        addSub(act, body, "Teams and points");
         JSONArray teams = ApiClient.arr(data, "teams");
+        addSub(act, body, "Points table");
+        if (teams.length() == 0) {
+            addLine(act, body, "No team in the points table yet.");
+        }
+        // Table order: points, then net run rate, then wins.
+        List<JSONObject> table = new ArrayList<JSONObject>();
+        for (int idx = 0; idx < teams.length(); idx++) {
+            JSONObject team = teams.optJSONObject(idx);
+            if (team != null) table.add(team);
+        }
+        java.util.Collections.sort(table,
+            new java.util.Comparator<JSONObject>() {
+                public int compare(JSONObject a, JSONObject b) {
+                    int byPoints = ApiClient.i(b, "points")
+                        - ApiClient.i(a, "points");
+                    if (byPoints != 0) return byPoints;
+                    double byNrr = nrrValue(b) - nrrValue(a);
+                    if (byNrr > 0) return 1;
+                    if (byNrr < 0) return -1;
+                    return ApiClient.i(b, "won")
+                        - ApiClient.i(a, "won");
+                }
+            });
+        for (int idx = 0; idx < table.size(); idx++) {
+            JSONObject team = table.get(idx);
+            // One swipe stop speaks the whole team row.
+            addLine(act, body, "Position " + (idx + 1) + ", "
+                + ApiClient.s(team, "name")
+                + ", total " + ApiClient.i(team, "points")
+                + " points"
+                + ", played total " + ApiClient.i(team, "played")
+                + ", won total " + ApiClient.i(team, "won")
+                + ", lost total " + ApiClient.i(team, "lost")
+                + ", tied total " + ApiClient.i(team, "tied")
+                + ", no result total "
+                + ApiClient.i(team, "noResult")
+                + ", " + nrrText(team));
+        }
+        addStatsSection(act, body, data);
+        addSub(act, body, "Teams and players");
         for (int idx = 0; idx < teams.length(); idx++) {
             JSONObject t = teams.optJSONObject(idx);
             if (t == null) continue;
-            addLine(act, body, ApiClient.s(t, "name") + ", total "
-                + ApiClient.i(t, "points") + " points");
+            addLine(act, body, ApiClient.s(t, "name"));
             JSONArray players = ApiClient.arr(t, "players");
             StringBuilder names = new StringBuilder();
             for (int p = 0; p < players.length(); p++) {
@@ -409,6 +579,249 @@ public final class Cricket {
         }
     }
 
+    // ---------- event manager: add one match ----------
+    public static Ui.Screen addMatchScreen(final MainActivity act,
+            final String eventId, final JSONObject data) {
+        final JSONObject e = ApiClient.obj(data, "event");
+        final Ui.Screen screen = new Ui.Screen(act, "Add a match");
+        screen.hint("Tap each team choice to change it. Overs are "
+            + "filled with the event default; change them only if "
+            + "this match is different.");
+        final Selector teamA = new Selector("Team one");
+        final Selector teamB = new Selector("Team two");
+        JSONArray teams = ApiClient.arr(data, "teams");
+        for (int idx = 0; idx < teams.length(); idx++) {
+            JSONObject t = teams.optJSONObject(idx);
+            if (t == null) continue;
+            teamA.add(ApiClient.s(t, "id"), ApiClient.s(t, "name"));
+            teamB.add(ApiClient.s(t, "id"), ApiClient.s(t, "name"));
+        }
+        if (teamB.ids.size() > 1) teamB.index = 1;
+        teamA.attach(screen);
+        teamB.attach(screen);
+        final EditText date = screen.field("Match date",
+            Ui.INPUT_TEXT, "Example: 2026-12-25");
+        final EditText time = screen.field("Match time",
+            Ui.INPUT_TEXT, "Example: 10:00");
+        final EditText overs = screen.field("Overs", Ui.INPUT_NUMBER);
+        int defaultOvers = ApiClient.i(e, "defaultOvers");
+        overs.setText(String.valueOf(defaultOvers > 0
+            ? defaultOvers : 20));
+        final EditText venue = screen.field("Venue, optional",
+            Ui.INPUT_TEXT);
+        final Button[] save = new Button[1];
+        save[0] = screen.button("Add this match", new Ui.Action() {
+            public void run() {
+                if (teamA.id().isEmpty() || teamB.id().isEmpty()) {
+                    screen.err("This event has no teams to choose.");
+                    return;
+                }
+                if (teamA.id().equals(teamB.id())) {
+                    screen.err("Choose two different teams.");
+                    return;
+                }
+                if (trim(date).isEmpty() || trim(time).isEmpty()) {
+                    screen.err("Write the match date and time.");
+                    return;
+                }
+                int oversValue = parsePositive(overs);
+                if (oversValue < 1) {
+                    screen.err("Write overs as a number, "
+                        + "for example 20.");
+                    return;
+                }
+                screen.busy(save[0], true);
+                ApiClient.post(act, "/api/cricket/events/"
+                    + ApiClient.enc(eventId) + "/matches",
+                    ApiClient.body(
+                        "teamAId", teamA.id(),
+                        "teamBId", teamB.id(),
+                        "date", trim(date),
+                        "time", trim(time),
+                        "overs", oversValue,
+                        "venue", trim(venue)),
+                    new ApiClient.Callback() {
+                        public void onOk(JSONObject out) {
+                            if (!act.isCurrent(screen)) return;
+                            act.navBack();
+                            String message = ApiClient.s(out, "message");
+                            act.announceCurrent(message.isEmpty()
+                                ? "Match added." : message);
+                        }
+                        public void onError(ApiClient.ApiException ex) {
+                            if (!act.isCurrent(screen)) return;
+                            screen.busy(save[0], false);
+                            screen.err(ex.getMessage());
+                        }
+                    });
+            }
+        });
+        backButton(act, screen);
+        return screen;
+    }
+
+    // ---------- event manager: add / remove managers ----------
+    public static Ui.Screen manageManagersScreen(
+            final MainActivity act, final String eventId,
+            final JSONObject data) {
+        final Ui.Screen screen = new Ui.Screen(act, "Manage managers");
+        final JSONArray managers = ApiClient.arr(data, "managers");
+        screen.line("Total " + managers.length()
+            + " managers and scorers for this event.");
+        screen.hint("To add a manager, write the BCW account email, "
+            + "check it, listen to the name, then confirm. "
+            + "To remove a manager, tap remove and tap again "
+            + "to confirm.");
+        for (int idx = 0; idx < managers.length(); idx++) {
+            final JSONObject manager = managers.optJSONObject(idx);
+            if (manager == null) continue;
+            final String managerId = ApiClient.s(manager, "id");
+            final String managerEmail = ApiClient.s(manager, "email");
+            String label = ApiClient.s(manager, "name");
+            if (!managerEmail.isEmpty()) label += ", " + managerEmail;
+            screen.line(label);
+            final boolean[] confirm = {false};
+            final Button[] remove = new Button[1];
+            remove[0] = screen.button("Remove manager "
+                + ApiClient.s(manager, "name"), new Ui.Action() {
+                public void run() {
+                    if (!confirm[0]) {
+                        confirm[0] = true;
+                        Ui.relabel(remove[0], "Tap again to confirm "
+                            + "remove manager "
+                            + ApiClient.s(manager, "name"));
+                        return;
+                    }
+                    screen.busy(remove[0], true);
+                    JSONObject body = ApiClient.body(
+                        "action", "remove");
+                    try {
+                        if (!managerId.isEmpty()) {
+                            body.put("userId", managerId);
+                        }
+                        if (!managerEmail.isEmpty()) {
+                            body.put("email", managerEmail);
+                        }
+                    } catch (Exception ignored) {}
+                    ApiClient.post(act, "/api/cricket/events/"
+                        + ApiClient.enc(eventId) + "/managers", body,
+                        new ApiClient.Callback() {
+                            public void onOk(JSONObject out) {
+                                if (!act.isCurrent(screen)) return;
+                                refreshManageManagers(act, screen,
+                                    eventId, "Manager removed: "
+                                    + ApiClient.s(manager, "name")
+                                    + ".");
+                            }
+                            public void onError(
+                                    ApiClient.ApiException ex) {
+                                if (!act.isCurrent(screen)) return;
+                                screen.busy(remove[0], false);
+                                screen.err(ex.getMessage());
+                            }
+                        });
+                }
+            });
+        }
+        screen.subheading("Add a manager");
+        final EditText email = screen.field(
+            "Manager BCW account email", Ui.INPUT_EMAIL);
+        final TextView found = screen.line(
+            "No email checked yet.");
+        final String[] confirmedEmail = {""};
+        final String[] confirmedName = {""};
+        final Button[] add = new Button[1];
+        final Button[] check = new Button[1];
+        check[0] = screen.button("Check this email", new Ui.Action() {
+            public void run() {
+                final String value = trim(email);
+                if (value.isEmpty() || !value.contains("@")) {
+                    screen.err("Write the manager email first.");
+                    return;
+                }
+                confirmedEmail[0] = "";
+                confirmedName[0] = "";
+                add[0].setVisibility(View.GONE);
+                lookupManager(act, screen, check[0], value,
+                    new LookupDone() {
+                        public void run(String name, String foundEmail) {
+                            confirmedName[0] = name;
+                            confirmedEmail[0] = foundEmail;
+                            found.setText("Found: " + name + ", "
+                                + foundEmail + ". Tap Add this "
+                                + "manager to confirm.");
+                            Ui.relabel(add[0], "Add this manager, "
+                                + name);
+                            add[0].setVisibility(View.VISIBLE);
+                            screen.announce("Found: " + name + ", "
+                                + foundEmail + ". Tap Add this "
+                                + "manager to confirm.");
+                        }
+                    });
+            }
+        });
+        screen.button("Clear email", new Ui.Action() {
+            public void run() {
+                email.setText("");
+                confirmedEmail[0] = "";
+                confirmedName[0] = "";
+                found.setText("No email checked yet.");
+                add[0].setVisibility(View.GONE);
+                screen.announce("Email cleared.");
+            }
+        });
+        add[0] = screen.button("Add this manager", new Ui.Action() {
+            public void run() {
+                if (confirmedEmail[0].isEmpty()) {
+                    screen.err("Check the email first and listen "
+                        + "to the name.");
+                    return;
+                }
+                screen.busy(add[0], true);
+                ApiClient.post(act, "/api/cricket/events/"
+                    + ApiClient.enc(eventId) + "/managers",
+                    ApiClient.body("action", "add",
+                        "email", confirmedEmail[0]),
+                    new ApiClient.Callback() {
+                        public void onOk(JSONObject out) {
+                            if (!act.isCurrent(screen)) return;
+                            refreshManageManagers(act, screen, eventId,
+                                "Manager added: " + confirmedName[0]
+                                + ".");
+                        }
+                        public void onError(ApiClient.ApiException ex) {
+                            if (!act.isCurrent(screen)) return;
+                            screen.busy(add[0], false);
+                            screen.err(ex.getMessage());
+                        }
+                    });
+            }
+        });
+        add[0].setVisibility(View.GONE);
+        backButton(act, screen);
+        return screen;
+    }
+    private static void refreshManageManagers(final MainActivity act,
+            final Ui.Screen from, final String eventId,
+            final String announce) {
+        ApiClient.get(act, "/api/cricket/events/"
+            + ApiClient.enc(eventId), true,
+            new ApiClient.Callback() {
+                public void onOk(JSONObject data) {
+                    if (!act.isCurrent(from)) return;
+                    act.replaceCurrent(manageManagersScreen(act,
+                        eventId, data));
+                    act.announceCurrent(announce);
+                }
+                public void onError(ApiClient.ApiException e) {
+                    if (!act.isCurrent(from)) return;
+                    act.navBack();
+                    act.announceCurrent(announce);
+                }
+            });
+    }
+
+
     // ---------- match detail / history ----------
     public static Ui.Screen match(final MainActivity act,
                                   final String matchId) {
@@ -417,25 +830,111 @@ public final class Cricket {
         body.addView(Ui.loadingText(act));
         final String[] signature = {""};
         final int[] lastSeq = {-1};
+        final int[] knownVersion = {0};
+        liveLineHolder[0] = null;
+        scoreLineHolder[0] = null;
+        ballsBoxHolder[0] = null;
+        final long[] lastManualMs = {0};
+        final boolean[] manualPending = {false};
+        pushUpdate = new PushUpdate() {
+            public boolean apply(Map<String, String> data) {
+                try {
+                    int seq = Integer.parseInt(
+                        data.containsKey("seq") ? data.get("seq") : "0");
+                    int version = Integer.parseInt(data.containsKey(
+                        "version") ? data.get("version") : "0");
+                    if (seq <= 0 || lastSeq[0] < 0
+                            || seq != lastSeq[0] + 1) return false;
+                    lastSeq[0] = seq;
+                    if (version > 0) knownVersion[0] = version;
+                    String text = (data.containsKey("commentary")
+                            ? data.get("commentary") : "")
+                        + (data.containsKey("scoreText")
+                            && !data.get("scoreText").isEmpty()
+                            ? " " + data.get("scoreText") + "." : "");
+                    if (liveLineHolder[0] != null) {
+                        liveLineHolder[0].setText("Latest: " + text);
+                        liveLineHolder[0].setVisibility(
+                            android.view.View.VISIBLE);
+                    }
+                    String score = data.containsKey("scoreText")
+                        ? data.get("scoreText") : "";
+                    if (!score.isEmpty()
+                            && scoreLineHolder[0] != null) {
+                        scoreLineHolder[0].setText(score);
+                    }
+                    // Newest ball goes on top, older balls stay
+                    // below; existing views (and TalkBack focus /
+                    // reading position) are not rebuilt or moved.
+                    if (ballsBoxHolder[0] != null) {
+                        LinearLayout box = ballsBoxHolder[0];
+                        if (box.getChildCount() == 1
+                                && box.getChildAt(0)
+                                    instanceof TextView
+                                && "No ball recorded yet.".equals(
+                                    ((TextView) box.getChildAt(0))
+                                        .getText().toString())) {
+                            box.removeAllViews();
+                        }
+                        TextView line = Ui.lineText(act, text);
+                        box.addView(line, 0);
+                    }
+                    screen.announce(text);
+                    return true;
+                } catch (Exception e) { return false; }
+            }
+        };
         final Runnable refresh = new Runnable() {
             public void run() {
+                final boolean manual = manualPending[0];
+                manualPending[0] = false;
                 ApiClient.get(act, "/api/cricket/matches/"
-                    + ApiClient.enc(matchId), true,
+                    + ApiClient.enc(matchId)
+                    + (knownVersion[0] > 0
+                        ? "?known_version=" + knownVersion[0]
+                            + (manual ? "&manual=1" : "")
+                        : (manual ? "?manual=1" : "")), true,
                     new ApiClient.Callback() {
                         public void onOk(JSONObject data) {
                             if (!act.isCurrent(screen)) return;
+                            if (ApiClient.b(data, "unchanged")) {
+                                if (manual) screen.announce(
+                                    "Score is already up to date.");
+                                return;
+                            }
                             JSONArray balls = ApiClient.arr(data, "balls");
                             int seq = balls.length() > 0
                                 ? ApiClient.i(balls.optJSONObject(0), "seq")
                                 : 0;
-                            String sig = ApiClient.i(
-                                ApiClient.obj(data, "match"), "version")
+                            JSONObject mm = ApiClient.obj(data,
+                                "match");
+                            String sig = ApiClient.i(mm, "version")
                                 + ":" + seq + ":"
-                                + ApiClient.b(data, "following");
+                                + ApiClient.b(data, "following")
+                                + ":" + ApiClient.s(mm, "status")
+                                + ":" + ApiClient.s(mm, "date")
+                                + ApiClient.s(mm, "time")
+                                + ApiClient.s(mm, "venue")
+                                + ApiClient.i(mm, "overs")
+                                + ApiClient.b(mm, "delayed")
+                                + ApiClient.s(mm, "scheduleNote")
+                                + ApiClient.s(mm, "endDescription")
+                                + ApiClient.s(mm, "substituteNote")
+                                + ApiClient.i(mm, "adjustedOvers")
+                                + ApiClient.i(mm, "adjustedTarget")
+                                + rainNote(mm)
+                                + summaryText(data, mm)
+                                + (balls.length() > 0
+                                    ? ApiClient.s(
+                                        balls.optJSONObject(0),
+                                        "customCommentary") : "");
                             if (sig.equals(signature[0])) return;
                             boolean first = signature[0].isEmpty();
                             signature[0] = sig;
+                            knownVersion[0] = ApiClient.i(mm, "version");
                             paintMatch(act, screen, body, data);
+                            if (manual) screen.announce(
+                                "Score refreshed.");
                             if (!first && seq > lastSeq[0]
                                     && balls.length() > 0) {
                                 JSONObject latest = balls.optJSONObject(0);
@@ -443,7 +942,7 @@ public final class Cricket {
                                     ApiClient.obj(data, "match"), "status");
                                 if (ApiClient.b(latest, "isWicket")
                                         || ApiClient.i(latest,
-                                            "runsOffBat") == 6
+                                            "physicalRunsOffBat") == 6
                                         || "completed".equals(status)) {
                                     screen.announce(ApiClient.s(
                                         latest, "commentary"));
@@ -452,6 +951,16 @@ public final class Cricket {
                             lastSeq[0] = seq;
                         }
                         public void onError(ApiClient.ApiException e) {
+                            if (manual && act.isCurrent(screen)
+                                    && !signature[0].isEmpty()) {
+                                // Cached score stays on screen.
+                                screen.announce(e.status == 429
+                                    ? "Score is already up to date. "
+                                        + "Please wait a little "
+                                        + "before refreshing again."
+                                    : "Could not refresh. Showing "
+                                        + "the last score.");
+                            }
                             if (act.isCurrent(screen)
                                     && signature[0].isEmpty()) {
                                 body.removeAllViews();
@@ -462,8 +971,47 @@ public final class Cricket {
                     });
             }
         };
+        manualRefresh = new Runnable() {
+            public void run() {
+                long now = System.currentTimeMillis();
+                if (!signature[0].isEmpty()
+                        && now - lastManualMs[0] < 30000) {
+                    screen.announce("Score is already up to date. "
+                        + "Please wait a little before "
+                        + "refreshing again.");
+                    return;
+                }
+                lastManualMs[0] = now;
+                manualPending[0] = true;
+                refresh.run();
+            }
+        };
+        // Pull down from the top to refresh; the accessible
+        // Refresh score button does the same for TalkBack.
+        final float[] downY = {-1};
+        final boolean[] pulled = {false};
+        screen.root.setOnTouchListener(new View.OnTouchListener() {
+            public boolean onTouch(View v, MotionEvent ev) {
+                if (ev.getAction() == MotionEvent.ACTION_DOWN) {
+                    downY[0] = ev.getRawY();
+                    pulled[0] = false;
+                } else if (ev.getAction() == MotionEvent.ACTION_MOVE
+                        && !pulled[0] && downY[0] >= 0
+                        && ev.getRawY() - downY[0] > 220) {
+                    View parent = screen.root.getParent() instanceof View
+                        ? (View) screen.root.getParent() : null;
+                    boolean atTop = !(parent instanceof ScrollView)
+                        || ((ScrollView) parent).getScrollY() <= 0;
+                    if (atTop && manualRefresh != null) {
+                        pulled[0] = true;
+                        manualRefresh.run();
+                    }
+                }
+                return false;
+            }
+        });
         backButton(act, screen);
-        startPolling(act, screen, matchId, refresh, 10000);
+        startPolling(act, screen, matchId, refresh, 90000);
         refresh.run();
         return screen;
     }
@@ -476,13 +1024,108 @@ public final class Cricket {
         final String status = ApiClient.s(m, "status");
         addSub(act, body, ApiClient.s(m, "teamA") + " versus "
             + ApiClient.s(m, "teamB"));
-        addLine(act, body, matchLabel(m));
+        scoreLineHolder[0] = Ui.lineText(act, matchLabel(m));
+        body.addView(scoreLineHolder[0]);
+        liveLineHolder[0] = Ui.lineText(act, "");
+        liveLineHolder[0].setVisibility(android.view.View.GONE);
+        body.addView(liveLineHolder[0]);
+        addButton(screen, body, "Refresh score", new Ui.Action() {
+            public void run() {
+                if (manualRefresh != null) manualRefresh.run();
+            }
+        });
         if (!ApiClient.s(m, "venue").isEmpty()) {
             addLine(act, body, "Venue: " + ApiClient.s(m, "venue"));
         }
         addLine(act, body, "Date and time: " + ApiClient.s(m, "date")
             + ", " + ApiClient.s(m, "time") + ", total "
             + ApiClient.i(m, "overs") + " overs");
+        if (ApiClient.b(m, "delayed")) {
+            addLine(act, body, "This match is delayed.");
+        }
+        if (!ApiClient.s(m, "scheduleNote").isEmpty()) {
+            addLine(act, body, "Schedule note: "
+                + ApiClient.s(m, "scheduleNote"));
+        }
+        if (!ApiClient.s(m, "substituteNote").isEmpty()) {
+            addLine(act, body, "Substitute fielder: "
+                + ApiClient.s(m, "substituteNote"));
+        }
+        final String summary = summaryText(data, m);
+        final JSONObject pom = awardObject(data, m, "playerOfMatch");
+        if (!summary.isEmpty()
+                || !awardLine("Player of the Match", pom).isEmpty()) {
+            addSub(act, body, "Match summary");
+            // One swipe stop per summary line/paragraph.
+            for (String part : fullSummary(data, m).split("\n")) {
+                if (!part.trim().isEmpty()) {
+                    addLine(act, body, part.trim());
+                }
+            }
+            addButton(screen, body, "Copy match summary",
+                new Ui.Action() {
+                    public void run() {
+                        try {
+                            ClipboardManager clipboard =
+                                (ClipboardManager) act.getSystemService(
+                                    Context.CLIPBOARD_SERVICE);
+                            clipboard.setPrimaryClip(
+                                ClipData.newPlainText(
+                                    "Match summary",
+                                    fullSummary(data, m)));
+                            screen.ok("Match summary copied. "
+                                + "You can paste it anywhere.");
+                        } catch (Exception e) {
+                            screen.err("The summary could not "
+                                + "be copied on this phone.");
+                        }
+                    }
+                });
+        } else if (!ApiClient.s(m, "endDescription").isEmpty()) {
+            addLine(act, body, "Match end description: "
+                + ApiClient.s(m, "endDescription"));
+            addButton(screen, body, "Copy match summary",
+                new Ui.Action() {
+                    public void run() {
+                        try {
+                            ClipboardManager clipboard =
+                                (ClipboardManager) act.getSystemService(
+                                    Context.CLIPBOARD_SERVICE);
+                            clipboard.setPrimaryClip(
+                                ClipData.newPlainText(
+                                    "Match summary",
+                                    fullSummary(data, m)));
+                            screen.ok("Match summary copied. "
+                                + "You can paste it anywhere.");
+                        } catch (Exception e) {
+                            screen.err("The summary could not "
+                                + "be copied on this phone.");
+                        }
+                    }
+                });
+        }
+        String pomSuggestion = awardSuggestionLine(
+            "Player of the Match", pom);
+        if (!pomSuggestion.isEmpty()) {
+            addLine(act, body, pomSuggestion);
+        }
+        if (ApiClient.i(m, "adjustedOvers") > 0
+                || ApiClient.i(m, "adjustedTarget") > 0
+                || !rainNote(m).isEmpty()) {
+            addSub(act, body, "Rain adjustment");
+            if (ApiClient.i(m, "adjustedOvers") > 0) {
+                addLine(act, body, "Rain adjusted overs: total "
+                    + ApiClient.i(m, "adjustedOvers") + " overs");
+            }
+            if (ApiClient.i(m, "adjustedTarget") > 0) {
+                addLine(act, body, "Rain adjusted target: total "
+                    + ApiClient.i(m, "adjustedTarget") + " runs");
+            }
+            if (!rainNote(m).isEmpty()) {
+                addLine(act, body, "Rain adjustment note: "
+                    + rainNote(m));
+            }
+        }
         final boolean following = ApiClient.b(data, "following");
         addButton(screen, body, following
                 ? "Live updates on. Tap to turn off"
@@ -565,20 +1208,38 @@ public final class Cricket {
             }
         }
         JSONArray balls = ApiClient.arr(data, "balls");
-        addSub(act, body, "Ball by ball commentary");
+        addSub(act, body, "Ball by ball commentary, newest first");
+        LinearLayout ballsBox = new LinearLayout(act);
+        ballsBox.setOrientation(LinearLayout.VERTICAL);
+        body.addView(ballsBox);
+        ballsBoxHolder[0] = ballsBox;
         if (balls.length() == 0) {
-            addLine(act, body, "No ball recorded yet.");
+            addLine(act, ballsBox, "No ball recorded yet.");
         }
+        final boolean isScorer = ApiClient.b(data, "isScorer");
         for (int idx = 0; idx < balls.length(); idx++) {
-            JSONObject b = balls.optJSONObject(idx);
+            final JSONObject b = balls.optJSONObject(idx);
             if (b == null) continue;
-            String line = ApiClient.s(b, "commentary");
-            if (!ApiClient.s(b, "customCommentary").isEmpty()) {
-                line += " " + ApiClient.s(b, "customCommentary");
+            String line = fullCommentary(
+                ApiClient.s(b, "commentary"),
+                ApiClient.s(b, "customCommentary"));
+            if (isScorer) {
+                addButton(screen, ballsBox, "Edit commentary, " + line,
+                    new Ui.Action() {
+                        public void run() {
+                            act.navShow(new Ui.Factory() {
+                                public Ui.Screen create() {
+                                    return commentaryScreen(act,
+                                        matchId, b);
+                                }
+                            });
+                        }
+                    });
+            } else {
+                addLine(act, ballsBox, line);
             }
-            addLine(act, body, line);
         }
-        if (ApiClient.b(data, "isScorer")) {
+        if (isScorer) {
             addSub(act, body, "Event manager and scorer");
             if ("scheduled".equals(status)) {
                 addButton(screen, body, "Start match, toss and players",
@@ -613,6 +1274,70 @@ public final class Cricket {
                     }
                 });
             }
+            if ("scheduled".equals(status)) {
+                addButton(screen, body,
+                    "Change schedule or mark delayed",
+                    new Ui.Action() {
+                        public void run() {
+                            act.navShow(new Ui.Factory() {
+                                public Ui.Screen create() {
+                                    return scheduleScreen(act, data);
+                                }
+                            });
+                        }
+                    });
+            }
+            if (!"completed".equals(status)
+                    && !"cancelled".equals(status)
+                    && !"abandoned".equals(status)) {
+                addButton(screen, body,
+                    "Rain adjustment, overs and target",
+                    new Ui.Action() {
+                        public void run() {
+                            act.navShow(new Ui.Factory() {
+                                public Ui.Screen create() {
+                                    return rainScreen(act, data);
+                                }
+                            });
+                        }
+                    });
+                addButton(screen, body, "Substitute fielder note",
+                    new Ui.Action() {
+                        public void run() {
+                            act.navShow(new Ui.Factory() {
+                                public Ui.Screen create() {
+                                    return substituteScreen(act, data);
+                                }
+                            });
+                        }
+                    });
+            }
+            boolean finished = "completed".equals(status)
+                || "cancelled".equals(status)
+                || "abandoned".equals(status);
+            addButton(screen, body, finished
+                    ? "Final description for match summary"
+                    : "End, abandon or cancel match",
+                new Ui.Action() {
+                    public void run() {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return endMatchScreen(act, data);
+                            }
+                        });
+                    }
+                });
+            addButton(screen, body, awardButtonLabel(
+                    "Player of the Match", pom),
+                new Ui.Action() {
+                    public void run() {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return playerOfMatchScreen(act, data);
+                            }
+                        });
+                    }
+                });
             if ("live".equals(status) || "innings_break".equals(status)
                     || "completed".equals(status)) {
                 final boolean[] confirmUndo = {false};
@@ -631,38 +1356,6 @@ public final class Cricket {
                                 + ApiClient.enc(matchId) + "/undo-ball",
                                 ApiClient.body("inningsId",
                                     ApiClient.s(current, "id")),
-                                new ApiClient.Callback() {
-                                    public void onOk(JSONObject out) {
-                                        act.replaceCurrent(
-                                            match(act, matchId));
-                                    }
-                                    public void onError(
-                                            ApiClient.ApiException e) {
-                                        if (act.isCurrent(screen)) {
-                                            screen.err(e.getMessage());
-                                        }
-                                    }
-                                });
-                        }
-                    });
-            }
-            if (!"completed".equals(status)
-                    && !"cancelled".equals(status)
-                    && !"abandoned".equals(status)) {
-                final boolean[] confirmAbandon = {false};
-                final Button[] abandonBtn = new Button[1];
-                abandonBtn[0] = addButton(screen, body, "Abandon match",
-                    new Ui.Action() {
-                        public void run() {
-                            if (!confirmAbandon[0]) {
-                                confirmAbandon[0] = true;
-                                Ui.relabel(abandonBtn[0],
-                                    "Tap again to confirm abandon match");
-                                return;
-                            }
-                            ApiClient.post(act, "/api/cricket/matches/"
-                                + ApiClient.enc(matchId) + "/control",
-                                ApiClient.body("action", "abandon"),
                                 new ApiClient.Callback() {
                                     public void onOk(JSONObject out) {
                                         act.replaceCurrent(
@@ -713,12 +1406,21 @@ public final class Cricket {
         final List<String> names = new ArrayList<String>();
         int index;
         Button button;
+        Runnable onChange;
         Selector(String label) { this.label = label; }
         Selector add(String id, String name) {
             ids.add(id); names.add(name); return this;
         }
         String id() { return ids.isEmpty() ? "" : ids.get(index); }
         String name() { return names.isEmpty() ? "None" : names.get(index); }
+        void selectId(String wanted) {
+            for (int idx = 0; idx < ids.size(); idx++) {
+                if (ids.get(idx).equals(wanted)) { index = idx; return; }
+            }
+        }
+        void refreshLabel() {
+            if (button != null) Ui.relabel(button, text());
+        }
         void attach(Ui.Screen screen) {
             button = screen.button(text(), new Ui.Action() {
                 public void run() {
@@ -726,6 +1428,7 @@ public final class Cricket {
                         index = (index + 1) % ids.size();
                     }
                     Ui.relabel(button, text());
+                    if (onChange != null) onChange.run();
                 }
             });
         }
@@ -745,6 +1448,1265 @@ public final class Cricket {
         }
         return s;
     }
+
+    // ---------- shared small helpers ----------
+    static String trim(EditText field) {
+        return field.getText().toString().trim();
+    }
+    static int parsePositive(EditText field) {
+        try {
+            int value = Integer.parseInt(trim(field));
+            return value > 0 ? value : -1;
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+    interface LookupDone { void run(String name, String email); }
+
+    /** Event rules text, whichever field name the server uses. */
+    static String eventRules(JSONObject e) {
+        String rules = ApiClient.s(e, "rules");
+        if (rules.isEmpty()) rules = ApiClient.s(e, "rulesDescription");
+        return rules;
+    }
+    /** Rain adjustment note, whichever field name the server uses. */
+    static String rainNote(JSONObject m) {
+        String note = ApiClient.s(m, "rainNote");
+        if (note.isEmpty()) note = ApiClient.s(m, "rainAdjustmentNote");
+        if (note.isEmpty()) note = ApiClient.s(m, "adjustmentNote");
+        return note;
+    }
+    /** Automatic match summary from the API, either field name,
+     *  on the match object or beside it in the detail response. */
+    static String summaryText(JSONObject data, JSONObject m) {
+        String summary = ApiClient.s(m, "summaryText");
+        if (summary.isEmpty()) summary = ApiClient.s(m, "summary");
+        if (summary.isEmpty()) summary = ApiClient.s(data, "summaryText");
+        if (summary.isEmpty()) summary = ApiClient.s(data, "summary");
+        return summary.trim();
+    }
+    /**
+     * Summary as shown and copied: the automatic summary with the
+     * manager final description and the saved Player of the
+     * Match appended when they are not already part of the
+     * summary text.
+     */
+    static String fullSummary(JSONObject data, JSONObject m) {
+        String summary = summaryText(data, m);
+        String finale = ApiClient.s(m, "endDescription").trim();
+        String out;
+        if (finale.isEmpty()) out = summary;
+        else if (summary.isEmpty()) out = finale;
+        else if (summary.contains(finale)) out = summary;
+        else out = summary + "\n" + finale;
+        JSONObject award = awardObject(data, m, "playerOfMatch");
+        String awardText = awardLine("Player of the Match", award);
+        boolean already = out.contains("Player of the Match")
+            && out.contains(awardSavedName(award));
+        if (!awardText.isEmpty() && !already) {
+            out = out.isEmpty() ? awardText : out + "\n" + awardText;
+        }
+        return out;
+    }
+    static double nrrValue(JSONObject team) {
+        if (team == null) return 0;
+        Object raw = team.opt("netRunRate");
+        if (raw instanceof Number) return ((Number) raw).doubleValue();
+        try {
+            return Double.parseDouble(String.valueOf(raw));
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+    /** Net run rate spoken with its sign, for example plus 0.250. */
+    static String nrrText(JSONObject team) {
+        Object raw = team == null ? null : team.opt("netRunRate");
+        if (raw == null || "null".equals(String.valueOf(raw))) {
+            return "net run rate 0.000";
+        }
+        double value = nrrValue(team);
+        String sign = value > 0 ? "plus " : value < 0 ? "minus " : "";
+        return "net run rate " + sign
+            + String.format(java.util.Locale.US, "%.3f",
+                Math.abs(value));
+    }
+
+    // ---------- tournament stats and facts ----------
+    /**
+     * Stats section on the event screen, from the API "stats"
+     * object: mostRuns, mostWickets, highestScore, bestBowling,
+     * mostFours and mostSixes (each {name, team, value/detail}),
+     * plus playerStats[] and teamStats[] rows. Every fact and
+     * every player/team row is ONE addLine, so TalkBack speaks
+     * the whole row in one swipe. Missing stats (older server)
+     * show nothing; missing fields, string numbers and plain
+     * string entries are all handled without empty rows.
+     */
+    private static void addStatsSection(MainActivity act,
+            LinearLayout body, JSONObject data) {
+        Object raw = data == null ? null : data.opt("stats");
+        if (raw == null || JSONObject.NULL.equals(raw)) {
+            raw = ApiClient.obj(data, "event").opt("stats");
+        }
+        if (raw == null || JSONObject.NULL.equals(raw)) return;
+        addSub(act, body, "Tournament stats and facts");
+        if (raw instanceof String) {
+            String text = statString(raw);
+            addLine(act, body, text.isEmpty()
+                ? "No tournament stats yet." : text);
+            return;
+        }
+        if (!(raw instanceof JSONObject)) {
+            addLine(act, body, "No tournament stats yet.");
+            return;
+        }
+        JSONObject stats = (JSONObject) raw;
+        boolean any = false;
+        any |= addFact(act, body, "Most runs",
+            stats.opt("mostRuns"), "runs", "runs");
+        any |= addFact(act, body, "Most wickets",
+            stats.opt("mostWickets"), "wickets", "wickets");
+        any |= addFact(act, body, "Highest score",
+            stats.opt("highestScore"), "runs", "score", "runs");
+        any |= addFact(act, body, "Best bowling",
+            stats.opt("bestBowling"), "wickets", "wickets");
+        any |= addFact(act, body, "Most fours",
+            stats.opt("mostFours"), "fours", "fours");
+        any |= addFact(act, body, "Most sixes",
+            stats.opt("mostSixes"), "sixes", "sixes");
+        JSONArray facts = ApiClient.arr(stats, "facts");
+        for (int idx = 0; idx < facts.length(); idx++) {
+            Object fact = facts.opt(idx);
+            String line = "";
+            if (fact instanceof JSONObject) {
+                JSONObject f = (JSONObject) fact;
+                String label = firstStatText(f,
+                    "label", "title", "heading");
+                line = factLine(label.isEmpty() ? "Fact" : label,
+                    f, "");
+            } else {
+                line = statString(fact);
+            }
+            if (!line.isEmpty()) {
+                addLine(act, body, line);
+                any = true;
+            }
+        }
+        List<String> players = statLines(
+            ApiClient.arr(stats, "playerStats"), true);
+        if (!players.isEmpty()) {
+            addSub(act, body, "Player statistics");
+            for (String line : players) addLine(act, body, line);
+            any = true;
+        }
+        List<String> teams = statLines(
+            ApiClient.arr(stats, "teamStats"), false);
+        if (!teams.isEmpty()) {
+            addSub(act, body, "Team statistics");
+            for (String line : teams) addLine(act, body, line);
+            any = true;
+        }
+        if (!any) addLine(act, body, "No tournament stats yet.");
+    }
+    private static boolean addFact(MainActivity act,
+            LinearLayout body, String label, Object raw,
+            String unit, String... valueKeys) {
+        String line = factLine(label, raw, unit, valueKeys);
+        if (line.isEmpty()) return false;
+        addLine(act, body, line);
+        return true;
+    }
+    private static List<String> statLines(JSONArray rows,
+                                          boolean player) {
+        List<String> lines = new ArrayList<String>();
+        for (int idx = 0; idx < rows.length(); idx++) {
+            String line = player ? playerStatLine(rows.opt(idx))
+                                 : teamStatLine(rows.opt(idx));
+            if (!line.isEmpty()) lines.add(line);
+        }
+        return lines;
+    }
+    /** One fact as one spoken line; "" when there is no fact. */
+    static String factLine(String label, Object raw, String unit,
+                           String... valueKeys) {
+        if (raw == null || JSONObject.NULL.equals(raw)) return "";
+        if (raw instanceof String) {
+            String text = statString(raw);
+            if (text.isEmpty()) return "";
+            return text.regionMatches(true, 0, label, 0,
+                    label.length())
+                ? text : label + ": " + text;
+        }
+        if (raw instanceof Number) {
+            return label + ": total " + statString(raw)
+                + (unit.isEmpty() ? "" : " " + unit);
+        }
+        if (!(raw instanceof JSONObject)) return "";
+        JSONObject f = (JSONObject) raw;
+        String name = firstStatText(f, "name", "playerName",
+            "player");
+        String team = firstStatText(f, "team", "teamName");
+        // Only this fact's own value field: a mostFours object
+        // that also carries runs must not speak runs as fours.
+        String[] keys = new String[valueKeys.length + 2];
+        keys[0] = "value";
+        System.arraycopy(valueKeys, 0, keys, 1, valueKeys.length);
+        keys[keys.length - 1] = "total";
+        String value = firstStatText(f, keys);
+        String detail = firstStatText(f, "detail", "text",
+            "description", "note");
+        // Best bowling given as wickets + runs given, with no
+        // ready detail, reads as one clear phrase.
+        String conceded = firstStatText(f, "runsConceded",
+            "runsGiven");
+        if (detail.isEmpty() && !value.isEmpty()
+                && !conceded.isEmpty()
+                && "wickets".equals(unit)) {
+            detail = "Total " + value + " wickets for total "
+                + conceded + " runs";
+            value = "";
+        }
+        if (name.isEmpty() && team.isEmpty() && value.isEmpty()
+                && detail.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder(label).append(": ");
+        appendStat(sb, name);
+        if (!team.equals(name)) appendStat(sb, team);
+        // A detail that already starts with the value (for
+        // example "250 runs in 4 innings") replaces it, so the
+        // number is not spoken twice.
+        if (!value.isEmpty() && !detail.startsWith(value)) {
+            appendStat(sb, isNumeric(value)
+                ? "total " + formatStatNumber(value)
+                    + (unit.isEmpty() ? "" : " " + unit)
+                : value);
+        }
+        String balls = firstStatText(f, "balls", "ballsFaced");
+        if (!balls.isEmpty() && !detail.contains(balls)) {
+            appendStat(sb, "in total " + balls + " balls");
+        }
+        String against = firstStatText(f, "against", "opponent",
+            "versus");
+        if (!against.isEmpty() && !detail.contains(against)) {
+            appendStat(sb, "against " + against);
+        }
+        if (!detail.isEmpty()) {
+            if (sb.length() > label.length() + 2) sb.append(". ");
+            sb.append(detail);
+            char last = detail.charAt(detail.length() - 1);
+            if (last != '.' && last != '!' && last != '?') {
+                sb.append('.');
+            }
+        }
+        return sb.toString();
+    }
+    /** One playerStats row as one spoken line; "" to skip it. */
+    static String playerStatLine(Object raw) {
+        if (raw instanceof String) return statString(raw);
+        if (!(raw instanceof JSONObject)) return "";
+        JSONObject p = (JSONObject) raw;
+        String name = firstStatText(p, "name", "playerName",
+            "player");
+        String detail = firstStatText(p, "detail", "text",
+            "summary", "description");
+        if (name.isEmpty()) return detail;
+        String category = firstStatText(p, "category");
+        StringBuilder sb = new StringBuilder(name);
+        if (!category.isEmpty()) sb.append(' ').append(category);
+        appendStat(sb, firstStatText(p, "team", "teamName"));
+        appendTotal(sb, p, "match", "matches",
+            "matches", "matchesPlayed", "played");
+        appendTotal(sb, p, "innings", "innings", "innings");
+        appendTotal(sb, p, "run", "runs", "runs");
+        appendTotal(sb, p, "ball", "balls",
+            "balls", "ballsFaced");
+        appendScore(sb, p, "highest score",
+            "highestScore", "highScore", "bestScore");
+        appendTotal(sb, p, "four", "fours", "fours");
+        appendTotal(sb, p, "six", "sixes", "sixes");
+        appendTotal(sb, p, "fifty", "fifties", "fifties");
+        appendTotal(sb, p, "hundred", "hundreds",
+            "hundreds", "centuries");
+        appendTotal(sb, p, "not out", "not outs",
+            "notOuts", "notOut");
+        appendLabelled(sb, p, "batting average",
+            "battingAverage", "average");
+        appendLabelled(sb, p, "strike rate", "strikeRate");
+        appendTotal(sb, p, "wicket", "wickets", "wickets");
+        String overs = firstStatText(p, "overs", "oversBowled",
+            "oversText");
+        if (!overs.isEmpty()) {
+            appendStat(sb, overs.contains("over") ? overs
+                : "overs " + spokenDecimal(overs));
+        }
+        appendTotal(sb, p, "run given", "runs given",
+            "runsConceded", "runsGiven");
+        appendScore(sb, p, "best bowling",
+            "bestBowling", "bestBowlingFigures");
+        appendLabelled(sb, p, "bowling average",
+            "bowlingAverage");
+        appendLabelled(sb, p, "economy",
+            "economy", "economyRate");
+        appendTotal(sb, p, "catch", "catches", "catches");
+        appendTotal(sb, p, "stumping", "stumpings", "stumpings");
+        appendTotal(sb, p, "run out", "run outs",
+            "runOuts", "runOut");
+        appendDetail(sb, detail);
+        return sb.toString();
+    }
+    /** One teamStats row as one spoken line; "" to skip it. */
+    static String teamStatLine(Object raw) {
+        if (raw instanceof String) return statString(raw);
+        if (!(raw instanceof JSONObject)) return "";
+        JSONObject t = (JSONObject) raw;
+        String name = firstStatText(t, "name", "teamName", "team");
+        String detail = firstStatText(t, "detail", "text",
+            "summary", "description");
+        if (name.isEmpty()) return detail;
+        StringBuilder sb = new StringBuilder(name);
+        appendAfter(sb, t, "played",
+            "played", "matches", "matchesPlayed");
+        appendAfter(sb, t, "won", "won", "wins");
+        appendAfter(sb, t, "lost", "lost", "losses");
+        appendAfter(sb, t, "tied", "tied", "ties");
+        appendAfter(sb, t, "no result",
+            "noResult", "noResults");
+        appendTotal(sb, t, "point", "points", "points");
+        if (!firstStatText(t, "netRunRate").isEmpty()) {
+            appendStat(sb, nrrText(t));
+        } else {
+            appendLabelled(sb, t, "net run rate", "nrr");
+        }
+        appendTotal(sb, t, "run scored", "runs scored",
+            "runsFor", "runsScored", "totalRuns", "runs");
+        appendTotal(sb, t, "wicket taken", "wickets taken",
+            "wicketsTaken", "wickets");
+        appendTotal(sb, t, "run conceded", "runs conceded",
+            "runsAgainst", "runsConceded");
+        appendScore(sb, t, "highest score",
+            "highestScore", "highestTotal", "bestTotal");
+        appendScore(sb, t, "lowest score",
+            "lowestScore", "lowestTotal");
+        appendTotal(sb, t, "four", "fours", "fours");
+        appendTotal(sb, t, "six", "sixes", "sixes");
+        appendDetail(sb, detail);
+        return sb.toString();
+    }
+    /** Any JSON value as clean text; numbers lose a trailing .0. */
+    static String statString(Object raw) {
+        if (raw == null || JSONObject.NULL.equals(raw)) return "";
+        if (raw instanceof Number) {
+            return formatStatNumber(String.valueOf(
+                ((Number) raw).doubleValue()));
+        }
+        if (raw instanceof Boolean
+                || raw instanceof JSONObject
+                || raw instanceof JSONArray) return "";
+        String text = String.valueOf(raw).trim();
+        return "null".equals(text) ? "" : text;
+    }
+    private static String firstStatText(JSONObject o,
+                                        String... keys) {
+        if (o == null) return "";
+        for (String key : keys) {
+            String value = statString(o.opt(key));
+            if (!value.isEmpty()) return value;
+        }
+        return "";
+    }
+    private static boolean isNumeric(String value) {
+        return value != null
+            && value.matches("-?\\d+(\\.\\d+)?");
+    }
+    private static String formatStatNumber(String value) {
+        try {
+            double number = Double.parseDouble(value);
+            if (number == Math.floor(number)
+                    && Math.abs(number) < 1e15) {
+                return String.valueOf((long) number);
+            }
+            String text = String.valueOf(number);
+            return text;
+        } catch (Exception e) {
+            return value;
+        }
+    }
+    private static String spokenDecimal(String value) {
+        return formatStatNumber(value).replace(".", " point ")
+            .replace("-", "minus ");
+    }
+    private static void appendStat(StringBuilder sb, String part) {
+        if (part == null || part.isEmpty()) return;
+        if (sb.length() > 0
+                && sb.charAt(sb.length() - 1) != ' ') {
+            sb.append(", ");
+        }
+        sb.append(part);
+    }
+    /** "total 250 runs", only when the field is present. */
+    private static void appendTotal(StringBuilder sb, JSONObject o,
+            String singular, String plural, String... keys) {
+        String value = firstStatText(o, keys);
+        if (value.isEmpty()) return;
+        if (isNumeric(value)) {
+            double number = Double.parseDouble(value);
+            appendStat(sb, "total " + formatStatNumber(value)
+                + " " + (Math.abs(number) == 1 ? singular : plural));
+        } else if (value.contains(singular)
+                || value.contains(plural)) {
+            appendStat(sb, value);
+        } else {
+            appendStat(sb, value + " " + plural);
+        }
+    }
+    /** "won total 3", the points-table phrasing, when present. */
+    private static void appendAfter(StringBuilder sb, JSONObject o,
+            String word, String... keys) {
+        String value = firstStatText(o, keys);
+        if (value.isEmpty()) return;
+        appendStat(sb, word + (isNumeric(value)
+            ? " total " + formatStatNumber(value) : " " + value));
+    }
+    /** "batting average 45 point 5", only when present. */
+    private static void appendLabelled(StringBuilder sb,
+            JSONObject o, String label, String... keys) {
+        String value = firstStatText(o, keys);
+        if (value.isEmpty()) return;
+        appendStat(sb, label + " " + (isNumeric(value)
+            ? spokenDecimal(value) : value));
+    }
+    /** "highest score total 85 runs" / "best bowling 4 for 20". */
+    private static void appendScore(StringBuilder sb, JSONObject o,
+            String label, String... keys) {
+        String value = firstStatText(o, keys);
+        if (value.isEmpty()) return;
+        if (!isNumeric(value)) {
+            appendStat(sb, label + " " + value);
+        } else if ("best bowling".equals(label)) {
+            appendStat(sb, label + " total "
+                + formatStatNumber(value) + " wickets");
+        } else {
+            appendStat(sb, label + " total "
+                + formatStatNumber(value) + " runs");
+        }
+    }
+    private static void appendDetail(StringBuilder sb,
+                                     String detail) {
+        if (detail.isEmpty() || sb.toString().contains(detail)) {
+            return;
+        }
+        sb.append(". ").append(detail);
+        char last = detail.charAt(detail.length() - 1);
+        if (last != '.' && last != '!' && last != '?') sb.append('.');
+    }
+
+    /**
+     * Check one manager email with the server and hand back the
+     * member name for spoken confirmation before anything is added.
+     * POST /api/cricket/manager-lookup {email} -> {name, email}.
+     */
+    static void lookupManager(final MainActivity act,
+            final Ui.Screen screen, final Button checkBtn,
+            final String email, final LookupDone done) {
+        screen.busy(checkBtn, true);
+        ApiClient.post(act, "/api/cricket/manager-lookup",
+            ApiClient.body("email", email),
+            new ApiClient.Callback() {
+                public void onOk(JSONObject out) {
+                    if (!act.isCurrent(screen)) return;
+                    screen.busy(checkBtn, false);
+                    String foundEmail = ApiClient.s(out, "email");
+                    if (foundEmail.isEmpty()) foundEmail = email;
+                    String foundName = ApiClient.s(out, "name");
+                    if (foundName.isEmpty()) {
+                        screen.err("No approved BCW member was found "
+                            + "for that email.");
+                        return;
+                    }
+                    done.run(foundName, foundEmail);
+                }
+                public void onError(ApiClient.ApiException e) {
+                    if (!act.isCurrent(screen)) return;
+                    screen.busy(checkBtn, false);
+                    screen.err(e.getMessage());
+                }
+            });
+    }
+
+    // ---------- ball commentary editor (latest or any ball) ----------
+    static final String[] COMMENTARY_PHRASES = {
+        "Beautiful shot!",
+        "Excellent bowling.",
+        "What a catch!",
+        "The crowd is cheering.",
+        "Well run between the wickets.",
+        "The fielders are alert.",
+        "Appeal for LBW!",
+        "Boundary! The ball races away.",
+        "Good running, pressure on the fielding side.",
+        "The batter is looking confident."
+    };
+
+    /** Insert a phrase where the scorer is writing (at the cursor). */
+    static void insertPhrase(EditText field, String phrase) {
+        String text = field.getText().toString();
+        int start = field.getSelectionStart();
+        int end = field.getSelectionEnd();
+        if (start < 0 || start > text.length()) start = text.length();
+        if (end < start || end > text.length()) end = start;
+        String before = text.substring(0, start);
+        String after = text.substring(end);
+        String insert = phrase;
+        if (!before.isEmpty() && !before.endsWith(" ")
+                && !before.endsWith("\n")) {
+            insert = " " + insert;
+        }
+        if (!after.isEmpty() && !after.startsWith(" ")
+                && !after.startsWith("\n")) {
+            insert = insert + " ";
+        }
+        field.setText(before + insert + after);
+        int cursor = before.length() + insert.length();
+        try { field.setSelection(cursor); } catch (Exception ignored) {}
+    }
+
+    /**
+     * Commentary controls for one ball, added to the current screen:
+     * automatic commentary line, editable extra commentary, ready
+     * phrases inserted at the cursor, a preview button that speaks
+     * the full commentary, and Save. Used inline for the latest ball
+     * on the scorer screen and as its own screen for any ball.
+     */
+    static void addCommentaryEditor(final MainActivity act,
+            final Ui.Screen screen, final String matchId,
+            final JSONObject ball, final Runnable afterSave) {
+        final String ballId = ApiClient.s(ball, "id");
+        final String auto = ApiClient.s(ball, "commentary");
+        if (!auto.isEmpty()) screen.line(auto);
+        final EditText custom = screen.field(
+            "Your commentary for this ball, optional",
+            Ui.INPUT_MULTILINE,
+            "Write short extra commentary, or use a ready phrase "
+            + "below. It is added after the automatic commentary.");
+        custom.setText(ApiClient.s(ball, "customCommentary"));
+        try {
+            custom.setSelection(custom.getText().length());
+        } catch (Exception ignored) {}
+        screen.subheading("Ready phrases");
+        screen.hint("Tap a phrase to insert it where you are "
+            + "writing in the commentary box.");
+        for (int idx = 0; idx < COMMENTARY_PHRASES.length; idx++) {
+            final String phrase = COMMENTARY_PHRASES[idx];
+            screen.button("Insert phrase: " + phrase, new Ui.Action() {
+                public void run() {
+                    insertPhrase(custom, phrase);
+                    screen.announce("Inserted: " + phrase);
+                }
+            });
+        }
+        final TextView preview = screen.line("Preview: "
+            + fullCommentary(auto, trim(custom)));
+        screen.button("Preview full commentary", new Ui.Action() {
+            public void run() {
+                String full = fullCommentary(auto, trim(custom));
+                preview.setText("Preview: " + full);
+                screen.announce(full);
+            }
+        });
+        final Button[] save = new Button[1];
+        save[0] = screen.button("Save commentary", new Ui.Action() {
+            public void run() {
+                if (ballId.isEmpty()) {
+                    screen.err("This ball could not be identified. "
+                        + "Refresh and try again.");
+                    return;
+                }
+                screen.busy(save[0], true);
+                ApiClient.post(act, "/api/cricket/matches/"
+                    + ApiClient.enc(matchId) + "/balls/"
+                    + ApiClient.enc(ballId) + "/commentary",
+                    ApiClient.body("customCommentary", trim(custom)),
+                    new ApiClient.Callback() {
+                        public void onOk(JSONObject out) {
+                            if (!act.isCurrent(screen)) return;
+                            screen.busy(save[0], false);
+                            if (afterSave != null) afterSave.run();
+                        }
+                        public void onError(ApiClient.ApiException e) {
+                            if (!act.isCurrent(screen)) return;
+                            screen.busy(save[0], false);
+                            screen.err(e.getMessage());
+                        }
+                    });
+            }
+        });
+    }
+    static String fullCommentary(String auto, String custom) {
+        String a = auto == null ? "" : auto.trim();
+        String c = custom == null ? "" : custom.trim();
+        if (a.isEmpty()) return c;
+        if (c.isEmpty()) return a;
+        return a + " " + c;
+    }
+
+    /** Own screen to edit the commentary of any one ball. */
+    public static Ui.Screen commentaryScreen(final MainActivity act,
+            final String matchId, final JSONObject ball) {
+        final Ui.Screen screen = new Ui.Screen(act, "Ball commentary");
+        screen.hint("Edit the extra commentary for this ball. "
+            + "The automatic commentary stays as it is.");
+        addCommentaryEditor(act, screen, matchId, ball, new Runnable() {
+            public void run() {
+                act.navBack();
+                act.announceCurrent("Commentary saved.");
+            }
+        });
+        backButton(act, screen);
+        return screen;
+    }
+
+    /** Reload match detail, then show the scorer screen refreshed. */
+    static void refreshScorer(final MainActivity act,
+            final Ui.Screen from, final String matchId,
+            final String announce) {
+        ApiClient.get(act, "/api/cricket/matches/"
+            + ApiClient.enc(matchId), true,
+            new ApiClient.Callback() {
+                public void onOk(JSONObject data) {
+                    if (!act.isCurrent(from)) return;
+                    act.replaceCurrent(ballForm(act, data));
+                    if (announce != null && !announce.isEmpty()) {
+                        act.announceCurrent(announce);
+                    }
+                }
+                public void onError(ApiClient.ApiException e) {
+                    if (!act.isCurrent(from)) return;
+                    act.replaceCurrent(match(act, matchId));
+                    act.announceCurrent("Saved, but the scorer screen "
+                        + "could not refresh. " + e.getMessage());
+                }
+            });
+    }
+
+
+    // ---------- manager: schedule / reschedule / delayed ----------
+    public static Ui.Screen scheduleScreen(final MainActivity act,
+            final JSONObject data) {
+        final JSONObject m = ApiClient.obj(data, "match");
+        final String matchId = ApiClient.s(m, "id");
+        final Ui.Screen screen = new Ui.Screen(act,
+            "Change match schedule");
+        screen.line(matchLabel(m));
+        screen.hint("Change the date, time, venue or overs. "
+            + "Write the reason in the schedule note, for example "
+            + "rain delay, so everyone can hear why it changed.");
+        final EditText date = screen.field("Match date",
+            Ui.INPUT_TEXT, "Example: 2026-12-25");
+        date.setText(ApiClient.s(m, "date"));
+        final EditText time = screen.field("Match time",
+            Ui.INPUT_TEXT, "Example: 10:00");
+        time.setText(ApiClient.s(m, "time"));
+        final EditText venue = screen.field("Venue", Ui.INPUT_TEXT);
+        venue.setText(ApiClient.s(m, "venue"));
+        final EditText overs = screen.field("Overs", Ui.INPUT_NUMBER);
+        overs.setText(String.valueOf(ApiClient.i(m, "overs") > 0
+            ? ApiClient.i(m, "overs") : 20));
+        final EditText note = screen.field(
+            "Schedule note, delay or change reason",
+            Ui.INPUT_MULTILINE,
+            "Example: Delayed by rain. New start time will be "
+            + "announced.");
+        note.setText(ApiClient.s(m, "scheduleNote"));
+        final Button[] save = new Button[1];
+        save[0] = screen.button("Save schedule", new Ui.Action() {
+            public void run() {
+                if (trim(date).isEmpty() || trim(time).isEmpty()) {
+                    screen.err("Write the match date and time.");
+                    return;
+                }
+                int oversValue = parsePositive(overs);
+                if (oversValue < 1) {
+                    screen.err("Write overs as a number, "
+                        + "for example 20.");
+                    return;
+                }
+                screen.busy(save[0], true);
+                ApiClient.post(act, "/api/cricket/matches/"
+                    + ApiClient.enc(matchId) + "/schedule",
+                    ApiClient.body(
+                        "date", trim(date),
+                        "time", trim(time),
+                        "venue", trim(venue),
+                        "overs", oversValue,
+                        "scheduleNote", trim(note)),
+                    new ApiClient.Callback() {
+                        public void onOk(JSONObject out) {
+                            if (!act.isCurrent(screen)) return;
+                            act.navBack();
+                            String message = ApiClient.s(out, "message");
+                            act.announceCurrent(message.isEmpty()
+                                ? "Schedule saved." : message);
+                        }
+                        public void onError(ApiClient.ApiException ex) {
+                            if (!act.isCurrent(screen)) return;
+                            screen.busy(save[0], false);
+                            screen.err(ex.getMessage());
+                        }
+                    });
+            }
+        });
+        backButton(act, screen);
+        return screen;
+    }
+
+    // ---------- manager: substitute fielder note ----------
+    public static Ui.Screen substituteScreen(final MainActivity act,
+            final JSONObject data) {
+        final JSONObject m = ApiClient.obj(data, "match");
+        final String matchId = ApiClient.s(m, "id");
+        final Ui.Screen screen = new Ui.Screen(act,
+            "Substitute fielder note");
+        screen.line(matchLabel(m));
+        screen.hint("Write who is fielding as substitute and for "
+            + "whom, for example: Ali is fielding for Ahmed "
+            + "because Ahmed is injured. Leave it empty and save "
+            + "to clear the note.");
+        final EditText note = screen.field("Substitute fielder note",
+            Ui.INPUT_MULTILINE);
+        note.setText(ApiClient.s(m, "substituteNote"));
+        final Button[] save = new Button[1];
+        save[0] = screen.button("Save substitute note",
+            new Ui.Action() {
+                public void run() {
+                    screen.busy(save[0], true);
+                    ApiClient.post(act, "/api/cricket/matches/"
+                        + ApiClient.enc(matchId) + "/control",
+                        ApiClient.body("action", "substitute",
+                            "note", trim(note),
+                            "description", trim(note)),
+                        new ApiClient.Callback() {
+                            public void onOk(JSONObject out) {
+                                if (!act.isCurrent(screen)) return;
+                                act.navBack();
+                                String message =
+                                    ApiClient.s(out, "message");
+                                act.announceCurrent(message.isEmpty()
+                                    ? "Substitute note saved."
+                                    : message);
+                            }
+                            public void onError(
+                                    ApiClient.ApiException ex) {
+                                if (!act.isCurrent(screen)) return;
+                                screen.busy(save[0], false);
+                                screen.err(ex.getMessage());
+                            }
+                        });
+                }
+            });
+        backButton(act, screen);
+        return screen;
+    }
+
+    // ---------- manager: rain adjustment ----------
+    public static Ui.Screen rainScreen(final MainActivity act,
+            final JSONObject data) {
+        final JSONObject m = ApiClient.obj(data, "match");
+        final String matchId = ApiClient.s(m, "id");
+        final Ui.Screen screen = new Ui.Screen(act, "Rain adjustment");
+        screen.line(matchLabel(m));
+        screen.hint("Use this when rain or another stoppage changes "
+            + "the match. Write the adjusted overs and the adjusted "
+            + "target, with a short note explaining the change. "
+            + "Everyone can hear the adjusted target and note on "
+            + "the match screen. Leave the target empty if there "
+            + "is no adjusted target yet.");
+        final EditText overs = screen.field("Adjusted overs",
+            Ui.INPUT_NUMBER,
+            "Total overs for the innings after the adjustment, "
+            + "for example 15.");
+        int currentOvers = ApiClient.i(m, "adjustedOvers") > 0
+            ? ApiClient.i(m, "adjustedOvers")
+            : ApiClient.i(m, "overs");
+        overs.setText(currentOvers > 0
+            ? String.valueOf(currentOvers) : "");
+        final EditText target = screen.field(
+            "Adjusted target runs, optional", Ui.INPUT_NUMBER,
+            "Runs needed to win after the adjustment, "
+            + "for example 120.");
+        if (ApiClient.i(m, "adjustedTarget") > 0) {
+            target.setText(String.valueOf(
+                ApiClient.i(m, "adjustedTarget")));
+        }
+        final EditText note = screen.field("Rain adjustment note",
+            Ui.INPUT_MULTILINE,
+            "Example: Rain stopped play for one hour. "
+            + "Second innings reduced, target revised.");
+        note.setText(rainNote(m));
+        final Button[] save = new Button[1];
+        save[0] = screen.button("Save rain adjustment",
+            new Ui.Action() {
+                public void run() {
+                    int oversValue = parsePositive(overs);
+                    if (oversValue < 1) {
+                        screen.err("Write adjusted overs as a "
+                            + "number, for example 15.");
+                        return;
+                    }
+                    int targetValue = 0;
+                    if (!trim(target).isEmpty()) {
+                        targetValue = parsePositive(target);
+                        if (targetValue < 1) {
+                            screen.err("Write the adjusted target "
+                                + "as a number of runs, or leave "
+                                + "it empty.");
+                            return;
+                        }
+                    }
+                    screen.busy(save[0], true);
+                    ApiClient.post(act, "/api/cricket/matches/"
+                        + ApiClient.enc(matchId) + "/control",
+                        ApiClient.body(
+                            "action", "rain_adjustment",
+                            "adjustedOvers", oversValue,
+                            "adjustedTarget", targetValue,
+                            "note", trim(note)),
+                        new ApiClient.Callback() {
+                            public void onOk(JSONObject out) {
+                                if (!act.isCurrent(screen)) return;
+                                act.navBack();
+                                String message =
+                                    ApiClient.s(out, "message");
+                                act.announceCurrent(message.isEmpty()
+                                    ? "Rain adjustment saved."
+                                    : message);
+                            }
+                            public void onError(
+                                    ApiClient.ApiException ex) {
+                                if (!act.isCurrent(screen)) return;
+                                screen.busy(save[0], false);
+                                screen.err(ex.getMessage());
+                            }
+                        });
+                }
+            });
+        backButton(act, screen);
+        return screen;
+    }
+
+    // ---------- manager: player awards ----------
+    /**
+     * Player of the Match and Player of the Tournament. Detail
+     * responses carry playerOfMatch / playerOfTournament as
+     * {playerId, name, reason, suggestedName or suggestion},
+     * on the match/event object or beside it in the response.
+     * The suggestion is shown until a manager saves a player;
+     * the saved award is shown in the match summary and on
+     * the event screen. Every award line, selector and button
+     * is one TalkBack swipe stop with its state in the label.
+     */
+    static JSONObject awardObject(JSONObject data, JSONObject owner,
+                                  String key) {
+        JSONObject award = awardValue(owner, key);
+        if (award.length() == 0) award = awardValue(data, key);
+        return award;
+    }
+    private static JSONObject awardValue(JSONObject owner, String key) {
+        if (owner == null) return new JSONObject();
+        Object raw = owner.opt(key);
+        if (raw instanceof JSONObject) return (JSONObject) raw;
+        if (raw instanceof String) {
+            String name = ((String) raw).trim();
+            if (!name.isEmpty() && !"null".equals(name)) {
+                return ApiClient.body("name", name);
+            }
+        }
+        return new JSONObject();
+    }
+    private static String awardSavedName(JSONObject award) {
+        String name = ApiClient.s(award, "name").trim();
+        if (name.isEmpty()) {
+            name = ApiClient.s(award, "playerName").trim();
+        }
+        return name;
+    }
+    private static String awardSavedId(JSONObject award) {
+        String id = ApiClient.s(award, "playerId").trim();
+        if (id.isEmpty()) id = ApiClient.s(award, "id").trim();
+        return id;
+    }
+    private static JSONObject awardSuggestionObject(JSONObject award) {
+        JSONObject suggestion = ApiClient.obj(award, "suggestion");
+        if (suggestion.length() == 0) {
+            suggestion = ApiClient.obj(award, "suggested");
+        }
+        return suggestion;
+    }
+    private static String awardSuggestedName(JSONObject award) {
+        String name = ApiClient.s(award, "suggestedName").trim();
+        if (name.isEmpty()) {
+            name = ApiClient.s(award, "suggestionName").trim();
+        }
+        if (name.isEmpty()) {
+            name = ApiClient.s(award, "suggestedPlayerName").trim();
+        }
+        if (name.isEmpty() && award != null) {
+            Object raw = award.opt("suggestion");
+            if (raw instanceof String) name = ((String) raw).trim();
+        }
+        if (name.isEmpty() && award != null) {
+            Object raw = award.opt("suggested");
+            if (raw instanceof String) name = ((String) raw).trim();
+        }
+        if (name.isEmpty()) {
+            name = awardSavedName(awardSuggestionObject(award));
+        }
+        return "null".equals(name) ? "" : name;
+    }
+    private static String awardSuggestedId(JSONObject award) {
+        String id = ApiClient.s(award, "suggestedPlayerId").trim();
+        if (id.isEmpty()) {
+            id = ApiClient.s(award, "suggestionPlayerId").trim();
+        }
+        if (id.isEmpty()) {
+            id = awardSavedId(awardSuggestionObject(award));
+        }
+        return id;
+    }
+    private static String awardSuggestedReason(JSONObject award) {
+        String reason = ApiClient.s(award, "suggestedReason").trim();
+        if (reason.isEmpty()) {
+            reason = ApiClient.s(award, "suggestionReason").trim();
+        }
+        if (reason.isEmpty()) {
+            reason = ApiClient.s(awardSuggestionObject(award),
+                "reason").trim();
+        }
+        return reason;
+    }
+    /** Saved award as one spoken line, or empty when not saved. */
+    static String awardLine(String title, JSONObject award) {
+        String name = awardSavedName(award);
+        if (name.isEmpty()) return "";
+        String line = title + ": " + name;
+        String reason = ApiClient.s(award, "reason").trim();
+        if (!reason.isEmpty()) line += ". Reason: " + reason;
+        return line;
+    }
+    /** Suggestion as one spoken line, only until a manager saves. */
+    static String awardSuggestionLine(String title, JSONObject award) {
+        if (!awardSavedName(award).isEmpty()) return "";
+        String name = awardSuggestedName(award);
+        if (name.isEmpty()) return "";
+        String line = "Suggested " + title + ": " + name;
+        String reason = awardSuggestedReason(award);
+        if (!reason.isEmpty()) line += ". Reason: " + reason;
+        return line + ". A manager can confirm this player "
+            + "or choose another player.";
+    }
+    /** Award heading and lines on the event screen. */
+    private static void addAwardLines(MainActivity act,
+            LinearLayout body, String title, JSONObject award) {
+        String saved = awardLine(title, award);
+        String suggestion = awardSuggestionLine(title, award);
+        if (saved.isEmpty() && suggestion.isEmpty()) return;
+        addSub(act, body, title);
+        if (!saved.isEmpty()) addLine(act, body, saved);
+        if (!suggestion.isEmpty()) addLine(act, body, suggestion);
+    }
+    /** Manager button label carries the award state in one swipe. */
+    private static String awardButtonLabel(String title,
+                                           JSONObject award) {
+        String saved = awardSavedName(award);
+        if (!saved.isEmpty()) {
+            return title + ", " + saved
+                + ", change player or reason";
+        }
+        String suggested = awardSuggestedName(award);
+        if (!suggested.isEmpty()) {
+            return title + ", suggested " + suggested
+                + ", confirm or choose and save";
+        }
+        return title + ", choose player and save";
+    }
+    private static void addAwardPlayer(List<JSONObject> players,
+            List<String> labels, JSONObject player, String teamName) {
+        if (player == null) return;
+        String id = ApiClient.s(player, "id").trim();
+        if (id.isEmpty()) id = ApiClient.s(player, "playerId").trim();
+        String name = ApiClient.s(player, "name").trim();
+        if (name.isEmpty()) {
+            name = ApiClient.s(player, "playerName").trim();
+        }
+        if (id.isEmpty() || name.isEmpty()) return;
+        for (JSONObject existing : players) {
+            String existingId = ApiClient.s(existing, "id").trim();
+            if (existingId.isEmpty()) {
+                existingId = ApiClient.s(existing, "playerId").trim();
+            }
+            if (id.equals(existingId)) return;
+        }
+        String label = name;
+        String team = teamName == null ? "" : teamName.trim();
+        if (team.isEmpty()) {
+            team = ApiClient.s(player, "teamName").trim();
+        }
+        if (!team.isEmpty()) label += ", " + team;
+        String category = ApiClient.s(player, "category").trim();
+        if (!category.isEmpty()) label += " " + category;
+        players.add(player);
+        labels.add(label);
+    }
+    public static Ui.Screen playerOfMatchScreen(final MainActivity act,
+            final JSONObject data) {
+        final JSONObject m = ApiClient.obj(data, "match");
+        final String matchId = ApiClient.s(m, "id");
+        List<JSONObject> players = new ArrayList<JSONObject>();
+        List<String> labels = new ArrayList<String>();
+        for (JSONObject player : allPlayers(data)) {
+            String team = "";
+            if (ApiClient.s(m, "teamAId").equals(
+                    ApiClient.s(player, "teamId"))) {
+                team = ApiClient.s(m, "teamA");
+            } else if (ApiClient.s(m, "teamBId").equals(
+                    ApiClient.s(player, "teamId"))) {
+                team = ApiClient.s(m, "teamB");
+            }
+            addAwardPlayer(players, labels, player, team);
+        }
+        if (players.isEmpty()) {
+            JSONArray batting = ApiClient.arr(data, "battingCard");
+            for (int idx = 0; idx < batting.length(); idx++) {
+                addAwardPlayer(players, labels,
+                    batting.optJSONObject(idx), "");
+            }
+            JSONArray bowling = ApiClient.arr(data, "bowlingCard");
+            for (int idx = 0; idx < bowling.length(); idx++) {
+                addAwardPlayer(players, labels,
+                    bowling.optJSONObject(idx), "");
+            }
+        }
+        return awardScreen(act, "Player of the Match", matchLabel(m),
+            awardObject(data, m, "playerOfMatch"), players, labels,
+            "/api/cricket/matches/" + ApiClient.enc(matchId)
+                + "/control", true);
+    }
+    public static Ui.Screen playerOfTournamentScreen(
+            final MainActivity act, final JSONObject data) {
+        final JSONObject e = ApiClient.obj(data, "event");
+        final String eventId = ApiClient.s(e, "id");
+        List<JSONObject> players = new ArrayList<JSONObject>();
+        List<String> labels = new ArrayList<String>();
+        JSONArray teams = ApiClient.arr(data, "teams");
+        for (int idx = 0; idx < teams.length(); idx++) {
+            JSONObject team = teams.optJSONObject(idx);
+            if (team == null) continue;
+            JSONArray teamPlayers = ApiClient.arr(team, "players");
+            for (int p = 0; p < teamPlayers.length(); p++) {
+                addAwardPlayer(players, labels,
+                    teamPlayers.optJSONObject(p),
+                    ApiClient.s(team, "name"));
+            }
+        }
+        for (JSONObject player : allPlayers(data)) {
+            addAwardPlayer(players, labels, player, "");
+        }
+        return awardScreen(act, "Player of the Tournament",
+            ApiClient.s(e, "name"),
+            awardObject(data, e, "playerOfTournament"),
+            players, labels,
+            "/api/cricket/events/" + ApiClient.enc(eventId)
+                + "/player-of-tournament", false);
+    }
+    private static Ui.Screen awardScreen(final MainActivity act,
+            final String title, String context,
+            final JSONObject award, List<JSONObject> players,
+            List<String> labels, final String path,
+            final boolean matchControl) {
+        final Ui.Screen screen = new Ui.Screen(act, title);
+        if (context != null && !context.trim().isEmpty()) {
+            screen.line(context.trim());
+        }
+        String saved = awardLine(title, award);
+        if (!saved.isEmpty()) screen.line(saved);
+        String suggestion = awardSuggestionLine(title, award);
+        if (!suggestion.isEmpty()) screen.line(suggestion);
+        screen.hint("Tap the player choice to change the player. "
+            + "Write the reason if you want, then save. "
+            + "Everyone can hear the saved " + title + ".");
+        final Selector player = new Selector(title);
+        player.add("", "Not chosen yet");
+        for (int idx = 0; idx < players.size(); idx++) {
+            JSONObject p = players.get(idx);
+            String id = ApiClient.s(p, "id").trim();
+            if (id.isEmpty()) id = ApiClient.s(p, "playerId").trim();
+            player.add(id, labels.get(idx));
+        }
+        // Preselect the saved player, else the suggested
+        // player, by id first and then by name.
+        String savedId = awardSavedId(award);
+        String suggestedId = awardSuggestedId(award);
+        if (!savedId.isEmpty() && player.ids.contains(savedId)) {
+            player.selectId(savedId);
+        } else if (!suggestedId.isEmpty()
+                && player.ids.contains(suggestedId)) {
+            player.selectId(suggestedId);
+        } else {
+            String wanted = awardSavedName(award);
+            if (wanted.isEmpty()) wanted = awardSuggestedName(award);
+            for (int idx = 0; idx < players.size(); idx++) {
+                String name = ApiClient.s(players.get(idx), "name")
+                    .trim();
+                if (name.isEmpty()) {
+                    name = ApiClient.s(players.get(idx),
+                        "playerName").trim();
+                }
+                if (!wanted.isEmpty()
+                        && wanted.equalsIgnoreCase(name)) {
+                    player.index = idx + 1;
+                    break;
+                }
+            }
+        }
+        player.attach(screen);
+        if (players.isEmpty()) {
+            screen.line("No player list is available yet, so "
+                + "this award cannot be saved yet.");
+        }
+        final EditText reason = screen.field(
+            "Reason for this award, optional", Ui.INPUT_MULTILINE);
+        String reasonText = ApiClient.s(award, "reason");
+        if (reasonText.trim().isEmpty()) {
+            reasonText = awardSuggestedReason(award);
+        }
+        reason.setText(reasonText);
+        final Button[] save = new Button[1];
+        save[0] = screen.button("Save " + title, new Ui.Action() {
+            public void run() {
+                if (player.id().isEmpty()) {
+                    screen.err("Choose a player first. Tap the "
+                        + title + " choice to change the player.");
+                    return;
+                }
+                screen.busy(save[0], true);
+                JSONObject body = matchControl
+                    ? ApiClient.body("action", "player_of_match",
+                        "playerId", player.id(),
+                        "reason", trim(reason))
+                    : ApiClient.body("playerId", player.id(),
+                        "reason", trim(reason));
+                ApiClient.post(act, path, body,
+                    new ApiClient.Callback() {
+                        public void onOk(JSONObject out) {
+                            if (!act.isCurrent(screen)) return;
+                            act.navBack();
+                            String message =
+                                ApiClient.s(out, "message");
+                            act.announceCurrent(message.isEmpty()
+                                ? title + " saved: "
+                                    + player.name() + "."
+                                : message);
+                        }
+                        public void onError(
+                                ApiClient.ApiException ex) {
+                            if (!act.isCurrent(screen)) return;
+                            screen.busy(save[0], false);
+                            screen.err(ex.getMessage());
+                        }
+                    });
+            }
+        });
+        backButton(act, screen);
+        return screen;
+    }
+
+    // ---------- manager: end / abandon / cancel / description ----------
+    public static Ui.Screen endMatchScreen(final MainActivity act,
+            final JSONObject data) {
+        final JSONObject m = ApiClient.obj(data, "match");
+        final String matchId = ApiClient.s(m, "id");
+        final String status = ApiClient.s(m, "status");
+        final boolean finished = "completed".equals(status)
+            || "abandoned".equals(status)
+            || "cancelled".equals(status);
+        final Ui.Screen screen = new Ui.Screen(act, finished
+            ? "Final description for match summary"
+            : "End, abandon or cancel match");
+        screen.line(matchLabel(m));
+        if (!summaryText(data, m).isEmpty()) {
+            screen.subheading("Automatic match summary");
+            for (String part : summaryText(data, m).split("\n")) {
+                if (!part.trim().isEmpty()) {
+                    screen.line(part.trim());
+                }
+            }
+        }
+        screen.hint(finished
+            ? "Write or correct the final description of how this "
+                + "match ended. It is appended to the automatic "
+                + "match summary, and everyone can hear and copy "
+                + "it with the summary."
+            : "Write the final description first, for example rain "
+                + "stopped play and the match could not continue. "
+                + "Then save only the description, appended to the "
+                + "match summary, or abandon or cancel the match "
+                + "with this description.");
+        final EditText description = screen.field(
+            "Final description", Ui.INPUT_MULTILINE);
+        description.setText(ApiClient.s(m, "endDescription"));
+        controlButton(act, screen, matchId, description, "describe",
+            "Save final description, appended to summary", false);
+        if (!finished) {
+            controlButton(act, screen, matchId, description,
+                "abandon", "Abandon match with this description",
+                true);
+            controlButton(act, screen, matchId, description,
+                "cancel", "Cancel match with this description",
+                true);
+        }
+        backButton(act, screen);
+        return screen;
+    }
+    private static void controlButton(final MainActivity act,
+            final Ui.Screen screen, final String matchId,
+            final EditText description, final String action,
+            final String label, final boolean confirmTwice) {
+        final boolean[] confirm = {false};
+        final Button[] btn = new Button[1];
+        btn[0] = screen.button(label, new Ui.Action() {
+            public void run() {
+                if (confirmTwice && !confirm[0]) {
+                    confirm[0] = true;
+                    Ui.relabel(btn[0],
+                        "Tap again to confirm: " + label);
+                    screen.announce("Tap again to confirm: "
+                        + label + ".");
+                    return;
+                }
+                screen.busy(btn[0], true);
+                ApiClient.post(act, "/api/cricket/matches/"
+                    + ApiClient.enc(matchId) + "/control",
+                    ApiClient.body("action", action,
+                        "description", trim(description),
+                        "note", trim(description)),
+                    new ApiClient.Callback() {
+                        public void onOk(JSONObject out) {
+                            if (!act.isCurrent(screen)) return;
+                            act.navBack();
+                            String message = ApiClient.s(out, "message");
+                            act.announceCurrent(message.isEmpty()
+                                ? "Saved." : message);
+                        }
+                        public void onError(ApiClient.ApiException ex) {
+                            if (!act.isCurrent(screen)) return;
+                            screen.busy(btn[0], false);
+                            confirm[0] = false;
+                            Ui.relabel(btn[0], label);
+                            screen.err(ex.getMessage());
+                        }
+                    });
+            }
+        });
+    }
+
 
     // ---------- scorer setup / second innings ----------
     public static Ui.Screen setup(final MainActivity act,
@@ -777,6 +2739,16 @@ public final class Cricket {
             screen.line("Batting: " + ApiClient.s(first, "bowlingTeam"));
             screen.line("Target, total "
                 + (ApiClient.i(first, "runs") + 1) + " runs");
+            if (ApiClient.i(m, "adjustedTarget") > 0) {
+                screen.line("Rain adjusted target, total "
+                    + ApiClient.i(m, "adjustedTarget") + " runs"
+                    + (ApiClient.i(m, "adjustedOvers") > 0
+                        ? " in total "
+                            + ApiClient.i(m, "adjustedOvers")
+                            + " overs" : "")
+                    + (rainNote(m).isEmpty() ? ""
+                        : ". " + rainNote(m)));
+            }
         } else {
             battingTeamId = null;
             bowlingTeamId = null;
@@ -797,17 +2769,62 @@ public final class Cricket {
         bowler.attach(screen);
         final List<CheckBox> playingBoxes = new ArrayList<CheckBox>();
         final List<String> playingIds = new ArrayList<String>();
+        final List<String> playingTeamIds = new ArrayList<String>();
         if (!second) {
-            screen.subheading("Playing players");
-            screen.hint("All squad players are selected. Uncheck "
-                + "anyone who is not playing.");
-            for (JSONObject p : allPlayers(data)) {
-                String team = ApiClient.s(p, "teamId")
-                    .equals(ApiClient.s(m, "teamAId"))
-                    ? ApiClient.s(m, "teamA") : ApiClient.s(m, "teamB");
-                playingBoxes.add(screen.check(
-                    ApiClient.s(p, "name") + ", " + team, true));
-                playingIds.add(ApiClient.s(p, "id"));
+            screen.subheading("Playing XI");
+            screen.hint("The first total 11 players of each team "
+                + "are selected. If a squad has fewer than total "
+                + "11 players, all of them are selected. Uncheck "
+                + "anyone who is not playing and check the player "
+                + "who replaces them. The selected count is "
+                + "announced after every change.");
+            String[] teamIds = {ApiClient.s(m, "teamAId"),
+                ApiClient.s(m, "teamBId")};
+            String[] teamNames = {ApiClient.s(m, "teamA"),
+                ApiClient.s(m, "teamB")};
+            for (int teamIdx = 0; teamIdx < teamIds.length;
+                    teamIdx++) {
+                final String teamName = teamNames[teamIdx];
+                List<JSONObject> squad =
+                    playersOfTeam(data, teamIds[teamIdx]);
+                screen.subheading("Playing XI, " + teamName);
+                final List<CheckBox> teamBoxes =
+                    new ArrayList<CheckBox>();
+                int preselected = Math.min(11, squad.size());
+                final TextView countLine = screen.line(teamName
+                    + " playing selected: total " + preselected
+                    + " players");
+                for (int idx = 0; idx < squad.size(); idx++) {
+                    JSONObject player = squad.get(idx);
+                    String label = ApiClient.s(player, "name");
+                    if (!ApiClient.s(player, "category").isEmpty()) {
+                        label += " "
+                            + ApiClient.s(player, "category");
+                    }
+                    label += ", " + teamName;
+                    final CheckBox box = screen.check(label,
+                        idx < 11);
+                    teamBoxes.add(box);
+                    playingBoxes.add(box);
+                    playingIds.add(ApiClient.s(player, "id"));
+                    playingTeamIds.add(teamIds[teamIdx]);
+                    box.setOnCheckedChangeListener(
+                        new CompoundButton.OnCheckedChangeListener() {
+                            public void onCheckedChanged(
+                                    CompoundButton button,
+                                    boolean checked) {
+                                int count = 0;
+                                for (CheckBox teamBox : teamBoxes) {
+                                    if (teamBox.isChecked()) count++;
+                                }
+                                String text = teamName
+                                    + " playing selected: total "
+                                    + count + " players";
+                                countLine.setText(text);
+                                screen.announce(text + ".");
+                            }
+                        });
+                }
             }
         }
         final Button[] save = new Button[1];
@@ -815,6 +2832,54 @@ public final class Cricket {
                 ? "Start second innings" : "Start match",
             new Ui.Action() {
                 public void run() {
+                    if (striker.id().isEmpty()
+                            || nonStriker.id().isEmpty()
+                            || bowler.id().isEmpty()) {
+                        screen.err("Choose the striker, "
+                            + "non-striker and bowler.");
+                        return;
+                    }
+                    if (striker.id().equals(nonStriker.id())) {
+                        screen.err("Striker and non-striker must "
+                            + "be two different players.");
+                        return;
+                    }
+                    if (!second) {
+                        int countA = 0;
+                        int countB = 0;
+                        List<String> chosen =
+                            new ArrayList<String>();
+                        for (int idx = 0;
+                                idx < playingBoxes.size(); idx++) {
+                            if (!playingBoxes.get(idx).isChecked()) {
+                                continue;
+                            }
+                            chosen.add(playingIds.get(idx));
+                            if (playingTeamIds.get(idx).equals(
+                                    ApiClient.s(m, "teamAId"))) {
+                                countA++;
+                            } else {
+                                countB++;
+                            }
+                        }
+                        if (countA < 2 || countB < 2) {
+                            screen.err("Select at least total 2 "
+                                + "playing players from each team. "
+                                + ApiClient.s(m, "teamA")
+                                + " selected: total " + countA
+                                + ". " + ApiClient.s(m, "teamB")
+                                + " selected: total " + countB + ".");
+                            return;
+                        }
+                        if (!chosen.contains(striker.id())
+                                || !chosen.contains(nonStriker.id())
+                                || !chosen.contains(bowler.id())) {
+                            screen.err("The striker, non-striker "
+                                + "and bowler must be checked in "
+                                + "the Playing XI.");
+                            return;
+                        }
+                    }
                     JSONObject body = ApiClient.body(
                         "strikerId", striker.id(),
                         "nonStrikerId", nonStriker.id(),
@@ -871,252 +2936,1138 @@ public final class Cricket {
         return out;
     }
 
-    // ---------- scorer: add ball ----------
+    // ---------- scorer: quick ball buttons ----------
     public static Ui.Screen ballForm(final MainActivity act,
                                      final JSONObject data) {
         final JSONObject m = ApiClient.obj(data, "match");
         final String matchId = ApiClient.s(m, "id");
+        final String status = ApiClient.s(m, "status");
         final JSONObject inn = currentInnings(data);
         final Ui.Screen screen = new Ui.Screen(act, "Add next ball");
         screen.line(matchLabel(m));
+        if (!ApiClient.s(m, "substituteNote").isEmpty()) {
+            screen.line("Substitute fielder: "
+                + ApiClient.s(m, "substituteNote"));
+        }
+        if (ApiClient.i(m, "adjustedTarget") > 0
+                || ApiClient.i(m, "adjustedOvers") > 0
+                || !rainNote(m).isEmpty()) {
+            screen.line("Rain adjustment:"
+                + (ApiClient.i(m, "adjustedOvers") > 0
+                    ? " total " + ApiClient.i(m, "adjustedOvers")
+                        + " overs." : "")
+                + (ApiClient.i(m, "adjustedTarget") > 0
+                    ? " Adjusted target, total "
+                        + ApiClient.i(m, "adjustedTarget")
+                        + " runs." : "")
+                + (rainNote(m).isEmpty() ? ""
+                    : " " + rainNote(m)));
+        }
+        // Returning from a commentary edit refreshes the scorer so
+        // the latest ball and score are never stale.
+        screen.onResume = new Runnable() {
+            public void run() {
+                if (act.isCurrent(screen)) {
+                    refreshScorer(act, screen, matchId, "");
+                }
+            }
+        };
+        if (!"live".equals(status)) {
+            screen.line("This match is not live now. Status: "
+                + status.replace('_', ' ') + ".");
+            if ("innings_break".equals(status)) {
+                screen.button("Start second innings", new Ui.Action() {
+                    public void run() {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return setup(act, data, true);
+                            }
+                        });
+                    }
+                });
+            }
+            addLatestAndBallList(act, screen, data);
+            backButton(act, screen);
+            return screen;
+        }
         screen.line("Batting: " + ApiClient.s(inn, "strikerName")
+            + " " + ApiClient.s(inn, "strikerCategory")
             + " and " + ApiClient.s(inn, "nonStrikerName")
+            + " " + ApiClient.s(inn, "nonStrikerCategory")
             + ". Bowling: " + ApiClient.s(inn, "bowlerName"));
-        screen.hint("Tap each choice to change it. Commentary is "
-            + "made in English automatically.");
-        final Selector runs = new Selector("Runs off bat");
-        for (int r = 0; r <= 6; r++) runs.add(String.valueOf(r),
-            String.valueOf(r));
-        runs.attach(screen);
-        final Selector extraType = new Selector("Extra type");
-        for (String t : new String[]{"None", "Wide", "No Ball",
-                "Bye", "Leg Bye"}) extraType.add(t, t);
-        extraType.attach(screen);
-        final EditText extras = screen.field("Extra runs",
-            Ui.INPUT_NUMBER,
-            "For wide or no ball leave 1. For bye or leg bye "
-            + "write the runs. Otherwise write 0.");
-        extras.setText("0");
-        final CheckBox wicket = screen.check("Wicket on this ball", false);
-        final Selector wicketType = new Selector("Wicket type");
-        for (String t : new String[]{"Bowled", "Caught", "LBW",
-                "Run Out", "Stumped", "Hit Wicket", "Retired Hurt",
-                "Retired Out"}) wicketType.add(t, t);
-        wicketType.attach(screen);
+        screen.hint("First check the choices below. Then tap one "
+            + "quick ball button and it saves immediately. "
+            + "If the striker is B1, bat runs are doubled "
+            + "automatically: 1 becomes 2, 2 becomes 4, 4 becomes "
+            + "8 and 6 becomes 12. Wide, no ball, bye and leg bye "
+            + "extras are not doubled. Commentary is made in "
+            + "English automatically, and you can add your own "
+            + "commentary after the ball is saved.");
         List<JSONObject> battingPlayers =
             playersOfTeam(data, ApiClient.s(inn, "battingTeamId"));
         List<JSONObject> bowlingPlayers =
             playersOfTeam(data, ApiClient.s(inn, "bowlingTeamId"));
+        // Preselected choices, with sensible defaults so a normal
+        // ball needs only one tap on a quick button.
+        final Selector nextBatter = playerSelector("Next batter",
+            availableBatters(data, battingPlayers, inn));
+        nextBatter.attach(screen);
+        final Selector nextBowler = playerSelector(
+            "Next bowler, if over ends",
+            availableBowlers(data, bowlingPlayers, inn));
+        nextBowler.attach(screen);
         final Selector outPlayer = new Selector("Batter out");
         outPlayer.add(ApiClient.s(inn, "strikerId"),
             ApiClient.s(inn, "strikerName"));
         outPlayer.add(ApiClient.s(inn, "nonStrikerId"),
             ApiClient.s(inn, "nonStrikerName"));
         outPlayer.attach(screen);
-        final Selector nextBatter =
-            playerSelector("Next batter", battingPlayers);
-        nextBatter.attach(screen);
-        final Selector nextBowler =
-            playerSelector("Next bowler, if over ends", bowlingPlayers);
-        nextBowler.attach(screen);
-        final EditText custom = screen.field("Extra commentary, optional",
-            Ui.INPUT_MULTILINE);
-        final String[] clientBallId = {UUID.randomUUID().toString()};
-        final Button[] save = new Button[1];
-        save[0] = screen.button("Save ball", new Ui.Action() {
+        final Selector wicketType = new Selector("Wicket type");
+        for (String t : new String[]{"Bowled", "Caught", "LBW",
+                "Run Out", "Stumped", "Hit Wicket", "Retired Hurt",
+                "Retired Out"}) wicketType.add(t, t);
+        wicketType.attach(screen);
+        final Selector extraRuns = new Selector(
+            "Extra runs for wide, no ball, bye or leg bye");
+        for (int r = 1; r <= 6; r++) {
+            extraRuns.add(String.valueOf(r), String.valueOf(r));
+        }
+        extraRuns.attach(screen);
+
+        screen.subheading("Quick ball buttons");
+        screen.hint("Tap one button to save this ball now.");
+        final List<Button> quickButtons = new ArrayList<Button>();
+        final boolean[] sending = {false};
+        // One id for this ball: a retry after an error can never
+        // save the same ball twice.
+        final String clientBallId = UUID.randomUUID().toString();
+        final Button[] wideBtn = new Button[1];
+        final Button[] noBallBtn = new Button[1];
+        final Button[] byeBtn = new Button[1];
+        final Button[] legByeBtn = new Button[1];
+        final Button[] wicketBtn = new Button[1];
+        // Keep quick-button labels speaking the preselected values.
+        Runnable relabelQuick = new Runnable() {
             public void run() {
-                int extraRuns;
-                try {
-                    extraRuns = Integer.parseInt(
-                        extras.getText().toString().trim());
-                } catch (Exception e) {
-                    screen.err("Write extra runs as a number.");
+                String extras = extraRuns.id();
+                if (wideBtn[0] != null) Ui.relabel(wideBtn[0],
+                    "Wide, total " + extras + " extra runs");
+                if (noBallBtn[0] != null) Ui.relabel(noBallBtn[0],
+                    "No ball, total " + extras + " extra runs");
+                if (byeBtn[0] != null) Ui.relabel(byeBtn[0],
+                    "Bye, total " + extras + " runs");
+                if (legByeBtn[0] != null) Ui.relabel(legByeBtn[0],
+                    "Leg bye, total " + extras + " runs");
+                if (wicketBtn[0] != null) Ui.relabel(wicketBtn[0],
+                    "Wicket, " + wicketType.id() + ", "
+                    + outPlayer.name() + " out");
+            }
+        };
+        extraRuns.onChange = relabelQuick;
+        wicketType.onChange = relabelQuick;
+        outPlayer.onChange = relabelQuick;
+
+        int[] runChoices = {0, 1, 2, 3, 4, 6};
+        for (int idx = 0; idx < runChoices.length; idx++) {
+            final int runs = runChoices[idx];
+            String label = runs == 0 ? "0 runs, dot ball"
+                : runs == 1 ? "1 run"
+                : runs == 4 ? "4 runs, four"
+                : runs == 6 ? "6 runs, six"
+                : runs + " runs";
+            quickButtons.add(screen.button(label, new Ui.Action() {
+                public void run() {
+                    saveBall(act, screen, data, quickButtons, sending,
+                        clientBallId,
+                        runs, "None", 0, false, wicketType, outPlayer,
+                        nextBatter, nextBowler);
+                }
+            }));
+        }
+        wideBtn[0] = screen.button("Wide", new Ui.Action() {
+            public void run() {
+                saveBall(act, screen, data, quickButtons, sending,
+                        clientBallId,
+                    0, "Wide", Integer.parseInt(extraRuns.id()), false,
+                    wicketType, outPlayer, nextBatter, nextBowler);
+            }
+        });
+        quickButtons.add(wideBtn[0]);
+        noBallBtn[0] = screen.button("No ball", new Ui.Action() {
+            public void run() {
+                saveBall(act, screen, data, quickButtons, sending,
+                        clientBallId,
+                    0, "No Ball", Integer.parseInt(extraRuns.id()),
+                    false, wicketType, outPlayer, nextBatter,
+                    nextBowler);
+            }
+        });
+        quickButtons.add(noBallBtn[0]);
+        byeBtn[0] = screen.button("Bye", new Ui.Action() {
+            public void run() {
+                saveBall(act, screen, data, quickButtons, sending,
+                        clientBallId,
+                    0, "Bye", Integer.parseInt(extraRuns.id()), false,
+                    wicketType, outPlayer, nextBatter, nextBowler);
+            }
+        });
+        quickButtons.add(byeBtn[0]);
+        legByeBtn[0] = screen.button("Leg bye", new Ui.Action() {
+            public void run() {
+                saveBall(act, screen, data, quickButtons, sending,
+                        clientBallId,
+                    0, "Leg Bye", Integer.parseInt(extraRuns.id()),
+                    false, wicketType, outPlayer, nextBatter,
+                    nextBowler);
+            }
+        });
+        quickButtons.add(legByeBtn[0]);
+        wicketBtn[0] = screen.button("Wicket", new Ui.Action() {
+            public void run() {
+                saveBall(act, screen, data, quickButtons, sending,
+                        clientBallId,
+                    0, "None", 0, true, wicketType, outPlayer,
+                    nextBatter, nextBowler);
+            }
+        });
+        quickButtons.add(wicketBtn[0]);
+        relabelQuick.run();
+
+        addLatestAndBallList(act, screen, data);
+        backButton(act, screen);
+        return screen;
+    }
+
+    /** Latest-ball commentary editor plus edit buttons for any ball. */
+    private static void addLatestAndBallList(final MainActivity act,
+            final Ui.Screen screen, final JSONObject data) {
+        final JSONObject m = ApiClient.obj(data, "match");
+        final String matchId = ApiClient.s(m, "id");
+        final JSONArray balls = ApiClient.arr(data, "balls");
+        if (balls.length() > 0) {
+            final JSONObject latest = balls.optJSONObject(0);
+            if (latest != null) {
+                screen.subheading("Latest ball commentary");
+                addCommentaryEditor(act, screen, matchId, latest,
+                    new Runnable() {
+                        public void run() {
+                            refreshScorer(act, screen, matchId,
+                                "Commentary saved.");
+                        }
+                    });
+            }
+        }
+        screen.subheading("Ball by ball commentary");
+        if (balls.length() == 0) {
+            screen.line("No ball recorded yet.");
+        }
+        for (int idx = 0; idx < balls.length(); idx++) {
+            final JSONObject ball = balls.optJSONObject(idx);
+            if (ball == null) continue;
+            String line = fullCommentary(
+                ApiClient.s(ball, "commentary"),
+                ApiClient.s(ball, "customCommentary"));
+            screen.button("Edit commentary, " + line,
+                new Ui.Action() {
+                    public void run() {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return commentaryScreen(act, matchId,
+                                    ball);
+                            }
+                        });
+                    }
+                });
+        }
+    }
+
+    /** Batting players who can come in next: playing, not batting,
+     *  and not already out when the card says so. */
+    static List<JSONObject> availableBatters(JSONObject data,
+            List<JSONObject> battingPlayers, JSONObject inn) {
+        List<String> playing = playingIds(data);
+        List<String> out = new ArrayList<String>();
+        JSONArray card = ApiClient.arr(data, "battingCard");
+        for (int idx = 0; idx < card.length(); idx++) {
+            JSONObject p = card.optJSONObject(idx);
+            if (p != null && !ApiClient.s(p, "dismissal").isEmpty()) {
+                out.add(ApiClient.s(p, "playerId"));
+            }
+        }
+        List<JSONObject> result = new ArrayList<JSONObject>();
+        for (JSONObject p : battingPlayers) {
+            String id = ApiClient.s(p, "id");
+            if (id.equals(ApiClient.s(inn, "strikerId"))) continue;
+            if (id.equals(ApiClient.s(inn, "nonStrikerId"))) continue;
+            if (out.contains(id)) continue;
+            if (!playing.isEmpty() && !playing.contains(id)) continue;
+            result.add(p);
+        }
+        return result.isEmpty() ? battingPlayers : result;
+    }
+    /** Bowling players for the next over: playing, not the bowler
+     *  who is bowling this over. */
+    static List<JSONObject> availableBowlers(JSONObject data,
+            List<JSONObject> bowlingPlayers, JSONObject inn) {
+        List<String> playing = playingIds(data);
+        List<JSONObject> result = new ArrayList<JSONObject>();
+        for (JSONObject p : bowlingPlayers) {
+            String id = ApiClient.s(p, "id");
+            if (id.equals(ApiClient.s(inn, "bowlerId"))) continue;
+            if (!playing.isEmpty() && !playing.contains(id)) continue;
+            result.add(p);
+        }
+        return result.isEmpty() ? bowlingPlayers : result;
+    }
+    static List<String> playingIds(JSONObject data) {
+        List<String> out = new ArrayList<String>();
+        JSONArray playing = ApiClient.arr(data, "playingPlayerIds");
+        for (int idx = 0; idx < playing.length(); idx++) {
+            String id = playing.optString(idx, "");
+            if (!id.isEmpty() && !"null".equals(id)) out.add(id);
+        }
+        return out;
+    }
+
+    private static void saveBall(final MainActivity act,
+            final Ui.Screen screen, final JSONObject data,
+            final List<Button> quickButtons, final boolean[] sending,
+            String clientBallId, int runsOffBat, String extraType, int extras,
+            boolean isWicket, Selector wicketType, Selector outPlayer,
+            Selector nextBatter, Selector nextBowler) {
+        if (sending[0]) return;
+        final JSONObject m = ApiClient.obj(data, "match");
+        final String matchId = ApiClient.s(m, "id");
+        final JSONObject inn = currentInnings(data);
+        sending[0] = true;
+        for (Button btn : quickButtons) btn.setEnabled(false);
+        screen.announce("Saving ball.");
+        JSONObject body = ApiClient.body(
+            "clientBallId", clientBallId,
+            "inningsId", ApiClient.s(inn, "id"),
+            "runsOffBat", runsOffBat,
+            "extras", extras,
+            "extraType", extraType,
+            "isWicket", isWicket,
+            "wicketType", wicketType.id(),
+            "outPlayerId", outPlayer.id(),
+            "nextBatterId", nextBatter.id(),
+            "nextBowlerId", nextBowler.id(),
+            "customCommentary", "");
+        ApiClient.post(act, "/api/cricket/matches/"
+            + ApiClient.enc(matchId) + "/balls", body,
+            new ApiClient.Callback() {
+                public void onOk(JSONObject out) {
+                    if (!act.isCurrent(screen)) return;
+                    // Stay on the scorer screen, refreshed, so the
+                    // next ball or the latest commentary is next.
+                    String commentary = ApiClient.s(out, "commentary");
+                    refreshScorer(act, screen, matchId,
+                        commentary.isEmpty()
+                            ? "Ball saved." : commentary);
+                }
+                public void onError(ApiClient.ApiException e) {
+                    if (!act.isCurrent(screen)) return;
+                    sending[0] = false;
+                    for (Button btn : quickButtons) {
+                        btn.setEnabled(true);
+                    }
+                    screen.err(e.getMessage());
+                }
+            });
+    }
+
+
+    // ---------- request wizard (step by step) ----------
+    static final class ReqManager {
+        String name = "";
+        String email = "";
+    }
+    static final class ReqPlayer {
+        String name = "";
+        String category = "B1";
+    }
+    static final class ReqTeam {
+        String name = "";
+        final List<ReqPlayer> players = new ArrayList<ReqPlayer>();
+        ReqTeam copy() {
+            ReqTeam out = new ReqTeam();
+            out.name = name;
+            for (ReqPlayer p : players) {
+                ReqPlayer copy = new ReqPlayer();
+                copy.name = p.name;
+                copy.category = p.category;
+                out.players.add(copy);
+            }
+            return out;
+        }
+    }
+    static final class ReqMatch {
+        String teamA = "";
+        String teamB = "";
+        String date = "";
+        String time = "";
+        int overs = 20;
+        String venue = "";
+        ReqMatch copy() {
+            ReqMatch out = new ReqMatch();
+            out.teamA = teamA;
+            out.teamB = teamB;
+            out.date = date;
+            out.time = time;
+            out.overs = overs;
+            out.venue = venue;
+            return out;
+        }
+        String label() {
+            return teamA + " versus " + teamB + ", " + date + ", "
+                + time + ", total " + overs + " overs"
+                + (venue.isEmpty() ? "" : ", " + venue);
+        }
+    }
+    static final class ReqState {
+        String eventName = "";
+        String description = "";
+        String rules = "";
+        String contactPhone = "";
+        int defaultOvers = 20;
+        final List<ReqManager> managers = new ArrayList<ReqManager>();
+        final List<ReqTeam> teams = new ArrayList<ReqTeam>();
+        final List<ReqMatch> matches = new ArrayList<ReqMatch>();
+    }
+
+    public static Ui.Screen requestForm(final MainActivity act) {
+        return reqEventStep(act, new ReqState());
+    }
+
+    /** Wizard Back: onBack and the Back button both go one step. */
+    private static void wizardBack(final MainActivity act,
+            Ui.Screen screen, final Ui.Factory previous) {
+        if (previous == null) {
+            backButton(act, screen);
+            return;
+        }
+        screen.onBack = new Runnable() {
+            public void run() {
+                act.replaceCurrent(previous.create());
+            }
+        };
+        screen.placeStatus();
+        screen.button("Back", new Ui.Action() {
+            public void run() {
+                act.replaceCurrent(previous.create());
+            }
+        });
+    }
+
+    // Step 1: event information, including default overs.
+    private static Ui.Screen reqEventStep(final MainActivity act,
+            final ReqState state) {
+        final Ui.Screen screen = new Ui.Screen(act,
+            "Request event, step 1 of 5, event details");
+        screen.hint("The Owner will call to verify the real match "
+            + "or series and the responsible person before "
+            + "approval. Your contact number is shown to the "
+            + "Owner only.");
+        final EditText name = screen.field("Event or series name",
+            Ui.INPUT_TEXT);
+        name.setText(state.eventName);
+        final EditText description = screen.field("Description",
+            Ui.INPUT_MULTILINE,
+            "Place, organiser, category and any other detail.");
+        description.setText(state.description);
+        final EditText rules = screen.field("Event rules",
+            Ui.INPUT_MULTILINE,
+            "Rules for this event, for example points for a win, "
+            + "tie and no result, rain rules, B1, B2, B3 and Open "
+            + "player rules, and any other playing condition. "
+            + "Everyone can read the rules on the event screen.");
+        rules.setText(state.rules);
+        final EditText phone = screen.field(
+            "Contact number with country code", Ui.INPUT_PHONE,
+            "Example: +923001234567");
+        phone.setText(state.contactPhone);
+        final EditText overs = screen.field("Default overs",
+            Ui.INPUT_NUMBER,
+            "Overs for each match in this event, for example 20. "
+            + "A single match can still use different overs.");
+        overs.setText(String.valueOf(state.defaultOvers));
+        screen.button("Continue to managers", new Ui.Action() {
+            public void run() {
+                if (trim(name).isEmpty()) {
+                    screen.err("Write the event or series name.");
                     return;
                 }
-                JSONObject body = ApiClient.body(
-                    "clientBallId", clientBallId[0],
-                    "inningsId", ApiClient.s(inn, "id"),
-                    "runsOffBat", Integer.parseInt(runs.id()),
-                    "extras", extraRuns,
-                    "extraType", extraType.id(),
-                    "isWicket", wicket.isChecked(),
-                    "wicketType", wicketType.id(),
-                    "outPlayerId", outPlayer.id(),
-                    "nextBatterId", nextBatter.id(),
-                    "nextBowlerId", nextBowler.id(),
-                    "customCommentary",
-                        custom.getText().toString().trim());
-                screen.busy(save[0], true);
-                ApiClient.post(act, "/api/cricket/matches/"
-                    + ApiClient.enc(matchId) + "/balls", body,
+                if (trim(phone).isEmpty()) {
+                    screen.err("Write your contact number with "
+                        + "country code, for call verification.");
+                    return;
+                }
+                int oversValue = parsePositive(overs);
+                if (oversValue < 1 || oversValue > 100) {
+                    screen.err("Write default overs as a number, "
+                        + "for example 20.");
+                    return;
+                }
+                state.eventName = trim(name);
+                state.description = trim(description);
+                state.rules = trim(rules);
+                state.contactPhone = trim(phone);
+                state.defaultOvers = oversValue;
+                act.replaceCurrent(reqManagersStep(act, state, -1));
+            }
+        });
+        wizardBack(act, screen, null);
+        return screen;
+    }
+
+    // Step 2: managers one by one, email checked, name confirmed.
+    private static Ui.Screen reqManagersStep(final MainActivity act,
+            final ReqState state, final int editIndex) {
+        final Ui.Screen screen = new Ui.Screen(act,
+            "Request event, step 2 of 5, managers and scorers");
+        screen.line("Total " + state.managers.size()
+            + " managers added. Add total 1 to 10 managers or "
+            + "scorers. Any appointed person can manage and score "
+            + "the matches.");
+        screen.hint("Write one BCW account email, check it, "
+            + "listen to the name, then add that manager. "
+            + "Repeat for the next manager.");
+        for (int idx = 0; idx < state.managers.size(); idx++) {
+            final int at = idx;
+            final ReqManager manager = state.managers.get(idx);
+            screen.line("Manager " + (idx + 1) + ": " + manager.name
+                + ", " + manager.email);
+            screen.button("Edit manager " + manager.name,
+                new Ui.Action() {
+                    public void run() {
+                        act.replaceCurrent(reqManagersStep(act, state,
+                            at));
+                    }
+                });
+            final boolean[] confirm = {false};
+            final Button[] delete = new Button[1];
+            delete[0] = screen.button("Delete manager "
+                + manager.name, new Ui.Action() {
+                public void run() {
+                    if (!confirm[0]) {
+                        confirm[0] = true;
+                        Ui.relabel(delete[0],
+                            "Tap again to confirm delete manager "
+                            + manager.name);
+                        return;
+                    }
+                    state.managers.remove(at);
+                    act.replaceCurrent(reqManagersStep(act, state, -1));
+                    act.announceCurrent("Manager deleted: "
+                        + manager.name + ". Total "
+                        + state.managers.size() + " managers added.");
+                }
+            });
+        }
+        screen.subheading(editIndex >= 0
+            ? "Edit manager" : "Add a manager");
+        final EditText email = screen.field(
+            "Manager BCW account email", Ui.INPUT_EMAIL);
+        if (editIndex >= 0 && editIndex < state.managers.size()) {
+            email.setText(state.managers.get(editIndex).email);
+            screen.line("Editing manager "
+                + state.managers.get(editIndex).name
+                + ". Check the email again, then save.");
+        }
+        final TextView found = screen.line("No email checked yet.");
+        final String[] confirmedEmail = {""};
+        final String[] confirmedName = {""};
+        final Button[] add = new Button[1];
+        final Button[] check = new Button[1];
+        check[0] = screen.button("Check this email", new Ui.Action() {
+            public void run() {
+                String value = trim(email);
+                if (value.isEmpty() || !value.contains("@")) {
+                    screen.err("Write the manager email first.");
+                    return;
+                }
+                confirmedEmail[0] = "";
+                confirmedName[0] = "";
+                add[0].setVisibility(View.GONE);
+                lookupManager(act, screen, check[0], value,
+                    new LookupDone() {
+                        public void run(String foundName,
+                                        String foundEmail) {
+                            confirmedName[0] = foundName;
+                            confirmedEmail[0] = foundEmail;
+                            found.setText("Found: " + foundName + ", "
+                                + foundEmail + ". Tap "
+                                + (editIndex >= 0
+                                    ? "Save edited manager"
+                                    : "Add this manager")
+                                + " to confirm.");
+                            Ui.relabel(add[0], (editIndex >= 0
+                                ? "Save edited manager, "
+                                : "Add this manager, ") + foundName);
+                            add[0].setVisibility(View.VISIBLE);
+                            screen.announce("Found: " + foundName
+                                + ", " + foundEmail + ".");
+                        }
+                    });
+            }
+        });
+        screen.button("Clear email", new Ui.Action() {
+            public void run() {
+                email.setText("");
+                confirmedEmail[0] = "";
+                confirmedName[0] = "";
+                found.setText("No email checked yet.");
+                add[0].setVisibility(View.GONE);
+                screen.announce("Email cleared.");
+            }
+        });
+        add[0] = screen.button(editIndex >= 0
+                ? "Save edited manager" : "Add this manager",
+            new Ui.Action() {
+                public void run() {
+                    if (confirmedEmail[0].isEmpty()) {
+                        screen.err("Check the email first and "
+                            + "listen to the name.");
+                        return;
+                    }
+                    for (int idx = 0;
+                            idx < state.managers.size(); idx++) {
+                        if (idx != editIndex && state.managers.get(idx)
+                                .email.equalsIgnoreCase(
+                                    confirmedEmail[0])) {
+                            screen.err(confirmedName[0]
+                                + " is already added as a manager.");
+                            return;
+                        }
+                    }
+                    if (editIndex < 0
+                            && state.managers.size() >= 10) {
+                        screen.err("Total 10 managers is the most. "
+                            + "Delete one before adding another.");
+                        return;
+                    }
+                    ReqManager manager = new ReqManager();
+                    manager.name = confirmedName[0];
+                    manager.email = confirmedEmail[0];
+                    if (editIndex >= 0
+                            && editIndex < state.managers.size()) {
+                        state.managers.set(editIndex, manager);
+                    } else {
+                        state.managers.add(manager);
+                    }
+                    // Email box clears ready for the next manager.
+                    act.replaceCurrent(reqManagersStep(act, state, -1));
+                    act.announceCurrent("Manager added: "
+                        + manager.name + ". Total "
+                        + state.managers.size()
+                        + " managers added. Email box cleared for "
+                        + "the next manager.");
+                }
+            });
+        add[0].setVisibility(View.GONE);
+        screen.button("Continue to teams", new Ui.Action() {
+            public void run() {
+                if (state.managers.isEmpty()) {
+                    screen.err("Add at least total 1 manager or "
+                        + "scorer before continuing.");
+                    return;
+                }
+                act.replaceCurrent(reqTeamsStep(act, state));
+            }
+        });
+        wizardBack(act, screen, new Ui.Factory() {
+            public Ui.Screen create() {
+                return reqEventStep(act, state);
+            }
+        });
+        return screen;
+    }
+
+    // Step 3a: teams added so far.
+    private static Ui.Screen reqTeamsStep(final MainActivity act,
+            final ReqState state) {
+        final Ui.Screen screen = new Ui.Screen(act,
+            "Request event, step 3 of 5, teams");
+        screen.line("Total " + state.teams.size()
+            + " teams added. Add at least total 2 teams.");
+        for (int idx = 0; idx < state.teams.size(); idx++) {
+            final int at = idx;
+            final ReqTeam team = state.teams.get(idx);
+            screen.line("Team " + (idx + 1) + ": " + team.name
+                + ", total " + team.players.size() + " players");
+            screen.button("Edit team " + team.name, new Ui.Action() {
+                public void run() {
+                    act.replaceCurrent(reqTeamStep(act, state,
+                        team.copy(), at, -1));
+                }
+            });
+            final boolean[] confirm = {false};
+            final Button[] delete = new Button[1];
+            delete[0] = screen.button("Delete team " + team.name,
+                new Ui.Action() {
+                    public void run() {
+                        if (!confirm[0]) {
+                            confirm[0] = true;
+                            Ui.relabel(delete[0],
+                                "Tap again to confirm delete team "
+                                + team.name);
+                            return;
+                        }
+                        state.teams.remove(at);
+                        act.replaceCurrent(reqTeamsStep(act, state));
+                        act.announceCurrent("Team deleted: "
+                            + team.name + ". Total "
+                            + state.teams.size() + " teams added.");
+                    }
+                });
+        }
+        screen.button(state.teams.isEmpty()
+                ? "Add a team" : "Add another team", new Ui.Action() {
+            public void run() {
+                // A fresh, cleared team screen.
+                act.replaceCurrent(reqTeamStep(act, state,
+                    new ReqTeam(), -1, -1));
+            }
+        });
+        screen.button("Continue to matches", new Ui.Action() {
+            public void run() {
+                if (state.teams.size() < 2) {
+                    screen.err("Add at least total 2 teams "
+                        + "before continuing.");
+                    return;
+                }
+                act.replaceCurrent(reqMatchesStep(act, state));
+            }
+        });
+        wizardBack(act, screen, new Ui.Factory() {
+            public Ui.Screen create() {
+                return reqManagersStep(act, state, -1);
+            }
+        });
+        return screen;
+    }
+
+    // Step 3b: one team, players added one by one.
+    private static Ui.Screen reqTeamStep(final MainActivity act,
+            final ReqState state, final ReqTeam draft,
+            final int editIndex, final int editPlayer) {
+        final Ui.Screen screen = new Ui.Screen(act,
+            editIndex >= 0 ? "Edit team" : "Add a team");
+        screen.hint("Write the team name. Then add players one "
+            + "by one: player name, category, then Add player. "
+            + "Category is required for every player because "
+            + "B1 bat runs are doubled.");
+        final EditText teamName = screen.field("Team name",
+            Ui.INPUT_TEXT);
+        teamName.setText(draft.name);
+        screen.line("Total " + draft.players.size()
+            + " players added to this team.");
+        for (int idx = 0; idx < draft.players.size(); idx++) {
+            final int at = idx;
+            final ReqPlayer player = draft.players.get(idx);
+            screen.line("Player " + (idx + 1) + ": " + player.name
+                + ", " + player.category);
+            screen.button("Edit player " + player.name,
+                new Ui.Action() {
+                    public void run() {
+                        draft.name = trim(teamName);
+                        act.replaceCurrent(reqTeamStep(act, state,
+                            draft, editIndex, at));
+                    }
+                });
+            final boolean[] confirm = {false};
+            final Button[] delete = new Button[1];
+            delete[0] = screen.button("Delete player "
+                + player.name, new Ui.Action() {
+                public void run() {
+                    if (!confirm[0]) {
+                        confirm[0] = true;
+                        Ui.relabel(delete[0],
+                            "Tap again to confirm delete player "
+                            + player.name);
+                        return;
+                    }
+                    draft.name = trim(teamName);
+                    draft.players.remove(at);
+                    act.replaceCurrent(reqTeamStep(act, state, draft,
+                        editIndex, -1));
+                    act.announceCurrent("Player deleted: "
+                        + player.name + ". Total "
+                        + draft.players.size()
+                        + " players in this team.");
+                }
+            });
+        }
+        screen.subheading(editPlayer >= 0
+            ? "Edit player" : "Add a player");
+        final EditText playerName = screen.field("Player name",
+            Ui.INPUT_TEXT);
+        final Selector category = new Selector("Player category");
+        for (String c : new String[]{"B1", "B2", "B3", "Open"}) {
+            category.add(c, c);
+        }
+        if (editPlayer >= 0 && editPlayer < draft.players.size()) {
+            playerName.setText(draft.players.get(editPlayer).name);
+            category.selectId(draft.players.get(editPlayer).category);
+        }
+        category.attach(screen);
+        screen.button(editPlayer >= 0 ? "Save player" : "Add player",
+            new Ui.Action() {
+                public void run() {
+                    if (trim(playerName).isEmpty()) {
+                        screen.err("Write the player name first.");
+                        return;
+                    }
+                    draft.name = trim(teamName);
+                    ReqPlayer player = new ReqPlayer();
+                    player.name = trim(playerName);
+                    player.category = category.id();
+                    if (editPlayer >= 0
+                            && editPlayer < draft.players.size()) {
+                        draft.players.set(editPlayer, player);
+                    } else {
+                        draft.players.add(player);
+                    }
+                    // Name and category clear for the next player.
+                    act.replaceCurrent(reqTeamStep(act, state, draft,
+                        editIndex, -1));
+                    act.announceCurrent("Player added: " + player.name
+                        + ", " + player.category + ". Total "
+                        + draft.players.size()
+                        + " players in this team. Player name and "
+                        + "category cleared for the next player.");
+                }
+            });
+        screen.button("Done with team", new Ui.Action() {
+            public void run() {
+                draft.name = trim(teamName);
+                if (draft.name.isEmpty()) {
+                    screen.err("Write the team name.");
+                    return;
+                }
+                if (draft.players.size() < 2) {
+                    screen.err("Add at least total 2 players "
+                        + "to this team.");
+                    return;
+                }
+                for (int idx = 0; idx < state.teams.size(); idx++) {
+                    if (idx != editIndex && state.teams.get(idx).name
+                            .equalsIgnoreCase(draft.name)) {
+                        screen.err("A team named " + draft.name
+                            + " is already added.");
+                        return;
+                    }
+                }
+                if (editIndex >= 0
+                        && editIndex < state.teams.size()) {
+                    state.teams.set(editIndex, draft);
+                } else {
+                    state.teams.add(draft);
+                }
+                act.replaceCurrent(reqTeamsStep(act, state));
+                act.announceCurrent("Team saved: " + draft.name
+                    + ", total " + draft.players.size()
+                    + " players. Total " + state.teams.size()
+                    + " teams added.");
+            }
+        });
+        wizardBack(act, screen, new Ui.Factory() {
+            public Ui.Screen create() {
+                return reqTeamsStep(act, state);
+            }
+        });
+        return screen;
+    }
+
+    // Step 4a: optional matches, one by one, or skip.
+    private static Ui.Screen reqMatchesStep(final MainActivity act,
+            final ReqState state) {
+        final Ui.Screen screen = new Ui.Screen(act,
+            "Request event, step 4 of 5, matches, optional");
+        screen.line("Total " + state.matches.size()
+            + " matches added. Matches are optional now; a "
+            + "manager can add matches later after approval.");
+        for (int idx = 0; idx < state.matches.size(); idx++) {
+            final int at = idx;
+            final ReqMatch match = state.matches.get(idx);
+            screen.line("Match " + (idx + 1) + ": " + match.label());
+            screen.button("Edit match " + (idx + 1) + ", "
+                + match.teamA + " versus " + match.teamB,
+                new Ui.Action() {
+                    public void run() {
+                        act.replaceCurrent(reqMatchStep(act, state,
+                            match.copy(), at));
+                    }
+                });
+            final boolean[] confirm = {false};
+            final Button[] delete = new Button[1];
+            delete[0] = screen.button("Delete match " + (idx + 1)
+                + ", " + match.teamA + " versus " + match.teamB,
+                new Ui.Action() {
+                    public void run() {
+                        if (!confirm[0]) {
+                            confirm[0] = true;
+                            Ui.relabel(delete[0],
+                                "Tap again to confirm delete match "
+                                + (at + 1));
+                            return;
+                        }
+                        state.matches.remove(at);
+                        act.replaceCurrent(reqMatchesStep(act, state));
+                        act.announceCurrent("Match deleted. Total "
+                            + state.matches.size()
+                            + " matches added.");
+                    }
+                });
+        }
+        screen.button(state.matches.isEmpty()
+                ? "Add a match" : "Add another match",
+            new Ui.Action() {
+                public void run() {
+                    ReqMatch draft = new ReqMatch();
+                    draft.overs = state.defaultOvers;
+                    act.replaceCurrent(reqMatchStep(act, state,
+                        draft, -1));
+                }
+            });
+        screen.button(state.matches.isEmpty()
+                ? "Skip matches and review"
+                : "Continue to review", new Ui.Action() {
+            public void run() {
+                act.replaceCurrent(reqReviewStep(act, state));
+            }
+        });
+        wizardBack(act, screen, new Ui.Factory() {
+            public Ui.Screen create() {
+                return reqTeamsStep(act, state);
+            }
+        });
+        return screen;
+    }
+
+    // Step 4b: one optional match.
+    private static Ui.Screen reqMatchStep(final MainActivity act,
+            final ReqState state, final ReqMatch draft,
+            final int editIndex) {
+        final Ui.Screen screen = new Ui.Screen(act,
+            editIndex >= 0 ? "Edit match" : "Add a match");
+        screen.hint("Tap each team choice to change it. Overs "
+            + "are filled with the event default.");
+        final Selector teamA = new Selector("Team one");
+        final Selector teamB = new Selector("Team two");
+        for (ReqTeam team : state.teams) {
+            teamA.add(team.name, team.name);
+            teamB.add(team.name, team.name);
+        }
+        if (!draft.teamA.isEmpty()) teamA.selectId(draft.teamA);
+        if (!draft.teamB.isEmpty()) teamB.selectId(draft.teamB);
+        else if (teamB.ids.size() > 1) teamB.index = 1;
+        teamA.attach(screen);
+        teamB.attach(screen);
+        final EditText date = screen.field("Match date",
+            Ui.INPUT_TEXT, "Example: 2026-12-25");
+        date.setText(draft.date);
+        final EditText time = screen.field("Match time",
+            Ui.INPUT_TEXT, "Example: 10:00");
+        time.setText(draft.time);
+        final EditText overs = screen.field("Overs", Ui.INPUT_NUMBER);
+        overs.setText(String.valueOf(draft.overs > 0
+            ? draft.overs : state.defaultOvers));
+        final EditText venue = screen.field("Venue, optional",
+            Ui.INPUT_TEXT);
+        venue.setText(draft.venue);
+        screen.button(editIndex >= 0
+                ? "Save match" : "Add this match", new Ui.Action() {
+            public void run() {
+                if (teamA.id().equals(teamB.id())) {
+                    screen.err("Choose two different teams.");
+                    return;
+                }
+                if (trim(date).isEmpty() || trim(time).isEmpty()) {
+                    screen.err("Write the match date and time.");
+                    return;
+                }
+                int oversValue = parsePositive(overs);
+                if (oversValue < 1) {
+                    screen.err("Write overs as a number, "
+                        + "for example 20.");
+                    return;
+                }
+                draft.teamA = teamA.id();
+                draft.teamB = teamB.id();
+                draft.date = trim(date);
+                draft.time = trim(time);
+                draft.overs = oversValue;
+                draft.venue = trim(venue);
+                if (editIndex >= 0
+                        && editIndex < state.matches.size()) {
+                    state.matches.set(editIndex, draft);
+                } else {
+                    state.matches.add(draft);
+                }
+                act.replaceCurrent(reqMatchesStep(act, state));
+                act.announceCurrent("Match added: " + draft.label()
+                    + ". Total " + state.matches.size()
+                    + " matches added.");
+            }
+        });
+        wizardBack(act, screen, new Ui.Factory() {
+            public Ui.Screen create() {
+                return reqMatchesStep(act, state);
+            }
+        });
+        return screen;
+    }
+
+    // Step 5: review everything, then send.
+    private static Ui.Screen reqReviewStep(final MainActivity act,
+            final ReqState state) {
+        final Ui.Screen screen = new Ui.Screen(act,
+            "Request event, step 5 of 5, review and send");
+        screen.hint("Listen to the full request. Use the edit "
+            + "buttons to correct anything, then send.");
+        screen.subheading("Event details");
+        screen.line("Event: " + state.eventName);
+        if (!state.description.isEmpty()) {
+            screen.line("Description: " + state.description);
+        }
+        if (!state.rules.isEmpty()) {
+            screen.line("Event rules: " + state.rules);
+        }
+        screen.line("Contact number: " + state.contactPhone);
+        screen.line("Default overs: total " + state.defaultOvers
+            + " overs for each match");
+        screen.button("Edit event details", new Ui.Action() {
+            public void run() {
+                act.replaceCurrent(reqEventStep(act, state));
+            }
+        });
+        screen.subheading("Managers and scorers");
+        screen.line("Total " + state.managers.size() + " managers.");
+        for (int idx = 0; idx < state.managers.size(); idx++) {
+            ReqManager manager = state.managers.get(idx);
+            screen.line("Manager " + (idx + 1) + ": " + manager.name
+                + ", " + manager.email);
+        }
+        screen.button("Edit managers", new Ui.Action() {
+            public void run() {
+                act.replaceCurrent(reqManagersStep(act, state, -1));
+            }
+        });
+        screen.subheading("Teams and players");
+        screen.line("Total " + state.teams.size() + " teams.");
+        for (ReqTeam team : state.teams) {
+            StringBuilder names = new StringBuilder();
+            for (ReqPlayer player : team.players) {
+                if (names.length() > 0) names.append(", ");
+                names.append(player.name).append(" ")
+                    .append(player.category);
+            }
+            screen.line(team.name + ", total " + team.players.size()
+                + " players: " + names.toString());
+        }
+        screen.button("Edit teams", new Ui.Action() {
+            public void run() {
+                act.replaceCurrent(reqTeamsStep(act, state));
+            }
+        });
+        screen.subheading("Matches");
+        if (state.matches.isEmpty()) {
+            screen.line("No matches added yet. A manager can "
+                + "add matches later after approval.");
+        } else {
+            screen.line("Total " + state.matches.size()
+                + " matches.");
+            for (int idx = 0; idx < state.matches.size(); idx++) {
+                screen.line("Match " + (idx + 1) + ": "
+                    + state.matches.get(idx).label());
+            }
+        }
+        screen.button("Edit matches", new Ui.Action() {
+            public void run() {
+                act.replaceCurrent(reqMatchesStep(act, state));
+            }
+        });
+        final Button[] send = new Button[1];
+        send[0] = screen.button("Send request", new Ui.Action() {
+            public void run() {
+                JSONObject body;
+                try {
+                    body = reqPayload(state);
+                } catch (Exception e) {
+                    screen.err("The request could not be prepared. "
+                        + "Check every step and try again.");
+                    return;
+                }
+                screen.busy(send[0], true);
+                screen.announce("Sending request.");
+                ApiClient.post(act, "/api/cricket/requests", body,
                     new ApiClient.Callback() {
                         public void onOk(JSONObject out) {
-                            act.replaceCurrent(match(act, matchId));
+                            if (!act.isCurrent(screen)) return;
+                            act.replaceCurrent(home(act));
+                            String message = ApiClient.s(out, "message");
+                            act.announceCurrent(message.isEmpty()
+                                ? "Request sent. The Owner will call "
+                                    + "to verify before approval."
+                                : message);
                         }
                         public void onError(ApiClient.ApiException e) {
                             if (!act.isCurrent(screen)) return;
-                            screen.busy(save[0], false);
+                            screen.busy(send[0], false);
                             screen.err(e.getMessage());
                         }
                     });
             }
         });
-        backButton(act, screen);
+        wizardBack(act, screen, new Ui.Factory() {
+            public Ui.Screen create() {
+                return reqMatchesStep(act, state);
+            }
+        });
         return screen;
     }
 
-    // ---------- request form ----------
-    public static Ui.Screen requestForm(final MainActivity act) {
-        final Ui.Screen screen = new Ui.Screen(act,
-            "Request a tournament or series");
-        screen.hint("The Owner will call to verify the real match "
-            + "or series and the responsible person before approval. "
-            + "Your contact number is shown to the Owner only.");
-        final EditText name = screen.field("Event or series name",
-            Ui.INPUT_TEXT);
-        final EditText description = screen.field("Description",
-            Ui.INPUT_MULTILINE,
-            "Place, organiser, category and any other detail.");
-        final EditText phone = screen.field(
-            "Contact number with country code", Ui.INPUT_PHONE,
-            "Example: +923001234567");
-        final EditText scorerEmail = screen.field(
-            "Event managers and scorers BCW account emails",
-            Ui.INPUT_MULTILINE,
-            "Write one approved BCW member email on each line. "
-            + "You can appoint several managers or scorers; any "
-            + "appointed person can manage and score the matches.");
-        final EditText teams = screen.field("Teams and players",
-            Ui.INPUT_MULTILINE,
-            "Write team name on first line. Then one player on each "
-            + "line. Player category B1, B2 or B3 can be written "
-            + "after a comma. Leave one blank line before next team.");
-        final EditText matches = screen.field("Matches",
-            Ui.INPUT_MULTILINE,
-            "One match on each line in this order: date, time, "
-            + "team one, team two, overs, venue. Separate each part "
-            + "with this sign |. Example: 2026-12-25 | 10:00 | "
-            + "Lahore | Karachi | 20 | Main ground");
-        final Button[] save = new Button[1];
-        save[0] = screen.button("Send request",
-            new Ui.Action() {
-                public void run() {
-                    JSONObject body;
-                    try {
-                        body = ApiClient.body(
-                            "eventName", name.getText().toString().trim(),
-                            "description",
-                                description.getText().toString().trim(),
-                            "contactPhone",
-                                phone.getText().toString().trim(),
-                            "managerEmails",
-                                scorerEmail.getText().toString().trim(),
-                            "teams", parseTeams(
-                                teams.getText().toString()),
-                            "matches", parseMatches(
-                                matches.getText().toString()));
-                    } catch (IllegalArgumentException e) {
-                        screen.err(e.getMessage());
-                        return;
-                    }
-                    screen.busy(save[0], true);
-                    ApiClient.post(act, "/api/cricket/requests", body,
-                        new ApiClient.Callback() {
-                            public void onOk(JSONObject out) {
-                                act.replaceCurrent(home(act));
-                            }
-                            public void onError(
-                                    ApiClient.ApiException e) {
-                                if (!act.isCurrent(screen)) return;
-                                screen.busy(save[0], false);
-                                screen.err(e.getMessage());
-                            }
-                        });
-                }
-            });
-        backButton(act, screen);
-        return screen;
-    }
-    static JSONArray parseTeams(String text) {
-        JSONArray out = new JSONArray();
-        String[] blocks = text.trim().split("\\n\\s*\\n");
-        try {
-            for (String block : blocks) {
-                String[] lines = block.trim().split("\\n");
-                if (lines.length < 3) {
-                    throw new IllegalArgumentException(
-                        "Each team needs a team name and at least "
-                        + "two players.");
-                }
-                JSONObject team = new JSONObject();
-                team.put("name", lines[0].trim());
-                JSONArray players = new JSONArray();
-                for (int idx = 1; idx < lines.length; idx++) {
-                    String line = lines[idx].trim();
-                    if (line.isEmpty()) continue;
-                    JSONObject player = new JSONObject();
-                    int comma = line.lastIndexOf(',');
-                    if (comma > 0) {
-                        player.put("name", line.substring(0, comma).trim());
-                        player.put("category",
-                            line.substring(comma + 1).trim());
-                    } else {
-                        player.put("name", line);
-                        player.put("category", "");
-                    }
-                    players.put(player);
-                }
-                team.put("players", players);
-                out.put(team);
+    static JSONObject reqPayload(ReqState state) throws Exception {
+        JSONArray managerEmails = new JSONArray();
+        for (ReqManager manager : state.managers) {
+            managerEmails.put(manager.email);
+        }
+        JSONArray teams = new JSONArray();
+        for (ReqTeam team : state.teams) {
+            JSONObject teamOut = new JSONObject();
+            teamOut.put("name", team.name);
+            JSONArray players = new JSONArray();
+            for (ReqPlayer player : team.players) {
+                JSONObject playerOut = new JSONObject();
+                playerOut.put("name", player.name);
+                playerOut.put("category", player.category);
+                players.put(playerOut);
             }
-        } catch (IllegalArgumentException e) {
-            throw e;
-        } catch (Exception e) {
-            throw new IllegalArgumentException(
-                "Teams and players could not be read. Check the format.");
+            teamOut.put("players", players);
+            teams.put(teamOut);
         }
-        if (out.length() < 2) {
-            throw new IllegalArgumentException(
-                "Add at least two teams, with one blank line between teams.");
+        JSONArray matches = new JSONArray();
+        for (ReqMatch match : state.matches) {
+            JSONObject matchOut = new JSONObject();
+            matchOut.put("teamA", match.teamA);
+            matchOut.put("teamB", match.teamB);
+            matchOut.put("date", match.date);
+            matchOut.put("time", match.time);
+            matchOut.put("overs", match.overs);
+            matchOut.put("venue", match.venue);
+            matches.put(matchOut);
         }
-        return out;
-    }
-    static JSONArray parseMatches(String text) {
-        JSONArray out = new JSONArray();
-        try {
-            for (String rawLine : text.trim().split("\\n")) {
-                String line = rawLine.trim();
-                if (line.isEmpty()) continue;
-                String[] parts = line.split("\\|");
-                if (parts.length < 5) {
-                    throw new IllegalArgumentException(
-                        "Each match line needs date, time, team one, "
-                        + "team two and overs, separated by |.");
-                }
-                JSONObject match = new JSONObject();
-                match.put("date", parts[0].trim());
-                match.put("time", parts[1].trim());
-                match.put("teamA", parts[2].trim());
-                match.put("teamB", parts[3].trim());
-                match.put("overs",
-                    Integer.parseInt(parts[4].trim()));
-                match.put("venue", parts.length > 5
-                    ? parts[5].trim() : "");
-                out.put(match);
-            }
-        } catch (IllegalArgumentException e) {
-            if (e instanceof NumberFormatException) {
-                throw new IllegalArgumentException(
-                    "Overs must be a number in each match line.");
-            }
-            throw e;
-        } catch (Exception e) {
-            throw new IllegalArgumentException(
-                "Matches could not be read. Check the format.");
-        }
-        if (out.length() == 0) {
-            throw new IllegalArgumentException("Add at least one match.");
-        }
-        return out;
+        return ApiClient.body(
+            "eventName", state.eventName,
+            "description", state.description,
+            "rules", state.rules,
+            "rulesDescription", state.rules,
+            "contactPhone", state.contactPhone,
+            "defaultOvers", state.defaultOvers,
+            "managerEmails", managerEmails,
+            "teams", teams,
+            "matches", matches);
     }
 }

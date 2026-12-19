@@ -22,6 +22,14 @@
 
 export const CHANGELOG = [
   {
+    version: "2.8.1",
+    versionCode: 42,
+    seq: 39,
+    date: "19 Dec 2026",
+    changes: "Live Blind Cricket Matches is easier to use while it stays Coming soon for testing. The tournament request now goes step by step: event details, managers or scorers one by one with name confirmation, teams one by one, players with B1, B2, B3 or Open category, optional matches, then a full review before sending. Managers can add a match later, change the schedule with a delay reason, and add or remove managers safely. B1 bat runs are doubled automatically, while wide, bye and leg bye runs are not. Scoring now has quick buttons for runs and extras, optional short commentary can be added or corrected later for any ball, and ready phrases can be inserted where the scorer is writing. Playing players are chosen from the squad at match start, a substitute fielder can be noted, and a match ending or abandonment can carry a description. The points table and net run rate update from completed matches, all-out teams count their full overs, abandoned or no-result matches are left out, and rain-shortened overs or a revised target can be entered with a note beside the event rules. An innings and match summary is made automatically from the score, with top batter and bowler, result, target and points effect, and it can be copied. Tournament facts show most runs and wickets, highest score, best bowling, and most fours and sixes from recorded matches. Player of the Match and Player of the Tournament can be suggested from the figures and then chosen officially by the manager or committee with an optional reason. During a live match the newest ball stays at the top, the score updates in place without moving your place, and a Refresh score button or pull down refreshes at most once in 30 seconds. An open chat also updates in place when a new message arrives, without moving your place.",
+    changesUr: "Live Blind Cricket Matches جانچ کے دوران Coming soon رہتے ہوئے استعمال میں آسان ہو گیا ہے۔ ٹورنامنٹ کی درخواست اب مرحلہ وار ہوگی: ایونٹ کی تفصیل، نام کی تصدیق کے ساتھ منتظم یا اسکورر ایک ایک کر کے، ٹیمیں ایک ایک کر کے، B1، B2، B3 یا Open کیٹیگری کے ساتھ کھلاڑی، اختیاری میچ، پھر بھیجنے سے پہلے پوری تفصیل کی جانچ۔ منتظمین بعد میں میچ شامل کر سکیں گے، تاخیر کی وجہ کے ساتھ شیڈول بدل سکیں گے، اور منتظمین کو محفوظ طریقے سے شامل یا ہٹا سکیں گے۔ B1 کے بیٹ رنز خود ڈبل ہوں گے، جبکہ وائیڈ، بائی اور لیگ بائی کے رنز ڈبل نہیں ہوں گے۔ اسکور کے لیے اب رنز اور ایکسٹرا کے فوری بٹن ہوں گے، اختیاری مختصر کمنٹری کسی بھی گیند کے لیے بعد میں شامل یا درست کی جا سکے گی، اور تیار جملے وہیں شامل کیے جا سکیں گے جہاں اسکورر لکھ رہا ہو۔ کھیلنے والے کھلاڑی میچ شروع کرتے وقت ٹیم سے منتخب ہوں گے، متبادل فیلڈر کا نوٹ لکھا جا سکے گا، اور میچ ختم یا ترک کرنے کے ساتھ تفصیل بھی دی جا سکے گی۔ پوائنٹس جدول اور نیٹ رن ریٹ مکمل میچوں سے خود تازہ ہوں گے، آل آؤٹ ٹیم کے پورے اوورز شمار ہوں گے، ترک شدہ یا بے نتیجہ میچ شامل نہیں ہوں گے، اور بارش سے کم اوورز یا بدلا ہوا ہدف نوٹ کے ساتھ درج کیا جا سکے گا، ایونٹ کے اصول بھی ساتھ نظر آئیں گے۔ اننگز اور میچ کا خلاصہ اسکور سے خود بنے گا، نمایاں بیٹر اور بولر، نتیجہ، ہدف اور پوائنٹس کے اثر کے ساتھ، اور اسے نقل بھی کیا جا سکے گا۔ ٹورنامنٹ کے حقائق میں درج شدہ میچوں سے سب سے زیادہ رنز اور وکٹیں، سب سے بڑا اسکور، بہترین بولنگ اور سب سے زیادہ چوکے اور چھکے نظر آئیں گے۔ میچ کے بہترین کھلاڑی اور ٹورنامنٹ کے بہترین کھلاڑی کی تجویز اعداد سے مل سکے گی اور پھر منتظم یا کمیٹی اختیاری وجہ کے ساتھ سرکاری انتخاب کر سکے گی۔ لائیو میچ میں نئی گیند سب سے اوپر رہے گی، اسکور آپ کی جگہ ہلائے بغیر وہیں تازہ ہوگا، اور Refresh score بٹن یا نیچے کھینچنے سے 30 سیکنڈ میں ایک بار تازہ ہوگا۔ کھلی ہوئی چیٹ بھی نیا پیغام آنے پر آپ کی جگہ ہلائے بغیر وہیں تازہ ہوگی۔",
+  },
+  {
     version: "2.8.0",
     versionCode: 41,
     seq: 38,
@@ -339,8 +347,8 @@ export const CHANGELOG = [
 // visitors) shipped between shell vc6 and vc7, so a vc6 user updating
 // straight to latest must still see them: vc6 maps to seq 1.
 export const INSTALLED_SEQ = {
-  public: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33, 37: 34, 39: 36, 40: 37, 41: 38 },
-  admin: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 23: 20, 24: 23, 25: 25, 26: 26, 27: 27, 28: 28, 29: 29, 30: 30, 31: 31, 32: 32, 33: 33, 34: 34, 38: 35, 39: 36, 40: 37, 41: 38 },
+  public: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33, 37: 34, 39: 36, 40: 37, 41: 38, 42: 39 },
+  admin: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 23: 20, 24: 23, 25: 25, 26: 26, 27: 27, 28: 28, 29: 29, 30: 30, 31: 31, 32: 32, 33: 33, 34: 34, 38: 35, 39: 36, 40: 37, 41: 38, 42: 39 },
 };
 
 /**

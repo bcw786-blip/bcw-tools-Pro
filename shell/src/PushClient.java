@@ -55,6 +55,23 @@ import org.json.JSONObject;
 public final class PushClient {
     private PushClient() {}
 
+public interface ChatPushHandler {
+        boolean apply(Map<String, String> data);
+    }
+    private static ChatPushHandler chatPushHandler;
+    public static void registerChatPush(ChatPushHandler h) {
+        chatPushHandler = h;
+    }
+    public static void unregisterChatPush(ChatPushHandler h) {
+        if (chatPushHandler == h) chatPushHandler = null;
+    }
+    private static boolean applyChatPush(Map<String, String> data) {
+        try {
+            return chatPushHandler != null
+                && chatPushHandler.apply(data);
+        } catch (Exception e) { return false; }
+    }
+
     private static final String PREF_ACTIVE = "bcw_push_active";
     private static final String PREF_TOKEN = "bcw_push_token";
     // Cached public client config (identifiers, not secrets).
@@ -195,7 +212,9 @@ public final class PushClient {
 
     static long pollIntervalMs(boolean pushActive, long normalMs) {
         if (!pushActive) return normalMs;
-        return Math.min(120000L, Math.max(60000L, normalMs * 4L));
+        // Push payload is primary; one catch-up fetch only if
+        // nothing arrived for 90 seconds.
+        return 90000L;
     }
 
     private static void standDownToPeriodic(Context ctx) {
@@ -454,6 +473,7 @@ public final class PushClient {
         long parsed = Presence.parseTime(sentAt);
         if (parsed > 0) when = parsed;
 
+        if (applyChatPush(data)) return;
         if (type.contains("public") && type.contains("chat")) {
             BcwNotifications.showPublicChatMessage(ctx,
                 sender.isEmpty() ? "Member" : sender, body, when);
@@ -483,7 +503,7 @@ public final class PushClient {
             // Live screen showing: refresh silently, no shade
             // notification. Otherwise show one grouped notice;
             // tapping opens the match (section cricket, chat id).
-            if (!ApiClient.isAdmin() && Cricket.onPush(chat)) {
+            if (!ApiClient.isAdmin() && Cricket.onPush(chat, data)) {
                 return;
             }
             BcwNotifications.showSimple(ctx,
