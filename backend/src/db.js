@@ -584,10 +584,13 @@ export const FEATURE_KEYS = [
   // Live Voice Room (voiceroom.js): starts OFF (coming soon) until
   // the owner finishes the voice server setup and turns it on.
   "live-voice-room",
+  // Live Blind Cricket Matches: starts OFF (coming soon);
+  // Admin-tagged admins test in public app, owner turns On later.
+  "live-blind-cricket",
 ];
 export const FEATURE_DEFAULTS = Object.fromEntries(
   FEATURE_KEYS.map((k) => [k,
-    k.startsWith("community-") || k === "live-voice-room"
+    k.startsWith("community-") || k === "live-voice-room" || k === "live-blind-cricket"
       ? "off" : "on"]));
 
 export function normalizeFeatureState(value, fallback = "on") {

@@ -8,7 +8,7 @@
     "db:schema:remote": "wrangler d1 execute bcw-tools-pro --remote --file=./schema.sql",
     "deploy": "wrangler deploy",
     "dev": "wrangler dev",
-    "test": "node src/presencepush.test.mjs && node src/adminidentity.test.mjs"
+    "test": "node src/presencepush.test.mjs && node src/adminidentity.test.mjs && node src/cricket.test.mjs && node src/changelog.test.mjs"
   },
   "type": "module",
   "version": "1.0.0"

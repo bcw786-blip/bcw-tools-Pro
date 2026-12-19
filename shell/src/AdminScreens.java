@@ -59,6 +59,8 @@ public final class AdminScreens {
             "Live Voice Room: grant hosts and music permission", "0"},
         {"voiceRoomSettings",
             "Live Voice Room: seats and room settings", "0"},
+        {"cricketModeration",
+            "Live Blind Cricket Matches: see requests and record call verification. Approval is Owner only", "0"},
     };
 
     private static void saveAdmin(MainActivity act, JSONObject data) {
@@ -484,7 +486,8 @@ public final class AdminScreens {
         // Approvals hub holds profile approvals + community
         // submissions only; waiting new users stay in Users below.
         if (ApiClient.can(act, "approveUsers")
-                || ApiClient.can(act, "communityModeration")) {
+                || ApiClient.can(act, "communityModeration")
+                || ApiClient.can(act, "cricketModeration")) {
             addButton(act, body,
                 "Approvals, total " + pendingApprovalsTotal(stats) + " waiting",
                 new Ui.Action() {
@@ -869,7 +872,8 @@ public final class AdminScreens {
         return pendingProfileApprovals(stats)
             + Math.max(0, stats.optInt("pendingCommunityWhatsapp", 0))
             + Math.max(0, stats.optInt("pendingCommunityYoutube", 0))
-            + Math.max(0, stats.optInt("pendingEventRequests", 0));
+            + Math.max(0, stats.optInt("pendingEventRequests", 0))
+            + Math.max(0, stats.optInt("pendingCricketRequests", 0));
     }
 
     public static Ui.Screen approvals(final MainActivity act,
@@ -926,6 +930,23 @@ public final class AdminScreens {
                                     public Ui.Screen create() {
                                         return communityModeration(act,
                                             "youtube_channel");
+                                    }
+                                });
+                            }
+                        });
+                }
+                if (ApiClient.can(act, "cricketModeration")) {
+                    any = true;
+                    addButton(act, body,
+                        "Live Blind Cricket Matches requests, "
+                        + Math.max(0, stats.optInt(
+                            "pendingCricketRequests", 0))
+                        + " waiting",
+                        new Ui.Action() {
+                            public void run() {
+                                act.navShow(new Ui.Factory() {
+                                    public Ui.Screen create() {
+                                        return CricketAdmin.requests(act);
                                     }
                                 });
                             }
@@ -994,7 +1015,8 @@ public final class AdminScreens {
             || "visitors".equals(section)
             || "admin-team".equals(section)
             || "update".equals(section)
-            || "approvals".equals(section);
+            || "approvals".equals(section)
+            || "cricket-requests".equals(section);
     }
     /** Screen for an admin notification tap (section/chat extras). */
     public static Ui.Screen sectionScreen(final MainActivity act,
@@ -1037,6 +1059,9 @@ public final class AdminScreens {
         }
         if ("chat".equals(section)) return chatHub(act);
         if ("approvals".equals(section)) return approvals(act, null);
+        if ("cricket-requests".equals(section)) {
+            return CricketAdmin.requests(act);
+        }
         return null;
     }
 

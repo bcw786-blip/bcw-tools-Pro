@@ -17,6 +17,7 @@ import * as namechange from "./namechange.js";
 import * as profile from "./profile.js";
 import * as community from "./community.js";
 import * as voiceroom from "./voiceroom.js";
+import * as cricket from "./cricket.js";
 import * as notifications from "./notifications.js";
 import { fcmConfigured } from "./push.js";
 import { CHANGELOG, changesSince } from "./changelog.js";
@@ -632,6 +633,22 @@ const routes = [
   ["GET", /^\/api\/admin\/voice-room\/chat$/, (req, env, url) => voiceroom.adminVoiceRoomChatList(req, env, url)],
   ["POST", /^\/api\/admin\/voice-room\/chat\/clear$/, voiceroom.adminVoiceRoomChatClear],
   ["POST", /^\/api\/admin\/voice-room\/chat\/([^/]+)\/delete$/, (req, env, url, m) => voiceroom.adminVoiceRoomChatDelete(req, env, decodeURIComponent(m[1]))],
+
+  // Live Blind Cricket Matches (cricket.js): member events/matches,
+  // Owner-approved requests, appointed scorer ball by ball.
+  ["GET", /^\/api\/cricket$/, cricket.cricketHome],
+  ["GET", /^\/api\/cricket\/events\/([^/]+)$/, (req, env, url, m) => cricket.cricketEvent(req, env, decodeURIComponent(m[1]))],
+  ["GET", /^\/api\/cricket\/matches\/([^/]+)$/, (req, env, url, m) => cricket.cricketMatch(req, env, decodeURIComponent(m[1]), url)],
+  ["POST", /^\/api\/cricket\/matches\/([^/]+)\/follow$/, (req, env, url, m) => cricket.cricketFollow(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/cricket\/requests$/, (req, env, url, m, ctx) => cricket.cricketRequestCreate(req, env, ctx)],
+  ["GET", /^\/api\/admin\/cricket\/requests$/, cricket.adminCricketRequests],
+  ["POST", /^\/api\/admin\/cricket\/requests\/([^/]+)\/verify$/, (req, env, url, m) => cricket.adminCricketVerify(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/admin\/cricket\/requests\/([^/]+)\/decide$/, (req, env, url, m, ctx) => cricket.adminCricketDecide(req, env, decodeURIComponent(m[1]), ctx)],
+  ["POST", /^\/api\/cricket\/matches\/([^/]+)\/setup$/, (req, env, url, m, ctx) => cricket.cricketMatchSetup(req, env, decodeURIComponent(m[1]), ctx)],
+  ["POST", /^\/api\/cricket\/matches\/([^/]+)\/second-innings$/, (req, env, url, m, ctx) => cricket.cricketSecondInnings(req, env, decodeURIComponent(m[1]), ctx)],
+  ["POST", /^\/api\/cricket\/matches\/([^/]+)\/balls$/, (req, env, url, m, ctx) => cricket.cricketBallCreate(req, env, decodeURIComponent(m[1]), ctx)],
+  ["POST", /^\/api\/cricket\/matches\/([^/]+)\/undo-ball$/, (req, env, url, m, ctx) => cricket.cricketUndoBall(req, env, decodeURIComponent(m[1]), ctx)],
+  ["POST", /^\/api\/cricket\/matches\/([^/]+)\/control$/, (req, env, url, m, ctx) => cricket.cricketMatchControl(req, env, decodeURIComponent(m[1]), ctx)],
 
   ["GET", /^\/api\/videos$/, (req, env) => videos(env)],
   ["GET", /^\/api\/app\/version$/, (req, env) => appVersion(env, req)],

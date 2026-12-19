@@ -10,8 +10,9 @@ import org.json.JSONObject;
  * label; tapping shows a plain notice) or "hidden" (removed from
  * lists, counts and search). States come from GET /api/settings and
  * are cached on the phone, so offline tools keep the last known
- * state. Defaults: everything on, except the two community sections
- * which start off, coming soon.
+ * state. Defaults: everything on, except new sections (community,
+ * Live Voice Room, Live Blind Cricket Matches) which start
+ * off, coming soon, for Admin-tagged testing first.
  */
 public final class FeatureStates {
     private FeatureStates() {}
@@ -47,6 +48,8 @@ public final class FeatureStates {
         {"tool:stopwatch", "Stopwatch", "Tools"},
         {"public-chat", "Public chat", "App features"},
         {"live-voice-room", "Live Voice Room", "App features"},
+        {"live-blind-cricket", "Live Blind Cricket Matches",
+            "App features"},
         {"message-admin-team", "Message Admin team", "App features"},
         {"community-whatsapp-groups", "Public WhatsApp Groups", "App features"},
         {"community-youtube-channels", "YouTube Channels", "App features"},
@@ -62,7 +65,9 @@ public final class FeatureStates {
     }
 
     public static String defaultState(String key) {
-        return key.startsWith("community-") ? OFF : ON;
+        return key.startsWith("community-")
+            || "live-blind-cricket".equals(key)
+            || "live-voice-room".equals(key) ? OFF : ON;
     }
 
     /** Cached state for one item; the default until first fetch. */

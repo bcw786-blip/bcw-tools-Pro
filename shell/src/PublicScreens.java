@@ -1045,6 +1045,7 @@ public final class PublicScreens {
         // Live Voice Room sits beside Chat, with the present
         // count; hidden/off follow Feature control.
         VoiceRoom.addHomeButton(act, screen);
+        Cricket.addHomeButton(act, screen);
         final Ui.Action refreshChat = new Ui.Action() {
             public void run() {
                 ApiClient.get(act, "/api/chat/summary", true,
@@ -2696,7 +2697,8 @@ public final class PublicScreens {
             || "message-admin-team".equals(section)
             || "chat".equals(section)
             || "home".equals(section)
-            || "update".equals(section);
+            || "update".equals(section)
+            || "cricket".equals(section);
     }
     public static Ui.Screen sectionScreen(final MainActivity act,
                                           String section,
@@ -2713,6 +2715,10 @@ public final class PublicScreens {
             return adminThread(act);
         }
         if ("chat".equals(section)) return chatHub(act);
+        if ("cricket".equals(section)) {
+            return chat == null || chat.isEmpty()
+                ? Cricket.home(act) : Cricket.match(act, chat);
+        }
         return home(act);
     }
 

@@ -51,6 +51,8 @@ export const PERMISSION_KEYS = [
   // grants and room settings independently.
   "voiceRoomModeration", "voiceRoomEvent", "voiceRoomRecording",
   "voiceRoomHostGrant", "voiceRoomSettings",
+  // Cricket: verify requests only; approval stays Owner-only.
+  "cricketModeration",
 ];
 export const DEFAULT_PERMISSIONS = Object.freeze({
   viewUsers: true, approveUsers: true, blockUsers: true, copyUsers: true,
@@ -69,6 +71,7 @@ export const DEFAULT_PERMISSIONS = Object.freeze({
   voiceRoomModeration: false, voiceRoomEvent: false,
   voiceRoomRecording: false, voiceRoomHostGrant: false,
   voiceRoomSettings: false,
+  cricketModeration: false,
   // Contact privacy: team admins see NO phone/email unless the owner
   // turns each right on separately. Owner always has both (see
   // effectivePermissions). A stored permissions JSON written before
@@ -935,7 +938,7 @@ export async function adminClearActivityLog(request, env) {
   const marks = ACTIVITY_TYPES.map(() => "?").join(",");
   await run(env,
     `DELETE FROM security_events
-     WHERE type IN (${marks}) OR type LIKE 'voice_room_%'`,
+     WHERE type IN (${marks}) OR type LIKE 'voice_room_%' OR type LIKE 'cricket_%'`,
     ...ACTIVITY_TYPES);
   await logSecurityEvent(env, "admin_activity_log_cleared",
     `Admin activity log cleared by ${owner.email}`,
@@ -955,7 +958,7 @@ export async function adminActivityLog(request, env, url) {
       "DELETE FROM security_events WHERE created_at < datetime('now', '-365 days')");
   } catch { /* retention prune is best-effort */ }
   const marks = ACTIVITY_TYPES.map(() => "?").join(",");
-  const where = `(type IN (${marks}) OR type LIKE 'voice_room_%')`;
+  const where = `(type IN (${marks}) OR type LIKE 'voice_room_%' OR type LIKE 'cricket_%')`;
   const totalRow = await first(env,
     `SELECT COUNT(*) AS n FROM security_events WHERE ${where}`,
     ...ACTIVITY_TYPES);
@@ -1033,6 +1036,11 @@ export async function adminStats(request, env) {
     pendingEventRequests = await (await import("./voiceroom.js"))
       .pendingEventRequestCount(env);
   } catch { /* count stays 0 */ }
+  let pendingCricketRequests = 0;
+  try {
+    pendingCricketRequests = await (await import("./cricket.js"))
+      .pendingCricketRequestCount(env);
+  } catch { /* count stays 0 */ }
   return ok({
     totalUsers: total,
     registeredUsers: total,
@@ -1065,16 +1073,19 @@ export async function adminStats(request, env) {
     pendingCommunityYoutube: pendingCommunity.youtube_channel,
     pendingCommunity: pendingCommunity.total,
     pendingEventRequests,
+    pendingCricketRequests,
     // Hub total excludes waiting new users (own Users section).
     pendingApprovalsTotal: pendingProfileApprovals
-      + pendingCommunity.total + pendingEventRequests,
+      + pendingCommunity.total + pendingEventRequests
+      + pendingCricketRequests,
     approvalsHub: {
       profileApprovals: pendingProfileApprovals,
       whatsappGroups: pendingCommunity.whatsapp_group,
       youtubeChannels: pendingCommunity.youtube_channel,
       eventRequests: pendingEventRequests,
+      cricketRequests: pendingCricketRequests,
       total: pendingProfileApprovals + pendingCommunity.total
-        + pendingEventRequests,
+        + pendingEventRequests + pendingCricketRequests,
     },
     email: hasPermission(me, "emailSettings") ? await emailStatus(env) : null,
   });

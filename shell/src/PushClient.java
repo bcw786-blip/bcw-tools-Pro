@@ -478,6 +478,22 @@ public final class PushClient {
             }
             return;
         }
+        if ("cricket".equals(type)
+                || "cricket".equals(section)) {
+            // Live screen showing: refresh silently, no shade
+            // notification. Otherwise show one grouped notice;
+            // tapping opens the match (section cricket, chat id).
+            if (!ApiClient.isAdmin() && Cricket.onPush(chat)) {
+                return;
+            }
+            BcwNotifications.showSimple(ctx,
+                BcwNotifications.CHANNEL_GENERAL,
+                BcwNotifications.notificationId(
+                    "cricket/" + chat),
+                title.isEmpty() ? "Live Blind Cricket Matches" : title,
+                body, "cricket", chat);
+            return;
+        }
         if (type.contains("update")) {
             BcwNotifications.showSimple(ctx,
                 BcwNotifications.CHANNEL_UPDATES, 4712,

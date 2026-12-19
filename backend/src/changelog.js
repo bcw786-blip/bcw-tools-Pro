@@ -22,6 +22,14 @@
 
 export const CHANGELOG = [
   {
+    version: "2.8.0",
+    versionCode: 41,
+    seq: 38,
+    date: "19 Dec 2026",
+    changes: "New: Live Blind Cricket Matches is being prepared. Live matches will appear first, tournaments and events below, and completed matches will stay inside their event with the scorecard and ball-by-ball history. Members will be able to request a tournament, and the appointed scorer will enter each ball for English commentary. For now it stays Coming soon for everyone while the admin team tests it; it will open only when the owner turns it on.",
+    changesUr: "نیا: Live Blind Cricket Matches تیار کیا جا رہا ہے۔ لائیو میچ پہلے آئیں گے، ٹورنامنٹ اور ایونٹ نیچے ہوں گے، اور مکمل میچ اپنے ایونٹ کے اندر اسکور کارڈ اور گیند بہ گیند تفصیل کے ساتھ رہے گا۔ ممبران ٹورنامنٹ کی درخواست بھیج سکیں گے، اور مقررہ اسکورر ہر گیند درج کرے گا جس سے انگریزی کمنٹری بنے گی۔ فی الحال یہ سب کے لیے Coming soon رہے گا جبکہ ایڈمن ٹیم اس کی جانچ کرے گی؛ یہ صرف اس وقت کھلے گا جب مالک اسے آن کرے گا۔",
+  },
+  {
     version: "2.7.1",
     versionCode: 40,
     seq: 37,
@@ -331,8 +339,8 @@ export const CHANGELOG = [
 // visitors) shipped between shell vc6 and vc7, so a vc6 user updating
 // straight to latest must still see them: vc6 maps to seq 1.
 export const INSTALLED_SEQ = {
-  public: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33, 37: 34, 39: 36, 40: 37 },
-  admin: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 23: 20, 24: 23, 25: 25, 26: 26, 27: 27, 28: 28, 29: 29, 30: 30, 31: 31, 32: 32, 33: 33, 34: 34, 38: 35, 39: 36, 40: 37 },
+  public: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33, 37: 34, 39: 36, 40: 37, 41: 38 },
+  admin: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 23: 20, 24: 23, 25: 25, 26: 26, 27: 27, 28: 28, 29: 29, 30: 30, 31: 31, 32: 32, 33: 33, 34: 34, 38: 35, 39: 36, 40: 37, 41: 38 },
 };
 
 /**
