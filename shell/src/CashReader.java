@@ -18,6 +18,9 @@ import android.media.Image;
 import android.media.ImageReader;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.media.AudioAttributes;
+import android.media.AudioManager;
+import android.media.SoundPool;
 import android.os.Vibrator;
 import android.util.Base64InputStream;
 import android.view.Surface;
@@ -126,6 +129,18 @@ public final class CashReader {
                     }
                 });
         }
+        // Next currencies in the phase plan, shown so people
+        // know they are coming. No download, Coming soon only.
+        String[] comingSoon = {"US Dollar", "Euro"};
+        for (final String name : comingSoon) {
+            screen.button(name + ", coming soon", new Ui.Action() {
+                public void run() {
+                    screen.info(name + " is coming soon in Cash "
+                        + "Reader. It is not open yet, and nothing "
+                        + "will download now.");
+                }
+            });
+        }
         screen.hint("Counting mode is inside each currency. "
             + "Turn counting on first, then show notes one by "
             + "one and the total is announced with each note.");
@@ -180,7 +195,15 @@ public final class CashReader {
         int lowFrames;
         long lastGuideAt;
         String lastGuide = "";
-        Bitmap lastFrame; // 448x224 copy for the suspicious check
+        Bitmap lastFrame; // square copy for detail/suspicious check
+        // BCW-exclusive Cash Reader sounds (not Document Reader
+        // sounds): guidance tick, found cue, not-found cue.
+        // Owner approval of the exact sounds is pending; they are
+        // in this build so he can test them in place.
+        SoundPool soundPool;
+        int guideSound, foundSound, notFoundSound;
+        long lastGuideSoundAt;
+        long lastNotFoundAt;
         float lastBrightness = -1;
         float lastSharpness;
 
@@ -248,6 +271,7 @@ public final class CashReader {
             screen.onHide = new Runnable() {
                 public void run() { stopAll(); }
             };
+            initSounds();
             ensureModel();
             return screen;
         }
@@ -679,6 +703,71 @@ public final class CashReader {
                 ort = null;
             }
             modelReady = false;
+            if (soundPool != null) {
+                soundPool.release();
+                soundPool = null;
+            }
+        }
+
+        void initSounds() {
+            try {
+                AudioAttributes attrs = new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build();
+                soundPool = new SoundPool.Builder()
+                    .setMaxStreams(2).setAudioAttributes(attrs)
+                    .build();
+                guideSound = soundPool.load(act,
+                    R.raw.bcw_cash_guide, 1);
+                foundSound = soundPool.load(act,
+                    R.raw.bcw_cash_success, 1);
+                notFoundSound = soundPool.load(act,
+                    R.raw.bcw_cash_notfound, 1);
+            } catch (Throwable ignored) {}
+        }
+
+        boolean silentOrVibrate() {
+            try {
+                AudioManager am = (AudioManager) act
+                    .getSystemService(Context.AUDIO_SERVICE);
+                return am != null && am.getRingerMode()
+                    != AudioManager.RINGER_MODE_NORMAL;
+            } catch (Throwable t) { return false; }
+        }
+
+        /** Guidance: as the note gets clearer (confidence rises)
+         *  the tick gets faster and higher. Quiet, short, and
+         *  never over a TalkBack announcement of the value. */
+        void guidanceSound(float conf) {
+            long now = System.currentTimeMillis();
+            long interval = conf >= 0.8f ? 350
+                : conf >= 0.6f ? 600 : 1000;
+            if (now - lastGuideSoundAt < interval) return;
+            lastGuideSoundAt = now;
+            if (silentOrVibrate()) { vibrate(25); return; }
+            if (soundPool != null && guideSound > 0) {
+                float rate = 0.85f + conf * 0.5f;
+                soundPool.play(guideSound, 0.35f, 0.35f, 1, 0,
+                    Math.min(1.6f, rate));
+            }
+        }
+
+        void foundSound() {
+            if (silentOrVibrate()) { vibrate(120); return; }
+            if (soundPool != null && foundSound > 0) {
+                soundPool.play(foundSound, 0.7f, 0.7f, 1, 0, 1f);
+            }
+        }
+
+        void notFoundSound() {
+            long now = System.currentTimeMillis();
+            if (now - lastNotFoundAt < 6000) return;
+            lastNotFoundAt = now;
+            if (silentOrVibrate()) { vibrate(60); return; }
+            if (soundPool != null && notFoundSound > 0) {
+                soundPool.play(notFoundSound, 0.4f, 0.4f, 1, 0, 1f);
+            }
         }
 
         // ---------- frame analysis ----------
@@ -907,8 +996,10 @@ public final class CashReader {
                     recentConf.remove(0);
                 }
             }
+            if (conf >= 0.45f) guidanceSound(conf);
             if (conf < 0.55f) {
                 lowFrames++;
+                if (lowFrames == 8) notFoundSound();
                 if (lowFrames >= 4) {
                     waitingRemoval = false;
                     if (lastAnnounced != -1 && !counting) {
@@ -969,15 +1060,55 @@ public final class CashReader {
             });
         }
 
+        // Announcement language (owner order): the note's own
+        // national language + English. Pakistan: Urdu + English.
+        // India: Hindi + English. If the app language already is
+        // that national language, it is spoken first; otherwise
+        // English first, then the national language. Labels and
+        // the swipe detail follow the same rule. This is text
+        // only; the recognition model is unchanged.
+        boolean pkr() { return "pkr".equals(code); }
+        String localDigits(long n) {
+            String digits = String.valueOf(n);
+            StringBuilder sb = new StringBuilder();
+            int base = pkr() ? 0x06F0 : 0x0966; // Urdu / Hindi digits
+            for (int i = 0; i < digits.length(); i++) {
+                sb.append((char) (base + digits.charAt(i) - '0'));
+            }
+            return sb.toString();
+        }
+        String localSide(int face) {
+            if (pkr()) {
+                return face == 1
+                    ? "\u0633\u06cc\u062f\u06be\u06cc \u0633\u0627\u0626\u06cc\u0688"
+                    : "\u0627\u0644\u0679\u06cc \u0633\u0627\u0626\u06cc\u0688";
+            }
+            return face == 1
+                ? "\u0938\u093e\u092e\u0928\u0947 \u0935\u093e\u0932\u0940 \u0938\u093e\u0907\u0921"
+                : "\u092a\u0940\u091b\u0947 \u0935\u093e\u0932\u0940 \u0938\u093e\u0907\u0921";
+        }
+        String localAmount(long n) {
+            return localDigits(n) + " " + (pkr()
+                ? "\u0631\u0648\u067e\u06d2"
+                : "\u0930\u0941\u092a\u092f\u0947");
+        }
+        boolean localFirst() {
+            String lang = Lang.current(act);
+            return pkr() ? "ur".equals(lang) : "hi".equals(lang);
+        }
+        String bilingual(String english, String local) {
+            return localFirst() ? local + ". " + english + "."
+                : english + ". " + local + ".";
+        }
+
         void announceNote(int denom, int face, float conf) {
             String side = face == 1 ? "front side" : "back side";
-            String urduSide = face == 1
-                ? "\u0633\u06cc\u062f\u06be\u06cc \u0633\u0627\u0626\u06cc\u0688"
-                : "\u0627\u0644\u0679\u06cc \u0633\u0627\u0626\u06cc\u0688";
-            detailLine.setText("Value " + denom + " rupees, "
-                + side + " showing. Confidence about "
-                + Math.round(conf * 100) + " percent. "
-                + "This does not confirm the note is genuine.");
+            detailLine.setText(bilingual(
+                "Value " + denom + " rupees, " + side
+                    + " showing. Confidence about "
+                    + Math.round(conf * 100) + " percent. "
+                    + "This does not confirm the note is genuine",
+                localAmount(denom) + (pkr() ? "\u060c " : ", ") + localSide(face)));
             if (counting) {
                 if (waitingRemoval) return;
                 waitingRemoval = true;
@@ -987,12 +1118,23 @@ public final class CashReader {
                 lastFace = face;
                 lastConf = conf;
                 paintCount();
-                resultLine.setText(denom + " rupees, " + side
-                    + ". Total " + total + " rupees.");
-                screen.announce(denom + " rupees. Total "
-                    + total + " rupees. Remove this note and "
-                    + "show the next one.");
-                vibrate(120);
+                resultLine.setText(bilingual(
+                    denom + " rupees, " + side + ". Total "
+                        + total + " rupees",
+                    localAmount(denom) + (pkr() ? "\u060c " : ", ")
+                        + localSide(face) + (pkr() ? "\u060c " : ", ")
+                        + (pkr() ? "\u0645\u062c\u0645\u0648\u0639\u06c1 "
+                            : "\u0915\u0941\u0932 ")
+                        + localAmount(total)));
+                screen.announce(bilingual(
+                    denom + " rupees. Total " + total
+                        + " rupees. Remove this note and show "
+                        + "the next one",
+                    localAmount(denom) + (pkr() ? "\u060c " : ", ")
+                        + (pkr() ? "\u0645\u062c\u0645\u0648\u0639\u06c1 "
+                            : "\u0915\u0941\u0932 ")
+                        + localAmount(total)));
+                foundSound();
                 readSerialAndYear(denom, face, conf);
                 return;
             }
@@ -1000,11 +1142,13 @@ public final class CashReader {
             lastAnnounced = denom;
             lastFace = face;
             lastConf = conf;
-            resultLine.setText(denom + " rupees, " + side
-                + " showing.");
-            screen.announce(denom + " rupees, " + side
-                + " showing. " + urduSide + ".");
-            vibrate(80);
+            resultLine.setText(bilingual(
+                denom + " rupees, " + side + " showing",
+                localAmount(denom) + (pkr() ? "\u060c " : ", ") + localSide(face)));
+            screen.announce(bilingual(
+                denom + " rupees, " + side + " showing",
+                localAmount(denom) + (pkr() ? "\u060c " : ", ") + localSide(face)));
+            foundSound();
             readSerialAndYear(denom, face, conf);
         }
 
@@ -1064,7 +1208,8 @@ public final class CashReader {
                         + (year.isEmpty()
                             ? "not read clearly." : year + ".")
                         + " This does not confirm the note is "
-                        + "genuine.";
+                        + "genuine. " + localAmount(denom)
+                        + "\u060c " + localSide(face) + ".";
                     act.runOnUiThread(new Runnable() {
                         public void run() {
                             if (seq == detailSeq
