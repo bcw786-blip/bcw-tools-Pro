@@ -63,11 +63,11 @@ public final class CashReader {
     static final String FEATURE_KEY = "tool:cash-reader";
     private static final String MODEL_BASE =
         "https://raw.githubusercontent.com/bcw786-blip/"
-        + "bcw-tools-Pro/main/model-cash-v1/";
-    private static final int ENCODER_PARTS = 19;
-    private static final long ENCODER_BYTES = 8311417L;
+        + "bcw-tools-Pro/main/model-cash-v2/";
+    private static final int ENCODER_PARTS = 37;
+    private static final long ENCODER_BYTES = 16552257L;
     private static final String ENCODER_SHA =
-        "7d466e48f21cb6012ee9ed90ce5c0050434b7d4017da18d577ee34e58bd85f9c";
+        "1662b5852edb66d789d61989b112e7b37389efe9dc3b375b4e4a54b8ed981554";
     private static final String[][] CURRENCIES = {
         {"pkr", "Pakistani Rupee", "770754",
          "9e7556c373659964c0cbeeb17546cdd6a16a580a2b65c74e48fbf5ccfb14ce82",
@@ -78,7 +78,7 @@ public final class CashReader {
     };
 
     private static File dir(Context ctx) {
-        File d = new File(new File(ctx.getFilesDir(), "cash"), "v1");
+        File d = new File(new File(ctx.getFilesDir(), "cash"), "v2");
         if (!d.exists()) d.mkdirs();
         return d;
     }
@@ -99,8 +99,30 @@ public final class CashReader {
     }
 
     // ---------------- entry screen ----------------
+    // Owner order 2026-12-20: once a currency is downloaded and
+    // selected, Cash Reader opens straight into the reader for
+    // that currency. The currency screen appears only the first
+    // time, or from "Download or select currency" inside.
+    private static int selectedCurrency(Context ctx) {
+        return ctx.getSharedPreferences("cash_reader",
+            Context.MODE_PRIVATE).getInt("selected", -1);
+    }
+    private static void saveSelected(Context ctx, int i) {
+        ctx.getSharedPreferences("cash_reader",
+            Context.MODE_PRIVATE).edit()
+            .putInt("selected", i).apply();
+    }
     public static Ui.Screen intro(final MainActivity act) {
-        final Ui.Screen screen = new Ui.Screen(act, "Cash Reader");
+        int sel = selectedCurrency(act);
+        if (sel >= 0 && sel < CURRENCIES.length
+                && encoderReady(act) && packReady(act, sel)) {
+            return reader(act, sel);
+        }
+        return currencyScreen(act);
+    }
+    static Ui.Screen currencyScreen(final MainActivity act) {
+        final Ui.Screen screen = new Ui.Screen(act,
+            "Download or select currency");
         screen.line("Show a banknote to the camera. Cash Reader "
             + "tells its value and whether the front or back side "
             + "is showing, so you can straighten the note. "
@@ -118,9 +140,10 @@ public final class CashReader {
             screen.button(CURRENCIES[i][1] + ", "
                 + CURRENCIES[i][4] + ". "
                 + (ready ? "Ready, works offline."
-                         : "Download once, about 9 MB, then offline."),
+                         : "Download once, about 17 MB, then offline."),
                 new Ui.Action() {
                     public void run() {
+                        saveSelected(act, idx);
                         act.navShow(new Ui.Factory() {
                             public Ui.Screen create() {
                                 return reader(act, idx);
@@ -262,6 +285,16 @@ public final class CashReader {
                 new Ui.Action() {
                     public void run() { toggleTorch(); }
                 });
+            screen.button("Download or select currency",
+                new Ui.Action() {
+                    public void run() {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return currencyScreen(act);
+                            }
+                        });
+                    }
+                });
             screen.hint("Hold one note flat in front of the "
                 + "back camera, about a hand-span away, in good "
                 + "light. The value is announced by itself. "
@@ -314,7 +347,7 @@ public final class CashReader {
             progress.setVisible(true);
             progress.setPercent(0);
             resultLine.setText("Downloading Cash Reader once, "
-                + "about 9 MB. After this it works offline.");
+                + "about 17 MB. After this it works offline.");
             final long totalBytes = ENCODER_BYTES
                 + Long.parseLong(CURRENCIES[idx][2]);
             new Thread(new Runnable() {
@@ -491,12 +524,13 @@ public final class CashReader {
                                 startCameraWithPermission();
                             }
                         });
-                    } catch (Throwable t) {
+                    } catch (final Throwable t) {
                         act.runOnUiThread(new Runnable() {
                             public void run() {
                                 resultLine.setText(
                                     "Cash Reader could not start "
-                                    + "on this phone.");
+                                    + "on this phone. Reason: "
+                                    + shortReason(t));
                                 screen.announce(resultLine.getText()
                                     .toString());
                             }
@@ -506,6 +540,19 @@ public final class CashReader {
             }, "bcw-cash-load").start();
         }
 
+        String shortReason(Throwable t) {
+            String m = t.getMessage();
+            if (t instanceof UnsatisfiedLinkError) {
+                return "the reading system could not load "
+                    + "on this phone.";
+            }
+            if (m == null || m.trim().isEmpty()) {
+                return t.getClass().getSimpleName() + ".";
+            }
+            m = m.replaceAll("\\s+", " ").trim();
+            if (m.length() > 140) m = m.substring(0, 140);
+            return m;
+        }
         float[] floats(JSONArray a) throws Exception {
             float[] out = new float[a.length()];
             for (int i = 0; i < a.length(); i++) {
