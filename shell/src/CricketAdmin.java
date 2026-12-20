@@ -116,8 +116,12 @@ public final class CricketAdmin {
                     ? ApiClient.s(r, "rules")
                     : ApiClient.s(r, "rulesDescription")));
         }
+        screen.line("Cricket type: "
+            + ("open".equals(ApiClient.s(r, "matchType"))
+                ? "Sighted Cricket" : "Blind Cricket"));
         if (ApiClient.i(r, "defaultOvers") > 0) {
-            screen.line("Default overs: total "
+            screen.line("Format: " + ApiClient.s(r, "format")
+                + ". Default overs: total "
                 + ApiClient.i(r, "defaultOvers") + " overs");
         }
         if (!ApiClient.s(r, "description").isEmpty()) {
@@ -136,9 +140,17 @@ public final class CricketAdmin {
                 if (player == null) continue;
                 if (names.length() > 0) names.append(", ");
                 names.append(ApiClient.s(player, "name"));
-                if (!ApiClient.s(player, "category").isEmpty()) {
+                if (!"open".equals(ApiClient.s(r, "matchType"))
+                        && !ApiClient.s(player, "category").isEmpty()) {
                     names.append(" ")
                         .append(ApiClient.s(player, "category"));
+                }
+                for (String key : new String[]{"role", "battingHand",
+                        "bowlingStyle", "bowlingAction"}) {
+                    if (!ApiClient.s(player, key).isEmpty()) {
+                        names.append(", ")
+                            .append(ApiClient.s(player, key));
+                    }
                 }
             }
             screen.line(ApiClient.s(t, "name") + ": " + names.toString());
@@ -159,7 +171,8 @@ public final class CricketAdmin {
             screen.line(ApiClient.s(m, "teamA") + " versus "
                 + ApiClient.s(m, "teamB") + ", "
                 + ApiClient.s(m, "date") + ", "
-                + ApiClient.s(m, "time") + ", total "
+                + ApiClient.s(m, "time") + ", "
+                + ApiClient.s(m, "format") + ", total "
                 + ApiClient.i(m, "overs") + " overs"
                 + (ApiClient.s(m, "venue").isEmpty() ? ""
                     : ", " + ApiClient.s(m, "venue")));

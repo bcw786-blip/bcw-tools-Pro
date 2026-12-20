@@ -22,6 +22,14 @@
 
 export const CHANGELOG = [
   {
+    version: "2.8.3",
+    versionCode: 44,
+    seq: 41,
+    date: "20 Dec 2026",
+    changes: "Problem fixed: after the last update, the BCW notification sound could play as a long wrong sound instead of BCW Signature Rise. Notifications now use BCW Signature Rise again, exactly as chosen in Notification sounds. Scanned Urdu pages also start reading sooner because the same page is no longer read twice when the better Urdu reading is ready. Live Cricket, still Coming soon for testing, now asks first for Blind Cricket or Sighted Cricket, then T20, ODI or Custom overs in the request and when adding a match. Blind players are B1, B2 or B3 only, with optional role, batting hand and bowling details; sighted matches use normal cricket, player roles and bowling styles, with no blind categories or double runs. All dismissal types and no-ball reasons can be chosen from one labelled Select row, and the commentary states the reason. A manager can end an innings early for rain or another reason, add an optional description, and start the next innings with revised overs and target; points and net run rate use the adjusted match. Short and long ready commentary phrases are separate for blind and sighted cricket.",
+    changesUr: "مسئلہ حل ہو گیا: پچھلی اپڈیٹ کے بعد BCW اطلاع کی آواز BCW Signature Rise کے بجائے ایک لمبی غلط آواز میں بج سکتی تھی۔ اب اطلاع پھر BCW Signature Rise ہی بجائے گی، بالکل ویسے جیسے Notification sounds میں منتخب ہے۔ اسکین شدہ اردو صفحات بھی جلد پڑھنا شروع کریں گے کیونکہ بہتر اردو پڑھائی تیار ہو تو ایک ہی صفحہ دو بار نہیں پڑھا جائے گا۔ Live Cricket، جو جانچ کے لیے ابھی Coming soon ہے، اب درخواست اور میچ شامل کرتے وقت پہلے Blind Cricket یا Sighted Cricket، پھر T20، ODI یا Custom اوورز پوچھے گا۔ بلائنڈ کھلاڑی صرف B1، B2 یا B3 ہوں گے، اختیاری کردار، بیٹنگ ہاتھ اور بولنگ تفصیل کے ساتھ؛ سائٹڈ میچ میں معمول کی کرکٹ، کھلاڑیوں کے کردار اور بولنگ انداز ہوں گے، بلائنڈ کیٹیگری یا ڈبل رنز نہیں۔ آؤٹ کی تمام اقسام اور نو بال کی وجوہات ایک لیبل والی Select سطر سے منتخب ہوں گی اور کمنٹری وجہ بتائے گی۔ منتظم بارش یا کسی اور وجہ سے اننگز جلد ختم کر سکے گا، اختیاری تفصیل لکھ سکے گا اور اگلی اننگز بدلے ہوئے اوورز اور ہدف سے شروع کر سکے گا؛ پوائنٹس اور نیٹ رن ریٹ بدلے ہوئے میچ کے مطابق ہوں گے۔ بلائنڈ اور سائٹڈ کرکٹ کے لیے مختصر اور لمبے تیار کمنٹری جملے الگ ہوں گے۔",
+  },
+  {
     version: "2.8.2",
     versionCode: 43,
     seq: 40,
@@ -355,8 +363,8 @@ export const CHANGELOG = [
 // visitors) shipped between shell vc6 and vc7, so a vc6 user updating
 // straight to latest must still see them: vc6 maps to seq 1.
 export const INSTALLED_SEQ = {
-  public: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33, 37: 34, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40 },
-  admin: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 23: 20, 24: 23, 25: 25, 26: 26, 27: 27, 28: 28, 29: 29, 30: 30, 31: 31, 32: 32, 33: 33, 34: 34, 38: 35, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40 },
+  public: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33, 37: 34, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41 },
+  admin: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 23: 20, 24: 23, 25: 25, 26: 26, 27: 27, 28: 28, 29: 29, 30: 30, 31: 31, 32: 32, 33: 33, 34: 34, 38: 35, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41 },
 };
 
 /**

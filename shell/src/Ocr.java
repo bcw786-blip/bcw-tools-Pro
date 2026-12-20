@@ -189,7 +189,7 @@ public final class Ocr {
             if (lang != null) {
                 best = readPage(ctx, bmp, lang);
             } else {
-                best = detectAndRead(ctx, bmp);
+                best = detectAndRead(ctx, bmp, better);
                 // Only remember a detection from a page with real
                 // text; a cover page must not fix the language.
                 if (best != null && best.letters >= 40
@@ -206,6 +206,12 @@ public final class Ocr {
                 krakenReadyAtTry = KrakenOcr.modelReady(ctx);
                 List<String> k = tryKraken(ctx, bmp);
                 if (k != null) return new PageResult(k, false);
+                if (best.probeOnly) {
+                    // Better model failed: now do the full
+                    // standard read that was skipped for speed.
+                    Result full = readPage(ctx, bmp, best.lang);
+                    if (full != null) best = full;
+                }
             }
             // Standard-engine text for an Arabic-script page
             // while the better model is not ready is provisional:
@@ -258,6 +264,7 @@ public final class Ocr {
         int confidence = 0;
         int letters = 0;
         double score = -1;
+        boolean probeOnly = false;
     }
 
     /**
@@ -269,8 +276,8 @@ public final class Ocr {
      * fewer Urdu letters, while urd alone produced no junk and
      * about a third more real text.
      */
-    private static Result detectAndRead(Context ctx, Bitmap bmp)
-            throws Exception {
+    private static Result detectAndRead(Context ctx, Bitmap bmp,
+            boolean better) throws Exception {
         Bitmap small = Bitmap.createScaledBitmap(bmp,
             Math.min(1400, bmp.getWidth()),
             Math.max(1, (int) ((long) bmp.getHeight()
@@ -302,6 +309,17 @@ public final class Ocr {
                 if (r != null && r.score > best.score) best = r;
             }
             if (best.letters < 3) return best;
+            // Speed: an Arabic-script page with the better model
+            // ready will be read by that model next, so do not
+            // first read the whole page with the standard engine
+            // only to throw it away. The caller falls back to a
+            // full standard read if the better model fails.
+            if (better && isArabicScript(best.lang)
+                    && best.letters >= 40
+                    && KrakenOcr.modelReady(ctx)) {
+                best.probeOnly = true;
+                return best;
+            }
             Result full = readPage(ctx, bmp, best.lang);
             return full == null ? best : full;
         } finally {

@@ -10,7 +10,8 @@ import worker from "./index.js";
 import { sha256Hex } from "./util.js";
 import {
   formatOvers, ballLabel, englishCommentary, nextStrike, awardedBatRuns,
-  matchDelayed,
+  matchDelayed, formatOversFor, BLIND_NO_BALL_REASONS,
+  BLIND_DISMISSAL_TYPES, DISMISSAL_TYPES,
 } from "./cricket.js";
 
 class Stmt {
@@ -161,6 +162,19 @@ assert.deepEqual(nextStrike({ strikerId: "a", nonStrikerId: "b",
   runs: 1, extras: 1, extraType: "No Ball", overCompleted: true }),
   { strikerId: "a", nonStrikerId: "b" },
   "single plus over end returns strike");
+
+assert.equal(formatOversFor("t20", "blind"), 20);
+assert.equal(formatOversFor("odi", "blind"), 40);
+assert.equal(formatOversFor("odi", "open"), 50);
+assert.equal(formatOversFor("custom", "open", 12), 12);
+assert.ok(BLIND_NO_BALL_REASONS.some((x) => x.includes("Play call")));
+assert.ok(BLIND_DISMISSAL_TYPES.includes(
+  "Caught (one bounce by B1 fielder)"));
+assert.ok(!DISMISSAL_TYPES.includes("Handling the Ball"));
+assert.match(englishCommentary({ label: "0.1", bowler: "B",
+  striker: "A", runs: 0, extras: 1, extraType: "No Ball",
+  isWicket: false, noBallReason: "Front-foot overstep",
+  freeHitNext: true }), /No-ball reason: Front-foot overstep\. Free hit/);
 
 // Standing rule: new feature Off public, Admin-tagged testing.
 let r = await call("GET", "/api/settings");
@@ -1231,11 +1245,125 @@ for (const effect of r.json.summary.pointsEffect) {
   assert.equal(effect.tied, 1);
 }
 
+
+// Sighted cricket: role/profile, normal rules, no categories or
+// category awards; format/default overs; no-ball reason/free hit;
+// early innings end with description and revised chase.
+r = await call("POST", "/api/cricket/requests", { as: "organizer",
+  body: { eventName: "Sighted Cup", description: "Open",
+    contactPhone: "+923001234567", matchType: "open",
+    format: "odi", managerEmails: ["scorer@gmail.com"],
+    teams: [
+      { name: "Sighted Alpha", players: [
+        { name: "SA1", role: "Wicketkeeper-batter",
+          battingHand: "Right-hand bat",
+          bowlingStyle: "Does not bowl" },
+        { name: "SA2", role: "All-rounder",
+          battingHand: "Left-hand bat", bowlingStyle: "Leg-spin",
+          bowlingAction: "Run-up bowler" }] },
+      { name: "Sighted Beta", players: [
+        { name: "SB1", role: "Batter",
+          battingHand: "Right-hand bat" },
+        { name: "SB2", role: "Bowler", bowlingStyle: "Fast",
+          bowlingAction: "Standing bowler" }] }],
+    matches: [{ teamA: "Sighted Alpha", teamB: "Sighted Beta",
+      date: "2099-05-01", time: "10:00", format: "custom",
+      overs: 2, stage: "league" }] } });
+assert.equal(r.status, 201, JSON.stringify(r.json));
+assert.equal(r.json.request.matchType, "open");
+assert.equal(r.json.request.defaultOvers, 50);
+const sightedRequestId = r.json.request.id;
+r = await call("POST",
+  `/api/admin/cricket/requests/${sightedRequestId}/verify`,
+  { as: "cricketadmin", body: { note: "Verified by call" } });
+assert.equal(r.status, 200, JSON.stringify(r.json));
+r = await call("POST",
+  `/api/admin/cricket/requests/${sightedRequestId}/decide`,
+  { as: "owner1", body: { decision: "approved" } });
+assert.equal(r.status, 200, JSON.stringify(r.json));
+const sightedEventId = r.json.eventId;
+r = await call("GET", `/api/cricket/events/${sightedEventId}`,
+  { as: "member" });
+assert.equal(r.json.event.matchType, "open");
+assert.equal(r.json.event.format, "odi");
+assert.deepEqual(r.json.playerOfTournamentByCategory, {});
+assert.equal(r.json.teams[0].players[0].category, "");
+assert.equal(r.json.teams[0].players[0].role,
+  "Wicketkeeper-batter");
+const sightedMatch = r.json.matches[0];
+assert.equal(sightedMatch.format, "custom");
+assert.equal(sightedMatch.overs, 2);
+const sp = {};
+for (const team of r.json.teams) {
+  for (const player of team.players) sp[player.name] = player.id;
+}
+const sightedTeams = Object.fromEntries(
+  r.json.teams.map((t) => [t.name, t.id]));
+r = await call("POST",
+  `/api/cricket/events/${sightedEventId}/player-of-tournament`,
+  { as: "scorer", body: { playerId: sp.SA1, category: "B1" } });
+assert.equal(r.status, 400);
+assert.equal(r.json.error.code, "category_award_not_available");
+r = await call("POST", `/api/cricket/matches/${sightedMatch.id}/setup`,
+  { as: "scorer", body: {
+    tossWinnerTeamId: sightedTeams["Sighted Alpha"],
+    battingFirstTeamId: sightedTeams["Sighted Alpha"],
+    strikerId: sp.SA1, nonStrikerId: sp.SA2, bowlerId: sp.SB2,
+    playingPlayerIds: [sp.SA1, sp.SA2, sp.SB1, sp.SB2] } });
+assert.equal(r.status, 201, JSON.stringify(r.json));
+assert.equal(r.json.players[0].category, "");
+let sightedInn = r.json.innings[0].id;
+let ballSeq = 0;
+const sightedBall = (body) => call("POST",
+  `/api/cricket/matches/${sightedMatch.id}/balls`,
+  { as: "scorer", body: { clientBallId: `sighted-${++ballSeq}`,
+    inningsId: sightedInn, runsOffBat: 0, extras: 0,
+    extraType: "None", isWicket: false, ...body } });
+r = await sightedBall({ extraType: "No Ball", extras: 1 });
+assert.equal(r.status, 400);
+assert.equal(r.json.error.code, "no_ball_reason_required");
+r = await sightedBall({ extraType: "No Ball", extras: 1,
+  noBallReason: "Front-foot overstep" });
+assert.equal(r.status, 201, JSON.stringify(r.json));
+assert.match(r.json.commentary,
+  /No-ball reason: Front-foot overstep\. Free hit next ball/);
+assert.equal(r.json.innings[0].freeHitNext, true);
+r = await sightedBall({ isWicket: true, wicketType: "Bowled",
+  outPlayerId: sp.SA1, nextBatterId: sp.SA2 });
+assert.equal(r.status, 400, "bowled cannot happen on free hit");
+r = await sightedBall({ runsOffBat: 4 });
+assert.equal(r.status, 201, JSON.stringify(r.json));
+assert.equal(r.json.innings[0].runs, 5, "no double runs sighted");
+r = await call("POST", `/api/cricket/matches/${sightedMatch.id}/control`,
+  { as: "scorer", body: { action: "end_innings",
+    description: "Rain ended the innings early.",
+    revisedOvers: 1, revisedTarget: 6 } });
+assert.equal(r.status, 200, JSON.stringify(r.json));
+assert.equal(r.json.match.status, "innings_break");
+assert.equal(r.json.innings[0].endedEarly, true);
+assert.match(r.json.innings[0].endDescription, /Rain ended/);
+r = await call("POST",
+  `/api/cricket/matches/${sightedMatch.id}/second-innings`,
+  { as: "scorer", body: { strikerId: sp.SB1,
+    nonStrikerId: sp.SB2, bowlerId: sp.SA2,
+    revisedOvers: 1, revisedTarget: 6,
+    inningsDescription: "Rain analysis complete." } });
+assert.equal(r.status, 201, JSON.stringify(r.json));
+assert.equal(r.json.innings[1].allocatedOvers, 1);
+assert.equal(r.json.innings[1].targetRuns, 6);
+sightedInn = r.json.innings[1].id;
+r = await sightedBall({ runsOffBat: 6 });
+assert.equal(r.json.match.status, "completed");
+assert.match(r.json.match.resultText, /Sighted Beta won/);
+assert.equal(r.json.summary.pointsEffect
+  .find((e) => e.team === "Sighted Beta").points, 2);
+
 // Migration columns exist and the new actions were audited.
 const eventCols = sqlite.prepare(
   "PRAGMA table_info(cricket_events)").all().map((c) => c.name);
 for (const col of ["default_overs", "rules_description",
-  "player_of_tournament_id", "player_of_tournament_reason"]) {
+  "player_of_tournament_id", "player_of_tournament_reason",
+  "match_type", "format"]) {
   assert.ok(eventCols.includes(col), `migration column ${col}`);
 }
 const matchCols = sqlite.prepare(
@@ -1248,13 +1376,16 @@ for (const col of ["schedule_note", "end_description",
 const inningsCols = sqlite.prepare(
   "PRAGMA table_info(cricket_innings)").all().map((c) => c.name);
 assert.ok(inningsCols.includes("allocated_overs"));
+for (const col of ["end_description", "ended_early", "ended_by",
+  "free_hit_next"]) assert.ok(inningsCols.includes(col), col);
 const auditActions = new Set(sqlite.prepare(
   "SELECT action FROM cricket_audit").all().map((a) => a.action));
 for (const action of ["match_added", "match_schedule_updated",
   "ball_commentary_updated", "match_abandoned",
   "match_end_description_updated", "match_substitute_note_updated",
   "match_adjusted", "player_of_match_selected",
-  "player_of_tournament_selected", "event_rules_updated"]) {
+  "player_of_tournament_selected", "event_rules_updated",
+  "innings_ended_early"]) {
   assert.ok(auditActions.has(action), `audit action ${action}`);
 }
 console.log("cricket.test.mjs: all checks passed");

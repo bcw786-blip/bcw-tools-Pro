@@ -22,9 +22,91 @@ import {
 
 export const CRICKET_FEATURE_KEY = "live-blind-cricket";
 export const CRICKET_LABEL = "Live Blind Cricket Matches";
-const WICKET_TYPES = ["Bowled", "Caught", "LBW", "Run Out", "Stumped",
-  "Hit Wicket", "Retired Hurt", "Retired Out"];
+export const DISMISSAL_TYPES = ["Bowled", "Caught", "LBW", "Run Out",
+  "Stumped", "Hit Wicket", "Obstructing the Field", "Hit the Ball Twice",
+  "Timed Out", "Retired Out", "Retired Hurt"];
+export const BLIND_DISMISSAL_TYPES = ["Bowled", "Caught",
+  "Caught (one bounce by B1 fielder)", "LBW", "Run Out", "Stumped",
+  "Hit Wicket", "Handling the Ball", "Obstructing the Field",
+  "Hit the Ball Twice", "Timed Out", "Retired Out", "Retired Hurt"];
+const WICKET_TYPES = [...new Set([...DISMISSAL_TYPES,
+  ...BLIND_DISMISSAL_TYPES])];
+const NO_BOWLER_WICKET = ["Run Out", "Retired Hurt", "Retired Out",
+  "Obstructing the Field", "Hit the Ball Twice", "Timed Out",
+  "Handling the Ball"];
+export const NO_BALL_REASONS = ["Front-foot overstep",
+  "Back foot outside the return crease", "Dangerous high full toss",
+  "Illegal bowling action (throwing)",
+  "Ball bounced more than once or rolled before the crease",
+  "Fielder or wicketkeeper infringement", "Other no-ball reason"];
+export const BLIND_NO_BALL_REASONS = ["Front-foot overstep (free hit)",
+  "Not underarm, or arm at or above the shoulder",
+  "Ball did not bounce once on each side of the mid-pitch line",
+  "Ball bounced in or on the popping crease",
+  "Bowled with both hands",
+  "Ready, Yes or Play call missing, early or late",
+  "Direction call after the batter was ready",
+  "Fielder diving or lying down without a genuine fielding attempt",
+  "B1 fielder inside the five-yard exclusion zone",
+  "Deliberate delay between Ready and delivery",
+  "Delivery struck a fielder before reaching the batter",
+  "Bowler did not notify over or round the wicket and bowling hand",
+  "Other no-ball reason"];
 const EXTRA_TYPES = ["None", "Wide", "No Ball", "Bye", "Leg Bye"];
+export const PLAYER_ROLES = ["Batter", "Bowler", "All-rounder",
+  "Wicketkeeper", "Wicketkeeper-batter"];
+export const BATTING_HANDS = ["Right-hand bat", "Left-hand bat"];
+export const BOWLING_STYLES = ["Does not bowl", "Fast", "Medium-fast",
+  "Medium", "Spinner", "Off-spin", "Leg-spin", "Left-arm orthodox",
+  "Left-arm wrist-spin", "Slow left-arm", "Other bowling style"];
+export const BOWLING_ACTIONS = ["Run-up bowler", "Standing bowler"];
+function playerProfile(p, matchType) {
+  const role = cleanString(pick(p, "role", "playerRole"), 40);
+  const battingHand = cleanString(pick(p, "battingHand",
+    "batting_hand"), 40);
+  const bowlingStyle = cleanString(pick(p, "bowlingStyle",
+    "bowling_style"), 40);
+  const bowlingAction = cleanString(pick(p, "bowlingAction",
+    "bowling_action"), 40);
+  if (role && !PLAYER_ROLES.includes(role)) bad("player_role_invalid",
+    "Choose Batter, Bowler, All-rounder, Wicketkeeper, or Wicketkeeper-batter.");
+  if (battingHand && !BATTING_HANDS.includes(battingHand)) {
+    bad("batting_hand_invalid", "Choose Right-hand bat or Left-hand bat.");
+  }
+  if (bowlingStyle && !BOWLING_STYLES.includes(bowlingStyle)) {
+    bad("bowling_style_invalid", "Choose a valid bowling style.");
+  }
+  if (bowlingAction && !BOWLING_ACTIONS.includes(bowlingAction)) {
+    bad("bowling_action_invalid",
+      "Choose Run-up bowler or Standing bowler.");
+  }
+  return { role, battingHand, bowlingStyle, bowlingAction };
+}
+export function normalizeMatchType(value) {
+  const raw = cleanString(value, 30).toLowerCase().replace(/[\s/-]+/g, "_");
+  if (!raw || raw === "blind") return "blind";
+  if (["open", "sighted", "open_category"].includes(raw)) return "open";
+  bad("match_type_invalid", "Choose Blind match or Open (sighted) match.");
+}
+export function normalizeFormat(value, fallback = "custom") {
+  const raw = cleanString(value, 30).toLowerCase().replace(/[\s/-]+/g, "_");
+  if (!raw) return fallback;
+  if (["t20", "twenty20", "twenty_20"].includes(raw)) return "t20";
+  if (["odi", "one_day", "oneday"].includes(raw)) return "odi";
+  if (raw === "custom") return "custom";
+  bad("format_invalid", "Choose T20, ODI, or Custom overs.");
+}
+export function formatOversFor(format, matchType, customOvers, code = "overs_invalid") {
+  if (format === "t20") return 20;
+  // World Blind Cricket ODI is 40 overs a side; open ODI is 50.
+  if (format === "odi") return matchType === "blind" ? 40 : 50;
+  return intIn(customOvers, 1, 50, code,
+    "Custom overs must be between 1 and 50.");
+}
+function formatLabel(format, overs) {
+  return format === "t20" ? "T20"
+    : format === "odi" ? `ODI (${overs} overs)` : `Custom (${overs} overs)`;
+}
 
 let tablesReady = false;
 export async function ensureCricketTables(env) {
@@ -179,6 +261,32 @@ export async function ensureCricketTables(env) {
   // Per-innings allocation snapshot: a rain revision during the
   // chase must not rewrite the first innings' allocation for NRR.
   await addColumn("cricket_innings", "allocated_overs", "INTEGER");
+  await addColumn("cricket_events", "match_type",
+    "TEXT NOT NULL DEFAULT 'blind'");
+  await addColumn("cricket_events", "format",
+    "TEXT NOT NULL DEFAULT 'custom'");
+  await addColumn("cricket_matches", "format",
+    "TEXT NOT NULL DEFAULT 'custom'");
+  await addColumn("cricket_innings", "end_description",
+    "TEXT NOT NULL DEFAULT ''");
+  await addColumn("cricket_innings", "ended_early",
+    "INTEGER NOT NULL DEFAULT 0");
+  await addColumn("cricket_innings", "ended_by", "TEXT");
+  await addColumn("cricket_innings", "ended_at", "TEXT");
+  await addColumn("cricket_innings", "free_hit_next",
+    "INTEGER NOT NULL DEFAULT 0");
+  await addColumn("cricket_balls", "no_ball_reason",
+    "TEXT NOT NULL DEFAULT ''");
+  await addColumn("cricket_balls", "free_hit",
+    "INTEGER NOT NULL DEFAULT 0");
+  await addColumn("cricket_players", "role",
+    "TEXT NOT NULL DEFAULT ''");
+  await addColumn("cricket_players", "batting_hand",
+    "TEXT NOT NULL DEFAULT ''");
+  await addColumn("cricket_players", "bowling_style",
+    "TEXT NOT NULL DEFAULT ''");
+  await addColumn("cricket_players", "bowling_action",
+    "TEXT NOT NULL DEFAULT ''");
   tablesReady = true;
 }
 
@@ -234,7 +342,8 @@ export function awardedBatRuns(physicalRuns, strikerCategory) {
 }
 export function englishCommentary({ label, bowler, striker, runs, extras,
   extraType, isWicket, wicketType, outName, strikerCategory,
-  awardedRuns }) {
+  awardedRuns, noBallReason = "", freeHit = false,
+  freeHitNext = false }) {
   const awarded = awardedRuns === undefined
     ? awardedBatRuns(runs, strikerCategory) : awardedRuns;
   const b1 = String(strikerCategory || "").toUpperCase() === "B1"
@@ -245,10 +354,12 @@ export function englishCommentary({ label, bowler, striker, runs, extras,
       + ` (${outName || striker})`
       + (runs ? `, ${runs} run${runs === 1 ? "" : "s"} off the bat${doubled}` : "")
       + (extraType !== "None" ? `, ${extraType.toLowerCase()} ${extras}` : "")
-      + ".";
+      + (extraType === "No Ball" && noBallReason
+        ? `. No-ball reason: ${noBallReason}` : "")
+      + (freeHitNext ? ". Free hit next ball" : "") + ".";
   }
   if (extraType === "Wide") return `${label} overs, ${bowler} to ${striker}, wide ball, ${extras} run${extras === 1 ? "" : "s"}.`;
-  if (extraType === "No Ball") return `${label} overs, ${bowler} to ${striker}, no ball${runs ? `, ${runs} run${runs === 1 ? "" : "s"} off the bat${doubled}` : ""}.`;
+  if (extraType === "No Ball") return `${label} overs, ${bowler} to ${striker}, no ball${runs ? `, ${runs} run${runs === 1 ? "" : "s"} off the bat${doubled}` : ""}${noBallReason ? `. No-ball reason: ${noBallReason}` : ""}${freeHitNext ? ". Free hit next ball" : ""}.`;
   if (extraType === "Bye" || extraType === "Leg Bye") {
     return `${label} overs, ${bowler} to ${striker}, ${extras} ${extraType.toLowerCase()}${extras === 1 ? "" : "s"}.`;
   }
@@ -294,10 +405,16 @@ function validatePayload(body) {
     bad("matches_invalid", "Matches must be a list.");
   }
   const matchesIn = Array.isArray(body.matches) ? body.matches : [];
-  const defaultOversRaw = pick(body, "defaultOvers", "default_overs");
-  const defaultOvers = defaultOversRaw === undefined ? 20
-    : intIn(defaultOversRaw, 1, 50, "default_overs_invalid",
-      "Default overs must be between 1 and 50.");
+  const matchType = normalizeMatchType(
+    pick(body, "matchType", "match_type", "categoryType"));
+  const format = normalizeFormat(pick(body, "format", "matchFormat"),
+    pick(body, "defaultOvers", "default_overs") === undefined
+      ? "t20" : "custom");
+  const defaultOversRaw = pick(body, "defaultOvers", "default_overs",
+    "customOvers");
+  const defaultOvers = formatOversFor(format, matchType,
+    defaultOversRaw === undefined ? 20 : defaultOversRaw,
+    "default_overs_invalid");
   if (eventName.length < 3) bad("event_name_required", "Enter the event or series name.");
   if (!isValidWhatsapp(contactPhone)) bad("contact_phone_invalid", "Enter a valid contact number with country code.");
   if (!managerEmails.length || managerEmails.length > 10) bad("manager_emails_required", "Enter between 1 and 10 event manager or scorer BCW account emails, one on each line.");
@@ -315,11 +432,13 @@ function validatePayload(body) {
     const seen = new Set();
     const players = playersIn.map((p) => {
       const pname = cleanString(typeof p === "string" ? p : p?.name, 120);
-      const category = cleanString(typeof p === "string" ? "" : p?.category, 10).toUpperCase();
+      const rawCategory = cleanString(typeof p === "string" ? "" : p?.category, 10).toUpperCase();
+      const category = matchType === "open" ? "OPEN" : rawCategory;
       if (!pname || seen.has(pname.toLowerCase())) bad("player_name_invalid", `Every player in ${name} needs a different name.`);
-      if (!["B1", "B2", "B3", "OPEN"].includes(category)) bad("player_category_invalid", "Every player needs category B1, B2, B3 or Open, so B1 double runs are applied correctly.");
+      if (matchType === "blind" && !["B1", "B2", "B3"].includes(category)) bad("player_category_invalid", "Every player in a blind match needs category B1, B2 or B3, so B1 double runs are applied correctly.");
       seen.add(pname.toLowerCase());
-      return { name: pname, category };
+      return { name: pname, category,
+        ...playerProfile(typeof p === "string" ? {} : p, matchType) };
     });
     return { name, players };
   });
@@ -327,8 +446,10 @@ function validatePayload(body) {
     const date = cleanString(pick(m, "date", "matchDate"), 10);
     const time = cleanString(pick(m, "time", "matchTime"), 5);
     const venue = cleanString(m?.venue, 160);
-    // Per-match overs are optional; the event default applies.
-    const overs = optionalOvers(m?.overs, defaultOvers);
+    const matchFormat = normalizeFormat(
+      pick(m, "format", "matchFormat"), format);
+    const overs = formatOversFor(matchFormat, matchType,
+      m?.overs === undefined || m?.overs === "" ? defaultOvers : m.overs);
     const scheduleNote = cleanString(
       pick(m, "scheduleNote", "schedule_note", "rescheduleReason"), 1000);
     const teamA = cleanString(pick(m, "teamA", "team_a"), 120);
@@ -339,10 +460,10 @@ function validatePayload(body) {
         || teamA.toLowerCase() === teamB.toLowerCase()) {
       bad("match_teams_invalid", "Every match needs two different teams from the team list.");
     }
-    return { date, time, venue, overs, scheduleNote, teamA, teamB,
-      stage: normalizeStage(m?.stage) };
+    return { date, time, venue, overs, format: matchFormat,
+      scheduleNote, teamA, teamB, stage: normalizeStage(m?.stage) };
   });
-  return { eventName, description, rulesDescription, contactPhone, managerEmails, scorerEmail: managerEmails[0], defaultOvers, teams, matches };
+  return { eventName, description, rulesDescription, contactPhone, managerEmails, scorerEmail: managerEmails[0], matchType, format, defaultOvers, teams, matches };
 }
 
 async function audit(env, matchId, actorId, action, detail = "") {
@@ -413,6 +534,12 @@ function matchSummary(m, isManager = false) {
     teamA: m.team_a_name || "", teamB: m.team_b_name || "",
     date: m.match_date, time: m.match_time, venue: m.venue || "",
     stage: normalizeStage(m.stage), stageLabel: stageLabel(m.stage),
+    matchType: normalizeMatchType(m.event_match_type),
+    matchTypeLabel: normalizeMatchType(m.event_match_type) === "open"
+      ? "Open (sighted) match" : "Blind match",
+    format: normalizeFormat(m.format),
+    formatLabel: formatLabel(normalizeFormat(m.format),
+      Number(m.overs)),
     // overs is the effective allocation (revised when rain-shortened).
     overs: Number(m.revised_overs || m.overs),
     originalOvers: Number(m.overs),
@@ -450,6 +577,7 @@ function matchSummary(m, isManager = false) {
 }
 const MATCH_SELECT = `
   SELECT m.*, e.name AS event_name, e.default_overs AS event_default_overs,
+         e.match_type AS event_match_type, e.format AS event_format,
          e.rules_description AS event_rules_description,
          e.player_of_tournament_id, e.player_of_tournament_reason,
          pot.name AS player_of_tournament_name,
@@ -665,7 +793,7 @@ function playerSuggestion(players, scope) {
   return best;
 }
 // Tournament stats/facts from recorded (non-undone) balls only.
-async function eventStats(env, eventId, teams) {
+async function eventStats(env, eventId, teams, matchType = "blind") {
   const balls = await all(env,
     `SELECT b.*, i.innings_number,
             sp.name AS striker_name, sp.team_id AS striker_team_id,
@@ -719,8 +847,8 @@ async function eventStats(env, eventId, teams) {
       || ball.extra_type === "No Ball") ? Number(ball.runs_off_bat) : 0;
     const countsWicket = ball.is_wicket
       && ball.wicket_type !== "Retired Hurt";
-    const bowlerWicket = ball.is_wicket && !["Run Out",
-      "Retired Hurt", "Retired Out"].includes(ball.wicket_type);
+    const bowlerWicket = ball.is_wicket
+      && !NO_BOWLER_WICKET.includes(ball.wicket_type);
     let conceded = 0;
     if (ball.extra_type === "None" || ball.extra_type === "No Ball") {
       conceded = Number(ball.runs_off_bat) + Number(ball.extras);
@@ -800,7 +928,7 @@ async function eventStats(env, eventId, teams) {
   }
   const playerList = [...players.values()].map((p) => ({
     playerId: p.playerId, name: p.name, teamId: p.teamId,
-    team: p.team, category: p.category,
+    team: p.team, category: matchType === "open" ? "" : p.category,
     matches: p.matches.size,
     runs: p.runs, ballsFaced: p.ballsFaced, fours: p.fours,
     sixes: p.sixes, dismissals: p.dismissals,
@@ -861,7 +989,7 @@ async function eventStats(env, eventId, teams) {
       oversBowled: formatOvers(t.ballsBowled) })),
     suggestedPlayerOfTournament:
       playerSuggestion(playerList, "in the tournament"),
-    suggestedPlayerOfTournamentByCategory: {
+    suggestedPlayerOfTournamentByCategory: matchType === "open" ? {} : {
       B1: playerSuggestion(
         playerList.filter((p) => p.category === "B1"),
         "in the tournament, B1 category"),
@@ -926,6 +1054,12 @@ export async function cricketHome(request, env) {
       id: e.id, name: e.name, description: e.description || "",
       status: e.status,
       defaultOvers: defaultOversOf(e.default_overs),
+      matchType: normalizeMatchType(e.match_type),
+      matchTypeLabel: normalizeMatchType(e.match_type) === "open"
+        ? "Open (sighted) match" : "Blind match",
+      format: normalizeFormat(e.format),
+      formatLabel: formatLabel(normalizeFormat(e.format),
+        defaultOversOf(e.default_overs)),
       rulesDescription: e.rules_description || "",
       playerOfTournament: officialPlayer(e.player_of_tournament_id,
         e.player_of_tournament_name, e.player_of_tournament_reason),
@@ -966,21 +1100,28 @@ export async function cricketEvent(request, env, eventId) {
     "SELECT id, name, points FROM cricket_teams WHERE event_id = ? ORDER BY points DESC, name ASC",
     eventId);
   const players = await all(env,
-    `SELECT p.id, p.team_id, p.name, p.category FROM cricket_players p
+    `SELECT p.id, p.team_id, p.name, p.category, p.role,
+            p.batting_hand, p.bowling_style, p.bowling_action FROM cricket_players p
        JOIN cricket_teams t ON t.id = p.team_id WHERE t.event_id = ?
       ORDER BY t.name ASC, p.name ASC`, eventId);
   const table = await pointsTable(env, eventId, teams);
   const tableByTeam = new Map(table.map((row) => [row.teamId, row]));
-  const stats = await eventStats(env, eventId, teams);
+  const matchType = normalizeMatchType(event.match_type);
+  const stats = await eventStats(env, eventId, teams, matchType);
   const playerOfTournament = officialPlayer(
     event.player_of_tournament_id, event.player_of_tournament_name,
     event.player_of_tournament_reason);
-  const playerOfTournamentByCategory =
-    await tournamentAwards(env, event, stats);
+  const playerOfTournamentByCategory = matchType === "open" ? {}
+    : await tournamentAwards(env, event, stats);
   return ok({
     managers,
     isManager,
     defaultOvers: defaultOversOf(event.default_overs),
+    matchType, matchTypeLabel: matchType === "open"
+      ? "Open (sighted) match" : "Blind match",
+    format: normalizeFormat(event.format),
+    formatLabel: formatLabel(normalizeFormat(event.format),
+      defaultOversOf(event.default_overs)),
     rulesDescription: event.rules_description || "",
     pointsTable: table,
     stats,
@@ -992,6 +1133,11 @@ export async function cricketEvent(request, env, eventId) {
     event: { id: event.id, name: event.name,
       description: event.description || "", status: event.status,
       defaultOvers: defaultOversOf(event.default_overs),
+      matchType, matchTypeLabel: matchType === "open"
+        ? "Open (sighted) match" : "Blind match",
+      format: normalizeFormat(event.format),
+      formatLabel: formatLabel(normalizeFormat(event.format),
+        defaultOversOf(event.default_overs)),
       rulesDescription: event.rules_description || "",
       playerOfTournament,
       playerOfTournamentByCategory,
@@ -1014,7 +1160,11 @@ export async function cricketEvent(request, env, eventId) {
         lost: row?.lost || 0, tied: row?.tied || 0,
         nrr: row?.nrr || 0, nrrText: row?.nrrText || "0.000",
         players: players.filter((p) => p.team_id === t.id)
-          .map((p) => ({ id: p.id, name: p.name, category: p.category || "" })) };
+          .map((p) => ({ id: p.id, name: p.name,
+            category: matchType === "open" ? "" : (p.category || ""),
+            role: p.role || "", battingHand: p.batting_hand || "",
+            bowlingStyle: p.bowling_style || "",
+            bowlingAction: p.bowling_action || "" })) };
     }),
   });
 }
@@ -1042,7 +1192,8 @@ async function matchDetail(env, matchId, userId, afterSeq = 0) {
   const managers = await managersList(env, row.event_id);
   const isManager = managers.some((m) => m.id === userId);
   const squadPlayers = await all(env,
-    `SELECT p.id, p.team_id, p.name, p.category FROM cricket_players p
+    `SELECT p.id, p.team_id, p.name, p.category, p.role,
+            p.batting_hand, p.bowling_style, p.bowling_action FROM cricket_players p
       WHERE p.team_id IN (?, ?) ORDER BY p.name ASC`,
     row.team_a_id, row.team_b_id);
   const playing = await all(env,
@@ -1062,7 +1213,9 @@ async function matchDetail(env, matchId, userId, afterSeq = 0) {
     : [...balls].reverse();
   const bat = new Map(), bowl = new Map();
   for (const p of players) {
-    bat.set(p.id, { playerId: p.id, name: p.name, category: p.category || "", teamId: p.team_id,
+    bat.set(p.id, { playerId: p.id, name: p.name,
+      category: normalizeMatchType(row.event_match_type) === "open"
+        ? "" : (p.category || ""), teamId: p.team_id,
       runs: 0, balls: 0, fours: 0, sixes: 0, dismissal: "" });
     bowl.set(p.id, { playerId: p.id, name: p.name, teamId: p.team_id,
       legalBalls: 0, runsConceded: 0, wickets: 0 });
@@ -1091,8 +1244,7 @@ async function matchDetail(env, matchId, userId, afterSeq = 0) {
       } else if (b.extra_type === "Wide") {
         bowler.runsConceded += Number(b.extras);
       }
-      if (b.is_wicket && !["Run Out", "Retired Hurt", "Retired Out"]
-        .includes(b.wicket_type)) bowler.wickets++;
+      if (b.is_wicket && !NO_BOWLER_WICKET.includes(b.wicket_type)) bowler.wickets++;
     }
   }
   // Automatic summary from recorded balls/scorecard: innings
@@ -1129,8 +1281,8 @@ async function matchDetail(env, matchId, userId, afterSeq = 0) {
     if (b.extra_type === "None" || b.extra_type === "No Ball") {
       conceded = Number(b.runs_off_bat) + Number(b.extras);
     } else if (b.extra_type === "Wide") conceded = Number(b.extras);
-    const bowlerWicket = b.is_wicket && !["Run Out",
-      "Retired Hurt", "Retired Out"].includes(b.wicket_type);
+    const bowlerWicket = b.is_wicket
+      && !NO_BOWLER_WICKET.includes(b.wicket_type);
     for (const [map, id] of [[group.bat, b.striker_id],
       [group.bowl, b.bowler_id]]) {
       if (!map.has(id)) {
@@ -1174,6 +1326,7 @@ async function matchDetail(env, matchId, userId, afterSeq = 0) {
     .map((e) => ({ ...e, oversText: formatOvers(e.legalBalls) }))[0]
     || null;
   const matchSummaryObj = matchSummary(row, isManager);
+  const matchType = matchSummaryObj.matchType;
   const pointsEffect = matchPointsEffect(row, innings, teamNames);
   const playerOfMatch = officialPlayer(row.player_of_match_id,
     row.player_of_match_name, row.player_of_match_reason);
@@ -1190,6 +1343,8 @@ async function matchDetail(env, matchId, userId, afterSeq = 0) {
       oversText: formatOvers(Number(i.legal_balls)),
       allocatedOvers: allocatedOversFor(row, i),
       targetRuns: i.target_runs ? Number(i.target_runs) : null,
+      endDescription: i.end_description || "",
+      endedEarly: Boolean(i.ended_early),
       topBatter: topBatterOf(group.bat.values()),
       topBowler: topBowlerOf(group.bowl.values()),
     };
@@ -1213,6 +1368,7 @@ async function matchDetail(env, matchId, userId, afterSeq = 0) {
   for (const inn of summaryInnings) {
     let line = `${inn.battingTeam} ${inn.runs}/${inn.wickets} (${inn.oversText} overs).`;
     if (inn.targetRuns) line += ` Target ${inn.targetRuns}.`;
+    if (inn.endDescription) line += ` ${inn.endDescription}`;
     if (inn.topBatter) {
       line += ` Top batter: ${inn.topBatter.name} ${inn.topBatter.runs} off ${inn.topBatter.balls} balls.`;
     }
@@ -1272,6 +1428,7 @@ async function matchDetail(env, matchId, userId, afterSeq = 0) {
     rulesDescription: row.event_rules_description || "",
     event: { id: row.event_id, name: row.event_name || "",
       defaultOvers: defaultOversOf(row.event_default_overs),
+      matchType, format: normalizeFormat(row.event_format),
       rulesDescription: row.event_rules_description || "",
       playerOfTournament: officialPlayer(row.player_of_tournament_id,
         row.player_of_tournament_name, row.player_of_tournament_reason),
@@ -1285,11 +1442,15 @@ async function matchDetail(env, matchId, userId, afterSeq = 0) {
       allocatedOvers: allocatedOversFor(row, i),
       targetRuns: i.target_runs ? Number(i.target_runs) : null,
       strikerId: i.striker_id, strikerName: i.striker_name || "",
-      strikerCategory: i.striker_category || "",
+      strikerCategory: matchType === "open" ? "" : (i.striker_category || ""),
       nonStrikerId: i.non_striker_id, nonStrikerName: i.non_striker_name || "",
-      nonStrikerCategory: i.non_striker_category || "",
+      nonStrikerCategory: matchType === "open" ? "" : (i.non_striker_category || ""),
       bowlerId: i.current_bowler_id, bowlerName: i.bowler_name || "",
       completed: Boolean(i.is_completed),
+      endDescription: i.end_description || "",
+      endedEarly: Boolean(i.ended_early),
+      endedBy: i.ended_by || null, endedAt: i.ended_at || null,
+      freeHitNext: Boolean(i.free_hit_next),
     })),
     balls: balls.map((b) => ({
       id: b.id, seq: Number(b.seq), inningsId: b.innings_id,
@@ -1297,13 +1458,20 @@ async function matchDetail(env, matchId, userId, afterSeq = 0) {
       customCommentary: b.custom_commentary || "",
       runsOffBat: Number(b.runs_off_bat),
       physicalRunsOffBat: Number(b.physical_runs_off_bat ?? b.runs_off_bat),
-      strikerCategory: b.striker_category || "", extras: Number(b.extras),
+      strikerCategory: matchType === "open" ? "" : (b.striker_category || ""),
+      extras: Number(b.extras),
       extraType: b.extra_type, isWicket: Boolean(b.is_wicket),
-      wicketType: b.wicket_type || "", createdAt: b.created_at,
+      wicketType: b.wicket_type || "",
+      noBallReason: b.no_ball_reason || "",
+      freeHit: Boolean(b.free_hit), createdAt: b.created_at,
       recordedBy: b.recorded_by, recordedByName: b.recorded_by_name || "",
     })),
     players: players.map((p) => ({ id: p.id, teamId: p.team_id,
-      name: p.name, category: p.category || "" })),
+      name: p.name,
+      category: matchType === "open" ? "" : (p.category || ""),
+      role: p.role || "", battingHand: p.batting_hand || "",
+      bowlingStyle: p.bowling_style || "",
+      bowlingAction: p.bowling_action || "" })),
     playingPlayerIds: playing.map((p) => p.player_id),
     battingCard: [...bat.values()].filter((x) => x.balls || x.dismissal),
     bowlingCard: [...bowl.values()].filter((x) => x.legalBalls || x.wickets)
@@ -1415,7 +1583,7 @@ export async function cricketRequestCreate(request, env, ctx) {
         scorer_user_id, payload_json, status, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
     id, user.id, data.contactPhone, data.eventName, data.description,
-    scorer.id, JSON.stringify({ defaultOvers: data.defaultOvers, rulesDescription: data.rulesDescription, teams: data.teams, matches: data.matches, managers: managers.map((m) => ({ id: m.id, name: m.name, email: m.email })) }),
+    scorer.id, JSON.stringify({ matchType: data.matchType, format: data.format, defaultOvers: data.defaultOvers, rulesDescription: data.rulesDescription, teams: data.teams, matches: data.matches, managers: managers.map((m) => ({ id: m.id, name: m.name, email: m.email })) }),
     now, now);
   await logSecurityEvent(env, "cricket_request_created",
     `Cricket event request ${data.eventName} by ${user.name}`,
@@ -1431,6 +1599,7 @@ export async function cricketRequestCreate(request, env, ctx) {
     }));
   } catch { /* best effort */ }
   return ok({ request: { id, eventName: data.eventName, status: "pending",
+      matchType: data.matchType, format: data.format,
       defaultOvers: data.defaultOvers,
       rulesDescription: data.rulesDescription,
       scorerName: scorer.name, managers: managers.map((m) => ({ id: m.id, name: m.name })) },
@@ -1447,6 +1616,8 @@ function requestOut(r, isOwner) {
     requesterName: r.requester_name || "",
     contactPhone: isOwner ? r.contact_phone : "Hidden (Owner only)",
     scorerUserId: r.scorer_user_id, scorerName: r.scorer_name || "",
+    matchType: normalizeMatchType(payload.matchType),
+    format: normalizeFormat(payload.format),
     defaultOvers: defaultOversOf(payload.defaultOvers),
     rulesDescription: payload.rulesDescription || "",
     teams: payload.teams || [], matches: payload.matches || [], managers: payload.managers || [],
@@ -1513,6 +1684,8 @@ export async function adminCricketDecide(request, env, requestId, ctx) {
     // Older pending requests have no defaultOvers; 20 applies, and a
     // match without overs falls back to the event default.
     const defaultOvers = defaultOversOf(payload.defaultOvers);
+    const matchType = normalizeMatchType(payload.matchType);
+    const format = normalizeFormat(payload.format);
     const managerRows = Array.isArray(payload.managers) && payload.managers.length
       ? payload.managers : [{ id: row.scorer_user_id }];
     for (const manager of managerRows) {
@@ -1524,11 +1697,11 @@ export async function adminCricketDecide(request, env, requestId, ctx) {
     const now = nowIso();
     await run(env,
       `INSERT INTO cricket_events (id, request_id, name, description,
-         organizer_id, default_overs, rules_description, status,
-         created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
+         organizer_id, default_overs, match_type, format,
+         rules_description, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
       eventId, row.id, row.event_name, row.description || "",
-      row.requester_id, defaultOvers,
+      row.requester_id, defaultOvers, matchType, format,
       cleanString(payload.rulesDescription, 5000), now, now);
     for (const manager of managerRows) {
       await run(env,
@@ -1543,23 +1716,30 @@ export async function adminCricketDecide(request, env, requestId, ctx) {
         "INSERT INTO cricket_teams (id, event_id, name, points, created_at) VALUES (?, ?, ?, 0, ?)",
         teamId, eventId, team.name, now);
       for (const player of team.players || []) {
+        const profile = playerProfile(player, matchType);
         await run(env,
-          "INSERT INTO cricket_players (id, team_id, name, category, created_at) VALUES (?, ?, ?, ?, ?)",
-          crypto.randomUUID(), teamId, player.name, player.category || "", now);
+          `INSERT INTO cricket_players
+             (id, team_id, name, category, role, batting_hand,
+              bowling_style, bowling_action, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          crypto.randomUUID(), teamId, player.name,
+          player.category || "", profile.role, profile.battingHand,
+          profile.bowlingStyle, profile.bowlingAction, now);
       }
     }
     for (const match of payload.matches || []) {
       await run(env,
         `INSERT INTO cricket_matches
            (id, event_id, team_a_id, team_b_id, match_date, match_time,
-            venue, overs, schedule_note, scorer_user_id, status, stage,
-            created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', ?, ?, ?)`,
+            venue, overs, format, schedule_note, scorer_user_id,
+            status, stage, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', ?, ?, ?)`,
         crypto.randomUUID(), eventId,
         teamIds.get(match.teamA.toLowerCase()),
         teamIds.get(match.teamB.toLowerCase()),
         match.date, match.time, match.venue || "",
         optionalOvers(match.overs, defaultOvers),
+        normalizeFormat(match.format, format),
         cleanString(match.scheduleNote, 1000),
         row.scorer_user_id, normalizeStage(match.stage), now, now);
     }
@@ -1634,7 +1814,12 @@ export async function cricketEventMatchAdd(request, env, eventId) {
   const date = cleanString(pick(body, "date", "matchDate", "match_date"), 10);
   const time = cleanString(pick(body, "time", "matchTime", "match_time"), 5);
   const venue = cleanString(body.venue, 160);
-  const overs = optionalOvers(body.overs, event.default_overs);
+  const matchType = normalizeMatchType(event.match_type);
+  const format = normalizeFormat(pick(body, "format", "matchFormat"),
+    normalizeFormat(event.format));
+  const overs = formatOversFor(format, matchType,
+    body.overs === undefined || body.overs === ""
+      ? event.default_overs : body.overs);
   const scheduleNote = cleanString(
     pick(body, "scheduleNote", "schedule_note", "rescheduleReason"), 1000);
   const stage = normalizeStage(body.stage);
@@ -1659,14 +1844,14 @@ export async function cricketEventMatchAdd(request, env, eventId) {
   await run(env,
     `INSERT INTO cricket_matches
        (id, event_id, team_a_id, team_b_id, match_date, match_time,
-        venue, overs, schedule_note, scorer_user_id, status, stage,
-        created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', ?, ?, ?)`,
+        venue, overs, format, schedule_note, scorer_user_id, status,
+        stage, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', ?, ?, ?)`,
     matchId, eventId, teamAId, teamBId, date, time, venue, overs,
-    scheduleNote, user.id, stage, now, now);
+    format, scheduleNote, user.id, stage, now, now);
   const teamName = (id) => teams.find((t) => t.id === id)?.name || "";
   await audit(env, matchId, user.id, "match_added",
-    `${teamName(teamAId)} vs ${teamName(teamBId)} ${date} ${time} ${overs} overs`);
+    `${teamName(teamAId)} vs ${teamName(teamBId)} ${date} ${time} ${formatLabel(format, overs)}`);
   const row = await first(env, `${MATCH_SELECT} WHERE m.id = ?`, matchId);
   return ok({ matchId, eventId, match: matchSummary(row, true),
     isManager: true, managers: await managersList(env, eventId),
@@ -1757,9 +1942,14 @@ export async function cricketMatchSchedule(request, env, matchId) {
     : match.match_time;
   const venue = has("venue") ? cleanString(body.venue, 160) : match.venue;
   const event = await first(env,
-    "SELECT default_overs FROM cricket_events WHERE id = ?", match.event_id);
-  const overs = has("overs")
-    ? optionalOvers(body.overs, event?.default_overs) : Number(match.overs);
+    "SELECT default_overs, match_type, format FROM cricket_events WHERE id = ?", match.event_id);
+  const format = has("format") || has("matchFormat")
+    ? normalizeFormat(pick(body, "format", "matchFormat"))
+    : normalizeFormat(match.format, normalizeFormat(event?.format));
+  const overs = has("overs") || has("format") || has("matchFormat")
+    ? formatOversFor(format, normalizeMatchType(event?.match_type),
+        has("overs") ? body.overs : event?.default_overs)
+    : Number(match.overs);
   const noteKey = ["scheduleNote", "schedule_note", "rescheduleReason",
     "reason", "note"].find((k) => has(k));
   const scheduleNote = noteKey
@@ -1772,12 +1962,14 @@ export async function cricketMatchSchedule(request, env, matchId) {
     // Setting overs through the schedule replaces any earlier
     // rain revision for this still-scheduled match.
     `UPDATE cricket_matches SET match_date = ?, match_time = ?,
-       venue = ?, overs = ?, schedule_note = ?, stage = ?,
+       venue = ?, overs = ?, format = ?, schedule_note = ?, stage = ?,
        revised_overs = CASE WHEN ? THEN NULL ELSE revised_overs END,
        revision_note = CASE WHEN ? THEN '' ELSE revision_note END,
        version = version + 1, updated_at = ? WHERE id = ?`,
-    date, time, venue, overs, scheduleNote, stage,
-    has("overs") ? 1 : 0, has("overs") ? 1 : 0, nowIso(), matchId);
+    date, time, venue, overs, format, scheduleNote, stage,
+    (has("overs") || has("format") || has("matchFormat")) ? 1 : 0,
+    (has("overs") || has("format") || has("matchFormat")) ? 1 : 0,
+    nowIso(), matchId);
   await audit(env, matchId, user.id, "match_schedule_updated",
     `${match.match_date} ${match.match_time} -> ${date} ${time}, ${overs} overs`
     + (scheduleNote ? `: ${scheduleNote}` : ""));
@@ -1928,6 +2120,23 @@ export async function cricketSecondInnings(request, env, matchId, ctx) {
   const strikerId = cleanString(body.strikerId, 80);
   const nonStrikerId = cleanString(body.nonStrikerId, 80);
   const bowlerId = cleanString(body.bowlerId, 80);
+  const has = (k) => Object.prototype.hasOwnProperty.call(body, k);
+  const revisedOvers = has("revisedOvers") || has("adjustedOvers")
+      || has("overs")
+    ? intIn(pick(body, "revisedOvers", "adjustedOvers", "overs"),
+        1, 50, "overs_invalid", "Revised overs must be between 1 and 50.")
+    : (match.revised_overs ? Number(match.revised_overs) : null);
+  const revisedTarget = has("revisedTarget") || has("adjustedTarget")
+      || has("targetRuns") || has("target")
+    ? intIn(pick(body, "revisedTarget", "adjustedTarget", "targetRuns",
+        "target"), 1, 1000, "target_invalid",
+        "Revised target must be between 1 and 1000.")
+    : (match.revised_target ? Number(match.revised_target) : null);
+  const revisionNote = cleanString(pick(body, "revisionNote",
+    "adjustmentNote", "reason", "note"), 1000)
+    || match.revision_note || "";
+  const inningsDescription = cleanString(pick(body,
+    "inningsDescription", "description", "analysis"), 2000);
   if (strikerId === nonStrikerId
       || !await playerInTeam(env, strikerId, firstInn.bowling_team_id)
       || !await playerInTeam(env, nonStrikerId, firstInn.bowling_team_id)
@@ -1943,8 +2152,16 @@ export async function cricketSecondInnings(request, env, matchId, ctx) {
   const now = nowIso();
   // A manager-entered revised target (rain) overrides first
   // innings total + 1; revised overs set the chase allocation.
-  const targetRuns = match.revised_target
-    ? Number(match.revised_target) : Number(firstInn.total_runs) + 1;
+  const targetRuns = revisedTarget || Number(firstInn.total_runs) + 1;
+  if (inningsDescription) {
+    await run(env,
+      "UPDATE cricket_innings SET end_description = ?, updated_at = ? WHERE id = ?",
+      inningsDescription, now, firstInn.id);
+  }
+  await run(env,
+    `UPDATE cricket_matches SET revised_overs = ?, revised_target = ?,
+       revision_note = ? WHERE id = ?`,
+    revisedOvers, revisedTarget, revisionNote, matchId);
   await run(env,
     `INSERT INTO cricket_innings
        (id, match_id, innings_number, batting_team_id, bowling_team_id,
@@ -1953,12 +2170,15 @@ export async function cricketSecondInnings(request, env, matchId, ctx) {
      VALUES (?, ?, 2, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     crypto.randomUUID(), matchId, firstInn.bowling_team_id,
     firstInn.batting_team_id, targetRuns,
-    Number(match.revised_overs || match.overs),
+    Number(revisedOvers || match.overs),
     strikerId, nonStrikerId, bowlerId, now, now);
   await run(env,
     "UPDATE cricket_matches SET status = 'live', version = version + 1, updated_at = ? WHERE id = ?",
     now, matchId);
-  await audit(env, matchId, user.id, "second_innings_started");
+  await audit(env, matchId, user.id, "second_innings_started",
+    `target ${targetRuns}, ${revisedOvers || match.overs} overs`
+    + (revisionNote ? `: ${revisionNote}` : "")
+    + (inningsDescription ? `; ${inningsDescription}` : ""));
   const detail = await matchDetail(env, matchId, user.id);
   await notifyFollowers(env, detail.match, "Live Blind Cricket Matches",
     `Second innings started. Target ${targetRuns}.`, ctx);
@@ -2013,21 +2233,50 @@ export async function cricketBallCreate(request, env, matchId, ctx) {
   const nextBatterId = cleanString(body.nextBatterId, 80) || null;
   const nextBowlerId = cleanString(body.nextBowlerId, 80) || null;
   const custom = cleanString(body.customCommentary, 500);
+  const eventRow = await first(env,
+    "SELECT match_type FROM cricket_events WHERE id = ?", match.event_id);
+  const matchType = normalizeMatchType(eventRow?.match_type);
+  const dismissalTypes = matchType === "blind"
+    ? BLIND_DISMISSAL_TYPES : DISMISSAL_TYPES;
+  const noBallReasons = matchType === "blind"
+    ? BLIND_NO_BALL_REASONS : NO_BALL_REASONS;
+  let noBallReason = cleanString(pick(body, "noBallReason",
+    "no_ball_reason", "reason"), 200);
+  const noBallReasonOther = cleanString(pick(body,
+    "noBallReasonOther", "otherReason"), 200);
   if (!clientBallId || !inningsId) bad("ball_fields_required", "Ball details are incomplete.");
   if (!EXTRA_TYPES.includes(extraType)) bad("extra_type_invalid", "Choose a valid extra type.");
-  if (isWicket && !WICKET_TYPES.includes(wicketType)) bad("wicket_type_invalid", "Choose a valid wicket type.");
+  if (isWicket && !dismissalTypes.includes(wicketType)) bad("wicket_type_invalid", "Choose a valid dismissal type for this match.");
+  if (extraType === "No Ball") {
+    if (!noBallReason) bad("no_ball_reason_required",
+      "Choose the no-ball reason.");
+    if (!noBallReasons.includes(noBallReason)
+        && noBallReason !== "Other") {
+      bad("no_ball_reason_invalid", "Choose a valid no-ball reason.");
+    }
+    if (noBallReason === "Other" || noBallReason === "Other no-ball reason") {
+      if (!noBallReasonOther) bad("no_ball_reason_required",
+        "Write the other no-ball reason.");
+      noBallReason = noBallReasonOther;
+    }
+  } else noBallReason = "";
   if ((extraType === "Wide" || extraType === "Bye" || extraType === "Leg Bye") && runs !== 0) {
     bad("ball_combination_invalid", "Bat runs cannot be added with this extra type.");
   }
   if (extraType === "None" && extras !== 0) bad("ball_combination_invalid", "Extras need an extra type.");
   if ((extraType === "Bye" || extraType === "Leg Bye") && extras < 1) bad("extras_required", "Enter the bye or leg bye runs.");
+  const noBallDismissals = ["Run Out", "Obstructing the Field",
+    "Hit the Ball Twice", "Handling the Ball", "Retired Hurt",
+    "Retired Out"];
   if (isWicket && extraType === "No Ball"
-      && !["Run Out", "Retired Hurt", "Retired Out"].includes(wicketType)) {
-    bad("wicket_combination_invalid", "That wicket cannot happen on a no ball.");
+      && !noBallDismissals.includes(wicketType)) {
+    bad("wicket_combination_invalid", "That dismissal cannot happen on a no ball.");
   }
   if (isWicket && extraType === "Wide"
-      && !["Run Out", "Stumped", "Retired Hurt", "Retired Out"].includes(wicketType)) {
-    bad("wicket_combination_invalid", "That wicket cannot happen on a wide ball.");
+      && !["Run Out", "Stumped", "Hit Wicket",
+        "Obstructing the Field", "Retired Hurt", "Retired Out"]
+        .includes(wicketType)) {
+    bad("wicket_combination_invalid", "That dismissal cannot happen on a wide ball.");
   }
   const duplicate = await first(env,
     "SELECT id, seq, commentary_en FROM cricket_balls WHERE match_id = ? AND client_ball_id = ?",
@@ -2042,6 +2291,18 @@ export async function cricketBallCreate(request, env, matchId, ctx) {
     "SELECT * FROM cricket_innings WHERE id = ? AND match_id = ? AND is_completed = 0",
     inningsId, matchId);
   if (!inn) bad("innings_not_active", "This innings is not active.");
+  const freeHit = Boolean(inn.free_hit_next);
+  if (freeHit && isWicket && extraType !== "No Ball"
+      && !["Run Out", "Obstructing the Field", "Hit the Ball Twice",
+        "Handling the Ball", "Retired Hurt", "Retired Out"]
+        .includes(wicketType)) {
+    bad("wicket_combination_invalid",
+      "That dismissal cannot happen on a free hit.");
+  }
+  const freeHitNext = extraType === "No Ball"
+    && (matchType === "open"
+      || noBallReason.startsWith("Front-foot overstep"))
+    || (freeHit && (extraType === "No Ball" || extraType === "Wide"));
   const xi = await playingXiIds(env, matchId);
   const inXi = (playerId) => !xi.size || xi.has(playerId);
   const isLegal = extraType !== "Wide" && extraType !== "No Ball";
@@ -2057,7 +2318,8 @@ export async function cricketBallCreate(request, env, matchId, ctx) {
   const newWickets = Number(inn.team_wickets) + (countsWicket ? 1 : 0);
   const strikerRow = await first(env,
     "SELECT category FROM cricket_players WHERE id = ?", inn.striker_id);
-  const strikerCategory = String(strikerRow?.category || "").toUpperCase();
+  const strikerCategory = matchType === "blind"
+    ? String(strikerRow?.category || "").toUpperCase() : "";
   const awardedRuns = awardedBatRuns(runs, strikerCategory);
   const newRuns = Number(inn.total_runs) + awardedRuns + extras;
   const newLegal = Number(inn.legal_balls) + (isLegal ? 1 : 0);
@@ -2097,7 +2359,7 @@ export async function cricketBallCreate(request, env, matchId, ctx) {
     label, bowler: nameOf(inn.current_bowler_id),
     striker: nameOf(inn.striker_id), runs, extras, extraType,
     isWicket, wicketType, outName: outPlayerId ? nameOf(outPlayerId) : "",
-    strikerCategory, awardedRuns,
+    strikerCategory, awardedRuns, noBallReason, freeHit, freeHitNext,
   });
   const seqRow = await first(env,
     "SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM cricket_balls WHERE match_id = ?",
@@ -2110,14 +2372,15 @@ export async function cricketBallCreate(request, env, matchId, ctx) {
         physical_runs_off_bat, striker_category,
         extras, extra_type, is_legal, is_wicket, wicket_type,
         out_player_id, next_batter_id, next_bowler_id, commentary_en,
-        custom_commentary, recorded_by, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        custom_commentary, no_ball_reason, free_hit, recorded_by,
+        created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ballId, Number(seqRow.seq), clientBallId, matchId, inningsId,
     Math.floor(Number(inn.legal_balls) / 6), label, inn.current_bowler_id,
     inn.striker_id, inn.non_striker_id, awardedRuns, runs, strikerCategory, extras, extraType,
     isLegal ? 1 : 0, isWicket ? 1 : 0, isWicket ? wicketType : null,
     outPlayerId, nextBatterId, nextBowlerId, commentary, custom,
-    user.id, nowIso());
+    noBallReason, freeHit ? 1 : 0, user.id, nowIso());
   let strike = nextStrike({
     strikerId: inn.striker_id, nonStrikerId: inn.non_striker_id,
     runs, extras, extraType, overCompleted,
@@ -2130,11 +2393,12 @@ export async function cricketBallCreate(request, env, matchId, ctx) {
     `UPDATE cricket_innings SET total_runs = ?, team_wickets = ?,
        legal_balls = ?, striker_id = ?, non_striker_id = ?,
        current_bowler_id = ?, last_completed_bowler_id = ?,
-       is_completed = ?, updated_at = ? WHERE id = ?`,
+       is_completed = ?, free_hit_next = ?, updated_at = ? WHERE id = ?`,
     newRuns, newWickets, newLegal, strike.strikerId, strike.nonStrikerId,
     overCompleted && nextBowlerId ? nextBowlerId : inn.current_bowler_id,
     overCompleted ? inn.current_bowler_id : inn.last_completed_bowler_id,
-    inningsEnds ? 1 : 0, nowIso(), inningsId);
+    inningsEnds ? 1 : 0, inningsEnds ? 0 : (freeHitNext ? 1 : 0),
+    nowIso(), inningsId);
   let resultText = "";
   if (inningsEnds && Number(inn.innings_number) === 1) {
     await run(env,
@@ -2186,7 +2450,8 @@ export async function cricketUndoBall(request, env, matchId, ctx) {
   await run(env,
     `UPDATE cricket_innings SET total_runs = ?, team_wickets = ?,
        legal_balls = ?, striker_id = ?, non_striker_id = ?,
-       current_bowler_id = ?, is_completed = 0, updated_at = ?
+       current_bowler_id = ?, is_completed = 0, free_hit_next = 0,
+       updated_at = ?
      WHERE id = ?`,
     Number(stats.runs), Number(stats.wickets), Number(stats.legal_balls),
     last.striker_id, last.non_striker_id, last.bowler_id, nowIso(), inningsId);
@@ -2406,6 +2671,10 @@ export async function cricketPlayerOfTournament(request, env, eventId) {
   const reason = cleanString(
     pick(body, "reason", "playerOfTournamentReason", "note"), 1000);
   const category = cleanString(body.category, 10).toUpperCase();
+  if (normalizeMatchType(event.match_type) === "open" && category) {
+    bad("category_award_not_available",
+      "Open matches have one Player of the Tournament, without category awards.");
+  }
   if (category && !["B1", "B2", "B3"].includes(category)) {
     bad("category_invalid", "Choose B1, B2 or B3.");
   }
@@ -2445,13 +2714,15 @@ export async function cricketPlayerOfTournament(request, env, eventId) {
     clientIp(request), user.id);
   const teams = await all(env,
     "SELECT id, name FROM cricket_teams WHERE event_id = ?", eventId);
-  const stats = await eventStats(env, eventId, teams);
+  const stats = await eventStats(env, eventId, teams,
+    normalizeMatchType(event.match_type));
   const fresh = await first(env,
     "SELECT * FROM cricket_events WHERE id = ?", eventId);
   return ok({ eventId, category: category || null,
     playerOfTournament: officialPlayer(playerId, player?.name, reason),
     playerOfTournamentByCategory:
-      await tournamentAwards(env, fresh || event, stats),
+      normalizeMatchType(event.match_type) === "open" ? {}
+        : await tournamentAwards(env, fresh || event, stats),
     suggestedPlayerOfTournament: stats.suggestedPlayerOfTournament,
     suggestedPlayerOfTournamentByCategory:
       stats.suggestedPlayerOfTournamentByCategory,
@@ -2484,6 +2755,111 @@ export async function cricketEventRules(request, env, eventId) {
     message: "Event rules saved." });
 }
 
+// Manager ends the current innings early (rain, light, agreement),
+// with an optional description/analysis/reason. For the first
+// innings the next innings can then start with revised overs and
+// target; for the chase an optional revised target decides the
+// result. Points/NRR use the stored revised target and the chase
+// allocation (see inningsCredit).
+async function endInnings(env, match, user, body, ctx) {
+  if (match.status !== "live") {
+    bad("match_not_live", "Only a live innings can be ended early.");
+  }
+  const inn = await first(env,
+    `SELECT * FROM cricket_innings WHERE match_id = ?
+      AND is_completed = 0 ORDER BY innings_number DESC LIMIT 1`,
+    match.id);
+  if (!inn) bad("innings_not_active", "There is no active innings.");
+  const has = (k) => Object.prototype.hasOwnProperty.call(body, k);
+  const description = cleanString(pick(body, "inningsDescription",
+    "description", "analysis", "reason", "note"), 2000);
+  const nextOvers = has("revisedOvers") || has("adjustedOvers")
+      || has("nextOvers") || has("overs")
+    ? intIn(pick(body, "revisedOvers", "adjustedOvers", "nextOvers",
+        "overs"), 1, 50, "overs_invalid",
+        "Revised overs must be between 1 and 50.") : null;
+  let revisedTarget = has("revisedTarget") || has("adjustedTarget")
+      || has("nextTarget") || has("targetRuns") || has("target")
+    ? intIn(pick(body, "revisedTarget", "adjustedTarget", "nextTarget",
+        "targetRuns", "target"), 1, 1000, "target_invalid",
+        "Revised target must be between 1 and 1000.") : null;
+  const now = nowIso();
+  await run(env,
+    `UPDATE cricket_innings SET is_completed = 1, free_hit_next = 0,
+       end_description = ?, ended_early = 1, ended_by = ?,
+       ended_at = ?, updated_at = ? WHERE id = ?`,
+    description || inn.end_description || "", user.id, now, now, inn.id);
+  let message = "";
+  if (Number(inn.innings_number) === 1) {
+    // If overs are cut but no target is entered, the target stays
+    // first-innings total + 1; storing it makes NRR credit the
+    // first innings against the shortened chase allocation.
+    if (nextOvers && !revisedTarget) {
+      revisedTarget = Number(inn.total_runs) + 1;
+    }
+    await run(env,
+      `UPDATE cricket_matches SET status = 'innings_break',
+         revised_overs = ?, revised_target = ?, revision_note = ?,
+         version = version + 1, updated_at = ? WHERE id = ?`,
+      nextOvers ?? (match.revised_overs || null),
+      revisedTarget ?? (match.revised_target || null),
+      description || match.revision_note || "", now, match.id);
+    message = "Innings ended early. Start the next innings when ready"
+      + (nextOvers ? ` with ${nextOvers} overs` : "")
+      + (revisedTarget ? ` and target ${revisedTarget}` : "") + ".";
+  } else {
+    if (revisedTarget) {
+      await run(env,
+        "UPDATE cricket_innings SET target_runs = ? WHERE id = ?",
+        revisedTarget, inn.id);
+      inn.target_runs = revisedTarget;
+      await run(env,
+        `UPDATE cricket_matches SET revised_target = ?,
+           revision_note = ? WHERE id = ?`,
+        revisedTarget, description || match.revision_note || "",
+        match.id);
+    }
+    const fresh = await first(env,
+      "SELECT * FROM cricket_matches WHERE id = ?", match.id);
+    message = await finalize(env, fresh, inn,
+      Number(inn.total_runs), Number(inn.team_wickets));
+  }
+  await audit(env, match.id, user.id, "innings_ended_early",
+    `innings ${inn.innings_number} ${inn.total_runs}/${inn.team_wickets}`
+    + (nextOvers ? `, next overs ${nextOvers}` : "")
+    + (revisedTarget ? `, revised target ${revisedTarget}` : "")
+    + (description ? `: ${description}` : ""));
+  const detail = await matchDetail(env, match.id, user.id);
+  await notifyFollowers(env, detail.match,
+    "Live Blind Cricket Matches", message, ctx);
+  return { detail, message };
+}
+async function describeInnings(env, match, user, body) {
+  const description = cleanString(pick(body, "inningsDescription",
+    "description", "analysis", "reason", "note"), 2000);
+  const number = body.inningsNumber
+    ? intIn(body.inningsNumber, 1, 2, "innings_invalid",
+        "Choose innings 1 or 2.") : null;
+  const inn = number
+    ? await first(env,
+        "SELECT * FROM cricket_innings WHERE match_id = ? AND innings_number = ?",
+        match.id, number)
+    : await first(env,
+        `SELECT * FROM cricket_innings WHERE match_id = ?
+          ORDER BY innings_number DESC LIMIT 1`, match.id);
+  if (!inn) bad("innings_not_found", "Innings not found.");
+  await run(env,
+    "UPDATE cricket_innings SET end_description = ?, updated_at = ? WHERE id = ?",
+    description, nowIso(), inn.id);
+  await run(env,
+    "UPDATE cricket_matches SET version = version + 1, updated_at = ? WHERE id = ?",
+    nowIso(), match.id);
+  await audit(env, match.id, user.id, "innings_description_updated",
+    `innings ${inn.innings_number}: ${description}`);
+  const detail = await matchDetail(env, match.id, user.id);
+  return { detail, message: "Innings description saved." };
+}
+
 export async function cricketMatchControl(request, env, matchId, ctx) {
   const { user } = await requireApprovedUser(request, env);
   await gate(env, user.id);
@@ -2500,15 +2876,28 @@ export async function cricketMatchControl(request, env, matchId, ctx) {
     substitute: "substitute", substitute_note: "substitute",
     add_substitute_note: "substitute",
     adjust: "adjust", revise: "adjust", revision: "adjust",
+    end_innings: "end_innings", end_innings_early: "end_innings",
+    innings_description: "innings_description",
+    describe_innings: "innings_description",
     player_of_match: "player_of_match", potm: "player_of_match",
   }[rawAction];
   if (!action) {
     bad("action_invalid",
-      "Choose abandon, cancel, describe, substitute, adjust, or player_of_match.");
+      "Choose abandon, cancel, describe, substitute, adjust, end_innings, innings_description, or player_of_match.");
   }
   if (action === "adjust") {
     const { detail, message } =
       await adjustMatch(env, match, user, body, ctx);
+    return ok({ ...detail, message });
+  }
+  if (action === "end_innings") {
+    const { detail, message } =
+      await endInnings(env, match, user, body, ctx);
+    return ok({ ...detail, message });
+  }
+  if (action === "innings_description") {
+    const { detail, message } =
+      await describeInnings(env, match, user, body);
     return ok({ ...detail, message });
   }
   if (action === "player_of_match") {

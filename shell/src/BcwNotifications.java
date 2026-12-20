@@ -55,9 +55,12 @@ import java.util.Map;
  * pre-existing ids (bcw_public_chat, bcw_admin_alerts,
  * bcw_updates, ...) so a user's existing Settings choices for
  * them survive, while BCW sound and silent use versioned ids
- * (<id>_bcw1 / <id>_silent1). If a BCW sound file ever changes,
+ * (<id>_bcw2 / <id>_silent1). If a BCW sound file ever changes,
  * bump that suffix or phones keep playing the old channel's
- * sound. Only the chosen variant of each channel is created, so
+ * sound. The bcw2 suffix replaced bcw1 in 2.8.3: bcw1 channels
+ * stored the sound as a numeric resource id, and adding the
+ * chat sounds in 2.8.2 shifted that id onto the long OCR loop.
+ * The sound URI is now by resource name, which cannot shift. Only the chosen variant of each channel is created, so
  * Android Settings is not filled with unused channels; a variant
  * the user later switches away from stays listed there (Android
  * keeps it, and switching back reuses it with its Settings
@@ -173,7 +176,7 @@ public final class BcwNotifications {
      */
     static String channelIdFor(String logicalChannel, String mode) {
         String m = normalizeMode(mode);
-        if (MODE_BCW.equals(m)) return logicalChannel + "_bcw1";
+        if (MODE_BCW.equals(m)) return logicalChannel + "_bcw2";
         if (MODE_SILENT.equals(m)) {
             return logicalChannel + "_silent1";
         }
@@ -278,16 +281,17 @@ public final class BcwNotifications {
         return chosen;
     }
 
-    /** android.resource URI of the BCW Signature Rise file. */
+    /**
+     * android.resource URI of the BCW Signature Rise file, by
+     * resource NAME, never numeric id: Android stores this URI
+     * on the notification channel, and numeric resource ids
+     * shift when new resources are added (in 2.8.2 the stored
+     * id landed on the long OCR loop sound). The name is stable.
+     */
     static Uri soundUri(Context ctx, String category) {
-        String name = soundRawName(category);
-        String pkg = ctx.getPackageName();
-        int id = ctx.getResources().getIdentifier(name, "raw",
-            pkg);
-        return id != 0
-            ? Uri.parse("android.resource://" + pkg + "/" + id)
-            : Uri.parse("android.resource://" + pkg + "/raw/"
-                + name);
+        return Uri.parse("android.resource://"
+            + ctx.getPackageName() + "/raw/"
+            + soundRawName(category));
     }
 
     // ---------- preview (settings screen) ----------
@@ -406,6 +410,11 @@ public final class BcwNotifications {
             chosenByCategory.put(category, mode(ctx, category));
         }
         for (String logical : LOGICAL_CHANNELS) {
+            // Retire the broken bcw1 channels (stored numeric
+            // sound id shifted onto the OCR loop in 2.8.2).
+            try {
+                nm.deleteNotificationChannel(logical + "_bcw1");
+            } catch (Exception ignored) {}
             String category = categoryOf(logical);
             channel(ctx, nm, logical, category,
                 chosenByCategory.get(category));

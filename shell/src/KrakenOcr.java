@@ -78,6 +78,10 @@ public final class KrakenOcr {
     private static boolean downloadRunning = false;
     private static volatile Runnable modelReadyListener = null;
     private static String[] codecCache = null;
+    // Model session kept for the process: creating it again for
+    // every page re-read and re-optimised the whole model each
+    // time. readPage is synchronized, so one page uses it at once.
+    private static OrtSession sessionCache = null;
 
     /** English progress line for the reader, or empty. */
     public static String statusLine() { return statusLine; }
@@ -286,7 +290,7 @@ public final class KrakenOcr {
      * Runs on the caller's thread; check progress through
      * statusLine(). Interrupt the thread to cancel.
      */
-    public static List<String> readPage(Context ctx, Bitmap page)
+    public static synchronized List<String> readPage(Context ctx, Bitmap page)
             throws Exception {
         if (!modelReady(ctx)) {
             throw new IllegalStateException(
@@ -297,14 +301,22 @@ public final class KrakenOcr {
             Ocr.detectColumns(page));
         if (cols.size() > 1) Collections.reverse(cols);  // RTL
         OrtEnvironment env = OrtEnvironment.getEnvironment();
-        OrtSession.SessionOptions opts = new OrtSession.SessionOptions();
-        OrtSession session = null;
+        OrtSession session = sessionCache;
         try {
-            opts.setIntraOpNumThreads(4);
-            opts.setOptimizationLevel(
-                OrtSession.SessionOptions.OptLevel.ALL_OPT);
-            session = env.createSession(
-                modelFile(ctx).getAbsolutePath(), opts);
+            if (session == null) {
+                OrtSession.SessionOptions opts =
+                    new OrtSession.SessionOptions();
+                try {
+                    opts.setIntraOpNumThreads(4);
+                    opts.setOptimizationLevel(
+                        OrtSession.SessionOptions.OptLevel.ALL_OPT);
+                    session = env.createSession(
+                        modelFile(ctx).getAbsolutePath(), opts);
+                } finally {
+                    try { opts.close(); } catch (Throwable ignored) {}
+                }
+                sessionCache = session;
+            }
             List<String> out = new ArrayList<String>();
             for (int ci = 0; ci < cols.size(); ci++) {
                 if (Thread.currentThread().isInterrupted()) {
@@ -342,10 +354,7 @@ public final class KrakenOcr {
             statusLine = "";
             throw new Exception("Better reading failed", e);
         } finally {
-            try { opts.close(); } catch (Throwable ignored) {}
-            if (session != null) {
-                try { session.close(); } catch (Throwable ignored) {}
-            }
+            // Session stays cached for the next page (see above).
         }
     }
 

@@ -81,7 +81,7 @@ public final class NotificationSoundTest {
         check("bcw public id versioned",
             BcwNotifications.channelIdFor(
                 BcwNotifications.CHANNEL_PUBLIC_CHAT, "bcw"),
-            "bcw_public_chat_bcw1");
+            "bcw_public_chat_bcw2");
         check("silent update id versioned",
             BcwNotifications.channelIdFor(
                 BcwNotifications.CHANNEL_UPDATES, "silent"),
