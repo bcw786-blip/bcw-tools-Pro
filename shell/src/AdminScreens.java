@@ -3201,26 +3201,10 @@ public final class AdminScreens {
                     reply.requestFocus();
                     return;
                 }
-                sendBtn[0].setEnabled(false);
-                ApiClient.post(act,
-                    "/api/admin/chat/threads/" + ApiClient.enc(userId) + "/reply",
-                    ApiClient.body("body", text), new ApiClient.Callback() {
-                        public void onOk(JSONObject data) {
-                            sendBtn[0].setEnabled(true);
-                            reply.setText("");
-                            JSONObject msg = ApiClient.obj(data, "message");
-                            if (msg.length() > 0) {
-                                appendThreadMessages(act, screen, anchor, userName,
-                                    single(msg), false);
-                            }
-                            screen.ok("Message sent.");
-                            reply.requestFocus();
-                        }
-                        public void onError(ApiClient.ApiException e) {
-                            sendBtn[0].setEnabled(true);
-                            if (!handle401(act, e)) screen.err(e.getMessage());
-                        }
-                    });
+                reply.setText("");
+                reply.requestFocus();
+                sendOptimisticReply(act, screen, anchor, userId,
+                    userName, text);
             }
         });
         // Admin voice reply in this thread (voice notes are only in
@@ -3229,7 +3213,22 @@ public final class AdminScreens {
             "/api/admin/chat/threads/" + ApiClient.enc(userId)
                 + "/voice",
             new VoiceNote.SentListener() {
+                private android.widget.TextView pending;
+                public void onSending(long durationMs) {
+                    pending = Ui.lineText(act,
+                        "You: Sending voice note, "
+                            + VoiceNote.durationText(durationMs) + ".");
+                    screen.insertAt(screen.root.indexOfChild(anchor),
+                        pending);
+                }
+                public void onSendFailed(String message) {
+                    if (pending != null) pending.setText(
+                        "You: Voice note not sent. Tap Send voice "
+                            + "note to try again.");
+                }
                 public void onSent(JSONObject message) {
+                    if (pending != null) screen.remove(pending);
+                    pending = null;
                     if (message != null && message.length() > 0) {
                         appendThreadMessages(act, screen, anchor,
                             userName, single(message), false);
@@ -3365,8 +3364,10 @@ public final class AdminScreens {
                     true, new ApiClient.Callback() {
                         public void onOk(JSONObject data) {
                             if (state.stopped || !act.isCurrent(screen)) return;
+                            boolean live = !state.suppressNextReceivedSound;
+                            state.suppressNextReceivedSound = false;
                             appendThreadMessages(act, screen, anchor, userName,
-                                ApiClient.arr(data, "messages"), true);
+                                ApiClient.arr(data, "messages"), true, live);
                         }
                         public void onError(ApiClient.ApiException e) {
                             /* silent retry */
@@ -3391,7 +3392,8 @@ public final class AdminScreens {
                 public boolean apply(Map<String, String> data) {
                     if (!"admin_thread".equals(data.get("kind"))
                             || state.stopped
-                            || !act.isCurrent(screen)) return false;
+                            || !act.isCurrent(screen)
+                            || !act.isForeground()) return false;
                     String group = data.get("group");
                     if (group == null
                             || !group.equals(
@@ -3414,7 +3416,7 @@ public final class AdminScreens {
                                 ? data.get("createdAt") : "");
                         m.put("senderType", "user");
                         appendThreadMessages(act, screen, anchor,
-                            userName, single(m), true);
+                            userName, single(m), true, true);
                     } catch (Exception e) { fetchNew.run(); }
                     handler.removeCallbacks(poll[0]);
                     handler.postDelayed(poll[0],
@@ -3441,6 +3443,7 @@ public final class AdminScreens {
                 handler.removeCallbacks(poll[0]);
                 handler.postDelayed(poll[0],
                     PushClient.chatPollIntervalMs(act, 10000));
+                state.suppressNextReceivedSound = true;
                 fetchNew.run();
             }
         };
@@ -3452,6 +3455,7 @@ public final class AdminScreens {
         long lastSeq = 0;
         boolean hasOlder;
         boolean stopped;
+        boolean suppressNextReceivedSound;
         View anchor;
         View emptyView;
         View firstMessageView;
@@ -3606,10 +3610,55 @@ public final class AdminScreens {
         viewHolder[0] = block;
         return block;
     }
+
+    private static void sendOptimisticReply(final MainActivity act,
+            final Ui.Screen screen, final View anchor,
+            final String userId, final String userName,
+            final String text) {
+        final android.widget.TextView pending = Ui.lineText(act,
+            "You: Sending message: " + text);
+        screen.insertAt(screen.root.indexOfChild(anchor), pending);
+        screen.announce("Sending message.");
+        ApiClient.post(act,
+            "/api/admin/chat/threads/" + ApiClient.enc(userId) + "/reply",
+            ApiClient.body("body", text), new ApiClient.Callback() {
+                public void onOk(JSONObject data) {
+                    screen.remove(pending);
+                    JSONObject msg = ApiClient.obj(data, "message");
+                    if (msg.length() > 0) appendThreadMessages(act,
+                        screen, anchor, userName, single(msg), false);
+                    SentSound.playThenAnnounce(act, screen,
+                        "Message sent.");
+                }
+                public void onError(ApiClient.ApiException e) {
+                    pending.setText("You: Message not sent: " + text);
+                    final Button[] retry = new Button[1];
+                    retry[0] = Ui.makeButton(act,
+                        "Retry sending message: " + text, 0,
+                        new Ui.Action() { public void run() {
+                            screen.remove(pending);
+                            screen.remove(retry[0]);
+                            sendOptimisticReply(act, screen, anchor,
+                                userId, userName, text);
+                        }});
+                    screen.insertAt(screen.root.indexOfChild(anchor),
+                        retry[0]);
+                    if (!handle401(act, e)) screen.err(e.getMessage());
+                }
+            });
+    }
     private static int appendThreadMessages(MainActivity act, Ui.Screen screen,
                                             View anchor, String userName,
                                             JSONArray messages,
                                             boolean announceNew) {
+        return appendThreadMessages(act, screen, anchor, userName,
+            messages, announceNew, false);
+    }
+    private static int appendThreadMessages(MainActivity act, Ui.Screen screen,
+                                            View anchor, String userName,
+                                            JSONArray messages,
+                                            boolean announceNew,
+                                            boolean liveArrival) {
         ThreadState state = threadState.get(screen);
         if (state == null) return 0;
         int added = 0;
@@ -3637,7 +3686,14 @@ public final class AdminScreens {
                 state.emptyView = null;
             }
             if (announceNew && fromUser) {
-                screen.announce("New message from " + userName);
+                String message = "New message from " + userName;
+                if (liveArrival && act.isCurrent(screen)
+                        && act.isForeground()) {
+                    SentSound.playReceivedThenAnnounce(
+                        act, screen, message);
+                } else {
+                    screen.announce(message);
+                }
             }
         }
         return added;

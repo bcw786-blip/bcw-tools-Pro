@@ -12,7 +12,7 @@ Env:    ANDROID_SDK (default ~/workspace/android-toolchain/sdk)
         BCW_KEYSTORE (default ~/workspace/android-toolchain/debug.keystore)
 Output: ~/workspace/your_files/bcw-tools-pro.apk / bcw-admin.apk
 """
-import hashlib, os, shutil, subprocess, sys, urllib.request, zipfile
+import base64, hashlib, os, shutil, subprocess, sys, urllib.request, zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent          # github-app/
@@ -33,8 +33,8 @@ OUT_DIR = HOME / "workspace/your_files"
 # see no update prompt at all. Version names may drift apart;
 # that is fine and expected.
 VERSIONS = {
-    "public": (42, "2.8.1"),
-    "admin": (42, "2.8.1"),
+    "public": (43, "2.8.2"),
+    "admin": (43, "2.8.2"),
 }
 
 APPS = {
@@ -403,7 +403,19 @@ def ensure_sounds():
         if not all((raw / name).is_file() for name in names):
             run([sys.executable, SHELL / script])
 
+def ensure_raw_sounds():
+    """Exact BCW sounds are kept as base64 text beside the raw
+    resources (snapshot pushes are UTF-8 only); materialise the
+    identical .wav bytes before aapt2 compiles resources."""
+    raw = SHELL / "res" / "raw"
+    for encoded in sorted((SHELL / "sounds").glob("*.wav.b64")):
+        target = raw / encoded.name[:-4]
+        data = base64.b64decode(encoded.read_text())
+        if not target.is_file() or target.read_bytes() != data:
+            target.write_bytes(data)
+
 def build(kind):
+    ensure_raw_sounds()
     ensure_sounds()
     ensure_vendor()
     ensure_webrtc()

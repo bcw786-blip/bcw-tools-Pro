@@ -488,17 +488,18 @@ export async function deleteUserSessions(env, userId) {
 export async function rateLimit(env, key, limit, windowSeconds) {
   const now = Math.floor(Date.now() / 1000);
   const windowStart = now - (now % windowSeconds);
-  await run(
+  const row = await first(
     env,
     `INSERT INTO rate_limits (key, window_start, count) VALUES (?, ?, 1)
-     ON CONFLICT(key, window_start) DO UPDATE SET count = count + 1`,
+     ON CONFLICT(key, window_start) DO UPDATE SET count = count + 1
+     RETURNING count`,
     key, windowStart,
   );
-  const row = await first(
-    env, "SELECT count FROM rate_limits WHERE key = ? AND window_start = ?", key, windowStart);
-  // Opportunistic cleanup of old windows for this key.
-  await run(env, "DELETE FROM rate_limits WHERE key = ? AND window_start < ?",
-    key, windowStart - windowSeconds);
+  // Cleanup only on the first hit in a window, not every message.
+  if (row?.count === 1) {
+    await run(env, "DELETE FROM rate_limits WHERE key = ? AND window_start < ?",
+      key, windowStart - windowSeconds);
+  }
   if (row && row.count > limit) {
     throw new ApiError(429, "rate_limited", "Too many attempts. Please wait and try again.", {
       retryAfterSeconds: windowStart + windowSeconds - now,
@@ -677,8 +678,12 @@ export async function adminTaggedRole(env, userId) {
 /** Throw a plain coming-soon error when a feature is not on.
  *  Admin-tagged members pass (testing access, see above). */
 export async function assertFeatureOn(env, key, label, userId = null) {
-  const states = await getFeatureStates(env);
-  if (states[key] !== "on"
+  // Fast path for chat: one settings read, no community-mode reads.
+  const saved = await getJsonSetting(env, "feature_states", {});
+  const state = saved && saved[key] !== undefined
+    ? normalizeFeatureState(saved[key], FEATURE_DEFAULTS[key])
+    : FEATURE_DEFAULTS[key];
+  if (state !== "on"
       && !(await isAdminTaggedUser(env, userId))) {
     throw new ApiError(403, "feature_coming_soon",
       `${label} is coming soon. It is not open yet. `

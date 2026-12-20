@@ -6,6 +6,7 @@ import android.media.MediaRecorder;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Base64;
+import android.view.MotionEvent;
 import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
@@ -40,6 +41,8 @@ import org.json.JSONObject;
 public final class VoiceNote {
     public interface SentListener {
         void onSent(JSONObject message);
+        default void onSending(long durationMs) {}
+        default void onSendFailed(String message) {}
     }
 
     static final long MAX_DURATION_MS = 120_000L; // 2 minutes
@@ -64,13 +67,23 @@ public final class VoiceNote {
     private Button sendBtn;
 
     private MediaRecorder recorder;
+    private MediaRecorder pendingRecorder;
+    private File pendingFile;
+    private boolean startingRecording;
+    private int startGeneration;
     private File recordingFile;
     private long startedAt;
     private long durationMs;
     private MediaPlayer previewPlayer;
     private Runnable tick;
     private boolean sending;
-    private long lastAnnouncedSec;
+    private boolean holdMode;
+    private boolean holdTouchActive;
+    private boolean holdCancelArmed;
+    private boolean holdReleasePending;
+    private float holdDownX;
+    private float holdDownY;
+    private long suppressRecordClickUntil;
 
     private VoiceNote(MainActivity act, Ui.Screen screen,
                       String sendPath, SentListener listener,
@@ -127,13 +140,32 @@ public final class VoiceNote {
             : "Voice notes go only to the admin team thread, "
                 + "never to public chat. Maximum 2 minutes. Tap "
                 + "Record voice note, speak, then tap Send voice "
-                + "note: it stops and sends at once. Cancel "
-                + "recording is next to Send. "
+                + "note: it stops and sends at once. Or press "
+                + "and hold Record voice note and release to "
+                + "send; with TalkBack, double-tap and hold, "
+                + "then release. Cancel recording is next to Send. "
                 + "\u0648\u0627\u0626\u0633 \u0646\u0648\u0679\u0633 \u0635\u0631\u0641 \u0627\u06cc\u0688\u0645\u0646 \u0679\u06cc\u0645 \u06a9\u0648 \u062c\u0627\u062a\u06d2 \u06c1\u06cc\u06ba\u060c Public chat \u0645\u06cc\u06ba \u06a9\u0628\u06be\u06cc \u0646\u06c1\u06cc\u06ba\u06d4 \u0632\u06cc\u0627\u062f\u06c1 \u0633\u06d2 \u0632\u06cc\u0627\u062f\u06c1 2 \u0645\u0646\u0679\u06d4 Record voice note \u067e\u0631 \u0679\u06cc\u067e \u06a9\u0631\u06cc\u06ba\u060c \u0628\u0648\u0644\u06cc\u06ba\u060c \u067e\u06be\u0631 Send voice note \u067e\u0631 \u0679\u06cc\u067e \u06a9\u0631\u06cc\u06ba\u061b \u0631\u06cc\u06a9\u0627\u0631\u0688\u0646\u06af \u0631\u06a9 \u06a9\u0631 \u0641\u0648\u0631\u0627\u064b \u0628\u06be\u06cc\u062c \u062f\u06cc \u062c\u0627\u0626\u06d2 \u06af\u06cc\u06d4 Cancel recording \u0627\u0633 \u06a9\u06d2 \u0633\u0627\u062a\u06be \u06c1\u06d2\u06d4");
         voice.statusLine = screen.line("No voice note recorded yet.");
-        voice.recordBtn = screen.button("Record voice note",
+        voice.statusLine.setAccessibilityLiveRegion(
+            View.ACCESSIBILITY_LIVE_REGION_NONE);
+        voice.recordBtn = screen.button(
+                "Record voice note. Tap to start, or press and "
+                    + "hold and release to send",
                 new Ui.Action() {
-            public void run() { voice.startFlow(); }
+            public void run() { voice.recordClicked(); }
+        });
+        voice.recordBtn.setLongClickable(true);
+        voice.recordBtn.setOnLongClickListener(
+                new View.OnLongClickListener() {
+            public boolean onLongClick(View v) {
+                voice.startFlow(true);
+                return true;
+            }
+        });
+        voice.recordBtn.setOnTouchListener(new View.OnTouchListener() {
+            public boolean onTouch(View v, MotionEvent event) {
+                return voice.recordTouch(event);
+            }
         });
         // Send first, Cancel recording immediately after it: while
         // recording, focus lands on Send and one swipe reaches
@@ -160,7 +192,7 @@ public final class VoiceNote {
                 new Ui.Action() {
             public void run() {
                 voice.deleteRecording(false);
-                voice.startFlow();
+                voice.startFlow(false);
             }
         });
         voice.deleteBtn = screen.button("Delete recording",
@@ -268,6 +300,15 @@ public final class VoiceNote {
 
     /** Throw away the current recording without sending anything. */
     private void discardRecording() {
+        discardRecording(false);
+    }
+
+    private void discardRecording(boolean playEndSound) {
+        boolean wasRecording = recorder != null;
+        cancelPendingStart();
+        holdMode = false;
+        holdCancelArmed = false;
+        holdReleasePending = false;
         if (tick != null) handler.removeCallbacks(tick);
         tick = null;
         if (recorder != null) {
@@ -281,17 +322,43 @@ public final class VoiceNote {
             recordingFile = null;
         }
         durationMs = 0;
+        if (playEndSound && wasRecording) {
+            SentSound.playRecordEnd(act);
+        }
+    }
+
+    private void cancelPendingStart() {
+        startGeneration++;
+        startingRecording = false;
+        if (pendingRecorder != null) {
+            try { pendingRecorder.release(); }
+            catch (Exception ignored) {}
+            pendingRecorder = null;
+        }
+        if (pendingFile != null) {
+            pendingFile.delete();
+            pendingFile = null;
+        }
     }
 
     /** Cancel recording: discard it, send nothing, back to Record. */
     private void cancelRecording() {
-        if (recorder == null && recordingFile == null) return;
-        discardRecording();
+        if (!startingRecording && recorder == null
+                && recordingFile == null) return;
+        boolean wasRecording = recorder != null;
+        discardRecording(true);
         paint();
-        screen.announce(attachment
+        final String message = attachment
             ? "Recording cancelled. The voice note will not be "
                 + "sent with your report."
-            : "Recording cancelled. Voice note not sent.");
+            : "Recording cancelled. Voice note not sent.";
+        if (wasRecording) {
+            handler.postDelayed(new Runnable() {
+                public void run() { screen.announce(message); }
+            }, 240);
+        } else {
+            screen.announce(message);
+        }
         focusButton(recordBtn);
     }
 
@@ -312,14 +379,27 @@ public final class VoiceNote {
         boolean recording = recorder != null;
         boolean hasRecording = recordingFile != null
             && recordingFile.exists() && !recording;
-        recordBtn.setVisibility(recording || hasRecording
+        recordBtn.setVisibility(hasRecording
+                || (recording && !holdMode)
             ? View.GONE : View.VISIBLE);
+        if (startingRecording) {
+            recordBtn.setText(holdMode
+                ? "Starting recording. Keep holding, release to send"
+                : "Starting recording");
+        } else if (recording && holdMode) {
+            recordBtn.setText(attachment
+                ? "Recording voice note. Release to send report"
+                : "Recording voice note. Release to send");
+        } else if (!recording && !hasRecording) {
+            recordBtn.setText("Record voice note. Tap to start, "
+                + "or press and hold and release to send");
+        }
         // While recording: Send (focused), Cancel, Stop-and-preview.
         // After stopping / a failed send: Send stays for retry.
         sendBtn.setVisibility(!attachment
                 && (recording || hasRecording)
             ? View.VISIBLE : View.GONE);
-        cancelBtn.setVisibility(recording ? View.VISIBLE : View.GONE);
+        cancelBtn.setVisibility(recording || startingRecording ? View.VISIBLE : View.GONE);
         stopBtn.setVisibility(recording ? View.VISIBLE : View.GONE);
         previewBtn.setVisibility(hasRecording
             ? View.VISIBLE : View.GONE);
@@ -346,7 +426,7 @@ public final class VoiceNote {
                 ? "Stop voice note preview, " + length
                 : "Play voice note preview, " + length);
             sendBtn.setText("Send voice note, " + length);
-        } else if (!recording) {
+        } else if (!recording && !startingRecording) {
             statusLine.setText(attachment
                 ? "No voice note recorded. A voice note is "
                     + "optional for your report."
@@ -354,18 +434,112 @@ public final class VoiceNote {
         }
     }
 
-    private void startFlow() {
+
+    private void recordClicked() {
+        if (System.currentTimeMillis() < suppressRecordClickUntil) return;
+        if (holdMode && recorder != null) {
+            releaseHold();
+            return;
+        }
+        if (startingRecording) {
+            if (holdMode) holdReleasePending = true;
+            return;
+        }
+        startFlow(false);
+    }
+
+    private boolean recordTouch(MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            holdTouchActive = true;
+            holdCancelArmed = false;
+            holdDownX = event.getRawX();
+            holdDownY = event.getRawY();
+            if (recordBtn.getParent() != null) {
+                recordBtn.getParent()
+                    .requestDisallowInterceptTouchEvent(true);
+            }
+            return false; // tap click and long-press still work
+        }
+        if (action == MotionEvent.ACTION_MOVE) {
+            if (holdMode && recorder != null) {
+                float dx = event.getRawX() - holdDownX;
+                float dy = event.getRawY() - holdDownY;
+                float limit = 96 * act.getResources()
+                    .getDisplayMetrics().density;
+                boolean armed = Math.sqrt(dx * dx + dy * dy) > limit;
+                if (armed != holdCancelArmed) {
+                    holdCancelArmed = armed;
+                    screen.announce(armed
+                        ? "Release to cancel recording."
+                        : "Release to send voice note.");
+                }
+                return true;
+            }
+            return false;
+        }
+        if (action == MotionEvent.ACTION_UP
+                || action == MotionEvent.ACTION_CANCEL) {
+            boolean wasTouch = holdTouchActive;
+            holdTouchActive = false;
+            if (recordBtn.getParent() != null) {
+                recordBtn.getParent()
+                    .requestDisallowInterceptTouchEvent(false);
+            }
+            if (holdMode && recorder != null) {
+                suppressRecordClickUntil =
+                    System.currentTimeMillis() + 700;
+                if (action == MotionEvent.ACTION_CANCEL
+                        || holdCancelArmed) {
+                    cancelRecording();
+                } else {
+                    releaseHold();
+                }
+                return true;
+            }
+            if (holdMode && wasTouch) {
+                // Released while permission/start was still pending.
+                holdReleasePending = true;
+                suppressRecordClickUntil =
+                    System.currentTimeMillis() + 700;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void releaseHold() {
+        holdCancelArmed = false;
+        if (attachment) {
+            holdMode = false;
+            if (externalSendBtn != null) {
+                externalSendBtn.performClick();
+            } else {
+                stopRecording(true);
+            }
+        } else {
+            send();
+        }
+    }
+    private void startFlow(final boolean hold) {
+        if (startingRecording) return;
         if (recorder != null) {
             screen.announce("Already recording. Tap "
                 + sendLabel() + " to stop and send.");
             return;
         }
+        final boolean effectiveHold = hold && act.hasPermission(
+            "android.permission.RECORD_AUDIO");
+        holdMode = effectiveHold;
         // Microphone permission is asked at this moment, not before.
+        // A first-time permission dialog cannot be held through, so
+        // that first recording uses tap-to-send after allowing.
         act.requestNativePermission("android.permission.RECORD_AUDIO",
             new Runnable() {
                 public void run() {
                     if (!act.hasPermission(
                             "android.permission.RECORD_AUDIO")) {
+                        holdMode = false;
                         screen.err("Microphone permission was not "
                             + "allowed. Tap Record voice note and "
                             + "allow the microphone, or allow "
@@ -373,12 +547,12 @@ public final class VoiceNote {
                             + "\u0645\u0627\u0626\u06cc\u06a9\u0631\u0648\u0641\u0648\u0646 \u06a9\u06cc \u0627\u062c\u0627\u0632\u062a \u0646\u06c1\u06cc\u06ba \u0645\u0644\u06cc\u06d4 Record voice note \u067e\u0631 \u0679\u06cc\u067e \u06a9\u0631 \u06a9\u06d2 \u0645\u0627\u0626\u06cc\u06a9\u0631\u0648\u0641\u0648\u0646 \u06a9\u06cc \u0627\u062c\u0627\u0632\u062a \u062f\u06cc\u06ba\u060c \u06cc\u0627 Android Settings \u0645\u06cc\u06ba Microphone \u06a9\u06cc \u0627\u062c\u0627\u0632\u062a \u062f\u06cc\u06ba\u06d4");
                         return;
                     }
-                    startRecording();
+                    startRecording(effectiveHold);
                 }
             });
     }
 
-    private void startRecording() {
+    private void startRecording(final boolean hold) {
         stopPreview();
         File file = new File(act.getCacheDir(),
             "bcw-voice-" + System.currentTimeMillis() + ".m4a");
@@ -404,73 +578,129 @@ public final class VoiceNote {
                             .MEDIA_RECORDER_INFO_MAX_DURATION_REACHED
                         || what == MediaRecorder
                             .MEDIA_RECORDER_INFO_MAX_FILESIZE_REACHED) {
-                        stopRecording(true);
-                        screen.announce("Voice note reached the "
-                            + "2 minute limit and recording stopped. "
-                            + "Tap " + sendLabel() + " to send it.");
+                        if (holdMode) {
+                            releaseHold();
+                        } else {
+                            stopRecording(true);
+                            screen.announce("Voice note reached the "
+                                + "2 minute limit and recording stopped. "
+                                + "Tap " + sendLabel() + " to send it.");
+                        }
                     }
                 }
             });
             rec.prepare();
+        } catch (Exception e) {
+            try { rec.release(); } catch (Exception ignored) {}
+            file.delete();
+            holdMode = false;
+            screen.err("Recording could not start. Another app may "
+                + "be using the microphone. Please try again.");
+            return;
+        }
+        pendingRecorder = rec;
+        pendingFile = file;
+        startingRecording = true;
+        holdMode = hold;
+        holdCancelArmed = false;
+        durationMs = 0;
+        statusLine.setText("Starting recording. "
+            + "Wait for the start sound to finish, then speak.");
+        paint();
+        focusButton(recordBtn);
+        final int generation = ++startGeneration;
+        // Exact start sound first, plus guard; microphone capture
+        // begins only in beginCapture, so the cue is not recorded.
+        SentSound.playRecordStartThen(act, new Runnable() {
+            public void run() { beginCapture(generation, hold); }
+        });
+    }
+
+    private void beginCapture(int generation, final boolean hold) {
+        if (!startingRecording || generation != startGeneration
+                || pendingRecorder == null) return;
+        MediaRecorder rec = pendingRecorder;
+        File file = pendingFile;
+        pendingRecorder = null;
+        pendingFile = null;
+        startingRecording = false;
+        try {
             rec.start();
         } catch (Exception e) {
             try { rec.release(); } catch (Exception ignored) {}
             file.delete();
+            holdMode = false;
+            paint();
             screen.err("Recording could not start. Another app may "
                 + "be using the microphone. Please try again.");
+            focusButton(recordBtn);
             return;
         }
         recorder = rec;
         recordingFile = file;
         durationMs = 0;
-        lastAnnouncedSec = 0;
+        holdMode = hold;
+        holdCancelArmed = false;
         startedAt = System.currentTimeMillis();
         statusLine.setText("Recording voice note, 0 seconds. "
-            + "Maximum 2 minutes. Tap " + sendLabel()
-            + " to stop and send, or Cancel recording to "
-            + "discard it.");
+            + "Maximum 2 minutes. " + (hold
+                ? "Release to send, or slide away and release "
+                    + "to cancel."
+                : "Tap " + sendLabel()
+                    + " to stop and send, or Cancel recording to "
+                    + "discard it."));
         paint();
-        // Focus moves to the Send button at once, so the member
-        // speaks and double-taps to stop + send; Cancel recording
-        // is the next swipe.
-        focusButton(sendFocusButton());
+        focusButton(hold ? recordBtn : sendFocusButton());
         tick = new Runnable() {
             public void run() {
                 if (recorder == null) return;
                 long elapsed = System.currentTimeMillis() - startedAt;
                 statusLine.setText("Recording voice note, "
                     + durationText(elapsed)
-                    + ". Maximum 2 minutes. Tap " + sendLabel()
-                    + " to stop and send.");
-                // Announce the recording time every 15 seconds
-                // (the status line itself updates every second for
-                // anyone who swipes back to it). Announcing every
-                // second would talk over the recording.
-                long secs = elapsed / 1000;
-                if (secs >= 15 && secs % 15 == 0
-                        && secs != lastAnnouncedSec) {
-                    lastAnnouncedSec = secs;
-                    screen.announce("Recording, "
-                        + durationText(elapsed) + ".");
-                }
+                    + ". Maximum 2 minutes. " + (holdMode
+                        ? "Release to send."
+                        : "Tap " + sendLabel()
+                            + " to stop and send."));
                 if (elapsed >= MAX_DURATION_MS) {
-                    stopRecording(true);
-                    screen.announce("Voice note reached the "
-                        + "2 minute limit and recording stopped. "
-                        + "Tap " + sendLabel() + " to send it.");
+                    if (holdMode) {
+                        releaseHold();
+                    } else {
+                        stopRecording(true);
+                        screen.announce("Voice note reached the "
+                            + "2 minute limit and recording stopped. "
+                            + "Tap " + sendLabel() + " to send it.");
+                    }
                     return;
                 }
-                handler.postDelayed(this, 500);
+                handler.postDelayed(this, 1000);
             }
         };
-        handler.postDelayed(tick, 500);
-        screen.announce("Recording started. " + sendLabel()
-            + " is ready: tap it to stop and send. Cancel "
-            + "recording is next.");
+        handler.postDelayed(tick, 1000);
+        screen.announce(hold
+            ? "Recording started. Release to send."
+            : "Recording started. " + sendLabel()
+                + " is ready: tap it to stop and send. Cancel "
+                + "recording is next.");
+        if (hold && holdReleasePending) {
+            holdReleasePending = false;
+            // Released during the start cue: keep a minimum usable
+            // capture, then auto-send as release promised.
+            handler.postDelayed(new Runnable() {
+                public void run() {
+                    if (holdMode && recorder != null) releaseHold();
+                }
+            }, 850);
+        }
     }
 
     /** Stop recording; true when a usable recording is ready. */
-    private boolean stopRecording(boolean announceResult) {
+    private boolean stopRecording(final boolean announceResult) {
+        if (startingRecording) {
+            cancelPendingStart();
+            holdMode = false;
+            paint();
+            return false;
+        }
         if (recorder == null) return recordingFile != null
             && recordingFile.exists() && recordingFile.length() > 0;
         if (tick != null) handler.removeCallbacks(tick);
@@ -484,6 +714,11 @@ public final class VoiceNote {
         }
         try { recorder.release(); } catch (Exception ignored) {}
         recorder = null;
+        holdMode = false;
+        holdCancelArmed = false;
+        // Exact end sound only now, after recorder.stop/release,
+        // so it cannot be inside the voice note.
+        SentSound.playRecordEnd(act);
         if (!ok || recordingFile == null || !recordingFile.exists()
                 || recordingFile.length() == 0 || durationMs < 700) {
             if (recordingFile != null) recordingFile.delete();
@@ -491,9 +726,13 @@ public final class VoiceNote {
             durationMs = 0;
             paint();
             if (announceResult) {
-                screen.err("Voice note was too short. "
-                    + "Please record it again.");
-                focusButton(recordBtn);
+                handler.postDelayed(new Runnable() {
+                    public void run() {
+                        screen.err("Voice note was too short. "
+                            + "Please record it again.");
+                        focusButton(recordBtn);
+                    }
+                }, 240);
             }
             return false;
         }
@@ -502,13 +741,19 @@ public final class VoiceNote {
         }
         paint();
         if (announceResult) {
-            screen.announce("Recording stopped. Voice note recorded, "
+            final String message =
+                "Recording stopped. Voice note recorded, "
                 + durationText(durationMs) + ". Tap " + sendLabel()
                 + (attachment
                     ? " to send your report with it, or play "
                         + "the preview."
-                    : " to send it, or play the preview."));
-            focusButton(sendFocusButton());
+                    : " to send it, or play the preview.");
+            handler.postDelayed(new Runnable() {
+                public void run() {
+                    screen.announce(message);
+                    focusButton(sendFocusButton());
+                }
+            }, 240);
         }
         return true;
     }
@@ -600,16 +845,18 @@ public final class VoiceNote {
         stopPreview();
         sending = true;
         paint();
-        screen.info("Sending voice note, please wait");
-        JSONObject payload = ApiClient.body(
-            "audioBase64", Base64.encodeToString(bytes, Base64.NO_WRAP),
-            "mimeType", "audio/mp4",
-            "durationMs", durationMs);
-        ApiClient.post(act, sendPath, payload, new ApiClient.Callback() {
+        if (listener != null) listener.onSending(durationMs);
+        screen.announce("Sending voice note.");
+        java.util.Map<String,String> headers =
+            new java.util.HashMap<String,String>();
+        headers.put("X-BCW-Voice-Duration-Ms", String.valueOf(durationMs));
+        ApiClient.postBytes(act, sendPath, bytes, "audio/mp4", headers,
+            new ApiClient.Callback() {
             public void onOk(JSONObject data) {
                 sending = false;
                 deleteRecording(false);
-                screen.ok("Voice note sent.");
+                SentSound.playThenAnnounce(act, screen,
+                    "Voice note sent.");
                 focusButton(recordBtn);
                 if (listener != null) {
                     listener.onSent(ApiClient.obj(data, "message"));
@@ -619,12 +866,14 @@ public final class VoiceNote {
                 sending = false;
                 paint();
                 focusButton(sendBtn);
-                screen.err(e.status == 0
+                String msg = e.status == 0
                     ? "Voice note not sent. Chat needs internet and "
                         + "you are offline now. Your recording is "
                         + "still here; tap Send voice note again "
                         + "when you are back online."
-                    : e.getMessage());
+                    : e.getMessage();
+                if (listener != null) listener.onSendFailed(msg);
+                screen.err(msg);
             }
         });
     }

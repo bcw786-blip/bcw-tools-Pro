@@ -480,7 +480,7 @@ public final class Ui {
         }
     }
 
-    private static Button makeButton(final MainActivity act, String label,
+    public static Button makeButton(final MainActivity act, String label,
             int iconRes, final Action action) {
         Button btn = new Button(act);
         btn.setText(label);

@@ -359,6 +359,18 @@ public final class ApiClient {
     public static void post(MainActivity act, String path, JSONObject body, Callback cb) {
         call(act, "POST", path, body == null ? new JSONObject() : body, true, cb);
     }
+    /** Direct binary upload (voice note file, no base64 enlargement). */
+    public static void postBytes(final MainActivity act, final String path,
+            final byte[] bytes, final String contentType,
+            final Map<String,String> headers, final Callback cb) {
+        new Thread(new Runnable(){public void run(){
+            try{final JSONObject data=requestBytes(act,path,bytes,contentType,headers);
+                act.runOnUiThread(new Runnable(){public void run(){if(!act.isFinishing())cb.onOk(data);}});
+            }catch(final ApiException e){
+                act.runOnUiThread(new Runnable(){public void run(){if(!act.isFinishing())cb.onError(e);}});
+            }
+        }},"bcw-api-bytes").start();
+    }
     /** Voice-room signalling: the server may wait up to 15s for
      *  the voice service, so the normal 10s read timeout cut
      *  healthy joins off (owner 2026-12-18). 35s + one retry on
@@ -419,6 +431,22 @@ public final class ApiClient {
     private static JSONObject request(Context ctx, String method, String path,
                                      JSONObject body, String authToken,
                                      int readTimeoutMs) throws ApiException {
+        return requestRaw(ctx, method, path,
+            body == null || "GET".equals(method) ? null
+                : body.toString().getBytes(StandardCharsets.UTF_8),
+            "application/json", null, authToken, readTimeoutMs);
+    }
+    private static JSONObject requestBytes(Context ctx, String path,
+            byte[] bytes, String contentType,
+            Map<String,String> headers) throws ApiException {
+        return requestRaw(ctx,"POST",path,bytes,contentType,headers,
+            token(ctx),20000);
+    }
+    private static JSONObject requestRaw(Context ctx, String method, String path,
+                                     byte[] bodyBytes, String contentType,
+                                     Map<String,String> headers,
+                                     String authToken,
+                                     int readTimeoutMs) throws ApiException {
         HttpURLConnection c = null;
         try {
             c = (HttpURLConnection) new URL(BASE + path).openConnection();
@@ -431,13 +459,17 @@ public final class ApiClient {
                 c.setRequestProperty("Authorization",
                     "Bearer " + authToken);
             }
-            if (body != null && !"GET".equals(method)) {
-                byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
+            if (headers != null) {
+                for (Map.Entry<String,String> h : headers.entrySet()) {
+                    c.setRequestProperty(h.getKey(), h.getValue());
+                }
+            }
+            if (bodyBytes != null && !"GET".equals(method)) {
                 c.setDoOutput(true);
-                c.setRequestProperty("Content-Type", "application/json");
-                c.setFixedLengthStreamingMode(bytes.length);
+                c.setRequestProperty("Content-Type", contentType);
+                c.setFixedLengthStreamingMode(bodyBytes.length);
                 OutputStream out = c.getOutputStream();
-                out.write(bytes);
+                out.write(bodyBytes);
                 out.close();
             }
             int status = c.getResponseCode();

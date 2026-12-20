@@ -76,6 +76,8 @@ public class MainActivity extends Activity {
     }
     private final List<Entry> stack = new ArrayList<Entry>();
     private Entry current;
+    private static volatile boolean foreground;
+    boolean isForeground() { return foreground && !isFinishing(); }
     private ScrollView scrollView;
 
     // ---------- web fallback ----------
@@ -322,9 +324,15 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        foreground = true;
         // Returning from Settings / a permission dialog: if storage
         // was just allowed, the blocking gate lets boot proceed.
         if (!ApiClient.isAdmin()) StorageGate.onActivityResume(this);
+    }
+    @Override
+    protected void onPause() {
+        foreground = false;
+        super.onPause();
     }
     private void continueBootAfterVpn() {
         if (bootContinued) return;

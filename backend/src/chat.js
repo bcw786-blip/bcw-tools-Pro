@@ -66,12 +66,29 @@ const PAGE = 50;
 function b64ToBytes(b64){const bin=atob(b64);const out=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)out[i]=bin.charCodeAt(i);return out;}
 function bytesToB64(bytes){let bin="";const CH=0x8000;for(let i=0;i<bytes.length;i+=CH)bin+=String.fromCharCode.apply(null,bytes.subarray(i,i+CH));return btoa(bin);}
 async function storeVoiceAudio(env,id,voice){
+  const bytes=voice.audioBytes || b64ToBytes(voice.audioBase64);
   if(env.BCW_FILES){
     const key=`voice-notes/${id}.m4a`;
-    try{await env.BCW_FILES.put(key,b64ToBytes(voice.audioBase64),{httpMetadata:{contentType:voice.mime}});return{key,base64:null};}
+    try{await env.BCW_FILES.put(key,bytes,{httpMetadata:{contentType:voice.mime}});return{key,base64:null};}
     catch(e){/* fall through to D1 */}
   }
-  return{key:null,base64:voice.audioBase64};
+  return{key:null,base64:voice.audioBase64 || bytesToB64(bytes)};
+}
+async function readVoiceUpload(request){
+  const type=(request.headers.get("content-type")||"").toLowerCase();
+  if(type.includes("audio/")){
+    const bytes=new Uint8Array(await request.arrayBuffer());
+    const durationMs=Math.round(Number(request.headers.get("x-bcw-voice-duration-ms")||0));
+    if(!bytes.length) throw new ApiError(400,"voice_required","Record a voice note first, then send it.");
+    if(!Number.isFinite(durationMs)||durationMs<=0) throw new ApiError(400,"voice_duration_invalid","Voice note length could not be read. Please record it again.");
+    if(durationMs>VOICE_MAX_DURATION_MS+2000) throw new ApiError(400,"voice_too_long","Voice note is too long. Maximum 2 minutes.");
+    if(bytes.length>VOICE_MAX_BYTES) throw new ApiError(400,"voice_too_large","Voice note is too large. Maximum about 1 MB.");
+    let mime=type.split(";")[0].trim();
+    if(mime==="audio/x-m4a"||mime==="audio/m4a")mime="audio/mp4";
+    if(!VOICE_MIME_TYPES.includes(mime)) throw new ApiError(400,"voice_type_invalid","Voice note format is not supported.");
+    return {audioBytes:bytes,mime,durationMs,sizeBytes:bytes.length,caption:""};
+  }
+  return cleanVoice(await readBody(request,1_700_000));
 }
 async function deleteVoiceObjects(env,keys){
   if(!env.BCW_FILES)return;
@@ -304,15 +321,18 @@ export async function publicChatList(request, env, url) {
 
 export async function publicChatSend(request, env, ctx) {
   const { user } = await requireApprovedUser(request, env);
-  await assertFeatureOn(env, "public-chat", "Public chat", user.id);
   await ensureChatTables(env);
-  if (await isMuted(env, user.id)) {
+  const [, muted] = await Promise.all([
+    assertFeatureOn(env, "public-chat", "Public chat", user.id),
+    isMuted(env, user.id),
+    rateLimit(env, `chat-public:${user.id}`, 15, 60),
+  ]);
+  if (muted) {
     throw new ApiError(403, "chat_muted",
       "You are muted in public chat by the admin team. You can "
       + "still message the admin team. آپ Public chat میں خاموش "
       + "کر دیے گئے ہیں، مگر ایڈمن ٹیم کو پیغام بھیج سکتے ہیں۔");
   }
-  await rateLimit(env, `chat-public:${user.id}`, 15, 60);
   const body = await readBody(request, 8192);
   const text = cleanBody(body);
   // Optional reply: the target must be a live public message; its
@@ -335,18 +355,21 @@ export async function publicChatSend(request, env, ctx) {
   }
   const id = crypto.randomUUID();
   const now = nowIso();
-  await run(env,
+  const inserted = await first(env,
     `INSERT INTO chat_messages
        (id, user_id, body, created_at, reply_to_id, reply_to_name,
         reply_to_body)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING seq`,
     id, user.id, text, now, replyToId || null, replyToName, replyToBody);
-  const row = await first(env, `${PUBLIC_SELECT} AND m.id = ?`, id);
   // Push to other approved members (publicChat preference, default
   // on), grouped as "Public chat" with "Name: message" lines.
   await schedulePush(ctx, notifyPublicChat(env,
     { sender: user, text, messageId: id }));
-  return ok({ message: publicOut(row, user.id) }, 201);
+  return ok({ message: {
+    id, seq: inserted?.seq || 0, userId: user.id, name: user.name,
+    body: text, createdAt: now, mine: true, muted: false, presence: presenceOut(user, "self"),
+    replyToId, replyToName, replyToBody,
+  } }, 201);
 }
 
 // ---------- Report a public message to the admin team ----------
@@ -701,23 +724,22 @@ export async function adminThreadList(request, env, url) {
 
 export async function adminThreadSend(request, env, ctx) {
   const { user } = await requireApprovedUser(request, env);
-  await assertFeatureOn(env, "message-admin-team", "Message Admin team", user.id);
   await ensureChatTables(env);
-  // Muted users may still message the admin team (by design), but a
-  // member blocked from the admin thread cannot send text or voice.
-  await assertAdminThreadNotBlocked(env, user.id);
-  await rateLimit(env, `chat-admin-thread:${user.id}`, 15, 60);
+  await Promise.all([
+    assertFeatureOn(env, "message-admin-team", "Message Admin team", user.id),
+    assertAdminThreadNotBlocked(env, user.id),
+    rateLimit(env, `chat-admin-thread:${user.id}`, 15, 60),
+  ]);
   const text = cleanBody(await readBody(request, 8192));
-  const id = crypto.randomUUID();
-  await run(env,
+  const id = crypto.randomUUID(); const now = nowIso();
+  const inserted = await first(env,
     `INSERT INTO admin_thread_messages
        (id, user_id, sender_type, sender_name, body, created_at, read_by_user_at)
-     VALUES (?, ?, 'user', ?, ?, ?, ?)`,
-    id, user.id, user.name, text, nowIso(), nowIso());
-  const row = await first(env, `SELECT ${THREAD_COLS} FROM admin_thread_messages WHERE id = ?`, id);
+     VALUES (?, ?, 'user', ?, ?, ?, ?) RETURNING seq`,
+    id, user.id, user.name, text, now, now);
   await schedulePush(ctx, notifyAdminThreadFromUser(env,
     { user, text, messageId: id }));
-  return ok({ message: threadOut(row) }, 201);
+  return ok({ message: threadOut({seq:inserted?.seq||0,id,user_id:user.id,sender_type:"user",sender_name:user.name,body:text,created_at:now}) }, 201);
 }
 
 /** Unread admin-team replies + mute state, for the Home chat button label. */
@@ -871,21 +893,24 @@ export async function adminChatThread(request, env, url, userId, ctx) {
 
 export async function adminChatReply(request, env, userId, ctx) {
   const admin = await requireChatAdmin(request, env);
-  const target = await getUserById(env, userId);
+  const [target, body] = await Promise.all([
+    getUserById(env, userId), readBody(request, 8192),
+    rateLimit(env, `chat-admin-reply:${admin.id}`, 60, 60),
+  ]);
   if (!target) throw new ApiError(404, "user_not_found", "User not found.");
-  await rateLimit(env, `chat-admin-reply:${admin.id}`, 60, 60);
-  const text = cleanBody(await readBody(request, 8192));
+  const text = cleanBody(body);
   const id = crypto.randomUUID();
   const now = nowIso();
-  await run(env,
+  const inserted = await first(env,
     `INSERT INTO admin_thread_messages
        (id, user_id, sender_type, sender_admin_id, sender_name, body, created_at, read_by_admin_at)
-     VALUES (?, ?, 'admin', ?, 'Admin team', ?, ?, ?)`,
+     VALUES (?, ?, 'admin', ?, 'Admin team', ?, ?, ?) RETURNING seq`,
     id, userId, admin.id, text, now, now);
-  const row = await first(env, `SELECT ${THREAD_COLS} FROM admin_thread_messages WHERE id = ?`, id);
-  await logSecurityEvent(env, "chat_admin_reply",
+  const row = {seq:inserted?.seq||0,id,user_id:userId,sender_type:"admin",sender_admin_role:admin.role,body:text,created_at:now};
+  const logPromise = logSecurityEvent(env, "chat_admin_reply",
     `to ${target.name} <${target.email}> by ${admin.email}: ${text.slice(0, 200)}`,
     "", userId);
+  if (ctx?.waitUntil) ctx.waitUntil(logPromise); else await logPromise;
   await schedulePush(ctx, notifyAdminReplyToUser(env, {
     userId, adminRole: admin.role, text, messageId: id,
   }));
@@ -988,17 +1013,16 @@ async function insertVoice(env, userId, senderType, senderAdminId,
   const id = crypto.randomUUID();
   const now = nowIso();
   const stored = await storeVoiceAudio(env, id, voice);
-  await run(env,
+  const inserted = await first(env,
     `INSERT INTO admin_thread_messages
        (id, user_id, sender_type, sender_admin_id, sender_name, body,
         created_at, ${readColumn}, audio_base64, audio_key, audio_mime,
         audio_duration_ms, audio_size_bytes)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING seq`,
     id, userId, senderType, senderAdminId, senderName, voice.caption,
     now, now, stored.base64, stored.key, voice.mime, voice.durationMs,
     voice.sizeBytes);
-  const row = await first(env,
-    `SELECT ${THREAD_COLS} FROM admin_thread_messages WHERE id = ?`, id);
+  const row = {seq:inserted?.seq||0,id,user_id:userId,sender_type:senderType,sender_name:senderName,body:voice.caption,created_at:now,audio_mime:voice.mime,audio_duration_ms:voice.durationMs,audio_size_bytes:voice.sizeBytes,has_audio:1};
   if (notify) await schedulePush(ctx, notify(id));
   return ok({ message: threadOut(row) }, 201);
 }
@@ -1031,13 +1055,13 @@ async function assertVoiceDailyLimit(env, userId, sizeBytes) {
 /** Member sends a voice note to the admin team. */
 export async function adminThreadVoiceSend(request, env, ctx) {
   const { user } = await requireApprovedUser(request, env);
-  await assertFeatureOn(env, "message-admin-team", "Message Admin team", user.id);
   await ensureChatTables(env);
-  // Muted users may still message the admin team (by design), but a
-  // member blocked from the admin thread cannot send voice either.
-  await assertAdminThreadNotBlocked(env, user.id);
-  await rateLimit(env, `chat-admin-voice:${user.id}`, 15, 60);
-  const voice = cleanVoice(await readBody(request, 1_700_000));
+  const [, , , voice] = await Promise.all([
+    assertFeatureOn(env, "message-admin-team", "Message Admin team", user.id),
+    assertAdminThreadNotBlocked(env, user.id),
+    rateLimit(env, `chat-admin-voice:${user.id}`, 15, 60),
+    readVoiceUpload(request),
+  ]);
   await assertVoiceDailyLimit(env, user.id, voice.sizeBytes);
   return insertVoice(env, user.id, "user", null, user.name, voice,
     "read_by_user_at", ctx, (messageId) => notifyAdminThreadFromUser(
@@ -1047,13 +1071,16 @@ export async function adminThreadVoiceSend(request, env, ctx) {
 /** Admin replies with a voice note in one member's thread. */
 export async function adminChatVoiceReply(request, env, userId, ctx) {
   const admin = await requireChatAdmin(request, env);
-  const target = await getUserById(env, userId);
+  const [target, , voice] = await Promise.all([
+    getUserById(env, userId),
+    rateLimit(env, `chat-admin-voice-reply:${admin.id}`, 60, 60),
+    readVoiceUpload(request),
+  ]);
   if (!target) throw new ApiError(404, "user_not_found", "User not found.");
-  await rateLimit(env, `chat-admin-voice-reply:${admin.id}`, 60, 60);
-  const voice = cleanVoice(await readBody(request, 1_700_000));
-  await logSecurityEvent(env, "chat_admin_voice_reply",
+  const logPromise = logSecurityEvent(env, "chat_admin_voice_reply",
     `voice note to ${target.name} <${target.email}> by ${admin.email}`,
     "", userId);
+  if (ctx?.waitUntil) ctx.waitUntil(logPromise); else await logPromise;
   return insertVoice(env, userId, "admin", admin.id, "Admin team",
     voice, "read_by_admin_at", ctx, (messageId) =>
       notifyAdminReplyToUser(env, {

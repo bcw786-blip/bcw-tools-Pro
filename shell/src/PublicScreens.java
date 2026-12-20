@@ -2868,48 +2868,22 @@ public final class PublicScreens {
                     compose.requestFocus();
                     return;
                 }
-                screen.busy(sendBtn[0], true);
-                JSONObject payload = ApiClient.body("body", text);
+                String replyId = "";
+                String replyName = "";
+                String replyBody = "";
                 if (publicRoom) {
                     ChatState st = screenState.get(screen);
-                    if (st != null && !st.replyToId.isEmpty()) {
-                        try { payload.put("replyToId", st.replyToId); }
-                        catch (Exception ignored) {}
+                    if (st != null) {
+                        replyId = st.replyToId;
+                        replyName = st.replyToName;
+                        replyBody = st.replyToBody;
                     }
                 }
-                ApiClient.post(act, path, payload,
-                    new ApiClient.Callback() {
-                        public void onOk(JSONObject data) {
-                            compose.setText("");
-                            if (publicRoom) clearReply(screen, false);
-                            JSONObject msg = ApiClient.obj(data, "message");
-                            if (msg.length() > 0) {
-                                appendMessages(act, screen, notice, publicRoom,
-                                    single(msg), false);
-                            }
-                            screen.ok("Message sent.");
-                            if (compose.isEnabled()) {
-                                screen.busy(sendBtn[0], false);
-                                compose.requestFocus();
-                            }
-                        }
-                        public void onError(ApiClient.ApiException e) {
-                            screen.err(e.status == 0
-                                ? "Message not sent. Chat needs internet "
-                                    + "and you are offline now. Your text "
-                                    + "is still written above."
-                                : e.getMessage());
-                            if ("admin_thread_blocked".equals(e.code)
-                                    && !publicRoom) {
-                                applyThreadBlocked(screen, true);
-                            } else if ("chat_muted".equals(e.code)
-                                    && publicRoom) {
-                                setMuted(screen, notice, compose, sendBtn[0]);
-                            } else {
-                                screen.busy(sendBtn[0], false);
-                            }
-                        }
-                    });
+                compose.setText("");
+                if (publicRoom) clearReply(screen, false);
+                compose.requestFocus();
+                sendOptimistic(act, screen, notice, publicRoom, path,
+                    text, replyId, replyName, replyBody);
             }
         });
         // Voice notes: Message Admin team ONLY, never public chat.
@@ -2918,7 +2892,23 @@ public final class PublicScreens {
             voiceHolder[0] = VoiceNote.addTo(act, screen,
                 "/api/chat/admin-thread/voice",
                 new VoiceNote.SentListener() {
+                    private android.widget.TextView pending;
+                    public void onSending(long durationMs) {
+                        pending = Ui.lineText(act,
+                            "You: Sending voice note, "
+                                + VoiceNote.durationText(durationMs)
+                                + ".");
+                        screen.insertAt(
+                            screen.root.indexOfChild(notice), pending);
+                    }
+                    public void onSendFailed(String message) {
+                        if (pending != null) pending.setText(
+                            "You: Voice note not sent. Tap Send "
+                                + "voice note to try again.");
+                    }
                     public void onSent(JSONObject message) {
+                        if (pending != null) screen.remove(pending);
+                        pending = null;
                         if (message != null && message.length() > 0) {
                             appendMessages(act, screen, notice, false,
                                 single(message), false);
@@ -2997,8 +2987,10 @@ public final class PublicScreens {
                     new ApiClient.Callback() {
                         public void onOk(JSONObject data) {
                             if (state.stopped || !act.isCurrent(screen)) return;
+                            boolean live = !state.suppressNextReceivedSound;
+                            state.suppressNextReceivedSound = false;
                             appendMessages(act, screen, notice, publicRoom,
-                                ApiClient.arr(data, "messages"), true);
+                                ApiClient.arr(data, "messages"), true, live);
                             if (ApiClient.b(data, "muted") && publicRoom) {
                                 setMuted(screen, notice, compose, sendBtn[0]);
                             }
@@ -3039,7 +3031,8 @@ public final class PublicScreens {
                         ? "public_chat".equals(kind)
                         : "admin_reply".equals(kind);
                     if (!mine || state.stopped || !state.loaded
-                            || !act.isCurrent(screen)) return false;
+                            || !act.isCurrent(screen)
+                            || !act.isForeground()) return false;
                     String bodyText = data.get("message");
                     if (bodyText == null) bodyText = "";
                     if ("Voice note".equals(bodyText)) {
@@ -3064,7 +3057,7 @@ public final class PublicScreens {
                                     : "Admin team");
                         }
                         appendMessages(act, screen, notice,
-                            publicRoom, single(m), true);
+                            publicRoom, single(m), true, true);
                     } catch (Exception e) { fetchNew.run(); }
                     handler.removeCallbacks(poll[0]);
                     handler.postDelayed(poll[0],
@@ -3091,13 +3084,70 @@ public final class PublicScreens {
                 handler.removeCallbacks(poll[0]);
                 handler.postDelayed(poll[0],
                     PushClient.chatPollIntervalMs(act, 8000));
-                if (state.loaded) fetchNew.run();
-                else loadInitial.run();
+                if (state.loaded) {
+                    state.suppressNextReceivedSound = true;
+                    fetchNew.run();
+                } else loadInitial.run();
             }
         };
         return screen;
     }
 
+
+    private static void sendOptimistic(final MainActivity act,
+            final Ui.Screen screen, final View notice,
+            final boolean publicRoom, final String path,
+            final String text, final String replyId,
+            final String replyName, final String replyBody) {
+        final android.widget.TextView pending = Ui.lineText(act,
+            "You: Sending message: " + text);
+        screen.insertAt(screen.root.indexOfChild(notice), pending);
+        ChatState state = screenState.get(screen);
+        if (state != null && state.emptyView != null) {
+            screen.remove(state.emptyView); state.emptyView = null;
+        }
+        screen.announce("Sending message.");
+        JSONObject payload = ApiClient.body("body", text);
+        if (publicRoom && replyId != null && !replyId.isEmpty()) {
+            try { payload.put("replyToId", replyId); }
+            catch (Exception ignored) {}
+        }
+        ApiClient.post(act, path, payload, new ApiClient.Callback() {
+            public void onOk(JSONObject data) {
+                screen.remove(pending);
+                JSONObject msg = ApiClient.obj(data, "message");
+                if (msg.length() > 0) appendMessages(act, screen,
+                    notice, publicRoom, single(msg), false);
+                SentSound.playThenAnnounce(act, screen, "Message sent.");
+            }
+            public void onError(ApiClient.ApiException e) {
+                pending.setText("You: Message not sent: " + text);
+                final Button[] retry = new Button[1];
+                retry[0] = Ui.makeButton(act,
+                    "Retry sending message: " + text, 0,
+                    new Ui.Action() { public void run() {
+                        screen.remove(pending);
+                        screen.remove(retry[0]);
+                        sendOptimistic(act, screen, notice, publicRoom,
+                            path, text, replyId, replyName, replyBody);
+                    }});
+                screen.insertAt(screen.root.indexOfChild(notice),
+                    retry[0]);
+                screen.err(e.status == 0
+                    ? "Message not sent. Chat needs internet and "
+                        + "you are offline now. Tap Retry sending "
+                        + "message when you are back online."
+                    : e.getMessage());
+                if ("admin_thread_blocked".equals(e.code)
+                        && !publicRoom) applyThreadBlocked(screen, true);
+                if ("chat_muted".equals(e.code) && publicRoom) {
+                    ChatState st = screenState.get(screen);
+                    if (st != null) setMuted(screen, notice,
+                        st.compose, st.sendBtn);
+                }
+            }
+        });
+    }
     static final class ChatState {
         final Set<String> seen = new HashSet<String>();
         long firstSeq = -1;
@@ -3105,6 +3155,7 @@ public final class PublicScreens {
         boolean hasOlder;
         boolean stopped;
         boolean loaded;
+        boolean suppressNextReceivedSound;
         View notice;
         View emptyView;
         View firstMessageView;
@@ -3614,10 +3665,18 @@ public final class PublicScreens {
     private static int appendMessages(MainActivity act, Ui.Screen screen, View notice,
                                       boolean publicRoom, JSONArray messages,
                                       boolean announceNew) {
+        return appendMessages(act, screen, notice, publicRoom,
+            messages, announceNew, false);
+    }
+    private static int appendMessages(MainActivity act, Ui.Screen screen, View notice,
+                                      boolean publicRoom, JSONArray messages,
+                                      boolean announceNew,
+                                      boolean liveArrival) {
         ChatState state = screenState.get(screen);
         if (state == null) return 0;
         int added = 0;
         String lastWho = "";
+        String lastOtherWho = "";
         for (int idx = 0; idx < messages.length(); idx++) {
             JSONObject m = messages.optJSONObject(idx);
             if (m == null) continue;
@@ -3638,6 +3697,7 @@ public final class PublicScreens {
                     ? (ApiClient.s(m, "senderLabel").isEmpty()
                         ? "Admin team" : ApiClient.s(m, "senderLabel"))
                     : "You");
+            if (!"You".equals(lastWho)) lastOtherWho = lastWho;
             added++;
         }
         if (added > 0) {
@@ -3645,8 +3705,15 @@ public final class PublicScreens {
                 screen.remove(state.emptyView);
                 state.emptyView = null;
             }
-            if (announceNew && !lastWho.isEmpty() && !"You".equals(lastWho)) {
-                screen.announce("New message from " + lastWho);
+            if (announceNew && !lastOtherWho.isEmpty()) {
+                String message = "New message from " + lastOtherWho;
+                if (liveArrival && act.isCurrent(screen)
+                        && act.isForeground()) {
+                    SentSound.playReceivedThenAnnounce(
+                        act, screen, message);
+                } else {
+                    screen.announce(message);
+                }
             }
         }
         return added;
