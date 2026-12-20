@@ -43,6 +43,18 @@ export async function getSetting(env, key, fallback = null) {
   return row ? row.value : fallback;
 }
 
+/** Many settings in ONE query (settings screens were ~15-20
+ *  sequential round-trips and felt like disconnects on mobile). */
+export async function getSettingsMap(env, keys) {
+  if (!keys.length) return {};
+  const marks = keys.map(() => "?").join(",");
+  const rows = await all(env,
+    `SELECT key, value FROM settings WHERE key IN (${marks})`, ...keys);
+  const out = {};
+  for (const r of rows) out[r.key] = r.value;
+  return out;
+}
+
 export async function setSetting(env, key, value) {
   await run(
     env,
@@ -555,10 +567,12 @@ export function normalizeCommunityMode(value) {
 
 /** { whatsapp_group: mode, youtube_channel: mode }, default "off". */
 export async function getCommunityModes(env) {
+  const map = await getSettingsMap(env,
+    COMMUNITY_TYPES.map((type) => COMMUNITY_MODE_KEYS[type]));
   const modes = {};
   for (const type of COMMUNITY_TYPES) {
     modes[type] = normalizeCommunityMode(
-      await getSetting(env, COMMUNITY_MODE_KEYS[type], "off"));
+      map[COMMUNITY_MODE_KEYS[type]] ?? "off");
   }
   return modes;
 }
@@ -601,7 +615,10 @@ export function normalizeFeatureState(value, fallback = "on") {
 
 /** Full { key: state } map with defaults and community modes merged. */
 export async function getFeatureStates(env) {
-  const saved = await getJsonSetting(env, "feature_states", {});
+  const [saved, modes] = await Promise.all([
+    getJsonSetting(env, "feature_states", {}),
+    getCommunityModes(env),
+  ]);
   const states = { ...FEATURE_DEFAULTS };
   if (saved && typeof saved === "object" && !Array.isArray(saved)) {
     for (const key of FEATURE_KEYS) {
@@ -612,7 +629,6 @@ export async function getFeatureStates(env) {
   }
   // Community modes are the older setting; they win unless a feature
   // state was explicitly saved for those keys.
-  const modes = await getCommunityModes(env);
   if (!saved || saved["community-whatsapp-groups"] === undefined) {
     states["community-whatsapp-groups"] = modes.whatsapp_group;
   }

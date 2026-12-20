@@ -81,14 +81,14 @@ public final class Changelog {
         {18, 15}, {19, 16}, {20, 17}, {21, 18}, {22, 19}, {23, 20},
         {24, 21}, {25, 22}, {26, 23}, {27, 24}, {28, 25}, {29, 26},
         {30, 27}, {31, 28}, {32, 29}, {33, 30}, {34, 31}, {35, 32},
-        {36, 33}, {37, 34}, {39, 36}, {40, 37}, {41, 38}, {42, 39}, {43, 40}, {44, 41},
+        {36, 33}, {37, 34}, {39, 36}, {40, 37}, {41, 38}, {42, 39}, {43, 40}, {44, 41}, {45, 42},
     };
     private static final int[][] ADMIN_SEQ = {
         {5, 1}, {6, 1}, {7, 4}, {8, 5}, {9, 6}, {10, 7}, {11, 8},
         {12, 9}, {13, 10}, {14, 11}, {15, 12}, {16, 13}, {17, 14},
         {18, 15}, {19, 16}, {20, 17}, {21, 18}, {23, 20}, {24, 23},
         {25, 25}, {26, 26}, {27, 27}, {28, 28}, {29, 29}, {30, 30},
-        {31, 31}, {32, 32}, {33, 33}, {34, 34}, {38, 35}, {39, 36}, {40, 37}, {41, 38}, {42, 39}, {43, 40}, {44, 41},
+        {31, 31}, {32, 32}, {33, 33}, {34, 34}, {38, 35}, {39, 36}, {40, 37}, {41, 38}, {42, 39}, {43, 40}, {44, 41}, {45, 42},
     };
 
     /**
@@ -235,6 +235,9 @@ public final class Changelog {
     static JSONArray bundled() {
         JSONArray a = new JSONArray();
         try {
+            a.put(entry("2.8.4", 42, "20 Dec 2026",
+                "Problems fixed: the app could say it could not connect even when the connection was only briefly weak, and pages could take long to refresh. The app now tries again by itself and refreshes faster. Document Reader page sounds now play clearly when a page starts reading, while you wait, and when the page is ready. The one-time location question could stay on screen after Allow; the app now continues straight away. Document Reader starts reading sooner in every language because the reading system stays ready and no page is read extra times; quality is unchanged. When a new language reading model downloads, and when the app update downloads, a progress line now shows the percentage growing smoothly, percent by percent. Swipe to the progress line and keep focus there to hear the percentage as it grows; it does not speak by itself from elsewhere. In Community WhatsApp Groups, sending a group now asks you to confirm it is a group link and not a Community link, and Channel links are refused with a clear message, so only group links are added.",
+                "مسائل حل ہو گئے: ایپ کہہ سکتی تھی کہ رابطہ نہیں ہو سکا، حالانکہ رابطہ صرف تھوڑی دیر کمزور ہوا ہوتا تھا، اور صفحات تازہ ہونے میں دیر لگ سکتی تھی۔ اب ایپ خود دوبارہ کوشش کرے گی اور جلد تازہ ہوگی۔ Document Reader میں صفحہ پڑھنا شروع ہونے، انتظار کے دوران اور صفحہ تیار ہونے پر آوازیں اب واضح بجیں گی۔ ایک مرتبہ مقام والا سوال Allow کے بعد اسکرین پر رہ سکتا تھا؛ اب ایپ سیدھا آگے بڑھے گی۔ Document Reader ہر زبان میں جلد پڑھنا شروع کرے گا کیونکہ پڑھنے کا نظام تیار رہے گا اور کوئی صفحہ اضافی بار نہیں پڑھا جائے گا؛ معیار وہی رہے گا۔ جب نئی زبان کی پڑھائی کا نظام ڈاؤن لوڈ ہو اور جب ایپ اپڈیٹ ڈاؤن لوڈ ہو تو اب ایک پیش رفت والی سطر فیصد کو آہستہ آہستہ، فیصد بہ فیصد بڑھتا دکھائے گی۔ اس سطر پر سوائپ کر کے توجہ وہیں رکھیں تو بڑھتا ہوا فیصد سنائی دے گا؛ یہ کہیں اور سے خود نہیں بولے گی۔ Community WhatsApp Groups میں گروپ بھیجتے وقت اب تصدیق مانگی جائے گی کہ یہ گروپ کا لنک ہے، Community کا نہیں، اور Channel لنک واضح پیغام کے ساتھ قبول نہیں ہوگا، تاکہ صرف گروپ لنک شامل ہوں۔"));
             a.put(entry("2.8.3", 41, "20 Dec 2026",
 
                 "Problem fixed: after the last update, the BCW notification sound could play as a long wrong sound instead of BCW Signature Rise. Notifications now use BCW Signature Rise again, exactly as chosen in Notification sounds. Scanned Urdu pages also start reading sooner because the same page is no longer read twice when the better Urdu reading is ready. Live Cricket, still Coming soon for testing, now asks first for Blind Cricket or Sighted Cricket, then T20, ODI or Custom overs in the request and when adding a match. Blind players are B1, B2 or B3 only, with optional role, batting hand and bowling details; sighted matches use normal cricket, player roles and bowling styles, with no blind categories or double runs. All dismissal types and no-ball reasons can be chosen from one labelled Select row, and the commentary states the reason. A manager can end an innings early for rain or another reason, add an optional description, and start the next innings with revised overs and target; points and net run rate use the adjusted match. Short and long ready commentary phrases are separate for blind and sighted cricket. Events can be International, Domestic or Local, as a Tournament or Series, with host, planned number of matches and the structure for the number of teams. International teams carry their country names. Every match is numbered, and a match update and commentary box is always available before, during, at the innings break and after the match for weather, ground, delay, postponement, rescheduling, no result or cancellation with the reason.",

@@ -85,6 +85,12 @@ public final class KrakenOcr {
 
     /** English progress line for the reader, or empty. */
     public static String statusLine() { return statusLine; }
+    private static volatile int downloadPercent = -1;
+    public static int downloadPercent() { return downloadPercent; }
+    public static String downloadLabel() {
+        return downloadPercent >= 0
+            ? "Downloading the better Urdu reading model" : "";
+    }
 
     /**
      * One listener, run on the download thread after the model
@@ -146,6 +152,7 @@ public final class KrakenOcr {
         new Thread(new Runnable() {
             public void run() {
                 try {
+                    downloadPercent = 0;
                     statusLine = "Downloading the better Urdu reading "
                         + "model once. After this it works offline.";
                     downloadVerified(codecUrl(), codecFile(app),
@@ -168,6 +175,7 @@ public final class KrakenOcr {
                         throw new Exception("model hash mismatch");
                     }
                     atomicRename(tmp, modelFile(app));
+                    downloadPercent = -1;
                     statusLine = "Better Urdu reading model is ready. "
                         + "It now works offline.";
                     synchronized (KrakenOcr.class) {
@@ -181,6 +189,7 @@ public final class KrakenOcr {
                 } catch (Throwable t) {
                     // Offline or failed: standard reading keeps
                     // working; a later page retries the download.
+                    downloadPercent = -1;
                     statusLine = "Better Urdu reading model could "
                         + "not be downloaded. Standard reading is "
                         + "being used for now; the download will "
@@ -237,6 +246,7 @@ public final class KrakenOcr {
                 int pct = (int) (done * 100 / Math.max(1, total));
                 if (pct != lastPct) {
                     lastPct = pct;
+                    downloadPercent = pct;
                     statusLine = "Downloading the better Urdu reading "
                         + "model once: " + pct + " percent. "
                         + "After this it works offline.";

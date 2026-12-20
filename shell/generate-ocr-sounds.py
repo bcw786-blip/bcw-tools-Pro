@@ -47,9 +47,9 @@ LOOP_NAME = "bcw_ocr_loop"
 FINISH_NAME = "bcw_ocr_finish"
 
 # Peak targets (dBFS). The loop sits about 10 dB under the cues.
-START_PEAK_DB = -15.0
-LOOP_PEAK_DB = -25.0
-FINISH_PEAK_DB = -13.0
+START_PEAK_DB = -7.0
+LOOP_PEAK_DB = -15.0
+FINISH_PEAK_DB = -6.0
 
 
 def db_to_amp(db):

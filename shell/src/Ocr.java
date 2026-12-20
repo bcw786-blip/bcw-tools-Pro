@@ -66,6 +66,26 @@ public final class Ocr {
     private static final String[] BEST_UPGRADE =
         {"ara", "fas", "hin", "ben", "pan", "pus", "snd", "tur"};
     private static volatile String statusLine = "";
+    /** Live model-download progress for the reader's progress
+     *  line: label + percent (-1 = no download running). */
+    private static volatile String downloadLabel = "";
+    private static volatile int downloadPercent = -1;
+    public static String downloadLabel() {
+        if (downloadPercent >= 0) return downloadLabel;
+        return KrakenOcr.downloadLabel();
+    }
+    public static int downloadPercent() {
+        if (downloadPercent >= 0) return downloadPercent;
+        return KrakenOcr.downloadPercent();
+    }
+    private static void setDownload(String label, int pct) {
+        downloadLabel = label;
+        downloadPercent = pct;
+    }
+    private static void clearDownload() {
+        downloadLabel = "";
+        downloadPercent = -1;
+    }
     private static final java.util.Set<String> bestStarted =
         new java.util.HashSet<String>();
 
@@ -338,21 +358,58 @@ public final class Ocr {
         return runOcr(ctx, bmp, lang, psm, false);
     }
 
+    // One warm engine kept ready: re-initialising it for every
+    // probe, column and page (every language) was pure waiting.
+    // Reused only for the same language; a downloaded better
+    // model invalidates it. OCR calls are serialised on it.
+    private static TessBaseAPI cachedApi;
+    private static String cachedLang;
+    private static synchronized TessBaseAPI engine(Context ctx,
+            String lang) throws Exception {
+        if (cachedApi != null && lang.equals(cachedLang)) {
+            return cachedApi;
+        }
+        if (cachedApi != null) {
+            try { cachedApi.recycle(); } catch (Throwable ignored) {}
+            cachedApi = null;
+            cachedLang = null;
+        }
+        cachedApi = init(ctx, lang);
+        cachedLang = lang;
+        return cachedApi;
+    }
+    static synchronized void invalidateEngine(String lang) {
+        if (cachedApi != null && lang != null
+                && lang.equals(cachedLang)) {
+            try { cachedApi.recycle(); } catch (Throwable ignored) {}
+            cachedApi = null;
+            cachedLang = null;
+        }
+    }
+
     private static Result runOcr(Context ctx, Bitmap bmp, String lang,
             int psm, boolean columnMode) throws Exception {
-        TessBaseAPI api = init(ctx, lang);
+        synchronized (Ocr.class) {
+            return runOcrLocked(ctx, bmp, lang, psm, columnMode);
+        }
+    }
+
+    private static Result runOcrLocked(Context ctx, Bitmap bmp,
+            String lang, int psm, boolean columnMode)
+            throws Exception {
+        TessBaseAPI api = engine(ctx, lang);
         api.setPageSegMode(psm);
         // Measured 2026-12-18 on the owner's novel column:
         // preserve_interword_spaces cut character error for
         // Urdu-family dense columns (87.0 -> 82.0 with mild
         // sharpening), but hurt clean Arabic/Persian pages, so
         // it is set only for Urdu-family column reading.
-        if (columnMode && (lang.startsWith("urd")
-                || lang.startsWith("pus") || lang.startsWith("snd"))) {
-            try {
-                api.setVariable("preserve_interword_spaces", "1");
-            } catch (Throwable ignored) {}
-        }
+        try {
+            api.setVariable("preserve_interword_spaces",
+                columnMode && (lang.startsWith("urd")
+                    || lang.startsWith("pus")
+                    || lang.startsWith("snd")) ? "1" : "0");
+        } catch (Throwable ignored) {}
         try {
             api.setImage(bmp);
             Result r = new Result();
@@ -375,7 +432,8 @@ public final class Ocr {
                 + Math.min(10, r.letters / 200.0);
             return r;
         } finally {
-            try { api.recycle(); } catch (Throwable ignored) {}
+            // Engine stays warm for the next page/column; only
+            // the image is cleared (api.clear() above).
         }
     }
 
@@ -845,8 +903,10 @@ public final class Ocr {
         return f.exists() && f.length() > 100000;
     }
 
+    private static volatile boolean modelsEnsured = false;
     /** Copy bundled models out of assets once. No internet. */
     private static void ensureModels(Context ctx) throws Exception {
+        if (modelsEnsured) return;
         File tessdata = tessdataDir(ctx);
         for (String lang : BUNDLED) {
             File f = new File(tessdata, lang + ".traineddata");
@@ -864,6 +924,7 @@ public final class Ocr {
                 throw new Exception("OCR could not start on this phone.");
             }
         }
+        modelsEnsured = true;
     }
 
     /**
@@ -898,16 +959,35 @@ public final class Ocr {
                                 + ".traineddata").openConnection();
                         conn.setConnectTimeout(15000);
                         conn.setReadTimeout(60000);
+                        long totalBytes = conn.getContentLengthLong();
+                        setDownload("Downloading " + langName(lang)
+                            + " reading model", 0);
                         InputStream in = conn.getInputStream();
                         FileOutputStream out = new FileOutputStream(tmp);
                         byte[] buf = new byte[65536];
                         int n;
+                        long doneBytes = 0;
+                        int lastPct = -1;
                         while ((n = in.read(buf)) > 0) {
                             out.write(buf, 0, n);
+                            doneBytes += n;
+                            if (totalBytes > 0) {
+                                int pct = (int) Math.min(100,
+                                    doneBytes * 100 / totalBytes);
+                                if (pct != lastPct) {
+                                    lastPct = pct;
+                                    setDownload("Downloading "
+                                        + langName(lang)
+                                        + " reading model", pct);
+                                }
+                            }
                         }
                         out.close(); in.close();
-                        if (tmp.length() > 100000) tmp.renameTo(f);
-                        else tmp.delete();
+                        clearDownload();
+                        if (tmp.length() > 100000) {
+                            tmp.renameTo(f);
+                            invalidateEngine(lang);
+                        } else tmp.delete();
                     } catch (Throwable ignored) {
                         // Offline or failed: bundled languages still
                         // work; retried next app start.
@@ -953,19 +1033,37 @@ public final class Ocr {
                             + ".traineddata").openConnection();
                     conn.setConnectTimeout(15000);
                     conn.setReadTimeout(120000);
+                    long totalBytes = conn.getContentLengthLong();
+                    setDownload("Downloading the best "
+                        + langName(lang) + " reading model", 0);
                     InputStream in = conn.getInputStream();
                     FileOutputStream out = new FileOutputStream(tmp);
                     byte[] buf = new byte[65536];
                     int n;
+                    long doneBytes = 0;
+                    int lastPct = -1;
                     while ((n = in.read(buf)) > 0) {
                         out.write(buf, 0, n);
+                        doneBytes += n;
+                        if (totalBytes > 0) {
+                            int pct = (int) Math.min(100,
+                                doneBytes * 100 / totalBytes);
+                            if (pct != lastPct) {
+                                lastPct = pct;
+                                setDownload("Downloading the best "
+                                    + langName(lang)
+                                    + " reading model", pct);
+                            }
+                        }
                     }
                     out.close(); in.close();
+                    clearDownload();
                     if (tmp.length() > 1000000
                             && tmp.length() > f.length()) {
                         File old = new File(f.getAbsolutePath() + ".old");
                         if (f.exists()) f.renameTo(old);
                         if (tmp.renameTo(f)) {
+                            invalidateEngine(lang);
                             old.delete();
                             new FileOutputStream(marker).close();
                             statusLine = "Best " + langName(lang)
@@ -974,15 +1072,18 @@ public final class Ocr {
                         } else {
                             old.renameTo(f);
                             tmp.delete();
+                            clearDownload();
                             statusLine = "";
                         }
                     } else {
                         tmp.delete();
+                        clearDownload();
                         statusLine = "";
                     }
                 } catch (Throwable ignored) {
                     // Offline: small model keeps working; retried
                     // on a later app start.
+                    clearDownload();
                     statusLine = "";
                     synchronized (bestStarted) {
                         bestStarted.remove(lang);

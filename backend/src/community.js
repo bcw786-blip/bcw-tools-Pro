@@ -98,6 +98,22 @@ export function validateCommunityLink(type, rawLink) {
   const host = url.hostname.toLowerCase();
   const path = url.pathname.replace(/\/+$/, "");
   if (type === "whatsapp_group") {
+    // Channel links are a different thing and are refused with a
+    // clear message. A Community invite link, however, uses the
+    // exact same chat.whatsapp.com/<code> shape as a group invite
+    // and its public page carries the same "WhatsApp Group
+    // Invite" description (checked 2026-12-20), so no link or
+    // metadata check can tell them apart with certainty; the
+    // submitter confirmation + admin check below are the guard.
+    if ((host === "whatsapp.com" || host === "www.whatsapp.com")
+        && path.startsWith("/channel")) {
+      throw new ApiError(400, "link_is_channel",
+        "This is a WhatsApp Channel link, not a group link. "
+        + "This section is only for WhatsApp groups. Open your "
+        + "group, tap Invite link, and paste that group link. "
+        + "یہ WhatsApp Channel کا لنک ہے، گروپ کا نہیں۔ یہاں صرف "
+        + "WhatsApp گروپ کا لنک دیں۔");
+    }
     if (!WHATSAPP_HOSTS.has(host)) {
       throw new ApiError(400, "link_host_invalid",
         "This must be a WhatsApp group invite link from chat.whatsapp.com. "
@@ -272,6 +288,27 @@ function sameName(a, b) {
 async function recheckRow(env, row, actorEmail = "") {
   const check = await fetchVerifiedName(row.type, row.link);
   const now = nowIso();
+  // If the link's own wording identifies it as a Community,
+  // remove it from pending/approved automatically. (Today a
+  // Community page carries the same wording as a group page,
+  // so this only fires if that wording ever distinguishes it;
+  // the admin check remains the real guard.)
+  if (row.type === "whatsapp_group" && check.ok
+      && /community/i.test(check.description || "")
+      && ["pending", "approved"].includes(row.status)) {
+    await run(env,
+      `UPDATE community_submissions
+          SET status = 'removed', last_checked_at = ?,
+              last_check_ok = 0
+        WHERE id = ?`, now, row.id);
+    await logSecurityEvent(env, "community_link_removed",
+      `${row.type} ${row.link} identified as a WhatsApp `
+      + "Community link; removed automatically", "", row.user_id);
+    const fresh = await first(env,
+      "SELECT * FROM community_submissions WHERE id = ?", row.id);
+    return { row: fresh, checkOk: false, removed: true,
+      nameChanged: false, newName: "" };
+  }
   let removed = false;
   let nameChanged = false;
   if (check.ok && row.status === "approved" && row.verified_name
@@ -449,7 +486,30 @@ export async function submitCommunity(request, env, ctx) {
   // Learn the real name from the link itself. Failure is not fatal:
   // verified_name stays empty and the response carries a warning so
   // the client can tell the user the name could not be checked.
+  // Submitter must confirm it is a group, not a Community:
+  // the two invite links cannot be told apart from the link
+  // itself (same host, same shape, same public page wording).
+  if (type === "whatsapp_group"
+      && pick(body, "confirmGroup", "confirm_group") !== true) {
+    throw new ApiError(400, "confirm_group_required",
+      "Please confirm this is a WhatsApp group link, not a "
+      + "WhatsApp Community link. Community links cannot be "
+      + "added here; only group invite links. "
+      + "براہ کرم تصدیق کریں کہ یہ WhatsApp گروپ کا لنک ہے، "
+      + "Community کا نہیں۔ یہاں صرف گروپ کا لنک شامل ہو سکتا ہے۔");
+  }
   const check = await fetchVerifiedName(type, link);
+  // If the link's own public wording ever identifies it as a
+  // Community, refuse it outright.
+  if (type === "whatsapp_group" && check.ok
+      && /community/i.test(check.description || "")) {
+    throw new ApiError(400, "link_is_community",
+      "This is a WhatsApp Community link, not a group link. "
+      + "Community links cannot be added here. Open your group, "
+      + "tap Invite link, and paste that group link. "
+      + "یہ WhatsApp Community کا لنک ہے، گروپ کا نہیں۔ یہاں صرف "
+      + "گروپ کا لنک دیں۔");
+  }
   if (!submittedName && !check.ok) {
     throw new ApiError(400, "name_required",
       type === "youtube_channel"

@@ -79,36 +79,6 @@ public final class DocReader {
     private static boolean bgRunning = false;
     private static boolean bgStopped = false;
 
-    // ---------- OCR sounds setting ----------
-    private static String soundToggleLabel(MainActivity act) {
-        return OcrSounds.enabled(act)
-            ? "OCR sounds: On. Tap to turn off"
-            : "OCR sounds: Off. Tap to turn on";
-    }
-
-    /** One-swipe on/off choice, applied at once on this phone.
-     *  On the intro screen and on the waiting screen itself, so
-     *  it can be silenced mid-wait without leaving the page. */
-    private static void addSoundToggle(final Ui.Screen screen,
-            final MainActivity act) {
-        final Button[] btn = new Button[1];
-        btn[0] = screen.button(soundToggleLabel(act),
-            new Ui.Action() {
-                public void run() {
-                    boolean on = !OcrSounds.enabled(act);
-                    OcrSounds.setEnabled(act, on);
-                    btn[0].setText(soundToggleLabel(act));
-                    screen.announce(on
-                        ? "OCR sounds on. A soft sound plays "
-                            + "while a page is being read with "
-                            + "OCR, and another sound when the "
-                            + "page is ready."
-                        : "OCR sounds off. Pages are still read "
-                            + "with OCR, with no waiting sound.");
-                }
-            });
-    }
-
     /** Sound key for one wait: document generation + page. */
     private static long soundKey(int generation, int pageNo) {
         return ((long) generation << 32) | (pageNo & 0xffffffffL);
@@ -149,13 +119,11 @@ public final class DocReader {
             + "reading with OCR, a quiet sound while you wait "
             + "for that page, and a sound when the page is "
             + "ready. Background loading of other pages makes "
-            + "no sound. You can turn OCR sounds off below; "
-            + "the choice is remembered on this phone.");
+            + "no sound.");
         screen.placeStatus();
         screen.button("Open a document", new Ui.Action() {
             public void run() { act.pickDocument(); }
         });
-        addSoundToggle(screen, act);
         screen.button("Back", new Ui.Action() {
             public void run() {
                 OcrSounds.cancelAny();
@@ -277,6 +245,40 @@ public final class DocReader {
                 }
             }
         }, "bcw-doc-open").start();
+    }
+
+
+    /**
+     * Model-download progress line for a reader screen: visible
+     * bar + percentage, updated on every digit change while this
+     * screen is in front. Speaks only while TalkBack focus stays
+     * on the line (Ui.ProgressLine rule); hidden when no model
+     * download is running.
+     */
+    private static void addModelProgress(final MainActivity act,
+            final Ui.Screen screen) {
+        final Ui.ProgressLine pl = screen.progressLine(
+            "Reading model download progress");
+        final android.os.Handler handler =
+            new android.os.Handler(android.os.Looper.getMainLooper());
+        final Runnable[] tick = new Runnable[1];
+        tick[0] = new Runnable() {
+            public void run() {
+                if (!act.isCurrent(screen)) return;
+                int pct = Ocr.downloadPercent();
+                if (pct >= 0) {
+                    pl.setVisible(true);
+                    pl.setPercent(pct);
+                } else {
+                    pl.setVisible(false);
+                }
+                handler.postDelayed(tick[0], 400);
+            }
+        };
+        int pct = Ocr.downloadPercent();
+        pl.setVisible(pct >= 0);
+        if (pct >= 0) pl.setPercent(pct);
+        handler.postDelayed(tick[0], 400);
     }
 
     private static String progressLine() {
@@ -595,6 +597,7 @@ public final class DocReader {
         loading.line("Page " + pageNo + " of " + doc.pages.size() + ".");
         loading.line("Reading this page with OCR, please wait.");
         loading.line(progressLine());
+        addModelProgress(act, loading);
         loading.hint("The whole document loads in the background, "
             + "one page at a time. You can go back and read ready "
             + "pages, or jump to any page and it will be read first.");
@@ -622,7 +625,6 @@ public final class DocReader {
                 act.announceCurrent("Background loading stopped.");
             }
         });
-        addSoundToggle(loading, act);
         // Back (or any navigation away) abandons the wait: the
         // loop stops and the page, when it lands, neither
         // hijacks the new screen nor plays the finish cue.
@@ -674,6 +676,7 @@ public final class DocReader {
         } else if (ocrTotal > 0) {
             screen.line("All pages are ready.");
         }
+        if (ocrTotal > 0) addModelProgress(act, screen);
         if (selection != null) {
             screen.subheading("Selected pages. Page " + pageNo
                 + ", " + (position + 1) + " of " + list.size() + " selected");

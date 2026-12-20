@@ -18,6 +18,7 @@ import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 
 /**
@@ -474,9 +475,62 @@ public final class Ui {
                 root.announceForAccessibility(message);
             }
         }
+        /**
+         * Live download progress: a visible bar plus a percentage
+         * line that is one swipe stop. The percentage updates on
+         * every digit change (no 25-percent jumps). It never
+         * announces by itself; only while TalkBack focus stays on
+         * this line does each new percentage speak.
+         */
+        public ProgressLine progressLine(String label) {
+            ProgressLine pl = new ProgressLine(act, label);
+            add(pl.box, 10);
+            return pl;
+        }
         /** Disable a button while its request runs; always re-enable. */
         public void busy(final Button btn, boolean busy) {
             btn.setEnabled(!busy);
+        }
+    }
+
+    public static final class ProgressLine {
+        final LinearLayout box;
+        private final ProgressBar bar;
+        private final TextView text;
+        private final String label;
+        private int percent = -1;
+        ProgressLine(MainActivity act, String label) {
+            this.label = label;
+            box = new LinearLayout(act);
+            box.setOrientation(LinearLayout.VERTICAL);
+            text = lineText(act, label + ": 0 percent");
+            text.setContentDescription(label + ": 0 percent");
+            box.addView(text, matchWrap(act, 0));
+            bar = new ProgressBar(act, null,
+                android.R.attr.progressBarStyleHorizontal);
+            bar.setMax(100);
+            bar.setProgress(0);
+            bar.setImportantForAccessibility(
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            box.addView(bar, matchWrap(act, 6));
+        }
+        public void setPercent(int pct) {
+            pct = Math.max(0, Math.min(100, pct));
+            if (pct == percent) return;
+            percent = pct;
+            bar.setProgress(pct);
+            String line = label + ": " + pct + " percent";
+            text.setText(line);
+            text.setContentDescription(line);
+            // Speak only while the user's TalkBack focus is on
+            // this line; never interrupt from elsewhere.
+            if (text.isAccessibilityFocused()) {
+                text.announceForAccessibility(line);
+            }
+        }
+        public int percent() { return percent; }
+        public void setVisible(boolean visible) {
+            box.setVisibility(visible ? View.VISIBLE : View.GONE);
         }
     }
 

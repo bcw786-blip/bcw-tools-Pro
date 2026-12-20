@@ -2532,9 +2532,13 @@ public final class PublicScreens {
         final Ui.Screen screen = new Ui.Screen(act, whatsapp
             ? "Add your WhatsApp group" : "Add your YouTube channel");
         screen.hint(whatsapp
-            ? "Send it for approval. An admin will check the "
-                + "name and link. It will appear in the list only "
-                + "after approval."
+            ? "Only a simple WhatsApp group is allowed here, "
+                + "without a Community. A WhatsApp Community "
+                + "link is not allowed and will not be approved. "
+                + "Send it for approval. An admin will check the "
+                + "name and link, and if it is a Community link "
+                + "the admin will remove it. It will appear in "
+                + "the list only after approval."
             : "Only your channel link is needed. The app reads "
                 + "the channel name and description from the link "
                 + "itself. An admin will check it, and it will "
@@ -2579,6 +2583,13 @@ public final class PublicScreens {
         final EditText membersField = whatsapp ? screen.field(
             "Approximate members, optional", Ui.INPUT_NUMBER,
             "Only if you know. For example, 250.") : null;
+        // A Community invite link looks exactly like a group
+        // invite link, so the sender must confirm which it is.
+        final android.widget.CheckBox confirmGroup = whatsapp
+            ? screen.check("I confirm this is a WhatsApp group "
+                + "link, not a WhatsApp Community link. "
+                + "Community links cannot be added here.", false)
+            : null;
         screen.placeStatus();
         final Button[] sendBtn = new Button[1];
         sendBtn[0] = screen.button("Send for approval", new Ui.Action() {
@@ -2603,6 +2614,24 @@ public final class PublicScreens {
                     linkBox.requestFocus();
                     return;
                 }
+                if (whatsapp && confirmGroup != null
+                        && !confirmGroup.isChecked()) {
+                    screen.err("Please confirm this is a WhatsApp "
+                        + "group link, not a WhatsApp Community "
+                        + "link. Community links cannot be added "
+                        + "here; only group invite links.");
+                    confirmGroup.requestFocus();
+                    return;
+                }
+                if (whatsapp && link.contains("whatsapp.com/channel")) {
+                    screen.err("This is a WhatsApp Channel link, "
+                        + "not a group link. This section is only "
+                        + "for WhatsApp groups. Open your group, "
+                        + "tap Invite link, and paste that group "
+                        + "link.");
+                    linkBox.requestFocus();
+                    return;
+                }
                 if (!link.startsWith("https://")
                         && !link.startsWith("http://")) {
                     screen.err("The link must start with https:// "
@@ -2613,6 +2642,10 @@ public final class PublicScreens {
                 JSONObject payload = ApiClient.body(
                     "type", type, "submittedName", name,
                     "link", link, "description", description);
+                if (whatsapp) {
+                    try { payload.put("confirmGroup", true); }
+                    catch (Exception ignored) {}
+                }
                 if (!members.isEmpty()) {
                     long n;
                     try { n = Long.parseLong(members); }
@@ -3803,7 +3836,7 @@ public final class PublicScreens {
             public void run() {
                 ApiClient.putPrefBool(act, "bcw_location_asked", true);
                 ApiClient.putPref(act, "bcw_location_choice", "declined");
-                act.continueBoot();
+                act.continueBootAfterLocation();
                 act.announceCurrent("No problem. The app will work "
                     + "normally. "
                     + "\u06a9\u0648\u0626\u06cc \u0628\u0627\u062a \u0646\u06c1\u06cc\u06ba\u06d4 \u0627\u06cc\u067e \u0645\u0639\u0645\u0648\u0644 \u06a9\u06d2 \u0645\u0637\u0627\u0628\u0642 \u0686\u0644\u06d2 \u06af\u06cc\u06d4");
@@ -3821,13 +3854,13 @@ public final class PublicScreens {
         ApiClient.putPrefBool(act, "bcw_location_asked", true);
         if (!granted) {
             ApiClient.putPref(act, "bcw_location_choice", "declined");
-            act.continueBoot();
+            act.continueBootAfterLocation();
             act.announceCurrent("No problem. The app will work normally.");
             return;
         }
         ApiClient.putPref(act, "bcw_location_choice", "granted");
         act.locationFetchStarted();
-        act.continueBoot();
+        act.continueBootAfterLocation();
         act.announceCurrent("Thank you. Finding your city, please wait.");
         fetchLocation(act);
     }

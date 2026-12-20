@@ -334,6 +334,15 @@ public class MainActivity extends Activity {
         foreground = false;
         super.onPause();
     }
+    /** Location ask answered: VPN + storage gates already passed
+     *  before the ask, so go straight to the first screen.
+     *  Re-running continueBoot() re-entered those gates, where a
+     *  dropped/overwritten proceed left the location screen
+     *  stuck until the app was closed from Recents (owner
+     *  2026-12-20). */
+    void continueBootAfterLocation() {
+        continueBootAfterVpn();
+    }
     private void continueBootAfterVpn() {
         if (bootContinued) return;
         if (!ApiClient.isAdmin()
@@ -471,6 +480,8 @@ public class MainActivity extends Activity {
             + "ask you to tap Install to finish. "
             + "\u0622\u067e \u06a9\u0627 \u0644\u0627\u06af \u0627\u0646 \u0627\u0648\u0631 \u0688\u06cc\u0679\u0627 \u0645\u062d\u0641\u0648\u0638 \u0631\u06c1\u06d2 \u06af\u0627\u06d4 \u0645\u06a9\u0645\u0644 \u06a9\u0631\u0646\u06d2 \u06a9\u06d2 \u0644\u06cc\u06d2 Android \u0622\u067e \u0633\u06d2 Install \u067e\u0631 \u0679\u06cc\u067e \u06a9\u0631\u0646\u06d2 \u06a9\u0648 \u06a9\u06c1\u06d2 \u06af\u0627\u06d4");
         screen.placeStatus();
+        updateProgress = screen.progressLine("Update download progress");
+        updateProgress.setVisible(false);
         final Button[] updateBtn = new Button[1];
         updateBtn[0] = screen.button("Update now", new Ui.Action() {
             public void run() { startUpdate(screen, updateBtn[0]); }
@@ -507,6 +518,7 @@ public class MainActivity extends Activity {
         updateGate = true;
     }
     private boolean installSettingsShown;
+    private Ui.ProgressLine updateProgress;
     private void startUpdate(final Ui.Screen screen, final Button updateBtn) {
         if (!SelfUpdater.canInstall(this)) {
             screen.err("Android needs your permission first: allow "
@@ -526,9 +538,18 @@ public class MainActivity extends Activity {
         }
         updateBtn.setEnabled(false);
         screen.info("Downloading update, please wait");
+        if (updateProgress != null) {
+            updateProgress.setVisible(true);
+            updateProgress.setPercent(0);
+        }
         SelfUpdater.downloadAndInstall(this, pendingUpdate,
             new SelfUpdater.Listener() {
                 public void onStatus(String message) { screen.info(message); }
+                public void onProgress(int percent) {
+                    if (updateProgress != null) {
+                        updateProgress.setPercent(percent);
+                    }
+                }
                 public void onError(String message) {
                     updateBtn.setEnabled(true);
                     screen.err(message + " Check your internet "

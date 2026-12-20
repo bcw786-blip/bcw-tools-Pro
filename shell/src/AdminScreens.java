@@ -60,8 +60,8 @@ public final class AdminScreens {
             "Live Voice Room: grant hosts and music permission", "0"},
         {"voiceRoomSettings",
             "Live Voice Room: seats and room settings", "0"},
-        {"cricketModeration",
-            "Live Blind Cricket Matches: see requests and record call verification. Approval is Owner only", "0"},
+        {"cricketApprove",
+            "Live Blind Cricket Matches: see requests, record call verification, and approve, reject or ask for changes", "0"},
     };
 
     private static void saveAdmin(MainActivity act, JSONObject data) {
@@ -488,7 +488,7 @@ public final class AdminScreens {
         // submissions only; waiting new users stay in Users below.
         if (ApiClient.can(act, "approveUsers")
                 || ApiClient.can(act, "communityModeration")
-                || ApiClient.can(act, "cricketModeration")) {
+                || ApiClient.can(act, "cricketApprove")) {
             addButton(act, body,
                 "Approvals, total " + pendingApprovalsTotal(stats) + " waiting",
                 new Ui.Action() {
@@ -936,7 +936,7 @@ public final class AdminScreens {
                             }
                         });
                 }
-                if (ApiClient.can(act, "cricketModeration")) {
+                if (ApiClient.can(act, "cricketApprove")) {
                     any = true;
                     addButton(act, body,
                         "Live Blind Cricket Matches requests, "
@@ -4228,10 +4228,30 @@ public final class AdminScreens {
             }
             public void onError(ApiClient.ApiException e) {
                 if (!act.isCurrent(screen)) return;
-                if (!handle401(act, e)) screen.err(e.getMessage());
+                if (handle401(act, e)) return;
+                // Never trap the owner on a loading screen: show
+                // the settings screen with last known choices so
+                // Feature control stays reachable, and say plainly
+                // that fresh settings could not load.
+                Ui.Screen fresh = settingsLoaded(act, "", "",
+                    true, false, "off", "off");
+                act.replaceCurrent(fresh);
+                fresh.err("Settings could not load fresh. "
+                    + e.getMessage()
+                    + " Feature control below still opens.");
             }
         });
         screen.placeStatus();
+        screen.button("Feature control. Tools and app features, "
+                + "on, off or hidden", new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return featureControl(act);
+                    }
+                });
+            }
+        });
         screen.button("Back", new Ui.Action() {
             public void run() { act.navBack(); }
         });
@@ -4354,7 +4374,45 @@ public final class AdminScreens {
             new android.widget.LinearLayout(act);
         body.setOrientation(android.widget.LinearLayout.VERTICAL);
         screen.add(body);
-        body.addView(Ui.loadingText(act));
+        // Paint the full list at once from the states already
+        // known on this phone; never sit on "Loading" waiting
+        // for the server (owner 2026-12-20: features did not
+        // show). Fresh states repaint only if they differ.
+        final String[] painted = {""};
+        final Ui.Action paint = new Ui.Action() {
+            public void run() {
+                StringBuilder sig = new StringBuilder();
+                for (String[] item : FeatureStates.ITEMS) {
+                    sig.append(FeatureStates.state(act, item[0]))
+                        .append(';');
+                }
+                if (sig.toString().equals(painted[0])) return;
+                painted[0] = sig.toString();
+                body.removeAllViews();
+                String group = "";
+                for (final String[] item : FeatureStates.ITEMS) {
+                    if (!item[2].equals(group)) {
+                        group = item[2];
+                        addSub(act, body, group);
+                    }
+                    final String current =
+                        FeatureStates.state(act, item[0]);
+                    addButton(act, body, item[1] + ". Status: "
+                            + FeatureStates.stateWords(current),
+                        new Ui.Action() {
+                            public void run() {
+                                act.navShow(new Ui.Factory() {
+                                    public Ui.Screen create() {
+                                        return featureStatePick(act,
+                                            item[0], item[1], current);
+                                    }
+                                });
+                            }
+                        });
+                }
+            }
+        };
+        paint.run();
         screen.placeStatus();
         screen.button("Back", new Ui.Action() {
             public void run() { act.navBack(); }
@@ -4364,37 +4422,23 @@ public final class AdminScreens {
                 public void onOk(JSONObject data) {
                     if (!act.isCurrent(screen)) return;
                     JSONObject states = ApiClient.obj(data, "featureStates");
-                    body.removeAllViews();
-                    String group = "";
-                    for (final String[] item : FeatureStates.ITEMS) {
-                        if (!item[2].equals(group)) {
-                            group = item[2];
-                            addSub(act, body, group);
-                        }
+                    for (String[] item : FeatureStates.ITEMS) {
                         String state = ApiClient.s(states, item[0]);
-                        if (!FeatureStates.ON.equals(state)
-                                && !FeatureStates.OFF.equals(state)
-                                && !FeatureStates.HIDDEN.equals(state)) {
-                            state = FeatureStates.defaultState(item[0]);
+                        if (FeatureStates.ON.equals(state)
+                                || FeatureStates.OFF.equals(state)
+                                || FeatureStates.HIDDEN.equals(state)) {
+                            ApiClient.putPref(act, "bcw_feature_"
+                                + item[0].replace(':', '_')
+                                    .replace('-', '_'), state);
                         }
-                        final String current = state;
-                        addButton(act, body, item[1] + ". Status: "
-                                + FeatureStates.stateWords(current),
-                            new Ui.Action() {
-                                public void run() {
-                                    act.navShow(new Ui.Factory() {
-                                        public Ui.Screen create() {
-                                            return featureStatePick(act,
-                                                item[0], item[1], current);
-                                        }
-                                    });
-                                }
-                            });
                     }
+                    paint.run();
                 }
                 public void onError(ApiClient.ApiException e) {
                     if (act.isCurrent(screen) && !handle401(act, e)) {
-                        screen.err(e.getMessage());
+                        screen.err("Fresh feature states could not "
+                            + "load. Showing the last known states. "
+                            + e.getMessage());
                     }
                 }
             });

@@ -593,6 +593,7 @@ const PUSH_PERMISSION_DEFAULTS = {
   communityModeration: false,
   voiceRoomModeration: false,
   cricketModeration: false,
+  cricketApprove: false,
 };
 export function adminHasPushPermission(admin, key) {
   if (!admin || admin.status !== "active") return false;

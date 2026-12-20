@@ -1685,7 +1685,7 @@ export async function cricketRequestCreate(request, env, ctx) {
     `Cricket event request ${data.eventName} by ${user.name}`,
     clientIp(request), user.id);
   try {
-    const rows = await adminTokenRows(env, "cricketModeration", "adminAlerts");
+    const rows = await adminTokenRows(env, "cricketApprove", "adminAlerts");
     await schedulePush(ctx, sendPushToTokens(env, rows, {
       kind: "admin_alert", group: "admin-alerts",
       target: "cricket-requests", chat: "", name: "Live Blind Cricket Matches",
@@ -1733,7 +1733,7 @@ function requestOut(r, isOwner) {
   };
 }
 export async function adminCricketRequests(request, env) {
-  const admin = await requirePermission(request, env, "cricketModeration");
+  const admin = await requirePermission(request, env, "cricketApprove");
   await ensureCricketTables(env);
   const rows = await all(env,
     `SELECT r.*, u.name AS requester_name, s.name AS scorer_name
@@ -1746,7 +1746,7 @@ export async function adminCricketRequests(request, env) {
     isOwner: admin.role === "owner" });
 }
 export async function adminCricketVerify(request, env, requestId) {
-  const admin = await requirePermission(request, env, "cricketModeration");
+  const admin = await requirePermission(request, env, "cricketApprove");
   await ensureCricketTables(env);
   const body = await readBody(request);
   const note = cleanString(pick(body, "note", "verificationNote"), 1000);
@@ -1765,7 +1765,9 @@ export async function adminCricketVerify(request, env, requestId) {
   return ok({ verified: true, message: "Call verification recorded." });
 }
 export async function adminCricketDecide(request, env, requestId, ctx) {
-  const owner = await requireOwner(request, env);
+  // Owner always; a team admin only with the cricketApprove
+  // right the owner granted (default off).
+  const owner = await requirePermission(request, env, "cricketApprove");
   await ensureCricketTables(env);
   const body = await readBody(request);
   const decision = cleanString(body.decision, 30).toLowerCase();
@@ -1866,7 +1868,8 @@ export async function adminCricketDecide(request, env, requestId, ctx) {
     decision, decision === "approved" ? null : reason, owner.id,
     nowIso(), eventId, nowIso(), requestId);
   await logSecurityEvent(env, `cricket_request_${decision}`,
-    `Cricket request ${row.event_name} ${decision} by Owner`,
+    `Cricket request ${row.event_name} ${decision} by ${owner.email}`
+      + (owner.role === "owner" ? " (Owner)" : " (cricket approval right)"),
     clientIp(request));
   try {
     const rows = await userTokenRows(env, row.requester_id, "approvals");

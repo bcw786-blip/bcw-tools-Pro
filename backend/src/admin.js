@@ -15,7 +15,7 @@ import {
 import {
   all, first, run, publicUser, getUserById, createSession, getSession,
   deleteUserSessions, rateLimit, logSecurityEvent, getSetting, setSetting,
-  getJsonSetting, getBoolSetting, ensureUsersGenderColumn,
+  getJsonSetting, getBoolSetting, getSettingsMap, ensureUsersGenderColumn,
   ensureUsersApprovalBlockedColumn, ensureUsersProfileColumns,
   ensureUsersEmailVerifiedColumn,
   getCommunityModes, normalizeCommunityMode, COMMUNITY_MODES,
@@ -51,8 +51,15 @@ export const PERMISSION_KEYS = [
   // grants and room settings independently.
   "voiceRoomModeration", "voiceRoomEvent", "voiceRoomRecording",
   "voiceRoomHostGrant", "voiceRoomSettings",
-  // Cricket: verify requests only; approval stays Owner-only.
+  // Cricket: legacy verify-only key kept for stored rows; the
+  // live right is cricketApprove (see below).
   "cricketModeration",
+  // Cricket approval (owner order 2026-12-20): holder may see
+  // requests, record call verification and approve / reject /
+  // ask for changes. Without it requests are not visible at
+  // all (list, count, notification), enforced server-side.
+  // Contact phone stays Owner-only regardless.
+  "cricketApprove",
 ];
 export const DEFAULT_PERMISSIONS = Object.freeze({
   viewUsers: true, approveUsers: true, blockUsers: true, copyUsers: true,
@@ -72,6 +79,7 @@ export const DEFAULT_PERMISSIONS = Object.freeze({
   voiceRoomRecording: false, voiceRoomHostGrant: false,
   voiceRoomSettings: false,
   cricketModeration: false,
+  cricketApprove: false,
   // Contact privacy: team admins see NO phone/email unless the owner
   // turns each right on separately. Owner always has both (see
   // effectivePermissions). A stored permissions JSON written before
@@ -981,41 +989,46 @@ export async function adminActivityLog(request, env, url) {
 
 export async function adminStats(request, env) {
   const me = await requirePermission(request, env, "viewUsers", "viewVisits");
-  const counts = await all(env,
-    `SELECT status, COUNT(*) AS n FROM users GROUP BY status`);
+  const today = pakistanDate();
+  // Independent counts in parallel: sequential round-trips made
+  // the dashboard/approvals refresh crawl on mobile data.
+  const [counts, visitsToday, visitsTotal, accountVisits,
+      guestVisits, tools, registeredTodayRow] = await Promise.all([
+    all(env, `SELECT status, COUNT(*) AS n FROM users GROUP BY status`),
+    first(env,
+      `SELECT COUNT(*) AS n, COUNT(DISTINCT device_id) AS devices
+       FROM visits WHERE visit_date_pk = ?`, today),
+    first(env, "SELECT COUNT(*) AS n FROM visits"),
+    // Owner's definition: a visitor is an account holder reopening
+    // the app. Guest opens are counted separately, never mixed in.
+    first(env,
+      `SELECT COUNT(*) AS n,
+         SUM(CASE WHEN visit_date_pk = ? THEN 1 ELSE 0 END) AS today
+       FROM visits WHERE user_id IS NOT NULL`, today),
+    first(env,
+      `SELECT COUNT(*) AS n,
+         SUM(CASE WHEN visit_date_pk = ? THEN 1 ELSE 0 END) AS today
+       FROM visits WHERE user_id IS NULL`, today),
+    all(env,
+      `SELECT tool, COUNT(*) AS n FROM tool_events GROUP BY tool ORDER BY n DESC LIMIT 50`),
+    first(env,
+      "SELECT COUNT(*) AS n FROM users WHERE date(created_at, '+5 hours') = ?",
+      today),
+  ]);
   const byStatus = Object.fromEntries(counts.map((r) => [r.status, r.n]));
   const total = Object.values(byStatus).reduce((a, b) => a + b, 0);
-  const today = pakistanDate();
-  const visitsToday = await first(env,
-    `SELECT COUNT(*) AS n, COUNT(DISTINCT device_id) AS devices
-     FROM visits WHERE visit_date_pk = ?`, today);
-  const visitsTotal = await first(env, "SELECT COUNT(*) AS n FROM visits");
-  // Owner's definition: a visitor is an account holder reopening the app.
-  // Guest/login-screen opens are counted separately, never mixed in.
-  const accountVisits = await first(env,
-    `SELECT COUNT(*) AS n,
-       SUM(CASE WHEN visit_date_pk = ? THEN 1 ELSE 0 END) AS today
-     FROM visits WHERE user_id IS NOT NULL`, today);
-  const guestVisits = await first(env,
-    `SELECT COUNT(*) AS n,
-       SUM(CASE WHEN visit_date_pk = ? THEN 1 ELSE 0 END) AS today
-     FROM visits WHERE user_id IS NULL`, today);
-  const tools = await all(env,
-    `SELECT tool, COUNT(*) AS n FROM tool_events GROUP BY tool ORDER BY n DESC LIMIT 50`);
   const waiting = byStatus.waiting || 0;
-  const registeredToday = (await first(env,
-    "SELECT COUNT(*) AS n FROM users WHERE date(created_at, '+5 hours') = ?",
-    today))?.n || 0;
+  const registeredToday = registeredTodayRow?.n || 0;
   // Approvals hub total: profile approvals + community submissions.
   // Waiting new users are NOT in the hub; they stay in their own
   // Users / Waiting for approval section (categories.waiting).
-  const profileCounts = await (await import("./profile.js"))
-    .pendingProfileApprovalCounts(env);
+  const [profileCounts, pendingCommunity] = await Promise.all([
+    (await import("./profile.js")).pendingProfileApprovalCounts(env),
+    (await import("./community.js")).pendingCommunityCounts(env),
+  ]);
   const pendingProfileApprovals = profileCounts.total;
   // Compatibility: bundled requests that contain a name change.
   const pendingNameChanges = profileCounts.withNameChange;
-  const pendingCommunity = await (await import("./community.js"))
-    .pendingCommunityCounts(env);
   // Unread message reports (separate admin notification kind).
   // Dynamic import: chat.js imports requirePermission from here.
   let unreadMessageReports = 0;
@@ -1037,10 +1050,14 @@ export async function adminStats(request, env) {
       .pendingEventRequestCount(env);
   } catch { /* count stays 0 */ }
   let pendingCricketRequests = 0;
-  try {
-    pendingCricketRequests = await (await import("./cricket.js"))
-      .pendingCricketRequestCount(env);
-  } catch { /* count stays 0 */ }
+  // No cricketApprove right = requests do not exist for this
+  // admin: no count in the hub total either (owner rule).
+  if (hasPermission(me, "cricketApprove")) {
+    try {
+      pendingCricketRequests = await (await import("./cricket.js"))
+        .pendingCricketRequestCount(env);
+    } catch { /* count stays 0 */ }
+  }
   return ok({
     totalUsers: total,
     registeredUsers: total,
@@ -1502,32 +1519,44 @@ export async function adminVisits(request, env, url) {
 
 export async function adminGetSettings(request, env) {
   const actor = await requirePermission(request, env, "manageSettings", "emailSettings");
-  const email = await emailStatus(env);
-  const announcementTitle = (await getSetting(env, "announcement_title", "")) || "";
-  const announcementBody = (await getSetting(env, "announcement_body", "")) || "";
+  // One batched settings read + parallel extras. This endpoint
+  // used to run ~15-20 sequential database round-trips, which on
+  // mobile data felt like the server kept disconnecting.
+  const [map, email, communityModes, featureStates, owner] =
+    await Promise.all([
+      getSettingsMap(env, ["announcement", "announcement_title",
+        "announcement_body", "email_verification_enabled",
+        "allow_vpn", "tool_visibility", "app_version"]),
+      emailStatus(env),
+      getCommunityModes(env),
+      getFeatureStates(env),
+      getOwner(env),
+    ]);
+  const announcementTitle = map.announcement_title || "";
+  const announcementBody = map.announcement_body || "";
   const emailVerificationEnabled =
-    (await getSetting(env, "email_verification_enabled", "1")) !== "0";
-  // VPN allow toggle, default false. Flag for the client only; the
-  // server does not detect VPN use.
-  const allowVpn = await getBoolSetting(env, "allow_vpn", false);
-  // Community section modes: off (visible coming soon, default) /
-  // on / hidden. Changed under the manageSettings right below.
-  const communityModes = await getCommunityModes(env);
+    (map.email_verification_enabled ?? "1") !== "0";
+  const allowVpn = ["1", "true", "yes", "on"]
+    .includes(String(map.allow_vpn || "").trim().toLowerCase());
   const communityWhatsappMode = communityModes.whatsapp_group;
   const communityYoutubeMode = communityModes.youtube_channel;
+  const parseJson = (raw, fallback) => {
+    if (raw === undefined || raw === null) return fallback;
+    try { return JSON.parse(raw); } catch { return fallback; }
+  };
   return ok({
-    announcement: (await getSetting(env, "announcement", "")) || "",
+    announcement: map.announcement || "",
     allowVpn,
     communityWhatsappMode,
     communityYoutubeMode,
     communityModes,
     settings: { announcementTitle, announcementBody, emailVerificationEnabled, allowVpn,
       communityWhatsappMode, communityYoutubeMode },
-    toolVisibility: await getJsonSetting(env, "tool_visibility", {}),
-    featureStates: await getFeatureStates(env),
+    toolVisibility: parseJson(map.tool_visibility, {}),
+    featureStates,
     email: hasPermission(actor, "emailSettings") ? email : null, // status only; key never returned
-    recoveryKeySet: Boolean((await getOwner(env))?.recovery_key_hash),
-    appVersion: await getJsonSetting(env, "app_version", null),
+    recoveryKeySet: Boolean(owner?.recovery_key_hash),
+    appVersion: parseJson(map.app_version, null),
   });
 }
 

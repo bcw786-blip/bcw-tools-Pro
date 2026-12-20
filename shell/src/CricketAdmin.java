@@ -8,10 +8,11 @@ import org.json.JSONObject;
 
 /**
  * BCW Admin side of Live Blind Cricket Matches.
- * Admins with the cricketModeration right can see requests and
- * record call verification. Final approval is Owner-only; the
- * server enforces this even if a button is shown. The requester
- * contact number is returned to the Owner only.
+ * Only the Owner and admins with the cricketApprove right can
+ * see requests, record call verification and decide; without
+ * the right the section, count and notifications do not show
+ * and the server refuses the data. The requester contact
+ * number is returned to the Owner only.
  */
 public final class CricketAdmin {
     private CricketAdmin() {}
@@ -237,10 +238,10 @@ public final class CricketAdmin {
                             });
                     }
                 });
-            if (isOwner) {
-                screen.subheading("Owner decision");
-                screen.hint("Approval is Owner only and needs call "
-                    + "verification first.");
+            if (true) {
+                screen.subheading("Decision");
+                screen.hint("Approval needs call verification "
+                    + "first.");
                 final EditText reason = screen.field(
                     "Reason for rejection or changes",
                     Ui.INPUT_MULTILINE);
@@ -250,8 +251,6 @@ public final class CricketAdmin {
                     "changes_requested", "Request changes");
                 decisionButton(act, screen, requestId, reason,
                     "rejected", "Reject request");
-            } else {
-                screen.line("Final approval is Owner only.");
             }
         }
         Cricket.backButton(act, screen);

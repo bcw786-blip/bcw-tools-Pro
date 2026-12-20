@@ -70,17 +70,15 @@ public final class OcrSounds {
         return activeKey == 0 ? BEGIN_START : BEGIN_SUPERSEDE;
     }
 
-    /** Pure: stored choice; unset means on (the default). */
+    /** Pure: sounds are always on (owner order 2026-12-20:
+     *  no on/off choice; a stored "off" from an older version
+     *  must never silence them again). */
     static boolean enabledFor(String stored) {
-        return !"off".equals(stored);
+        return true;
     }
 
     public static boolean enabled(Context ctx) {
-        try {
-            return enabledFor(ApiClient.pref(ctx, PREF_KEY));
-        } catch (Throwable t) {
-            return true;
-        }
+        return true;
     }
 
     /**
@@ -156,7 +154,8 @@ public final class OcrSounds {
                 startTrack = null;
             }
             activeKey = key;
-            if (!enabled(ctx) || !foreground) return;
+            foreground = true;
+            if (!enabled(ctx)) return;
             startTrack = playOneShotLocked(ctx, RES_START);
             startLoopLocked(ctx, key, LOOP_DELAY_MS);
         }
@@ -178,7 +177,7 @@ public final class OcrSounds {
             stopLoopLocked(LOOP_FADE_OUT_MS);
             stopOneShotLocked(startTrack, START_FADE_OUT_MS);
             startTrack = null;
-            if (success && enabled(ctx) && foreground) {
+            if (success && enabled(ctx)) {
                 finishTrack = playOneShotLocked(ctx, RES_FINISH);
             }
         }

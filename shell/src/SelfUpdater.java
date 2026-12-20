@@ -43,6 +43,8 @@ public final class SelfUpdater {
     public interface Listener {
         void onStatus(String message);
         void onError(String message);
+        /** Every percentage digit change, 0-100. */
+        default void onProgress(int percent) {}
     }
 
     /**
@@ -175,11 +177,22 @@ public final class SelfUpdater {
                 md.update(buf, 0, n);
                 total += n;
                 if (expectedSize > 0) {
-                    int percent = (int) (total * 100 / expectedSize);
-                    if (percent >= lastPercent + 25 && percent < 100) {
+                    // Every digit change reaches the progress
+                    // line (the old +25 step made it jump
+                    // 24, 49, 74...). The line itself decides
+                    // whether to speak (only when focused).
+                    int percent = (int) Math.min(100,
+                        total * 100 / expectedSize);
+                    if (percent != lastPercent) {
                         lastPercent = percent;
-                        status(act, listener,
-                            "Downloading update, " + percent + " percent done");
+                        final int pct = percent;
+                        act.runOnUiThread(new Runnable() {
+                            public void run() {
+                                if (!act.isFinishing()) {
+                                    listener.onProgress(pct);
+                                }
+                            }
+                        });
                     }
                 }
             }

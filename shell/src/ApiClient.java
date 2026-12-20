@@ -26,6 +26,7 @@ import java.util.Date;
 import java.util.Locale;
 import java.util.TimeZone;
 import java.util.HashMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.Map;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -168,7 +169,7 @@ public final class ApiClient {
     // messages) are NEVER written to disk: in-memory only for
     // this app session, gone when the app closes or logs out.
     private static final Map<String, String> MEM_CACHE =
-        new HashMap<String, String>();
+        new ConcurrentHashMap<String, String>();
 
     private static boolean diskCacheable(String path) {
         if (isAdmin()) {
@@ -291,11 +292,46 @@ public final class ApiClient {
         new Thread(new Runnable() {
             public void run() {
                 try {
-                    final JSONObject data = request(act, method, path, body, auth);
+                    // A single dropped connection must not read as
+                    // "could not reach the server": safe GETs retry
+                    // twice with a short pause (owner 2026-12-20,
+                    // intermittent disconnects). Writes never retry
+                    // blindly, so nothing can be sent twice.
+                    JSONObject data = null;
+                    ApiException lastError = null;
+                    int attempts = "GET".equals(method) ? 3 : 1;
+                    for (int attempt = 0; attempt < attempts; attempt++) {
+                        try {
+                            data = request(act, method, path, body, auth);
+                            lastError = null;
+                            break;
+                        } catch (ApiException e) {
+                            lastError = e;
+                            if (e.status != 0
+                                    || attempt == attempts - 1) break;
+                            try {
+                                Thread.sleep(attempt == 0 ? 600 : 1500);
+                            } catch (InterruptedException ignored) {}
+                        }
+                    }
+                    if (lastError != null) throw lastError;
+                    if (!"GET".equals(method)) {
+                        // A write can change counts/states: drop
+                        // remembered copies so Approvals and
+                        // Feature control never repaint stale
+                        // numbers after an approve/change.
+                        MEM_CACHE.remove("/api/admin/stats");
+                        MEM_CACHE.remove("/api/admin/settings");
+                        MEM_CACHE.remove(
+                            "/api/admin/profile-approvals");
+                        MEM_CACHE.remove(
+                            "/api/admin/cricket/requests");
+                    }
+                    final JSONObject result = data;
                     act.runOnUiThread(new Runnable() {
                         public void run() {
                             if (act.isFinishing()) return;
-                            try { cb.onOk(data); }
+                            try { cb.onOk(result); }
                             catch (Throwable t) {
                                 android.util.Log.e("BCW",
                                     "screen update failed", t);
@@ -340,6 +376,8 @@ public final class ApiClient {
                     catch (Throwable t) {
                         android.util.Log.e("BCW",
                             "screen update failed", t);
+                        act.announceCurrent("Something did not "
+                            + "finish. Please try again.");
                     }
                 }
             });
@@ -503,7 +541,11 @@ public final class ApiClient {
             throw new ApiException(0, "network",
                 "Could not reach the server. Check your internet and try again.", null);
         } finally {
-            if (c != null) c.disconnect();
+            // No disconnect() here: the response was fully read,
+            // so the connection returns to the pool and the next
+            // request reuses it instead of a fresh TLS handshake
+            // every time (slow, and each handshake is another
+            // chance to drop on mobile data).
         }
     }
 

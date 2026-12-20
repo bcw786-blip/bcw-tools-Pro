@@ -47,19 +47,26 @@ function withCors(response, request, env) {
 // ---------- Public settings / health ----------
 
 async function publicSettings(env) {
-  const communityModes = await getCommunityModes(env);
+  const [communityModes, announcement, toolVisibility, allowVpn,
+      featureStates] = await Promise.all([
+    getCommunityModes(env),
+    getSetting(env, "announcement", ""),
+    getJsonSetting(env, "tool_visibility", {}),
+    getBoolSetting(env, "allow_vpn", false),
+    getFeatureStates(env),
+  ]);
   return ok({
-    announcement: (await getSetting(env, "announcement", "")) || "",
-    toolVisibility: await getJsonSetting(env, "tool_visibility", {}),
+    announcement: announcement || "",
+    toolVisibility,
     // Owner toggle (Admin settings), default false. Client-facing flag
     // only; the server does not detect VPN use.
-    allowVpn: await getBoolSetting(env, "allow_vpn", false),
+    allowVpn,
     // Community section modes: off (visible coming soon, default) /
     // on (submissions open) / hidden (section not shown).
     communityWhatsappMode: communityModes.whatsapp_group,
     communityYoutubeMode: communityModes.youtube_channel,
     communityModes,
-    featureStates: await getFeatureStates(env),
+    featureStates,
     // Push: only whether FCM is set up on the server (never secret
     // values). Periodic checks may stop only when this is true AND
     // this device's token is registered (POST /api/push/status).

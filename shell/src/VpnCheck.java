@@ -37,6 +37,7 @@ public final class VpnCheck {
             + "\u062c\u0627 \u0633\u06a9\u06cc\u06ba\u06d4";
 
     private static boolean gateInFlight;
+    private static Runnable queuedProceed;
 
     /** True when the active network goes through a VPN transport. */
     public static boolean isVpnActive(Context ctx) {
@@ -95,21 +96,34 @@ public final class VpnCheck {
             proceed.run();
             return;
         }
-        if (gateInFlight) return;
+        if (gateInFlight) {
+            // Never drop the caller's proceed: boot would hang
+            // on whatever screen is showing.
+            queuedProceed = proceed;
+            return;
+        }
         gateInFlight = true;
         ApiClient.get(act, "/api/settings", false, new ApiClient.Callback() {
             public void onOk(JSONObject data) {
                 gateInFlight = false;
                 cacheFromSettings(act, data);
                 if (act.isFinishing()) return;
-                if (cachedAllowVpn(act)) proceed.run();
-                else showBlockScreen(act);
+                if (cachedAllowVpn(act)) {
+                    proceed.run();
+                    Runnable queued = queuedProceed;
+                    queuedProceed = null;
+                    if (queued != null && queued != proceed) queued.run();
+                } else showBlockScreen(act);
             }
             public void onError(ApiClient.ApiException e) {
                 gateInFlight = false;
                 if (act.isFinishing()) return;
-                if (cachedAllowVpn(act)) proceed.run();
-                else showBlockScreen(act);
+                if (cachedAllowVpn(act)) {
+                    proceed.run();
+                    Runnable queued = queuedProceed;
+                    queuedProceed = null;
+                    if (queued != null && queued != proceed) queued.run();
+                } else showBlockScreen(act);
             }
         });
     }

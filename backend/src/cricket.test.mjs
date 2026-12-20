@@ -98,7 +98,7 @@ sqlite.prepare(`INSERT INTO admins
 sqlite.prepare(`INSERT INTO admins
   (id,email,password_hash,role,created_at,permissions)
   VALUES ('cricketadmin','cricket@gmail.com','x','admin',?,?)`)
-  .run(now, JSON.stringify({ cricketModeration: true }));
+  .run(now, JSON.stringify({ cricketApprove: true }));
 sqlite.prepare(`INSERT INTO admins
   (id,email,password_hash,role,created_at,permissions)
   VALUES ('plainadmin','plain@gmail.com','x','admin',?,?)`)
@@ -227,8 +227,8 @@ assert.equal(r.json.requests[0].contactPhone, "Hidden (Owner only)");
 r = await call("GET", "/api/admin/cricket/requests", { as: "owner1" });
 assert.equal(r.json.requests[0].contactPhone, "+923001234567");
 
-// Approval before call verification is refused; team admin cannot
-// approve at all.
+// Approval before call verification is refused; an admin without
+// the cricket approve right cannot see or decide requests.
 r = await call("POST", `/api/admin/cricket/requests/${requestId}/decide`,
   { as: "owner1", body: { decision: "approved" } });
 assert.equal(r.status, 409);
@@ -238,11 +238,15 @@ r = await call("POST", `/api/admin/cricket/requests/${requestId}/verify`,
     body: { note: "Called organiser; match, teams and scorer verified." } });
 assert.equal(r.status, 200);
 r = await call("POST", `/api/admin/cricket/requests/${requestId}/decide`,
-  { as: "cricketadmin", body: { decision: "approved" } });
-assert.equal(r.status, 403, "approval Owner only");
+  { as: "plainadmin", body: { decision: "approved" } });
+assert.equal(r.status, 403, "no right, no decision");
+r = await call("GET", "/api/admin/stats", { as: "plainadmin" });
+assert.equal(r.json.pendingCricketRequests, 0,
+  "no right, no approvals count");
 r = await call("POST", `/api/admin/cricket/requests/${requestId}/decide`,
-  { as: "owner1", body: { decision: "approved" } });
-assert.equal(r.status, 200, JSON.stringify(r.json));
+  { as: "cricketadmin", body: { decision: "approved" } });
+assert.equal(r.status, 200, "right holder may approve: " +
+  JSON.stringify(r.json));
 const eventId = r.json.eventId;
 assert.ok(eventId);
 r = await call("POST", `/api/admin/cricket/requests/${requestId}/decide`,
