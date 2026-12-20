@@ -201,9 +201,9 @@ public final class CashReader {
         // Owner approval of the exact sounds is pending; they are
         // in this build so he can test them in place.
         SoundPool soundPool;
-        int guideSound, foundSound, notFoundSound;
+        int guideSound, foundSound;
+        int guideStream;
         long lastGuideSoundAt;
-        long lastNotFoundAt;
         float lastBrightness = -1;
         float lastSharpness;
 
@@ -703,6 +703,7 @@ public final class CashReader {
                 ort = null;
             }
             modelReady = false;
+            stopGuidance();
             if (soundPool != null) {
                 soundPool.release();
                 soundPool = null;
@@ -712,7 +713,7 @@ public final class CashReader {
         void initSounds() {
             try {
                 AudioAttributes attrs = new AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                     .build();
                 soundPool = new SoundPool.Builder()
@@ -722,8 +723,6 @@ public final class CashReader {
                     R.raw.bcw_cash_guide, 1);
                 foundSound = soundPool.load(act,
                     R.raw.bcw_cash_success, 1);
-                notFoundSound = soundPool.load(act,
-                    R.raw.bcw_cash_notfound, 1);
             } catch (Throwable ignored) {}
         }
 
@@ -736,37 +735,45 @@ public final class CashReader {
             } catch (Throwable t) { return false; }
         }
 
-        /** Guidance: as the note gets clearer (confidence rises)
-         *  the tick gets faster and higher. Quiet, short, and
-         *  never over a TalkBack announcement of the value. */
+        /** Guidance loop (owner-approved sound2): one seamless
+         *  loop while a note is being scanned; as it gets
+         *  clearer the loop rises in pitch and volume. Stops
+         *  when the note is found or removed. Only two Cash
+         *  sounds: guidance and found. No not-found sound.
+         *  Media stream, clearly audible level. */
         void guidanceSound(float conf) {
-            long now = System.currentTimeMillis();
-            long interval = conf >= 0.8f ? 350
-                : conf >= 0.6f ? 600 : 1000;
-            if (now - lastGuideSoundAt < interval) return;
-            lastGuideSoundAt = now;
-            if (silentOrVibrate()) { vibrate(25); return; }
-            if (soundPool != null && guideSound > 0) {
-                float rate = 0.85f + conf * 0.5f;
-                soundPool.play(guideSound, 0.35f, 0.35f, 1, 0,
-                    Math.min(1.6f, rate));
+            if (silentOrVibrate()) {
+                long now = System.currentTimeMillis();
+                if (now - lastGuideSoundAt >= 700) {
+                    lastGuideSoundAt = now;
+                    vibrate(25);
+                }
+                return;
             }
+            if (soundPool == null || guideSound <= 0) return;
+            float rate = Math.min(1.6f, 0.85f + conf * 0.55f);
+            float vol = 0.45f + conf * 0.45f;
+            if (guideStream == 0) {
+                guideStream = soundPool.play(guideSound, vol, vol,
+                    1, -1, rate);
+            } else {
+                soundPool.setRate(guideStream, rate);
+                soundPool.setVolume(guideStream, vol, vol);
+            }
+        }
+
+        void stopGuidance() {
+            if (soundPool != null && guideStream != 0) {
+                soundPool.stop(guideStream);
+            }
+            guideStream = 0;
         }
 
         void foundSound() {
+            stopGuidance();
             if (silentOrVibrate()) { vibrate(120); return; }
             if (soundPool != null && foundSound > 0) {
-                soundPool.play(foundSound, 0.7f, 0.7f, 1, 0, 1f);
-            }
-        }
-
-        void notFoundSound() {
-            long now = System.currentTimeMillis();
-            if (now - lastNotFoundAt < 6000) return;
-            lastNotFoundAt = now;
-            if (silentOrVibrate()) { vibrate(60); return; }
-            if (soundPool != null && notFoundSound > 0) {
-                soundPool.play(notFoundSound, 0.4f, 0.4f, 1, 0, 1f);
+                soundPool.play(foundSound, 0.9f, 0.9f, 1, 0, 1f);
             }
         }
 
@@ -999,7 +1006,7 @@ public final class CashReader {
             if (conf >= 0.45f) guidanceSound(conf);
             if (conf < 0.55f) {
                 lowFrames++;
-                if (lowFrames == 8) notFoundSound();
+                if (lowFrames >= 6) stopGuidance();
                 if (lowFrames >= 4) {
                     waitingRemoval = false;
                     if (lastAnnounced != -1 && !counting) {
