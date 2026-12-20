@@ -752,5 +752,28 @@ export async function notifyAppUpdate(env, { app, version = "", title, message }
   }, { ttl: "604800s", collapseKey: "bcw-app-update", ...opts });
 }
 
+
+/** Test update notice to one newly-made tester (owner 2026-12-20):
+ *  they get the current testers-stage update at once, not next time. */
+export async function notifyTestUpdateToUser(env, { userId, version = "" }, opts = {}) {
+  await ensurePushTables(env);
+  const rows = await all(env,
+    `SELECT t.id, t.token FROM push_tokens t
+      LEFT JOIN push_preferences p
+        ON p.owner_type = t.owner_type AND p.owner_id = t.owner_id
+        AND p.app = t.app
+      WHERE t.app = 'public' AND t.owner_type = 'user'
+        AND t.owner_id = ? AND ${prefClause("updates")}`,
+    String(userId));
+  return sendPushToTokens(env, rows, {
+    kind: "app_update", group: "app-update", target: "update",
+    name: "BCW test update",
+    message: version
+      ? `You are now a BCW update tester. Test version ${version} is ready. Open the app to update.`
+      : "You are now a BCW update tester. A test update is ready. Open the app to update.",
+    title: "BCW test update", version, createdAt: nowIso(), app: "public",
+  }, { ttl: "604800s", collapseKey: "bcw-app-update", ...opts });
+}
+
 // Presence columns ride along with push setup in a few places.
 export { ensurePresenceColumns };

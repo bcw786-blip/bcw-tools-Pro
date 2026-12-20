@@ -31,7 +31,7 @@ import {
   presenceOut, touchAdminPresence, ensurePresenceColumns,
 } from "./presence.js";
 import {
-  notifyUserApproval, notifyAppUpdate, schedulePush, pushStatus,
+  notifyUserApproval, notifyAppUpdate, notifyTestUpdateToUser, schedulePush, pushStatus,
 } from "./push.js";
 
 function adminEmail(env) {
@@ -2023,7 +2023,15 @@ export async function adminSetTester(request, env) {
   await setSetting(env, "update_testers", JSON.stringify(ids));
   await logSecurityEvent(env, make ? "update_tester_added" : "update_tester_removed",
     user.email || "", clientIp(request));
-  return ok({ userId, isTester: make, name: user.name || "",
+  let push = null;
+  if (make) {
+    const info = await getJsonSetting(env, "apk_info_public", null) || {};
+    if (info.stage === "testers") {
+      push = await notifyTestUpdateToUser(env,
+        { userId, version: info.versionName || "" });
+    }
+  }
+  return ok({ userId, isTester: make, name: user.name || "", push,
     message: make ? `${user.name || user.email} is now an update tester. Test updates will go to them.`
       : `${user.name || user.email} is no longer an update tester.` });
 }
