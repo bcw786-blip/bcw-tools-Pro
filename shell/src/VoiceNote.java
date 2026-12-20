@@ -47,6 +47,27 @@ public final class VoiceNote {
 
     static final long MAX_DURATION_MS = 120_000L; // 2 minutes
     static final long MAX_BYTES = 1024L * 1024L; // about 1 MB
+    // Owner/Admin-tagged: no 2-minute or daily limit anywhere
+    // (owner order 2026-12-20); only a high technical ceiling
+    // (1 hour / about 16 MB stored audio) remains.
+    static final long ADMIN_MAX_DURATION_MS = 3_600_000L;
+    static final long ADMIN_MAX_BYTES = 16L * 1024L * 1024L;
+
+    private boolean unlimited() {
+        return ApiClient.isAdmin()
+            || FeatureStates.adminTagged(act);
+    }
+    private long maxDurationMs() {
+        return unlimited() ? ADMIN_MAX_DURATION_MS
+            : MAX_DURATION_MS;
+    }
+    private long maxBytes() {
+        return unlimited() ? ADMIN_MAX_BYTES : MAX_BYTES;
+    }
+    private String limitText() {
+        return unlimited() ? "No time limit for the Admin team. "
+            : "Maximum 2 minutes. ";
+    }
 
     private final MainActivity act;
     private final Ui.Screen screen;
@@ -131,20 +152,19 @@ public final class VoiceNote {
             ? "Voice note (optional)" : "Voice note");
         screen.hint(attachment
             ? "You can also record a voice note to send with your "
-                + "report. It goes only to the admin team, never "
-                + "to public chat. Maximum 2 minutes. Tap Record "
+                + "report. It goes only to the admin team. Tap Record "
                 + "voice note, speak, then tap Send report to "
                 + "admin team above: recording stops and your "
                 + "report sends with the voice note. Cancel "
                 + "recording is next to Send report. "
-                + "\u0622\u067e \u0627\u067e\u0646\u06cc \u0631\u067e\u0648\u0631\u0679 \u06a9\u06d2 \u0633\u0627\u062a\u06be \u0648\u0627\u0626\u0633 \u0646\u0648\u0679 \u0628\u06be\u06cc \u0628\u06be\u06cc\u062c \u0633\u06a9\u062a\u06d2 \u06c1\u06cc\u06ba\u06d4 \u06cc\u06c1 \u0635\u0631\u0641 \u0627\u06cc\u0688\u0645\u0646 \u0679\u06cc\u0645 \u06a9\u0648 \u062c\u0627\u0626\u06d2 \u06af\u0627\u060c Public chat \u0645\u06cc\u06ba \u06a9\u0628\u06be\u06cc \u0646\u06c1\u06cc\u06ba\u06d4 \u0632\u06cc\u0627\u062f\u06c1 \u0633\u06d2 \u0632\u06cc\u0627\u062f\u06c1 2 \u0645\u0646\u0679\u06d4 Record voice note \u067e\u0631 \u0679\u06cc\u067e \u06a9\u0631\u06cc\u06ba\u060c \u0628\u0648\u0644\u06cc\u06ba\u060c \u067e\u06be\u0631 \u0627\u0648\u067e\u0631 Send report to admin team \u067e\u0631 \u0679\u06cc\u067e \u06a9\u0631\u06cc\u06ba\u06d4"
-            : "Maximum 2 minutes. Tap "
+                + "\u0622\u067e \u0627\u067e\u0646\u06cc \u0631\u067e\u0648\u0631\u0679 \u06a9\u06d2 \u0633\u0627\u062a\u06be \u0648\u0627\u0626\u0633 \u0646\u0648\u0679 \u0628\u06be\u06cc \u0628\u06be\u06cc\u062c \u0633\u06a9\u062a\u06d2 \u06c1\u06cc\u06ba\u06d4 Record voice note \u067e\u0631 \u0679\u06cc\u067e \u06a9\u0631\u06cc\u06ba\u060c \u0628\u0648\u0644\u06cc\u06ba\u060c \u067e\u06be\u0631 \u0627\u0648\u067e\u0631 Send report to admin team \u067e\u0631 \u0679\u06cc\u067e \u06a9\u0631\u06cc\u06ba\u06d4"
+            : voice.limitText() + "Tap "
                 + "Record voice note, speak, then tap Send voice "
                 + "note: it stops and sends at once. Or press "
                 + "and hold Record voice note and release to "
                 + "send; with TalkBack, double-tap and hold, "
                 + "then release. Cancel recording is next to Send. "
-                + "\u0648\u0627\u0626\u0633 \u0646\u0648\u0679\u0633 \u0635\u0631\u0641 \u0627\u06cc\u0688\u0645\u0646 \u0679\u06cc\u0645 \u06a9\u0648 \u062c\u0627\u062a\u06d2 \u06c1\u06cc\u06ba\u060c Public chat \u0645\u06cc\u06ba \u06a9\u0628\u06be\u06cc \u0646\u06c1\u06cc\u06ba\u06d4 \u0632\u06cc\u0627\u062f\u06c1 \u0633\u06d2 \u0632\u06cc\u0627\u062f\u06c1 2 \u0645\u0646\u0679\u06d4 Record voice note \u067e\u0631 \u0679\u06cc\u067e \u06a9\u0631\u06cc\u06ba\u060c \u0628\u0648\u0644\u06cc\u06ba\u060c \u067e\u06be\u0631 Send voice note \u067e\u0631 \u0679\u06cc\u067e \u06a9\u0631\u06cc\u06ba\u061b \u0631\u06cc\u06a9\u0627\u0631\u0688\u0646\u06af \u0631\u06a9 \u06a9\u0631 \u0641\u0648\u0631\u0627\u064b \u0628\u06be\u06cc\u062c \u062f\u06cc \u062c\u0627\u0626\u06d2 \u06af\u06cc\u06d4 Cancel recording \u0627\u0633 \u06a9\u06d2 \u0633\u0627\u062a\u06be \u06c1\u06d2\u06d4");
+                + "Record voice note \u067e\u0631 \u0679\u06cc\u067e \u06a9\u0631\u06cc\u06ba\u060c \u0628\u0648\u0644\u06cc\u06ba\u060c \u067e\u06be\u0631 Send voice note \u067e\u0631 \u0679\u06cc\u067e \u06a9\u0631\u06cc\u06ba\u061b \u0631\u06cc\u06a9\u0627\u0631\u0688\u0646\u06af \u0631\u06a9 \u06a9\u0631 \u0641\u0648\u0631\u0627\u064b \u0628\u06be\u06cc\u062c \u062f\u06cc \u062c\u0627\u0626\u06d2 \u06af\u06cc\u06d4 Cancel recording \u0627\u0633 \u06a9\u06d2 \u0633\u0627\u062a\u06be \u06c1\u06d2\u06d4");
         voice.statusLine = screen.line("No voice note recorded yet.");
         voice.statusLine.setAccessibilityLiveRegion(
             View.ACCESSIBILITY_LIVE_REGION_NONE);
@@ -245,12 +265,16 @@ public final class VoiceNote {
             return false;
         }
         if (hasAttachment()
-                && (durationMs > MAX_DURATION_MS + 2000
-                    || recordingFile.length() > MAX_BYTES)) {
-            screen.err("Voice note is too large. Maximum 2 minutes "
-                + "and about 1 MB. Please record a shorter voice "
-                + "note, or delete it and send your report without "
-                + "one.");
+                && (durationMs > maxDurationMs() + 2000
+                    || recordingFile.length() > maxBytes())) {
+            screen.err(unlimited()
+                ? "Voice note is longer than the 1 hour "
+                    + "technical limit. Please send it in two "
+                    + "parts."
+                : "Voice note is too large. Maximum 2 minutes "
+                    + "and about 1 MB. Please record a shorter "
+                    + "voice note, or delete it and send your "
+                    + "report without one.");
             return false;
         }
         return true;
@@ -585,8 +609,8 @@ public final class VoiceNote {
             rec.setAudioEncodingBitRate(24000);
             rec.setAudioSamplingRate(16000);
             rec.setAudioChannels(1);
-            rec.setMaxDuration((int) MAX_DURATION_MS);
-            rec.setMaxFileSize(MAX_BYTES);
+            rec.setMaxDuration((int) maxDurationMs());
+            rec.setMaxFileSize(maxBytes());
             rec.setOutputFile(file.getAbsolutePath());
             rec.setOnInfoListener(new MediaRecorder.OnInfoListener() {
                 public void onInfo(MediaRecorder mr, int what,
@@ -600,8 +624,10 @@ public final class VoiceNote {
                         } else {
                             stopRecording(true);
                             screen.announce("Voice note reached the "
-                                + "2 minute limit and recording stopped. "
-                                + "Tap " + sendLabel() + " to send it.");
+                                + (unlimited() ? "1 hour technical "
+                                    + "limit" : "2 minute limit")
+                                + " and recording stopped. Tap "
+                                + sendLabel() + " to send it.");
                         }
                     }
                 }
@@ -660,7 +686,7 @@ public final class VoiceNote {
         holdCancelArmed = false;
         startedAt = System.currentTimeMillis();
         statusLine.setText("Recording voice note, 0 seconds. "
-            + "Maximum 2 minutes. " + (hold
+            + limitText() + (hold
                 ? "Release to send, or slide away and release "
                     + "to cancel."
                 : "Tap " + sendLabel()
@@ -674,18 +700,20 @@ public final class VoiceNote {
                 long elapsed = System.currentTimeMillis() - startedAt;
                 statusLine.setText("Recording voice note, "
                     + durationText(elapsed)
-                    + ". Maximum 2 minutes. " + (holdMode
+                    + ". " + limitText() + (holdMode
                         ? "Release to send."
                         : "Tap " + sendLabel()
                             + " to stop and send."));
-                if (elapsed >= MAX_DURATION_MS) {
+                if (elapsed >= maxDurationMs()) {
                     if (holdMode) {
                         releaseHold();
                     } else {
                         stopRecording(true);
                         screen.announce("Voice note reached the "
-                            + "2 minute limit and recording stopped. "
-                            + "Tap " + sendLabel() + " to send it.");
+                            + (unlimited() ? "1 hour technical "
+                                + "limit" : "2 minute limit")
+                            + " and recording stopped. Tap "
+                            + sendLabel() + " to send it.");
                     }
                     return;
                 }
@@ -753,8 +781,8 @@ public final class VoiceNote {
             }
             return false;
         }
-        if (durationMs > MAX_DURATION_MS) {
-            durationMs = MAX_DURATION_MS;
+        if (durationMs > maxDurationMs()) {
+            durationMs = maxDurationMs();
         }
         paint();
         if (announceResult) {
@@ -845,10 +873,15 @@ public final class VoiceNote {
             screen.err("Record a voice note first, then send it.");
             return;
         }
-        if (durationMs > MAX_DURATION_MS + 2000
-                || recordingFile.length() > MAX_BYTES) {
-            screen.err("Voice note is too large. Maximum 2 minutes "
-                + "and about 1 MB. Please record a shorter voice note.");
+        if (durationMs > maxDurationMs() + 2000
+                || recordingFile.length() > maxBytes()) {
+            screen.err(unlimited()
+                ? "Voice note is longer than the 1 hour "
+                    + "technical limit. Please send it in two "
+                    + "parts."
+                : "Voice note is too large. Maximum 2 minutes "
+                    + "and about 1 MB. Please record a shorter "
+                    + "voice note.");
             return;
         }
         final byte[] bytes;

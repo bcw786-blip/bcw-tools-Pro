@@ -47,6 +47,12 @@ export const VOICE_MAX_BYTES = 1024 * 1024; // about 1 MB decoded
 // the admin team are capped by count and by total stored size.
 export const VOICE_DAILY_MAX_COUNT = 20;
 export const VOICE_DAILY_MAX_BYTES = 10 * 1024 * 1024; // 10 MB/day
+// Owner/Admin-tagged: NO 2-minute limit and NO daily limit
+// anywhere voice is available (owner order 2026-12-20). Only a
+// high technical ceiling remains so one stored audio row stays
+// manageable; it is disclosed to the owner, never silent.
+export const ADMIN_VOICE_MAX_DURATION_MS = 60 * 60_000; // 1 hour
+export const ADMIN_VOICE_MAX_BYTES = 16 * 1024 * 1024;
 // Voice audio retention: blobs older than this are removed on
 // thread access (see cleanupOldVoiceAudio).
 export const VOICE_RETENTION_DAYS = 90;
@@ -76,21 +82,23 @@ async function storeVoiceAudio(env,id,voice){
   }
   return{key:null,base64:voice.audioBase64 || bytesToB64(bytes)};
 }
-async function readVoiceUpload(request){
+async function readVoiceUpload(request,unlimited=false){
   const type=(request.headers.get("content-type")||"").toLowerCase();
   if(type.includes("audio/")){
     const bytes=new Uint8Array(await request.arrayBuffer());
     const durationMs=Math.round(Number(request.headers.get("x-bcw-voice-duration-ms")||0));
     if(!bytes.length) throw new ApiError(400,"voice_required","Record a voice note first, then send it.");
     if(!Number.isFinite(durationMs)||durationMs<=0) throw new ApiError(400,"voice_duration_invalid","Voice note length could not be read. Please record it again.");
-    if(durationMs>VOICE_MAX_DURATION_MS+2000) throw new ApiError(400,"voice_too_long","Voice note is too long. Maximum 2 minutes.");
-    if(bytes.length>VOICE_MAX_BYTES) throw new ApiError(400,"voice_too_large","Voice note is too large. Maximum about 1 MB.");
+    const maxDur=unlimited?ADMIN_VOICE_MAX_DURATION_MS:VOICE_MAX_DURATION_MS;
+    const maxBytes=unlimited?ADMIN_VOICE_MAX_BYTES:VOICE_MAX_BYTES;
+    if(durationMs>maxDur+2000) throw new ApiError(400,"voice_too_long",unlimited?"Voice note is longer than the 1 hour technical limit. Please send it in two parts.":"Voice note is too long. Maximum 2 minutes.");
+    if(bytes.length>maxBytes) throw new ApiError(400,"voice_too_large",unlimited?"Voice note is larger than the technical storage limit. Please send it in two parts.":"Voice note is too large. Maximum about 1 MB.");
     let mime=type.split(";")[0].trim();
     if(mime==="audio/x-m4a"||mime==="audio/m4a")mime="audio/mp4";
     if(!VOICE_MIME_TYPES.includes(mime)) throw new ApiError(400,"voice_type_invalid","Voice note format is not supported.");
     return {audioBytes:bytes,mime,durationMs,sizeBytes:bytes.length,caption:""};
   }
-  return cleanVoice(await readBody(request,1_700_000));
+  return cleanVoice(await readBody(request,unlimited?24_000_000:1_700_000),unlimited);
 }
 async function deleteVoiceObjects(env,keys){
   if(!env.BCW_FILES)return;
@@ -409,7 +417,7 @@ export async function publicChatVoiceSend(request, env, ctx) {
   const [, muted, voice] = await Promise.all([
     assertFeatureOn(env, "public-chat", "Public chat", user.id),
     isMuted(env, user.id),
-    readVoiceUpload(request),
+    readVoiceUpload(request, true),
     rateLimit(env, `chat-public-voice:${user.id}`, 15, 60),
   ]);
   if (muted) {
@@ -519,7 +527,9 @@ export async function publicChatReport(request, env, messageId, ctx) {
         + "کی رپورٹ پہلے ہی کر چکے ہیں۔",
     });
   }
-  const body = await readBody(request, 1_700_000);
+  const unlimited = Boolean(await linkedAdminRole(env, user));
+  const body = await readBody(request,
+    unlimited ? 24_000_000 : 1_700_000);
   const reason = cleanString(
     pick(body, "reason", "body", "text", "message"),
     CHAT_MAX_LENGTH + 1);
@@ -538,10 +548,10 @@ export async function publicChatReport(request, env, messageId, ctx) {
   // Reuse the voice-note validation (format, 2 minutes, about
   // 1 MB); the reason rides along as its caption.
   const voice = hasVoice
-    ? cleanVoice({ ...body, body: reason }) : null;
+    ? cleanVoice({ ...body, body: reason }, unlimited) : null;
   await rateLimit(env, `chat-report:${user.id}`,
     REPORT_HOURLY_MAX, 3600);
-  if (voice) {
+  if (voice && !unlimited) {
     await assertVoiceDailyLimit(env, user.id, voice.sizeBytes);
   }
   const authorName = target.name || "Member";
@@ -665,7 +675,7 @@ export async function unreadReportCount(env) {
 }
 
 /** Validate a voice-note upload body; plain errors over the limits. */
-function cleanVoice(body) {
+function cleanVoice(body, unlimited = false) {
   const audioBase64 = String(
     pick(body, "audioBase64", "audio_base64", "audio") ?? "")
     .replace(/\s+/g, "");
@@ -680,11 +690,15 @@ function cleanVoice(body) {
     throw new ApiError(400, "voice_duration_invalid",
       "Voice note length could not be read. Please record it again.");
   }
-  if (durationMs > VOICE_MAX_DURATION_MS + 2000) {
-    throw new ApiError(400, "voice_too_long",
-      "Voice note is too long. Maximum 2 minutes. "
-      + "Please record a shorter voice note. وائس نوٹ بہت لمبا "
-      + "ہے۔ زیادہ سے زیادہ 2 منٹ کا وائس نوٹ ریکارڈ کریں۔");
+  if (durationMs > (unlimited
+        ? ADMIN_VOICE_MAX_DURATION_MS : VOICE_MAX_DURATION_MS)
+      + 2000) {
+    throw new ApiError(400, "voice_too_long", unlimited
+      ? "Voice note is longer than the 1 hour technical limit. "
+        + "Please send it in two parts."
+      : "Voice note is too long. Maximum 2 minutes. "
+        + "Please record a shorter voice note. وائس نوٹ بہت لمبا "
+        + "ہے۔ زیادہ سے زیادہ 2 منٹ کا وائس نوٹ ریکارڈ کریں۔");
   }
   let mime = cleanString(
     pick(body, "mimeType", "audioMime", "mime") ?? "audio/mp4", 60)
@@ -702,11 +716,14 @@ function cleanVoice(body) {
   const padding = audioBase64.endsWith("==") ? 2
     : audioBase64.endsWith("=") ? 1 : 0;
   const sizeBytes = (audioBase64.length / 4) * 3 - padding;
-  if (sizeBytes > VOICE_MAX_BYTES) {
-    throw new ApiError(400, "voice_too_large",
-      "Voice note is too large. Maximum about 1 MB, "
-      + "up to 2 minutes. Please record a shorter voice note. "
-      + "وائس نوٹ بہت بڑا ہے۔ چھوٹا وائس نوٹ ریکارڈ کریں۔");
+  if (sizeBytes > (unlimited
+        ? ADMIN_VOICE_MAX_BYTES : VOICE_MAX_BYTES)) {
+    throw new ApiError(400, "voice_too_large", unlimited
+      ? "Voice note is larger than the technical storage limit. "
+        + "Please send it in two parts."
+      : "Voice note is too large. Maximum about 1 MB, "
+        + "up to 2 minutes. Please record a shorter voice note. "
+        + "وائس نوٹ بہت بڑا ہے۔ چھوٹا وائس نوٹ ریکارڈ کریں۔");
   }
   // Optional caption text, same limit as a text message.
   let caption = "";
@@ -1140,13 +1157,16 @@ async function assertVoiceDailyLimit(env, userId, sizeBytes) {
 export async function adminThreadVoiceSend(request, env, ctx) {
   const { user } = await requireApprovedUser(request, env);
   await ensureChatTables(env);
+  const unlimited = Boolean(await linkedAdminRole(env, user));
   const [, , , voice] = await Promise.all([
     assertFeatureOn(env, "message-admin-team", "Message Admin team", user.id),
     assertAdminThreadNotBlocked(env, user.id),
     rateLimit(env, `chat-admin-voice:${user.id}`, 15, 60),
-    readVoiceUpload(request),
+    readVoiceUpload(request, unlimited),
   ]);
-  await assertVoiceDailyLimit(env, user.id, voice.sizeBytes);
+  if (!unlimited) {
+    await assertVoiceDailyLimit(env, user.id, voice.sizeBytes);
+  }
   return insertVoice(env, user.id, "user", null, user.name, voice,
     "read_by_user_at", ctx, (messageId) => notifyAdminThreadFromUser(
       env, { user, voice: true, messageId }));
@@ -1158,7 +1178,7 @@ export async function adminChatVoiceReply(request, env, userId, ctx) {
   const [target, , voice] = await Promise.all([
     getUserById(env, userId),
     rateLimit(env, `chat-admin-voice-reply:${admin.id}`, 60, 60),
-    readVoiceUpload(request),
+    readVoiceUpload(request, true),
   ]);
   if (!target) throw new ApiError(404, "user_not_found", "User not found.");
   const logPromise = logSecurityEvent(env, "chat_admin_voice_reply",
