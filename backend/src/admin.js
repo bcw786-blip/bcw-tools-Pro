@@ -1925,3 +1925,51 @@ export async function adminSetAppVersion(request, env, ctx) {
   return ok({ appVersion: info, push,
     message: `Version ${version} published.` });
 }
+
+// ---------- Staged update release (owner 2026-12-20) ----------
+// A new APK is published with stage "testers": only Owner/Admin-tag
+// testers are offered it, ordinary users keep their installed version
+// with no update screen. Making it public (stage "all") is the
+// owner's OK: everyone is notified and the mandatory update screen
+// appears on app open, as before.
+export async function adminGetUpdateStage(request, env) {
+  await requireAdmin(request, env);
+  const out = {};
+  for (const app of ["public", "admin"]) {
+    const info = await getJsonSetting(env, `apk_info_${app}`, null) || {};
+    out[app] = { versionName: info.versionName || "",
+      versionCode: info.versionCode || null,
+      stage: info.stage === "testers" ? "testers" : "all",
+      mandatory: Boolean(info.mandatory) };
+  }
+  return ok({ updateStage: out });
+}
+export async function adminSetUpdateStage(request, env, ctx) {
+  const admin = await requireAdmin(request, env);
+  if (admin.role !== "owner") {
+    throw new ApiError(403, "owner_only",
+      "Only the owner can make an update public.");
+  }
+  const body = await readBody(request);
+  const app = pick(body, "app") === "admin" ? "admin" : "public";
+  const stage = pick(body, "stage") === "testers" ? "testers" : "all";
+  const info = await getJsonSetting(env, `apk_info_${app}`, null);
+  if (!info) throw new ApiError(404, "apk_not_published",
+    "No APK update is published yet.");
+  info.stage = stage;
+  if (stage === "all") info.mandatory = true;
+  await setSetting(env, `apk_info_${app}`, JSON.stringify(info));
+  await logSecurityEvent(env, "update_stage_" + stage, app, clientIp(request));
+  let push = null;
+  if (stage === "all") {
+    push = await notifyAppUpdate(env, { app,
+      version: info.versionName || "",
+      title: "BCW update available",
+      message: info.releaseNotes || "A new BCW update is ready. Open the app to update." });
+  }
+  void ctx;
+  return ok({ app, stage, versionName: info.versionName || "", push,
+    message: stage === "all"
+      ? "Update is now public. Everyone has been notified and will see the update screen when they open the app."
+      : "Update is now for testers only. Ordinary users will not see it." });
+}

@@ -8,7 +8,7 @@ import {
 import {
   all, first, run, getSetting, getJsonSetting, getBoolSetting,
   getCommunityModes, getFeatureStates,
-  rateLimit, logSecurityEvent,
+  rateLimit, logSecurityEvent, adminTaggedRole,
 } from "./db.js";
 import * as auth from "./auth.js";
 import * as admin from "./admin.js";
@@ -359,6 +359,25 @@ async function appApkInfo(env, request) {
   if (!info || typeof info !== "object" || Array.isArray(info)) {
     throw new ApiError(404, "apk_not_published", "No APK update is published yet.");
   }
+  // Staged release (owner 2026-12-20): stage "testers" means only
+  // Owner/Admin-tag testers are offered this update; ordinary users
+  // keep running their installed version with no update screen until
+  // the owner makes it public from the Admin app (stage "all").
+  if (info.stage === "testers" && app === "public") {
+    let tester = false;
+    try {
+      const { user } = await auth.requireUser(request, env);
+      tester = Boolean(await adminTaggedRole(env, user.id));
+    } catch { tester = false; }
+    if (!tester) {
+      const installed = Number(new URL(request.url)
+        .searchParams.get("installed")) || 0;
+      return ok({ app, versionName: "", versionCode: installed,
+        sha256: "", size: 0, downloadUrl: "", releaseNotes: "",
+        releaseNotesUr: "", changelog: CHANGELOG, changesSince: [],
+        publishedAt: null, mandatory: false, stage: "testers" });
+    }
+  }
   return ok({
     app,
     versionName: info.versionName ? String(info.versionName) : "",
@@ -383,6 +402,7 @@ async function appApkInfo(env, request) {
       info.versionCode),
     publishedAt: info.publishedAt ? String(info.publishedAt) : null,
     mandatory: Boolean(info.mandatory),
+    stage: info.stage === "testers" ? "testers" : "all",
   });
 }
 
@@ -524,6 +544,8 @@ const routes = [
   ["POST", /^\/api\/admin\/email-settings$/, admin.adminSaveEmailSettings],
   ["PUT", /^\/api\/admin\/email-settings$/, admin.adminSaveEmailSettings],
   ["POST", /^\/api\/admin\/app\/version$/, (req, env, url, m, ctx) => admin.adminSetAppVersion(req, env, ctx)],
+  ["GET", /^\/api\/admin\/update-stage$/, admin.adminGetUpdateStage],
+  ["POST", /^\/api\/admin\/update-stage$/, (req, env, url, m, ctx) => admin.adminSetUpdateStage(req, env, ctx)],
 
   ["GET", /^\/api\/chat\/public$/, (req, env, url) => chat.publicChatList(req, env, url)],
   ["POST", /^\/api\/chat\/public$/, (req, env, url, m, ctx) => chat.publicChatSend(req, env, ctx)],
