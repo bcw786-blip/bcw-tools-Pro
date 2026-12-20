@@ -114,7 +114,7 @@ public final class SentSound {
         new Handler(Looper.getMainLooper()).postDelayed(
             new Runnable() {
                 public void run() { screen.announce(message); }
-            }, 300);
+            }, 400);
     }
 
     public static void play(Context ctx) {
@@ -138,18 +138,28 @@ public final class SentSound {
         }
     }
 
-    public static void playThenAnnounce(final Context ctx,
+    public static void playThenAnnounce(final MainActivity act,
             final Ui.Screen screen, final String message) {
+        // Left this chat before server acceptance: no sent sound
+        // (and no announcement) outside that chat.
+        if (!act.isCurrent(screen) || !act.isForeground()) return;
         long wait = Math.max(0,
             endSoundUntilMs - System.currentTimeMillis());
         new Handler(Looper.getMainLooper()).postDelayed(
             new Runnable() {
                 public void run() {
-                    play(ctx);
+                    if (!act.isCurrent(screen)
+                            || !act.isForeground()) return;
+                    play(act);
                     new Handler(Looper.getMainLooper()).postDelayed(
                         new Runnable() {
-                            public void run() { screen.ok(message); }
-                        }, 320);
+                            public void run() {
+                                if (act.isCurrent(screen)
+                                        && act.isForeground()) {
+                                    screen.ok(message);
+                                }
+                            }
+                        }, 340);
                 }
             }, wait);
     }
