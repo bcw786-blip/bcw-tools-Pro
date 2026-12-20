@@ -4462,6 +4462,24 @@ public final class AdminScreens {
         screen.button("Keep update for testers only", new Ui.Action() {
             public void run() { setUpdateStage(act, screen, "testers"); }
         });
+        screen.subheading("Update testers");
+        screen.line("Testers get the test update before everyone. "
+            + "Owner and Admin team always get it. Search a member "
+            + "by name or email and make them a tester, or remove "
+            + "a tester below.");
+        final android.widget.LinearLayout testerBox =
+            new android.widget.LinearLayout(act);
+        testerBox.setOrientation(android.widget.LinearLayout.VERTICAL);
+        screen.add(testerBox);
+        loadTesters(act, screen, testerBox, "");
+        final EditText testerSearch = screen.field(
+            "Search member by name or email", Ui.INPUT_TEXT);
+        screen.button("Search member", new Ui.Action() {
+            public void run() {
+                loadTesters(act, screen, testerBox,
+                    testerSearch.getText().toString().trim());
+            }
+        });
         screen.button("Install public app tester update on this phone",
             new Ui.Action() {
             public void run() {
@@ -4482,6 +4500,85 @@ public final class AdminScreens {
             public void run() { act.navBack(); }
         });
         return screen;
+    }
+
+    private static void loadTesters(final MainActivity act,
+            final Ui.Screen screen,
+            final android.widget.LinearLayout box, String q) {
+        String path = "/api/admin/update-testers"
+            + (q.isEmpty() ? "" : "?q=" + android.net.Uri.encode(q));
+        ApiClient.get(act, path, true, new ApiClient.Callback() {
+            public void onOk(JSONObject data) {
+                box.removeAllViews();
+                org.json.JSONArray testers = ApiClient.arr(data, "testers");
+                android.widget.TextView h = Ui.lineText(act,
+                    testers == null || testers.length() == 0
+                        ? "No separate testers yet."
+                        : "Testers, " + testers.length() + ":");
+                box.addView(h);
+                if (testers != null) for (int i = 0; i < testers.length(); i++) {
+                    JSONObject u = testers.optJSONObject(i);
+                    if (u == null) continue;
+                    final String id = ApiClient.s(u, "id");
+                    String label = "Tester: " + ApiClient.s(u, "name")
+                        + ", " + ApiClient.s(u, "email");
+                    box.addView(Ui.lineText(act, label));
+                    android.widget.Button rm = new android.widget.Button(act);
+                    rm.setText("Remove tester " + ApiClient.s(u, "name"));
+                    rm.setContentDescription(rm.getText());
+                    rm.setOnClickListener(new android.view.View.OnClickListener() {
+                        public void onClick(android.view.View v) {
+                            setTester(act, screen, box, id, false);
+                        }
+                    });
+                    box.addView(rm);
+                }
+                org.json.JSONArray cands = ApiClient.arr(data, "candidates");
+                if (cands != null && cands.length() > 0) {
+                    box.addView(Ui.lineText(act, "Search results:"));
+                    for (int i = 0; i < cands.length(); i++) {
+                        JSONObject u = cands.optJSONObject(i);
+                        if (u == null) continue;
+                        final String id = ApiClient.s(u, "id");
+                        box.addView(Ui.lineText(act, ApiClient.s(u, "name")
+                            + ", " + ApiClient.s(u, "email")
+                            + (ApiClient.b(u, "isTester") ? ", already a tester" : "")));
+                        if (!ApiClient.b(u, "isTester")) {
+                            android.widget.Button mk = new android.widget.Button(act);
+                            mk.setText("Make tester " + ApiClient.s(u, "name"));
+                            mk.setContentDescription(mk.getText());
+                            mk.setOnClickListener(new android.view.View.OnClickListener() {
+                                public void onClick(android.view.View v) {
+                                    setTester(act, screen, box, id, true);
+                                }
+                            });
+                            box.addView(mk);
+                        }
+                    }
+                }
+            }
+            public void onError(ApiClient.ApiException e) {
+                screen.err("Testers could not load. " + e.getMessage());
+            }
+        });
+    }
+    private static void setTester(final MainActivity act,
+            final Ui.Screen screen,
+            final android.widget.LinearLayout box,
+            String userId, boolean make) {
+        JSONObject body = new JSONObject();
+        try { body.put("userId", userId); body.put("make", make); }
+        catch (Exception ignored) {}
+        ApiClient.post(act, "/api/admin/update-testers", body,
+            new ApiClient.Callback() {
+            public void onOk(JSONObject data) {
+                screen.announce(ApiClient.s(data, "message"));
+                loadTesters(act, screen, box, "");
+            }
+            public void onError(ApiClient.ApiException e) {
+                screen.err(e.getMessage());
+            }
+        });
     }
     private static void setUpdateStage(final MainActivity act,
             final Ui.Screen screen, final String stage) {
