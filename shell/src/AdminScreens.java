@@ -4310,6 +4310,17 @@ public final class AdminScreens {
                 });
             }
         });
+        screen.button("App update release. Send update to testers "
+                + "only, or make the update public for everyone",
+                new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return updateRelease(act);
+                    }
+                });
+            }
+        });
         screen.button("Back", new Ui.Action() {
             public void run() { act.navBack(); }
         });
@@ -4414,6 +4425,79 @@ public final class AdminScreens {
             public void run() { act.navBack(); }
         });
         return screen;
+    }
+
+
+    /** Staged update release (owner 2026-12-20): a new update goes
+     *  to Owner/Admin-tag testers first; ordinary users keep their
+     *  version with no update screen. Making it public notifies
+     *  everyone and the mandatory update screen appears on open. */
+    public static Ui.Screen updateRelease(final MainActivity act) {
+        final Ui.Screen screen = new Ui.Screen(act, "App update release");
+        screen.line("A new update is first given to testers only. "
+            + "Ordinary users keep using their version normally, "
+            + "with no update screen. When you make the update "
+            + "public, everyone gets a notification and sees the "
+            + "update screen when they open the app.");
+        final android.widget.TextView status = screen.line("Loading update stage...");
+        ApiClient.get(act, "/api/admin/update-stage", true,
+            new ApiClient.Callback() {
+            public void onOk(JSONObject data) {
+                JSONObject st = ApiClient.obj(data, "updateStage");
+                JSONObject pub = st == null ? null : ApiClient.obj(st, "public");
+                String stage = pub == null ? "" : ApiClient.s(pub, "stage");
+                String ver = pub == null ? "" : ApiClient.s(pub, "versionName");
+                status.setText("Public app update " + ver + " is now: "
+                    + ("testers".equals(stage)
+                        ? "for testers only. Ordinary users do not see it."
+                        : "public for everyone."));
+            }
+            public void onError(ApiClient.ApiException e) {
+                status.setText("Update stage could not load. " + e.getMessage());
+            }
+        });
+        screen.button("Make update public for everyone", new Ui.Action() {
+            public void run() { setUpdateStage(act, screen, "all"); }
+        });
+        screen.button("Keep update for testers only", new Ui.Action() {
+            public void run() { setUpdateStage(act, screen, "testers"); }
+        });
+        screen.button("Install public app tester update on this phone",
+            new Ui.Action() {
+            public void run() {
+                screen.announce("Downloading the public app tester update.");
+                JSONObject info = new JSONObject();
+                try {
+                    info.put("downloadUrl", ApiClient.BASE
+                        + "/api/app/apk-file?app=public");
+                } catch (Exception ignored) {}
+                SelfUpdater.downloadAndInstall(act, info,
+                    new SelfUpdater.Listener() {
+                    public void onStatus(String m) { screen.announce(m); }
+                    public void onError(String m) { screen.err(m); }
+                });
+            }
+        });
+        screen.button("Back", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        return screen;
+    }
+    private static void setUpdateStage(final MainActivity act,
+            final Ui.Screen screen, final String stage) {
+        JSONObject body = new JSONObject();
+        try { body.put("app", "public"); body.put("stage", stage); }
+        catch (Exception ignored) {}
+        ApiClient.post(act, "/api/admin/update-stage", body,
+            new ApiClient.Callback() {
+            public void onOk(JSONObject data) {
+                screen.announce(ApiClient.s(data, "message"));
+                act.replaceCurrent(updateRelease(act));
+            }
+            public void onError(ApiClient.ApiException e) {
+                screen.err(e.getMessage());
+            }
+        });
     }
 
     // ---------- feature control ----------

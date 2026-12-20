@@ -22,6 +22,14 @@
 
 export const CHANGELOG = [
   {
+    version: "2.8.7",
+    versionCode: 48,
+    seq: 45,
+    date: "20 Dec 2026",
+    changes: "Cash Reader, still Coming soon while the admin team tests it: Cash Reader could still say it could not start on the phone after downloading. That is fixed now, and Cash Reader will start on the phone. It will ask for a fresh one-time download of about 17 MB, then works offline. From now on, a new update is first tested by the admin team, and only reaches everyone after it is checked, so you will not be asked to update again and again.",
+    changesUr: "Cash Reader، جو ایڈمن ٹیم کی جانچ کے دوران ابھی Coming soon ہے: ڈاؤن لوڈ کے بعد بھی Cash Reader کہہ سکتا تھا کہ وہ فون پر شروع نہیں ہو سکا۔ اب یہ مسئلہ حل ہو گیا ہے اور Cash Reader فون پر شروع ہوگا۔ یہ تقریباً 17 MB کی نئی ایک مرتبہ ڈاؤن لوڈ مانگے گا، پھر آف لائن کام کرے گا۔ اب سے نئی اپڈیٹ پہلے ایڈمن ٹیم جانچے گی اور جانچ کے بعد ہی سب تک پہنچے گی، تاکہ آپ کو بار بار اپڈیٹ نہ کرنی پڑے۔",
+  },
+  {
     version: "2.8.6",
     versionCode: 47,
     seq: 44,
@@ -387,8 +395,8 @@ export const CHANGELOG = [
 // visitors) shipped between shell vc6 and vc7, so a vc6 user updating
 // straight to latest must still see them: vc6 maps to seq 1.
 export const INSTALLED_SEQ = {
-  public: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33, 37: 34, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44 },
-  admin: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 23: 20, 24: 23, 25: 25, 26: 26, 27: 27, 28: 28, 29: 29, 30: 30, 31: 31, 32: 32, 33: 33, 34: 34, 38: 35, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44 },
+  public: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33, 37: 34, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45 },
+  admin: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 23: 20, 24: 23, 25: 25, 26: 26, 27: 27, 28: 28, 29: 29, 30: 30, 31: 31, 32: 32, 33: 33, 34: 34, 38: 35, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45 },
 };
 
 /**
