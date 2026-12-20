@@ -81,14 +81,14 @@ public final class Changelog {
         {18, 15}, {19, 16}, {20, 17}, {21, 18}, {22, 19}, {23, 20},
         {24, 21}, {25, 22}, {26, 23}, {27, 24}, {28, 25}, {29, 26},
         {30, 27}, {31, 28}, {32, 29}, {33, 30}, {34, 31}, {35, 32},
-        {36, 33}, {37, 34}, {39, 36}, {40, 37}, {41, 38}, {42, 39}, {43, 40}, {44, 41}, {45, 42}, {46, 43}, {47, 44},
+        {36, 33}, {37, 34}, {39, 36}, {40, 37}, {41, 38}, {42, 39}, {43, 40}, {44, 41}, {45, 42}, {46, 43}, {47, 44}, {48, 45},
     };
     private static final int[][] ADMIN_SEQ = {
         {5, 1}, {6, 1}, {7, 4}, {8, 5}, {9, 6}, {10, 7}, {11, 8},
         {12, 9}, {13, 10}, {14, 11}, {15, 12}, {16, 13}, {17, 14},
         {18, 15}, {19, 16}, {20, 17}, {21, 18}, {23, 20}, {24, 23},
         {25, 25}, {26, 26}, {27, 27}, {28, 28}, {29, 29}, {30, 30},
-        {31, 31}, {32, 32}, {33, 33}, {34, 34}, {38, 35}, {39, 36}, {40, 37}, {41, 38}, {42, 39}, {43, 40}, {44, 41}, {45, 42}, {46, 43}, {47, 44},
+        {31, 31}, {32, 32}, {33, 33}, {34, 34}, {38, 35}, {39, 36}, {40, 37}, {41, 38}, {42, 39}, {43, 40}, {44, 41}, {45, 42}, {46, 43}, {47, 44}, {48, 45},
     };
 
     /**
@@ -235,6 +235,9 @@ public final class Changelog {
     static JSONArray bundled() {
         JSONArray a = new JSONArray();
         try {
+            a.put(entry("2.8.7", 45, "20 Dec 2026",
+                "Cash Reader, still Coming soon while the admin team tests it: Cash Reader could still say it could not start on the phone after downloading. That is fixed now, and Cash Reader will start on the phone. It will ask for a fresh one-time download of about 17 MB, then works offline. From now on, a new update is first tested by the admin team, and only reaches everyone after it is checked, so you will not be asked to update again and again.",
+                "Cash Reader، جو ایڈمن ٹیم کی جانچ کے دوران ابھی Coming soon ہے: ڈاؤن لوڈ کے بعد بھی Cash Reader کہہ سکتا تھا کہ وہ فون پر شروع نہیں ہو سکا۔ اب یہ مسئلہ حل ہو گیا ہے اور Cash Reader فون پر شروع ہوگا۔ یہ تقریباً 17 MB کی نئی ایک مرتبہ ڈاؤن لوڈ مانگے گا، پھر آف لائن کام کرے گا۔ اب سے نئی اپڈیٹ پہلے ایڈمن ٹیم جانچے گی اور جانچ کے بعد ہی سب تک پہنچے گی، تاکہ آپ کو بار بار اپڈیٹ نہ کرنی پڑے۔"));
             a.put(entry("2.8.6", 44, "20 Dec 2026",
                 "Cash Reader, still Coming soon while the admin team tests it: a problem is fixed where Cash Reader could say it could not start on the phone even after its download finished. Cash Reader will now ask for a fresh one-time download of about 17 MB, then works offline. Opening Cash Reader is simpler now: after a currency is downloaded and selected, Cash Reader opens straight into reading that currency. A separate Download or select currency option at the bottom is where a currency can be downloaded, selected or changed. US Dollar and Euro still show Coming soon. In Public chat, a voice message now shows properly as a voice message with its play button, instead of appearing empty. Chat now has one button only beside the writing box: Voice message with the recording instructions in its label while the box is empty, Send message as soon as you type, and Send voice note while recording. In Message Admin team there is no longer a 2-minute limit on voice notes; one voice note can be up to 1 hour.",
                 "Cash Reader، جو ایڈمن ٹیم کی جانچ کے دوران ابھی Coming soon ہے: وہ مسئلہ حل ہو گیا جس میں ڈاؤن لوڈ مکمل ہونے کے بعد بھی Cash Reader کہہ سکتا تھا کہ وہ فون پر شروع نہیں ہو سکا۔ اب Cash Reader تقریباً 17 MB کی نئی ایک مرتبہ ڈاؤن لوڈ مانگے گا، پھر آف لائن کام کرے گا۔ Cash Reader کھولنا اب آسان ہے: کرنسی ڈاؤن لوڈ اور منتخب ہونے کے بعد Cash Reader سیدھا اسی کرنسی کو پڑھنے کے لیے کھلے گا۔ نیچے الگ Download or select currency آپشن سے کرنسی ڈاؤن لوڈ، منتخب یا تبدیل کی جا سکے گی۔ US Dollar اور Euro ابھی Coming soon ہی دکھیں گے۔ Public chat میں وائس پیغام اب خالی نظر آنے کے بجائے باقاعدہ وائس پیغام کے طور پر اپنے Play بٹن کے ساتھ نظر آئے گا۔ چیٹ میں لکھنے کے خانے کے ساتھ اب صرف ایک بٹن ہوگا: خانہ خالی ہو تو ریکارڈنگ کے طریقے سمیت Voice message، لکھتے ہی Send message، اور ریکارڈنگ کے دوران Send voice note۔ Message Admin team میں وائس نوٹ پر اب 2 منٹ کی حد نہیں؛ ایک وائس نوٹ 1 گھنٹے تک کا ہو سکے گا۔"));

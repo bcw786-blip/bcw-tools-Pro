@@ -63,6 +63,12 @@ public final class SelfUpdater {
             c.setRequestProperty("Accept", "application/json");
             c.setRequestProperty("X-BCW-Client",
                 ApiClient.APP_KIND + "/" + ApiClient.VERSION_NAME);
+            // Staged release: identify the member so a testers-only
+            // update is offered to Owner/Admin-tag testers only.
+            String tok = ApiClient.token(ctx);
+            if (tok != null && !tok.isEmpty()) {
+                c.setRequestProperty("Authorization", "Bearer " + tok);
+            }
             if (c.getResponseCode() != 200) return null;
             StringBuilder sb = new StringBuilder();
             InputStream in = c.getInputStream();

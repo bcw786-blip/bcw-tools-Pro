@@ -63,11 +63,11 @@ public final class CashReader {
     static final String FEATURE_KEY = "tool:cash-reader";
     private static final String MODEL_BASE =
         "https://raw.githubusercontent.com/bcw786-blip/"
-        + "bcw-tools-Pro/main/model-cash-v2/";
+        + "bcw-tools-Pro/main/model-cash-v3/";
     private static final int ENCODER_PARTS = 37;
-    private static final long ENCODER_BYTES = 16552257L;
+    private static final long ENCODER_BYTES = 16601840L;
     private static final String ENCODER_SHA =
-        "1662b5852edb66d789d61989b112e7b37389efe9dc3b375b4e4a54b8ed981554";
+        "de2927311cad753907a4754f5db7565b5085a2a1d2eb8347850064009e7f0c4f";
     private static final String[][] CURRENCIES = {
         {"pkr", "Pakistani Rupee", "770754",
          "9e7556c373659964c0cbeeb17546cdd6a16a580a2b65c74e48fbf5ccfb14ce82",
@@ -78,12 +78,12 @@ public final class CashReader {
     };
 
     private static File dir(Context ctx) {
-        File d = new File(new File(ctx.getFilesDir(), "cash"), "v2");
+        File d = new File(new File(ctx.getFilesDir(), "cash"), "v3");
         if (!d.exists()) d.mkdirs();
         return d;
     }
     private static File encoderFile(Context ctx) {
-        return new File(dir(ctx), "encoder.onnx");
+        return new File(dir(ctx), "encoder.ort");
     }
     private static File packFile(Context ctx, String code) {
         return new File(dir(ctx), code + "_pack.json");
