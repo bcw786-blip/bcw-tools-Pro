@@ -534,6 +534,45 @@ public final class Ui {
         }
     }
 
+    /** WhatsApp-style compose row: edit box left, ONE button at
+     *  its right in the same row (owner 2026-12-20). Swipe order
+     *  stays messages, edit box, then that single button. */
+    public static void composeRow(MainActivity act, Screen screen,
+                                  EditText compose, Button btn) {
+        int at = screen.root.indexOfChild(compose);
+        screen.root.removeView(compose);
+        screen.root.removeView(btn);
+        LinearLayout row = new LinearLayout(act);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(android.view.Gravity.BOTTOM);
+        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        row.addView(compose, cp);
+        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT);
+        bp.leftMargin = dp(act, 8);
+        row.addView(btn, bp);
+        LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT);
+        rp.topMargin = dp(act, 4);
+        screen.root.addView(row, Math.max(0, at), rp);
+    }
+
+    /** Move TalkBack focus to a view (chat open: first unread). */
+    public static void focusView(final View v) {
+        if (v == null) return;
+        v.post(new Runnable() {
+            public void run() {
+                v.requestFocus();
+                v.performAccessibilityAction(
+                    android.view.accessibility.AccessibilityNodeInfo
+                        .ACTION_ACCESSIBILITY_FOCUS, null);
+            }
+        });
+    }
+
     public static Button makeButton(final MainActivity act, String label,
             int iconRes, final Action action) {
         Button btn = new Button(act);

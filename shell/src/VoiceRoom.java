@@ -1811,7 +1811,11 @@ public final class VoiceRoom {
         screen.line(personLabel(person, state.myId()));
         boolean isMe = !state.myId().isEmpty()
             && state.myId().equals(personId(person));
-        if (!isMe) {
+        // Owner order: no Report option for Owner/Admin (Admin
+        // app or Admin-tagged in public app); they get moderation
+        // controls instead. Report is for ordinary members only.
+        if (!isMe && !ApiClient.isAdmin()
+                && !FeatureStates.adminTagged(act)) {
             screen.button("Report " + personName(person),
                 new Ui.Action() {
                     public void run() {
@@ -1855,7 +1859,8 @@ public final class VoiceRoom {
         boolean mine = message.optBoolean("mine", false)
             || (!state.myId().isEmpty() && state.myId().equals(
                 VoiceEngine.firstStr(message, "userId")));
-        if (!mine && !id.isEmpty()) {
+        if (!mine && !id.isEmpty() && !ApiClient.isAdmin()
+                && !FeatureStates.adminTagged(act)) {
             screen.button("Report this message", new Ui.Action() {
                 public void run() {
                     act.navShow(new Ui.Factory() {

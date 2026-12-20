@@ -132,7 +132,10 @@ check("missing secret names listed (names only)",
 // 2. Rights: team admin without voice rights denied everywhere;
 // moderation-only admin can moderate but not settings/event/etc.
 r = await call("GET", "/api/admin/voice-room", { as: "team1" });
-check("team admin without voice rights denied", r.status === 403);
+// Owner 2026-12-18: any team admin may see/join; control
+// actions still require their separate voice rights (below).
+check("team admin without voice rights can view room",
+  r.status === 200);
 r = await call("GET", "/api/admin/voice-room", { as: "mod1" });
 check("moderation-only admin can open room section", r.status === 200);
 for (const [path, body] of [
@@ -265,11 +268,13 @@ r = await call("POST", "/api/admin/voice-room/hosts/u3",
   { as: "__admin__", body: { musicAllowed: true } });
 check("host grant with music", r.status === 200
   && r.json.hosts.some((h) => h.userId === "u3" && h.musicAllowed));
-r = await call("POST", "/api/admin/voice-room/event", {
-  as: "__admin__",
-  body: { enabled: true, title: "Friday Mehfil",
-    startsAt: ago(60), endsAt: future },
-});
+// Direct event scheduling is off by owner order (events come
+// from approved member requests); set the active event row
+// directly to test event-mode seat/music rules.
+sqlite.prepare(`UPDATE voice_room_state SET event_enabled = 1,
+  event_title = 'Friday Mehfil', event_starts_at = ?,
+  event_ends_at = ?`).run(ago(60), future);
+r = await call("GET", "/api/voice-room/state", { as: "u3" });
 check("event active", r.json.state.room.event.active === true);
 r = await call("GET", "/api/voice-room/state", { as: winner });
 check("non-host seat released at event start",

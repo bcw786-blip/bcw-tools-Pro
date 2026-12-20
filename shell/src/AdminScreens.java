@@ -2871,7 +2871,8 @@ public final class AdminScreens {
 
     public static Ui.Screen chatHub(final MainActivity act) {
         final Ui.Screen screen = new Ui.Screen(act, "Chat");
-        final Button threadsBtn = screen.button("Admin team messages",
+        final Button threadsBtn = screen.button(
+            "Admin team messages, member messages to the Admin team",
             new Ui.Action() {
                 public void run() {
                     act.navShow(new Ui.Factory() {
@@ -2887,38 +2888,26 @@ public final class AdminScreens {
                     : ApiClient.i(data, "unreadTotal");
                 if ((n > 0 || reports > 0) && act.isCurrent(screen)) {
                     threadsBtn.setText(chatCountLabel(
-                        "Admin team messages", n, reports));
+                        "Admin team messages, member messages "
+                            + "to the Admin team", n, reports));
                 }
             }
             public void onError(ApiClient.ApiException e) { /* plain label */ }
         });
-        screen.button("Reports", new Ui.Action() {
+        screen.button("Reports received, view reports", new Ui.Action() {
             public void run() {
                 act.navShow(new Ui.Factory() {
                     public Ui.Screen create() { return reports(act); }
                 });
             }
         });
-        screen.button("Public chat moderation", new Ui.Action() {
+        screen.button("Public chat moderation, public messages", new Ui.Action() {
             public void run() {
                 act.navShow(new Ui.Factory() {
                     public Ui.Screen create() { return publicChatModeration(act); }
                 });
             }
         });
-        if (VoiceRoomAdmin.hasAnyRight(act)) {
-            screen.subheading("Live Voice Room");
-            screen.button("Live Voice Room, admin section",
-                new Ui.Action() {
-                    public void run() {
-                        act.navShow(new Ui.Factory() {
-                            public Ui.Screen create() {
-                                return VoiceRoomAdmin.hub(act);
-                            }
-                        });
-                    }
-                });
-        }
         screen.button("Back", new Ui.Action() {
             public void run() { act.navBack(); }
         });
@@ -2931,8 +2920,11 @@ public final class AdminScreens {
      *  resolved; the reporter is told either way. Voice-room
      *  per-mic audio evidence is not built yet. */
     public static Ui.Screen reports(final MainActivity act) {
-        final Ui.Screen screen = new Ui.Screen(act, "Reports");
-        screen.hint("Message reports and Live Voice Room reports "
+        final Ui.Screen screen = new Ui.Screen(act,
+            "Reports received, view reports");
+        screen.hint("These are reports members have sent, for "
+            + "viewing. This is not for making a report. "
+            + "Message reports and Live Voice Room reports "
             + "together, newest first. Tap a report to see it and "
             + "mark it seen or resolved; the reporter is told. "
             + "Per-mic audio evidence is not available yet.");
@@ -2955,7 +2947,7 @@ public final class AdminScreens {
                     box.removeAllViews();
                     JSONArray arr = ApiClient.arr(data, "reports");
                     if (arr.length() == 0) {
-                        addLine(act, box, "No reports yet.");
+                        addLine(act, box, "No reports received yet.");
                         return;
                     }
                     for (int i = 0; i < arr.length(); i++) {
@@ -2983,7 +2975,7 @@ public final class AdminScreens {
                             }
                         });
                     }
-                    screen.announce("Reports. " + arr.length()
+                    screen.announce("Reports received. " + arr.length()
                         + " reports, " + data.optInt("open", 0)
                         + " open.");
                 }
@@ -3192,10 +3184,43 @@ public final class AdminScreens {
         final EditText reply = screen.field("Reply to " + userName,
             Ui.INPUT_MULTILINE, "Maximum 1000 characters.");
         screen.placeStatus();
+        // One button beside the edit box (owner 2026-12-20):
+        // empty = Voice message, typing = Send reply.
+        final VoiceNote[] voiceHolder = new VoiceNote[1];
         final Button[] sendBtn = new Button[1];
-        sendBtn[0] = screen.button("Send reply, " + userName, new Ui.Action() {
+        final Runnable[] refreshBtn = new Runnable[1];
+        refreshBtn[0] = new Runnable() {
+            public void run() {
+                String label = "Send reply, " + userName;
+                if (voiceHolder[0] != null
+                        && reply.getText().toString().trim()
+                            .isEmpty()) {
+                    label = voiceHolder[0].composeBusy()
+                        ? "Send voice note" : "Voice message";
+                }
+                sendBtn[0].setText(label);
+                sendBtn[0].setContentDescription(label);
+            }
+        };
+        reply.addTextChangedListener(
+            new android.text.TextWatcher() {
+                public void beforeTextChanged(CharSequence c,
+                        int a, int b, int d) {}
+                public void onTextChanged(CharSequence c,
+                        int a, int b, int d) {}
+                public void afterTextChanged(
+                        android.text.Editable e) {
+                    refreshBtn[0].run();
+                }
+            });
+        sendBtn[0] = screen.button("Voice message", new Ui.Action() {
             public void run() {
                 String text = reply.getText().toString().trim();
+                if (text.isEmpty() && voiceHolder[0] != null) {
+                    voiceHolder[0].composeAction();
+                    refreshBtn[0].run();
+                    return;
+                }
                 if (text.isEmpty()) {
                     screen.err("Write a message first.");
                     reply.requestFocus();
@@ -3207,8 +3232,7 @@ public final class AdminScreens {
                     userName, text);
             }
         });
-        // Admin voice reply in this thread (voice notes are only in
-        // Message Admin team, never public chat).
+        Ui.composeRow(act, screen, reply, sendBtn[0]);
         final VoiceNote voice = VoiceNote.addTo(act, screen,
             "/api/admin/chat/threads/" + ApiClient.enc(userId)
                 + "/voice",
@@ -3233,8 +3257,12 @@ public final class AdminScreens {
                         appendThreadMessages(act, screen, anchor,
                             userName, single(message), false);
                     }
+                    refreshBtn[0].run();
                 }
             });
+        voiceHolder[0] = voice;
+        voice.setComposeRefresh(refreshBtn[0]);
+        refreshBtn[0].run();
         // Block/unblock messaging the admin team: separate from the
         // public chat mute below and from the account block. The
         // member cannot send text or voice; admin replies still work.
@@ -3349,6 +3377,28 @@ public final class AdminScreens {
                         screen.insertAt(screen.root.indexOfChild(anchor), empty);
                     }
                     screen.info("");
+                    String seenKey = "bcw_chat_seen_thread_"
+                        + userId;
+                    long seenSeq = 0;
+                    try {
+                        seenSeq = Long.parseLong(
+                            ApiClient.pref(act, seenKey));
+                    } catch (Exception ignored) {}
+                    View target = null;
+                    if (seenSeq > 0) {
+                        for (java.util.Map.Entry<Long, View> e
+                                : state.otherSeqViews.entrySet()) {
+                            if (e.getKey() > seenSeq) {
+                                target = e.getValue();
+                                break;
+                            }
+                        }
+                    }
+                    if (state.lastSeq > seenSeq) {
+                        ApiClient.putPref(act, seenKey,
+                            String.valueOf(state.lastSeq));
+                    }
+                    Ui.focusView(target != null ? target : reply);
                 }
                 public void onError(ApiClient.ApiException e) {
                     if (!act.isCurrent(screen)) return;
@@ -3464,6 +3514,8 @@ public final class AdminScreens {
         String userId = "";
         final java.util.List<View> messageViews =
             new ArrayList<View>();
+        final java.util.Map<Long, View> otherSeqViews =
+            new java.util.TreeMap<Long, View>();
     }
     private static final java.util.Map<Ui.Screen, ThreadState> threadState =
         new java.util.WeakHashMap<Ui.Screen, ThreadState>();
@@ -3676,6 +3728,10 @@ public final class AdminScreens {
             View line = threadMessageView(act, screen, m, userName,
                 state.userId);
             state.messageViews.add(line);
+            if (!"admin".equals(ApiClient.s(m, "senderType"))
+                    && seq > 0) {
+                state.otherSeqViews.put(seq, line);
+            }
             screen.insertAt(screen.root.indexOfChild(anchor), line);
             if (state.firstMessageView == null) state.firstMessageView = line;
             added++;

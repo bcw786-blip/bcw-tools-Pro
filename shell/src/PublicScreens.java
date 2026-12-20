@@ -2892,10 +2892,50 @@ public final class PublicScreens {
             cancelReplyBtn[0].setVisibility(View.GONE);
         }
         screen.placeStatus();
+        // Voice: Message Admin team for everyone; Public chat
+        // ONLY Owner/Admin-tagged (owner exception 2026-12-20,
+        // server-enforced). One button beside the edit box:
+        // empty = Voice message, typing = Send message.
+        final boolean voiceAllowed = !publicRoom
+            || FeatureStates.adminTagged(act);
+        final VoiceNote[] voiceHolder = new VoiceNote[1];
         final Button[] sendBtn = new Button[1];
-        sendBtn[0] = screen.button("Send message", new Ui.Action() {
+        final Runnable[] refreshBtn = new Runnable[1];
+        refreshBtn[0] = new Runnable() {
+            public void run() {
+                String label = "Send message";
+                if (voiceAllowed && voiceHolder[0] != null
+                        && compose.getText().toString().trim()
+                            .isEmpty()) {
+                    label = voiceHolder[0].composeBusy()
+                        ? "Send voice note" : "Voice message";
+                }
+                sendBtn[0].setText(label);
+                sendBtn[0].setContentDescription(label);
+            }
+        };
+        compose.addTextChangedListener(
+            new android.text.TextWatcher() {
+                public void beforeTextChanged(CharSequence c,
+                        int a, int b, int d) {}
+                public void onTextChanged(CharSequence c,
+                        int a, int b, int d) {}
+                public void afterTextChanged(
+                        android.text.Editable e) {
+                    refreshBtn[0].run();
+                }
+            });
+        sendBtn[0] = screen.button(
+                voiceAllowed ? "Voice message" : "Send message",
+                new Ui.Action() {
             public void run() {
                 final String text = compose.getText().toString().trim();
+                if (text.isEmpty() && voiceAllowed
+                        && voiceHolder[0] != null) {
+                    voiceHolder[0].composeAction();
+                    refreshBtn[0].run();
+                    return;
+                }
                 if (text.isEmpty()) {
                     screen.err("Write a message first.");
                     compose.requestFocus();
@@ -2919,11 +2959,11 @@ public final class PublicScreens {
                     text, replyId, replyName, replyBody);
             }
         });
-        // Voice notes: Message Admin team ONLY, never public chat.
-        final VoiceNote[] voiceHolder = new VoiceNote[1];
-        if (!publicRoom) {
+        Ui.composeRow(act, screen, compose, sendBtn[0]);
+        if (voiceAllowed) {
             voiceHolder[0] = VoiceNote.addTo(act, screen,
-                "/api/chat/admin-thread/voice",
+                publicRoom ? "/api/chat/public/voice"
+                    : "/api/chat/admin-thread/voice",
                 new VoiceNote.SentListener() {
                     private android.widget.TextView pending;
                     public void onSending(long durationMs) {
@@ -2943,12 +2983,17 @@ public final class PublicScreens {
                         if (pending != null) screen.remove(pending);
                         pending = null;
                         if (message != null && message.length() > 0) {
-                            appendMessages(act, screen, notice, false,
-                                single(message), false);
+                            appendMessages(act, screen, notice,
+                                publicRoom, single(message), false);
                         }
+                        refreshBtn[0].run();
                     }
                 });
         }
+        if (voiceHolder[0] != null) {
+            voiceHolder[0].setComposeRefresh(refreshBtn[0]);
+        }
+        refreshBtn[0].run();
         screen.button("Back", new Ui.Action() {
             public void run() { act.navBack(); }
         });
@@ -2998,6 +3043,8 @@ public final class PublicScreens {
                             screen.insertAt(screen.root.indexOfChild(notice), empty);
                         }
                         screen.info("");
+                        focusFirstUnread(act, publicRoom, state,
+                            compose);
                     }
                     public void onError(ApiClient.ApiException e) {
                         if (act.isCurrent(screen)) {
@@ -3127,6 +3174,33 @@ public final class PublicScreens {
     }
 
 
+    /** Chat open focus (owner 2026-12-20): first unread message
+     *  if any, otherwise the edit box at the bottom. */
+    private static void focusFirstUnread(MainActivity act,
+            boolean publicRoom, ChatState state, EditText compose) {
+        String key = publicRoom ? "bcw_chat_seen_public"
+            : "bcw_chat_seen_adminthread";
+        long seenSeq = 0;
+        try {
+            seenSeq = Long.parseLong(ApiClient.pref(act, key));
+        } catch (Exception ignored) {}
+        View target = null;
+        if (seenSeq > 0) {
+            for (java.util.Map.Entry<Long, View> e
+                    : state.otherSeqViews.entrySet()) {
+                if (e.getKey() > seenSeq) {
+                    target = e.getValue();
+                    break;
+                }
+            }
+        }
+        if (state.lastSeq > seenSeq) {
+            ApiClient.putPref(act, key,
+                String.valueOf(state.lastSeq));
+        }
+        Ui.focusView(target != null ? target : compose);
+    }
+
     private static void sendOptimistic(final MainActivity act,
             final Ui.Screen screen, final View notice,
             final boolean publicRoom, final String path,
@@ -3207,6 +3281,8 @@ public final class PublicScreens {
         String emptyText = "";
         final java.util.List<View> messageViews =
             new ArrayList<View>();
+        final java.util.Map<Long, View> otherSeqViews =
+            new java.util.TreeMap<Long, View>();
     }
     private static void applyThreadBlocked(Ui.Screen screen,
                                            boolean blocked) {
@@ -3267,7 +3343,7 @@ public final class PublicScreens {
         }
         String base = who + ", "
             + ApiClient.fmtDate(ApiClient.s(m, "createdAt")) + ": ";
-        if (!publicRoom && VoiceNote.isVoice(m)) {
+        if (VoiceNote.isVoice(m)) {
             String caption = ApiClient.s(m, "body").trim();
             return base + "Voice note, "
                 + VoiceNote.durationText(
@@ -3487,7 +3563,9 @@ public final class PublicScreens {
                 labels.add("Copy message");
                 actions.add(new Ui.Action() {
                     public void run() {
-                        ChatOptions.copy(act, screen, body);
+                        ChatOptions.copy(act, screen,
+                            body.trim().isEmpty()
+                                ? "Voice note from " + name : body);
                     }
                 });
                 labels.add("Delete for me");
@@ -3535,6 +3613,21 @@ public final class PublicScreens {
                     actions.toArray(new Ui.Action[0]));
             }
         });
+        if (VoiceNote.isVoice(m)) {
+            final android.widget.LinearLayout block =
+                new android.widget.LinearLayout(act);
+            block.setOrientation(android.widget.LinearLayout.VERTICAL);
+            block.addView(line, bodyLineParams(act));
+            VoiceNote.addMessageButtons(act, screen, block,
+                "voice note from " + name + ", "
+                    + ApiClient.fmtDate(createdAt) + ", "
+                    + VoiceNote.durationText(
+                        m.optLong("audioDurationMs",
+                            m.optLong("durationMs", 0))),
+                "/api/chat/public/messages/"
+                    + ApiClient.enc(messageId) + "/audio");
+            return block;
+        }
         return line;
     }
 
@@ -3722,6 +3815,12 @@ public final class PublicScreens {
             if (hiddenForMe(act, publicRoom, m)) continue;
             View line = messageView(act, screen, m, publicRoom);
             state.messageViews.add(line);
+            boolean mineMsg = publicRoom
+                ? ApiClient.b(m, "mine")
+                : !"admin".equals(ApiClient.s(m, "senderType"));
+            if (!mineMsg && seq > 0) {
+                state.otherSeqViews.put(seq, line);
+            }
             screen.insertAt(screen.root.indexOfChild(notice), line);
             if (state.firstMessageView == null) state.firstMessageView = line;
             lastWho = publicRoom

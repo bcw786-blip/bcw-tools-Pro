@@ -527,6 +527,8 @@ const routes = [
 
   ["GET", /^\/api\/chat\/public$/, (req, env, url) => chat.publicChatList(req, env, url)],
   ["POST", /^\/api\/chat\/public$/, (req, env, url, m, ctx) => chat.publicChatSend(req, env, ctx)],
+  ["POST", /^\/api\/chat\/public\/voice$/, (req, env, url, m, ctx) => chat.publicChatVoiceSend(req, env, ctx)],
+  ["GET", /^\/api\/chat\/public\/messages\/([^/]+)\/audio$/, (req, env, url, m) => chat.publicChatVoiceAudio(req, env, decodeURIComponent(m[1]))],
   ["POST", /^\/api\/chat\/public\/([^/]+)\/report$/, (req, env, url, m, ctx) => chat.publicChatReport(req, env, decodeURIComponent(m[1]), ctx)],
   ["GET", /^\/api\/chat\/admin-thread$/, (req, env, url) => chat.adminThreadList(req, env, url)],
   ["POST", /^\/api\/chat\/admin-thread$/, (req, env, url, m, ctx) => chat.adminThreadSend(req, env, ctx)],

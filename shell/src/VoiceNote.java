@@ -54,6 +54,7 @@ public final class VoiceNote {
     private final SentListener listener;
     private final boolean attachment;
     private Button externalSendBtn;
+    private Runnable composeRefresh;
     private boolean blocked;
     private final Handler handler = new Handler(Looper.getMainLooper());
 
@@ -137,8 +138,7 @@ public final class VoiceNote {
                 + "report sends with the voice note. Cancel "
                 + "recording is next to Send report. "
                 + "\u0622\u067e \u0627\u067e\u0646\u06cc \u0631\u067e\u0648\u0631\u0679 \u06a9\u06d2 \u0633\u0627\u062a\u06be \u0648\u0627\u0626\u0633 \u0646\u0648\u0679 \u0628\u06be\u06cc \u0628\u06be\u06cc\u062c \u0633\u06a9\u062a\u06d2 \u06c1\u06cc\u06ba\u06d4 \u06cc\u06c1 \u0635\u0631\u0641 \u0627\u06cc\u0688\u0645\u0646 \u0679\u06cc\u0645 \u06a9\u0648 \u062c\u0627\u0626\u06d2 \u06af\u0627\u060c Public chat \u0645\u06cc\u06ba \u06a9\u0628\u06be\u06cc \u0646\u06c1\u06cc\u06ba\u06d4 \u0632\u06cc\u0627\u062f\u06c1 \u0633\u06d2 \u0632\u06cc\u0627\u062f\u06c1 2 \u0645\u0646\u0679\u06d4 Record voice note \u067e\u0631 \u0679\u06cc\u067e \u06a9\u0631\u06cc\u06ba\u060c \u0628\u0648\u0644\u06cc\u06ba\u060c \u067e\u06be\u0631 \u0627\u0648\u067e\u0631 Send report to admin team \u067e\u0631 \u0679\u06cc\u067e \u06a9\u0631\u06cc\u06ba\u06d4"
-            : "Voice notes go only to the admin team thread, "
-                + "never to public chat. Maximum 2 minutes. Tap "
+            : "Maximum 2 minutes. Tap "
                 + "Record voice note, speak, then tap Send voice "
                 + "note: it stops and sends at once. Or press "
                 + "and hold Record voice note and release to "
@@ -206,6 +206,22 @@ public final class VoiceNote {
     /** The report screen's Send button: focus target + sender. */
     public void setExternalSendButton(Button btn) {
         externalSendBtn = btn;
+    }
+
+    /** Single compose-row button (owner 2026-12-20): empty box =
+     *  Voice message, text typed = Send message, recording =
+     *  Send voice note. The chat screen owns the button/label;
+     *  this is called whenever recording state changes. */
+    public void setComposeRefresh(Runnable r) { composeRefresh = r; }
+    public boolean composeBusy() {
+        return recorder != null || startingRecording || sending
+            || hasAttachment();
+    }
+    public boolean composeRecording() {
+        return recorder != null || startingRecording;
+    }
+    public void composeAction() {
+        if (composeBusy()) send(); else recordClicked();
     }
 
     private Button sendFocusButton() {
@@ -376,6 +392,7 @@ public final class VoiceNote {
     }
 
     private void paint() {
+        if (composeRefresh != null) composeRefresh.run();
         boolean recording = recorder != null;
         boolean hasRecording = recordingFile != null
             && recordingFile.exists() && !recording;

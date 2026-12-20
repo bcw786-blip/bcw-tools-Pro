@@ -1,7 +1,9 @@
 // Chat (2026-12-17): public chat for APPROVED users under their
 // registration name + a private "Message Admin team" thread per user.
-// Voice notes live ONLY in the Message Admin team thread (never in
-// public chat): m4a/AAC audio (recorded at about 24 kbps, roughly
+// Voice notes live in the Message Admin team thread, and in
+// public chat ONLY for Owner/Admin-tagged admins (owner-approved
+// exception 2026-12-20, server-enforced by linked identity;
+// ordinary members are text-only in public chat): m4a/AAC audio (recorded at about 24 kbps, roughly
 // 180 KB per minute) stored base64 in D1 on the thread message row,
 // max 2 minutes / about 1 MB, downloaded through an authenticated
 // endpoint (own thread, or admin chatModeration). Audio older than
@@ -126,6 +128,11 @@ export async function ensureChatTables(env) {
     reply_to_id: "TEXT",
     reply_to_name: "TEXT NOT NULL DEFAULT ''",
     reply_to_body: "TEXT NOT NULL DEFAULT ''",
+    audio_base64: "TEXT",
+    audio_key: "TEXT",
+    audio_mime: "TEXT NOT NULL DEFAULT ''",
+    audio_duration_ms: "INTEGER",
+    audio_size_bytes: "INTEGER",
   })) {
     if (chatCols.length && !chatCols.some((c) => c.name === name)) {
       try {
@@ -260,6 +267,9 @@ function publicOut(row, meId, viewer = "public") {
     replyToId,
     replyToName: row.reply_to_name || "",
     replyToBody: row.reply_to_body || "",
+    kind: (row.audio_base64 || row.audio_key) ? "voice" : "",
+    audioDurationMs: row.audio_duration_ms || 0,
+    durationMs: row.audio_duration_ms || 0,
     replyTo: replyToId ? {
       id: replyToId,
       name: row.reply_to_name || "",
@@ -272,6 +282,7 @@ function publicOut(row, meId, viewer = "public") {
 // Admin-team thread replies are untouched: they still show only as
 // "Admin team" (owner rule 2026-12-18).
 const PUBLIC_SELECT = `SELECT m.seq, m.id, m.user_id, m.body, m.created_at,
+    m.audio_base64, m.audio_key, m.audio_mime, m.audio_duration_ms,
     m.reply_to_id, m.reply_to_name, m.reply_to_body,
     u.name AS name, u.last_seen_at AS last_seen_at,
     u.presence_visibility AS presence_visibility,
@@ -370,6 +381,77 @@ export async function publicChatSend(request, env, ctx) {
     body: text, createdAt: now, mine: true, muted: false, presence: presenceOut(user, "self"),
     replyToId, replyToName, replyToBody,
   } }, 201);
+}
+
+
+async function linkedAdminRole(env, user) {
+  if (!user?.id || !user.email_verified_at) return null;
+  const row = await first(env,
+    `SELECT a.role AS role FROM admins a
+     JOIN users u ON u.id = a.linked_user_id
+     WHERE a.linked_user_id = ? AND a.status = 'active'
+       AND a.identity_confirmed_at IS NOT NULL
+       AND u.email_verified_at IS NOT NULL`, user.id);
+  return row ? (row.role === "owner" ? "owner" : "admin") : null;
+}
+
+/** Public chat voice note: Owner/Admin-tagged only, server-enforced. */
+export async function publicChatVoiceSend(request, env, ctx) {
+  const { user } = await requireApprovedUser(request, env);
+  await ensureChatTables(env);
+  const role = await linkedAdminRole(env, user);
+  if (!role) {
+    throw new ApiError(403, "public_voice_admin_only",
+      "Voice messages in Public chat are only for the Owner "
+      + "and Admin team. Members can write text here, and send "
+      + "voice notes in Message Admin team.");
+  }
+  const [, muted, voice] = await Promise.all([
+    assertFeatureOn(env, "public-chat", "Public chat", user.id),
+    isMuted(env, user.id),
+    readVoiceUpload(request),
+    rateLimit(env, `chat-public-voice:${user.id}`, 15, 60),
+  ]);
+  if (muted) {
+    throw new ApiError(403, "chat_muted",
+      "You are muted in public chat by the admin team.");
+  }
+  const id = crypto.randomUUID();
+  const now = nowIso();
+  const stored = await storeVoiceAudio(env, id, voice);
+  const inserted = await first(env,
+    `INSERT INTO chat_messages
+       (id, user_id, body, created_at, audio_base64, audio_key,
+        audio_mime, audio_duration_ms, audio_size_bytes)
+     VALUES (?, ?, '', ?, ?, ?, ?, ?, ?) RETURNING seq`,
+    id, user.id, now, stored.base64, stored.key, voice.mime,
+    voice.durationMs, voice.sizeBytes);
+  await schedulePush(ctx, notifyPublicChat(env,
+    { sender: user, text: "Voice note", messageId: id }));
+  return ok({ message: {
+    id, seq: inserted?.seq || 0, userId: user.id, name: user.name,
+    body: "", kind: "voice", audioDurationMs: voice.durationMs,
+    durationMs: voice.durationMs, createdAt: now, mine: true,
+    adminTag: true, adminRole: role,
+    adminTagLabel: role === "owner" ? "Owner" : "Admin",
+  } }, 201);
+}
+
+export async function publicChatVoiceAudio(request, env, messageId) {
+  const { user } = await requireApprovedUser(request, env);
+  await ensureChatTables(env);
+  const row = await first(env,
+    `SELECT id, audio_base64, audio_key, audio_mime,
+       audio_duration_ms, audio_size_bytes
+     FROM chat_messages
+     WHERE id = ? AND deleted_at IS NULL
+       AND ((audio_base64 IS NOT NULL AND audio_base64 != '')
+         OR (audio_key IS NOT NULL AND audio_key != ''))`,
+    messageId);
+  if (!row) {
+    throw new ApiError(404, "voice_not_found", "Voice note not found.");
+  }
+  return audioOut(env, row);
 }
 
 // ---------- Report a public message to the admin team ----------
