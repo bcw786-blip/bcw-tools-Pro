@@ -1973,3 +1973,57 @@ export async function adminSetUpdateStage(request, env, ctx) {
       ? "Update is now public. Everyone has been notified and will see the update screen when they open the app."
       : "Update is now for testers only. Ordinary users will not see it." });
 }
+
+// ---------- Update testers (owner 2026-12-20) ----------
+// Separate testers besides Owner/Admin-tag: only they (plus
+// Owner/Admin-tag) are offered a testers-stage update.
+async function testerIds(env) {
+  const v = await getJsonSetting(env, "update_testers", []);
+  return Array.isArray(v) ? v.map(String) : [];
+}
+export async function isUpdateTester(env, userId) {
+  return (await testerIds(env)).includes(String(userId));
+}
+export async function adminListTesters(request, env, url) {
+  await requireAdmin(request, env);
+  const ids = await testerIds(env);
+  let testers = [];
+  if (ids.length) {
+    const rows = await all(env,
+      `SELECT id, name, email, status FROM users WHERE id IN (${ids.map(() => "?").join(",")})`,
+      ...ids);
+    testers = rows.map((u) => ({ id: u.id, name: u.name || "",
+      email: u.email || "", status: u.status || "" }));
+  }
+  const q = cleanString(url?.searchParams?.get("q") || "", 120).toLowerCase();
+  let candidates = [];
+  if (q) {
+    const rows = await all(env,
+      `SELECT id, name, email, status FROM users
+       WHERE lower(name) LIKE ? OR lower(email) LIKE ?
+       ORDER BY lower(name) ASC LIMIT 20`, `%${q}%`, `%${q}%`);
+    candidates = rows.map((u) => ({ id: u.id, name: u.name || "",
+      email: u.email || "", status: u.status || "",
+      isTester: ids.includes(String(u.id)) }));
+  }
+  return ok({ testers, candidates });
+}
+export async function adminSetTester(request, env) {
+  const admin = await requireAdmin(request, env);
+  if (admin.role !== "owner") throw new ApiError(403, "owner_only",
+    "Only the owner can change update testers.");
+  const body = await readBody(request);
+  const userId = cleanString(pick(body, "userId", "user_id"), 80);
+  const make = pick(body, "make") !== false;
+  const user = await getUserById(env, userId);
+  if (!user) throw new ApiError(404, "user_not_found", "Member not found.");
+  let ids = await testerIds(env);
+  if (make && !ids.includes(String(userId))) ids.push(String(userId));
+  if (!make) ids = ids.filter((x) => x !== String(userId));
+  await setSetting(env, "update_testers", JSON.stringify(ids));
+  await logSecurityEvent(env, make ? "update_tester_added" : "update_tester_removed",
+    user.email || "", clientIp(request));
+  return ok({ userId, isTester: make, name: user.name || "",
+    message: make ? `${user.name || user.email} is now an update tester. Test updates will go to them.`
+      : `${user.name || user.email} is no longer an update tester.` });
+}

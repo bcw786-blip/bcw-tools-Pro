@@ -367,7 +367,8 @@ async function appApkInfo(env, request) {
     let tester = false;
     try {
       const { user } = await auth.requireUser(request, env);
-      tester = Boolean(await adminTaggedRole(env, user.id));
+      tester = Boolean(await adminTaggedRole(env, user.id))
+        || await admin.isUpdateTester(env, user.id);
     } catch { tester = false; }
     if (!tester) {
       const installed = Number(new URL(request.url)
@@ -546,6 +547,8 @@ const routes = [
   ["POST", /^\/api\/admin\/app\/version$/, (req, env, url, m, ctx) => admin.adminSetAppVersion(req, env, ctx)],
   ["GET", /^\/api\/admin\/update-stage$/, admin.adminGetUpdateStage],
   ["POST", /^\/api\/admin\/update-stage$/, (req, env, url, m, ctx) => admin.adminSetUpdateStage(req, env, ctx)],
+  ["GET", /^\/api\/admin\/update-testers$/, (req, env, url) => admin.adminListTesters(req, env, url)],
+  ["POST", /^\/api\/admin\/update-testers$/, admin.adminSetTester],
 
   ["GET", /^\/api\/chat\/public$/, (req, env, url) => chat.publicChatList(req, env, url)],
   ["POST", /^\/api\/chat\/public$/, (req, env, url, m, ctx) => chat.publicChatSend(req, env, ctx)],
