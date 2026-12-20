@@ -116,6 +116,21 @@ public final class CricketAdmin {
                     ? ApiClient.s(r, "rules")
                     : ApiClient.s(r, "rulesDescription")));
         }
+        screen.line("Event level: " + ApiClient.s(r, "level")
+            + ", " + ApiClient.s(r, "competitionType")
+            + (ApiClient.i(r, "plannedMatches") > 0
+                ? ", total " + ApiClient.i(r, "plannedMatches")
+                    + " matches planned" : ""));
+        if (!ApiClient.s(r, "hostName").isEmpty()
+                || !ApiClient.s(r, "hostCountry").isEmpty()) {
+            screen.line("Host: " + ApiClient.s(r, "hostName")
+                + (ApiClient.s(r, "hostCountry").isEmpty() ? ""
+                    : ", " + ApiClient.s(r, "hostCountry")));
+        }
+        if (!ApiClient.s(r, "structure").isEmpty()) {
+            screen.line("Competition structure: "
+                + ApiClient.s(r, "structure"));
+        }
         screen.line("Cricket type: "
             + ("open".equals(ApiClient.s(r, "matchType"))
                 ? "Sighted Cricket" : "Blind Cricket"));
@@ -153,7 +168,10 @@ public final class CricketAdmin {
                     }
                 }
             }
-            screen.line(ApiClient.s(t, "name") + ": " + names.toString());
+            screen.line(ApiClient.s(t, "name")
+                + (ApiClient.s(t, "country").isEmpty() ? ""
+                    : ", " + ApiClient.s(t, "country"))
+                + ": " + names.toString());
         }
         JSONArray matches = ApiClient.arr(r, "matches");
         screen.subheading("Matches");

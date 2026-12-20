@@ -103,6 +103,29 @@ export function formatOversFor(format, matchType, customOvers, code = "overs_inv
   return intIn(customOvers, 1, 50, code,
     "Custom overs must be between 1 and 50.");
 }
+export function normalizeEventLevel(value) {
+  const raw = cleanString(value, 30).toLowerCase();
+  if (!raw || raw === "local") return "local";
+  if (["international", "domestic", "local"].includes(raw)) return raw;
+  bad("event_level_invalid",
+    "Choose International, Domestic, or Local.");
+}
+export function normalizeCompetitionType(value) {
+  const raw = cleanString(value, 30).toLowerCase();
+  if (!raw || raw === "tournament") return "tournament";
+  if (["tournament", "series"].includes(raw)) return raw;
+  bad("competition_type_invalid", "Choose Tournament or Series.");
+}
+export function competitionStructure(teamCount, competitionType) {
+  if (competitionType === "series" || teamCount <= 2) {
+    return "Series matches, then a final if the organiser chooses one";
+  }
+  if (teamCount <= 4) return "League or Group matches, then Final";
+  if (teamCount <= 8) {
+    return "League or Group matches, Semi-finals, then Final";
+  }
+  return "Group matches, Quarter-finals, Semi-finals, then Final";
+}
 function formatLabel(format, overs) {
   return format === "t20" ? "T20"
     : format === "odi" ? `ODI (${overs} overs)` : `Custom (${overs} overs)`;
@@ -287,6 +310,28 @@ export async function ensureCricketTables(env) {
     "TEXT NOT NULL DEFAULT ''");
   await addColumn("cricket_players", "bowling_action",
     "TEXT NOT NULL DEFAULT ''");
+  await addColumn("cricket_events", "level",
+    "TEXT NOT NULL DEFAULT 'local'");
+  await addColumn("cricket_events", "host_name",
+    "TEXT NOT NULL DEFAULT ''");
+  await addColumn("cricket_events", "host_country",
+    "TEXT NOT NULL DEFAULT ''");
+  await addColumn("cricket_events", "competition_type",
+    "TEXT NOT NULL DEFAULT 'tournament'");
+  await addColumn("cricket_events", "planned_matches",
+    "INTEGER NOT NULL DEFAULT 0");
+  await addColumn("cricket_teams", "country",
+    "TEXT NOT NULL DEFAULT ''");
+  await addColumn("cricket_matches", "match_number",
+    "INTEGER NOT NULL DEFAULT 0");
+  await addColumn("cricket_matches", "update_type",
+    "TEXT NOT NULL DEFAULT ''");
+  await addColumn("cricket_matches", "latest_update",
+    "TEXT NOT NULL DEFAULT ''");
+  await addColumn("cricket_matches", "weather",
+    "TEXT NOT NULL DEFAULT ''");
+  await addColumn("cricket_matches", "ground_condition",
+    "TEXT NOT NULL DEFAULT ''");
   tablesReady = true;
 }
 
@@ -405,6 +450,21 @@ function validatePayload(body) {
     bad("matches_invalid", "Matches must be a list.");
   }
   const matchesIn = Array.isArray(body.matches) ? body.matches : [];
+  const level = normalizeEventLevel(pick(body, "level", "eventLevel"));
+  const competitionType = normalizeCompetitionType(
+    pick(body, "competitionType", "competition_type"));
+  const hostName = cleanString(pick(body, "hostName", "host"), 160);
+  const hostCountry = cleanString(pick(body, "hostCountry",
+    "host_country"), 120);
+  const plannedRaw = pick(body, "plannedMatches", "numberOfMatches",
+    "matchCount");
+  const plannedMatches = plannedRaw === undefined || plannedRaw === ""
+    ? 0 : intIn(plannedRaw, 1, 100, "planned_matches_invalid",
+        "Number of matches must be between 1 and 100.");
+  if (level === "international" && !hostCountry) {
+    bad("host_country_required",
+      "For an international event, write the host country.");
+  }
   const matchType = normalizeMatchType(
     pick(body, "matchType", "match_type", "categoryType"));
   const format = normalizeFormat(pick(body, "format", "matchFormat"),
@@ -440,7 +500,12 @@ function validatePayload(body) {
       return { name: pname, category,
         ...playerProfile(typeof p === "string" ? {} : p, matchType) };
     });
-    return { name, players };
+    const country = cleanString(t?.country, 120);
+    if (level === "international" && !country) {
+      bad("team_country_required",
+        `For an international event, write the country for ${name}.`);
+    }
+    return { name, country, players };
   });
   const matches = matchesIn.map((m) => {
     const date = cleanString(pick(m, "date", "matchDate"), 10);
@@ -463,7 +528,9 @@ function validatePayload(body) {
     return { date, time, venue, overs, format: matchFormat,
       scheduleNote, teamA, teamB, stage: normalizeStage(m?.stage) };
   });
-  return { eventName, description, rulesDescription, contactPhone, managerEmails, scorerEmail: managerEmails[0], matchType, format, defaultOvers, teams, matches };
+  return { eventName, description, rulesDescription, contactPhone, managerEmails, scorerEmail: managerEmails[0], level, competitionType, hostName, hostCountry, plannedMatches,
+    structure: competitionStructure(teams.length, competitionType),
+    matchType, format, defaultOvers, teams, matches };
 }
 
 async function audit(env, matchId, actorId, action, detail = "") {
@@ -540,6 +607,14 @@ function matchSummary(m, isManager = false) {
     format: normalizeFormat(m.format),
     formatLabel: formatLabel(normalizeFormat(m.format),
       Number(m.overs)),
+    matchNumber: Number(m.match_number || 0),
+    eventLevel: normalizeEventLevel(m.event_level),
+    competitionType: normalizeCompetitionType(
+      m.event_competition_type),
+    updateType: m.update_type || "",
+    latestUpdate: m.latest_update || "",
+    weather: m.weather || "",
+    groundCondition: m.ground_condition || "",
     // overs is the effective allocation (revised when rain-shortened).
     overs: Number(m.revised_overs || m.overs),
     originalOvers: Number(m.overs),
@@ -578,6 +653,8 @@ function matchSummary(m, isManager = false) {
 const MATCH_SELECT = `
   SELECT m.*, e.name AS event_name, e.default_overs AS event_default_overs,
          e.match_type AS event_match_type, e.format AS event_format,
+         e.level AS event_level,
+         e.competition_type AS event_competition_type,
          e.rules_description AS event_rules_description,
          e.player_of_tournament_id, e.player_of_tournament_reason,
          pot.name AS player_of_tournament_name,
@@ -1060,6 +1137,10 @@ export async function cricketHome(request, env) {
       format: normalizeFormat(e.format),
       formatLabel: formatLabel(normalizeFormat(e.format),
         defaultOversOf(e.default_overs)),
+      level: normalizeEventLevel(e.level),
+      hostName: e.host_name || "", hostCountry: e.host_country || "",
+      competitionType: normalizeCompetitionType(e.competition_type),
+      plannedMatches: Number(e.planned_matches || 0),
       rulesDescription: e.rules_description || "",
       playerOfTournament: officialPlayer(e.player_of_tournament_id,
         e.player_of_tournament_name, e.player_of_tournament_reason),
@@ -1097,7 +1178,7 @@ export async function cricketEvent(request, env, eventId) {
     `${MATCH_SELECT} WHERE m.event_id = ?`, eventId))
     .map((m) => matchSummary(m, isManager)));
   const teams = await all(env,
-    "SELECT id, name, points FROM cricket_teams WHERE event_id = ? ORDER BY points DESC, name ASC",
+    "SELECT id, name, country, points FROM cricket_teams WHERE event_id = ? ORDER BY points DESC, name ASC",
     eventId);
   const players = await all(env,
     `SELECT p.id, p.team_id, p.name, p.category, p.role,
@@ -1107,6 +1188,9 @@ export async function cricketEvent(request, env, eventId) {
   const table = await pointsTable(env, eventId, teams);
   const tableByTeam = new Map(table.map((row) => [row.teamId, row]));
   const matchType = normalizeMatchType(event.match_type);
+  const eventLevel = normalizeEventLevel(event.level);
+  const competitionType = normalizeCompetitionType(
+    event.competition_type);
   const stats = await eventStats(env, eventId, teams, matchType);
   const playerOfTournament = officialPlayer(
     event.player_of_tournament_id, event.player_of_tournament_name,
@@ -1117,7 +1201,13 @@ export async function cricketEvent(request, env, eventId) {
     managers,
     isManager,
     defaultOvers: defaultOversOf(event.default_overs),
-    matchType, matchTypeLabel: matchType === "open"
+    matchType, level: eventLevel,
+    hostName: event.host_name || "",
+    hostCountry: event.host_country || "",
+    competitionType,
+    plannedMatches: Number(event.planned_matches || 0),
+    structure: competitionStructure(teams.length, competitionType),
+    matchTypeLabel: matchType === "open"
       ? "Open (sighted) match" : "Blind match",
     format: normalizeFormat(event.format),
     formatLabel: formatLabel(normalizeFormat(event.format),
@@ -1133,7 +1223,13 @@ export async function cricketEvent(request, env, eventId) {
     event: { id: event.id, name: event.name,
       description: event.description || "", status: event.status,
       defaultOvers: defaultOversOf(event.default_overs),
-      matchType, matchTypeLabel: matchType === "open"
+      matchType, level: eventLevel,
+    hostName: event.host_name || "",
+    hostCountry: event.host_country || "",
+    competitionType,
+    plannedMatches: Number(event.planned_matches || 0),
+    structure: competitionStructure(teams.length, competitionType),
+    matchTypeLabel: matchType === "open"
         ? "Open (sighted) match" : "Blind match",
       format: normalizeFormat(event.format),
       formatLabel: formatLabel(normalizeFormat(event.format),
@@ -1152,7 +1248,7 @@ export async function cricketEvent(request, env, eventId) {
     matches,
     teams: teams.map((t) => {
       const row = tableByTeam.get(t.id);
-      return { id: t.id, name: t.name,
+      return { id: t.id, name: t.name, country: t.country || "",
         // Points are derived from completed matches, not the
         // stored counter, so the table can never drift.
         points: row ? row.points : 0,
@@ -1583,7 +1679,7 @@ export async function cricketRequestCreate(request, env, ctx) {
         scorer_user_id, payload_json, status, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
     id, user.id, data.contactPhone, data.eventName, data.description,
-    scorer.id, JSON.stringify({ matchType: data.matchType, format: data.format, defaultOvers: data.defaultOvers, rulesDescription: data.rulesDescription, teams: data.teams, matches: data.matches, managers: managers.map((m) => ({ id: m.id, name: m.name, email: m.email })) }),
+    scorer.id, JSON.stringify({ level: data.level, competitionType: data.competitionType, hostName: data.hostName, hostCountry: data.hostCountry, plannedMatches: data.plannedMatches, structure: data.structure, matchType: data.matchType, format: data.format, defaultOvers: data.defaultOvers, rulesDescription: data.rulesDescription, teams: data.teams, matches: data.matches, managers: managers.map((m) => ({ id: m.id, name: m.name, email: m.email })) }),
     now, now);
   await logSecurityEvent(env, "cricket_request_created",
     `Cricket event request ${data.eventName} by ${user.name}`,
@@ -1599,6 +1695,9 @@ export async function cricketRequestCreate(request, env, ctx) {
     }));
   } catch { /* best effort */ }
   return ok({ request: { id, eventName: data.eventName, status: "pending",
+      level: data.level, competitionType: data.competitionType,
+      hostName: data.hostName, hostCountry: data.hostCountry,
+      plannedMatches: data.plannedMatches, structure: data.structure,
       matchType: data.matchType, format: data.format,
       defaultOvers: data.defaultOvers,
       rulesDescription: data.rulesDescription,
@@ -1616,6 +1715,12 @@ function requestOut(r, isOwner) {
     requesterName: r.requester_name || "",
     contactPhone: isOwner ? r.contact_phone : "Hidden (Owner only)",
     scorerUserId: r.scorer_user_id, scorerName: r.scorer_name || "",
+    level: normalizeEventLevel(payload.level),
+    competitionType: normalizeCompetitionType(payload.competitionType),
+    hostName: payload.hostName || "",
+    hostCountry: payload.hostCountry || "",
+    plannedMatches: Number(payload.plannedMatches || 0),
+    structure: payload.structure || "",
     matchType: normalizeMatchType(payload.matchType),
     format: normalizeFormat(payload.format),
     defaultOvers: defaultOversOf(payload.defaultOvers),
@@ -1686,6 +1791,9 @@ export async function adminCricketDecide(request, env, requestId, ctx) {
     const defaultOvers = defaultOversOf(payload.defaultOvers);
     const matchType = normalizeMatchType(payload.matchType);
     const format = normalizeFormat(payload.format);
+    const level = normalizeEventLevel(payload.level);
+    const competitionType = normalizeCompetitionType(
+      payload.competitionType);
     const managerRows = Array.isArray(payload.managers) && payload.managers.length
       ? payload.managers : [{ id: row.scorer_user_id }];
     for (const manager of managerRows) {
@@ -1697,11 +1805,15 @@ export async function adminCricketDecide(request, env, requestId, ctx) {
     const now = nowIso();
     await run(env,
       `INSERT INTO cricket_events (id, request_id, name, description,
-         organizer_id, default_overs, match_type, format,
+         organizer_id, default_overs, match_type, format, level,
+         host_name, host_country, competition_type, planned_matches,
          rules_description, status, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
       eventId, row.id, row.event_name, row.description || "",
-      row.requester_id, defaultOvers, matchType, format,
+      row.requester_id, defaultOvers, matchType, format, level,
+      cleanString(payload.hostName, 160),
+      cleanString(payload.hostCountry, 120), competitionType,
+      Number(payload.plannedMatches || 0),
       cleanString(payload.rulesDescription, 5000), now, now);
     for (const manager of managerRows) {
       await run(env,
@@ -1713,8 +1825,9 @@ export async function adminCricketDecide(request, env, requestId, ctx) {
       const teamId = crypto.randomUUID();
       teamIds.set(team.name.toLowerCase(), teamId);
       await run(env,
-        "INSERT INTO cricket_teams (id, event_id, name, points, created_at) VALUES (?, ?, ?, 0, ?)",
-        teamId, eventId, team.name, now);
+        "INSERT INTO cricket_teams (id, event_id, name, country, points, created_at) VALUES (?, ?, ?, ?, 0, ?)",
+        teamId, eventId, team.name,
+        cleanString(team.country, 120), now);
       for (const player of team.players || []) {
         const profile = playerProfile(player, matchType);
         await run(env,
@@ -1727,19 +1840,21 @@ export async function adminCricketDecide(request, env, requestId, ctx) {
           profile.bowlingStyle, profile.bowlingAction, now);
       }
     }
+    let matchNumber = 0;
     for (const match of payload.matches || []) {
+      matchNumber++;
       await run(env,
         `INSERT INTO cricket_matches
            (id, event_id, team_a_id, team_b_id, match_date, match_time,
-            venue, overs, format, schedule_note, scorer_user_id,
-            status, stage, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', ?, ?, ?)`,
+            venue, overs, format, match_number, schedule_note,
+            scorer_user_id, status, stage, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', ?, ?, ?)`,
         crypto.randomUUID(), eventId,
         teamIds.get(match.teamA.toLowerCase()),
         teamIds.get(match.teamB.toLowerCase()),
         match.date, match.time, match.venue || "",
         optionalOvers(match.overs, defaultOvers),
-        normalizeFormat(match.format, format),
+        normalizeFormat(match.format, format), matchNumber,
         cleanString(match.scheduleNote, 1000),
         row.scorer_user_id, normalizeStage(match.stage), now, now);
     }
@@ -1840,15 +1955,16 @@ export async function cricketEventMatchAdd(request, env, eventId) {
     bad("too_many_matches", "This event already has 100 matches.");
   }
   const matchId = crypto.randomUUID();
+  const matchNumber = Number(count?.n || 0) + 1;
   const now = nowIso();
   await run(env,
     `INSERT INTO cricket_matches
        (id, event_id, team_a_id, team_b_id, match_date, match_time,
-        venue, overs, format, schedule_note, scorer_user_id, status,
-        stage, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', ?, ?, ?)`,
+        venue, overs, format, match_number, schedule_note,
+        scorer_user_id, status, stage, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', ?, ?, ?)`,
     matchId, eventId, teamAId, teamBId, date, time, venue, overs,
-    format, scheduleNote, user.id, stage, now, now);
+    format, matchNumber, scheduleNote, user.id, stage, now, now);
   const teamName = (id) => teams.find((t) => t.id === id)?.name || "";
   await audit(env, matchId, user.id, "match_added",
     `${teamName(teamAId)} vs ${teamName(teamBId)} ${date} ${time} ${formatLabel(format, overs)}`);
@@ -2860,6 +2976,65 @@ async function describeInnings(env, match, user, body) {
   return { detail, message: "Innings description saved." };
 }
 
+async function matchUpdate(env, match, user, body, ctx) {
+  const type = cleanString(pick(body, "updateType", "type"), 40)
+    .toLowerCase().replace(/[\s-]+/g, "_");
+  const types = ["update", "weather", "ground", "delay", "postpone",
+    "reschedule", "no_result", "cancel"];
+  if (!types.includes(type)) {
+    bad("update_type_invalid",
+      "Choose update, weather, ground, delay, postpone, reschedule, no result, or cancel.");
+  }
+  const text = cleanString(pick(body, "update", "commentary",
+    "description", "reason", "note"), 2000);
+  if (!text) bad("update_required", "Write the match update.");
+  const weather = cleanString(body.weather, 500);
+  const ground = cleanString(pick(body, "groundCondition",
+    "ground"), 500);
+  const date = cleanString(pick(body, "date", "matchDate"), 10);
+  const time = cleanString(pick(body, "time", "matchTime"), 5);
+  if ((date && !validDate(date)) || (time && !validTime(time))) {
+    bad("schedule_invalid", "New date must be YYYY-MM-DD and time HH:MM.");
+  }
+  if (["delay", "postpone", "reschedule"].includes(type)
+      && match.status !== "scheduled") {
+    bad("match_not_scheduled",
+      "Only a scheduled match can be delayed, postponed or rescheduled.");
+  }
+  if (type === "cancel" && match.status === "completed") {
+    bad("match_completed", "A completed match cannot be cancelled.");
+  }
+  let status = match.status;
+  let resultText = match.result_text || "";
+  if (type === "no_result") {
+    if (match.status === "completed") {
+      bad("match_completed", "A completed match cannot become no result.");
+    }
+    status = "abandoned";
+    resultText = "No result.";
+  }
+  if (type === "cancel") status = "cancelled";
+  await run(env,
+    `UPDATE cricket_matches SET status = ?, result_text = ?,
+       match_date = ?, match_time = ?, schedule_note = ?,
+       update_type = ?, latest_update = ?, weather = ?,
+       ground_condition = ?, version = version + 1,
+       updated_at = ? WHERE id = ?`,
+    status, resultText, date || match.match_date,
+    time || match.match_time,
+    ["delay", "postpone", "reschedule"].includes(type)
+      ? text : (match.schedule_note || ""),
+    type, text, weather || match.weather || "",
+    ground || match.ground_condition || "", nowIso(), match.id);
+  await audit(env, match.id, user.id, `match_update_${type}`,
+    text + (weather ? `; weather: ${weather}` : "")
+    + (ground ? `; ground: ${ground}` : ""));
+  const detail = await matchDetail(env, match.id, user.id);
+  await notifyFollowers(env, detail.match,
+    "Live Blind Cricket Matches", text, ctx);
+  return { detail, message: "Match update saved." };
+}
+
 export async function cricketMatchControl(request, env, matchId, ctx) {
   const { user } = await requireApprovedUser(request, env);
   await gate(env, user.id);
@@ -2879,6 +3054,8 @@ export async function cricketMatchControl(request, env, matchId, ctx) {
     end_innings: "end_innings", end_innings_early: "end_innings",
     innings_description: "innings_description",
     describe_innings: "innings_description",
+    match_update: "match_update", update: "match_update",
+    commentary: "match_update",
     player_of_match: "player_of_match", potm: "player_of_match",
   }[rawAction];
   if (!action) {
@@ -2898,6 +3075,11 @@ export async function cricketMatchControl(request, env, matchId, ctx) {
   if (action === "innings_description") {
     const { detail, message } =
       await describeInnings(env, match, user, body);
+    return ok({ ...detail, message });
+  }
+  if (action === "match_update") {
+    const { detail, message } =
+      await matchUpdate(env, match, user, body, ctx);
     return ok({ ...detail, message });
   }
   if (action === "player_of_match") {

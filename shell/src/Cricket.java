@@ -163,6 +163,10 @@ public final class Cricket {
     }
     static String matchLabel(JSONObject m) {
         StringBuilder sb = new StringBuilder();
+        if (ApiClient.i(m, "matchNumber") > 0) {
+            sb.append("Match ").append(ApiClient.i(m, "matchNumber"))
+              .append(", ");
+        }
         sb.append(ApiClient.s(m, "teamA")).append(" versus ")
           .append(ApiClient.s(m, "teamB"));
         String event = ApiClient.s(m, "eventName");
@@ -234,6 +238,17 @@ public final class Cricket {
         }
         if (!rainNote(m).isEmpty()) {
             sb.append(". Rain adjustment: ").append(rainNote(m));
+        }
+        if (!ApiClient.s(m, "latestUpdate").isEmpty()) {
+            sb.append(". Match update: ")
+              .append(ApiClient.s(m, "latestUpdate"));
+        }
+        if (!ApiClient.s(m, "weather").isEmpty()) {
+            sb.append(". Weather: ").append(ApiClient.s(m, "weather"));
+        }
+        if (!ApiClient.s(m, "groundCondition").isEmpty()) {
+            sb.append(". Ground: ")
+              .append(ApiClient.s(m, "groundCondition"));
         }
         if (ApiClient.b(m, "delayed")
                 && !"scheduled".equals(status)) {
@@ -466,6 +481,23 @@ public final class Cricket {
         }
         final boolean blindEvent = !"open".equals(
             ApiClient.s(e, "matchType"));
+        addLine(act, body, "Event level: "
+            + ApiClient.s(e, "level") + ", "
+            + ApiClient.s(e, "competitionType")
+            + (ApiClient.i(e, "plannedMatches") > 0
+                ? ", total " + ApiClient.i(e, "plannedMatches")
+                    + " matches planned" : ""));
+        if (!ApiClient.s(e, "hostName").isEmpty()
+                || !ApiClient.s(e, "hostCountry").isEmpty()) {
+            addLine(act, body, "Host: "
+                + ApiClient.s(e, "hostName")
+                + (ApiClient.s(e, "hostCountry").isEmpty() ? ""
+                    : ", " + ApiClient.s(e, "hostCountry")));
+        }
+        if (!ApiClient.s(e, "structure").isEmpty()) {
+            addLine(act, body, "Competition structure: "
+                + ApiClient.s(e, "structure"));
+        }
         if (!eventRules(e).isEmpty()) {
             addSub(act, body, "Event rules");
             addLine(act, body, eventRules(e));
@@ -607,7 +639,9 @@ public final class Cricket {
         for (int idx = 0; idx < teams.length(); idx++) {
             JSONObject t = teams.optJSONObject(idx);
             if (t == null) continue;
-            addLine(act, body, ApiClient.s(t, "name"));
+            addLine(act, body, ApiClient.s(t, "name")
+                + (ApiClient.s(t, "country").isEmpty() ? ""
+                    : ", " + ApiClient.s(t, "country")));
             JSONArray players = ApiClient.arr(t, "players");
             StringBuilder names = new StringBuilder();
             for (int p = 0; p < players.length(); p++) {
@@ -1398,6 +1432,17 @@ public final class Cricket {
                         }
                     });
             }
+            addButton(screen, body,
+                "Match update and commentary",
+                new Ui.Action() {
+                    public void run() {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return matchUpdateScreen(act, data);
+                            }
+                        });
+                    }
+                });
             boolean finished = "completed".equals(status)
                 || "cancelled".equals(status)
                 || "abandoned".equals(status);
@@ -1570,6 +1615,31 @@ public final class Cricket {
         s.add("open", "Sighted Cricket, normal cricket");
         if (selected != null && !selected.isEmpty()) s.selectId(selected);
         return s;
+    }
+    private static Selector levelSelector(String selected) {
+        Selector s = new Selector("Event level");
+        s.add("international", "International");
+        s.add("domestic", "Domestic");
+        s.add("local", "Local");
+        if (selected != null && !selected.isEmpty()) s.selectId(selected);
+        return s;
+    }
+    private static Selector competitionSelector(String selected) {
+        Selector s = new Selector("Competition type");
+        s.add("tournament", "Tournament");
+        s.add("series", "Series");
+        if (selected != null && !selected.isEmpty()) s.selectId(selected);
+        return s;
+    }
+    private static String structureOf(int teams, String type) {
+        if ("series".equals(type) || teams <= 2) {
+            return "Series matches, then a final if the organiser chooses one";
+        }
+        if (teams <= 4) return "League or Group matches, then Final";
+        if (teams <= 8) {
+            return "League or Group matches, Semi-finals, then Final";
+        }
+        return "Group matches, Quarter-finals, Semi-finals, then Final";
     }
     private static Selector formatSelector(String selected,
             String matchType) {
@@ -2878,6 +2948,77 @@ public final class Cricket {
     }
 
 
+
+    public static Ui.Screen matchUpdateScreen(final MainActivity act,
+            final JSONObject data) {
+        final JSONObject m = ApiClient.obj(data, "match");
+        final String matchId = ApiClient.s(m, "id");
+        final Ui.Screen screen = new Ui.Screen(act,
+            "Match update and commentary");
+        screen.line(matchLabel(m));
+        screen.hint("This box is available before the match, "
+            + "during play, at the innings break and after the "
+            + "match. Use it for weather, ground condition, delay, "
+            + "postponement, rescheduling, no result or cancellation, "
+            + "always with the reason.");
+        final Selector type = new Selector("Update type");
+        String[][] types = {
+            {"update", "General update or commentary"},
+            {"weather", "Weather"}, {"ground", "Ground condition"},
+            {"delay", "Delay"}, {"postpone", "Postpone"},
+            {"reschedule", "Reschedule"},
+            {"no_result", "No result"}, {"cancel", "Cancel match"}};
+        for (String[] t : types) type.add(t[0], t[1]);
+        type.attach(screen);
+        final EditText update = screen.field(
+            "Match update or commentary, with reason",
+            Ui.INPUT_MULTILINE);
+        update.setText(ApiClient.s(m, "latestUpdate"));
+        final EditText weather = screen.field("Weather, optional",
+            Ui.INPUT_TEXT);
+        weather.setText(ApiClient.s(m, "weather"));
+        final EditText ground = screen.field(
+            "Ground condition, optional", Ui.INPUT_TEXT);
+        ground.setText(ApiClient.s(m, "groundCondition"));
+        final EditText date = screen.field(
+            "New match date, optional", Ui.INPUT_TEXT,
+            "Example: 2026-12-25");
+        final EditText time = screen.field(
+            "New match time, optional", Ui.INPUT_TEXT,
+            "Example: 10:00");
+        final Button[] save = new Button[1];
+        save[0] = screen.button("Save match update", new Ui.Action() {
+            public void run() {
+                if (trim(update).isEmpty()) {
+                    screen.err("Write the match update with reason.");
+                    return;
+                }
+                screen.busy(save[0], true);
+                ApiClient.post(act, "/api/cricket/matches/"
+                    + ApiClient.enc(matchId) + "/control",
+                    ApiClient.body("action", "match_update",
+                        "updateType", type.id(),
+                        "update", trim(update),
+                        "weather", trim(weather),
+                        "groundCondition", trim(ground),
+                        "date", trim(date), "time", trim(time)),
+                    new ApiClient.Callback() {
+                        public void onOk(JSONObject out) {
+                            act.replaceCurrent(match(act, matchId));
+                            act.announceCurrent("Match update saved.");
+                        }
+                        public void onError(ApiClient.ApiException e) {
+                            if (!act.isCurrent(screen)) return;
+                            screen.busy(save[0], false);
+                            screen.err(e.getMessage());
+                        }
+                    });
+            }
+        });
+        backButton(act, screen);
+        return screen;
+    }
+
     public static Ui.Screen endInningsScreen(final MainActivity act,
             final JSONObject data) {
         final JSONObject m = ApiClient.obj(data, "match");
@@ -3756,10 +3897,12 @@ public final class Cricket {
     }
     static final class ReqTeam {
         String name = "";
+        String country = "";
         final List<ReqPlayer> players = new ArrayList<ReqPlayer>();
         ReqTeam copy() {
             ReqTeam out = new ReqTeam();
             out.name = name;
+            out.country = country;
             for (ReqPlayer p : players) {
                 ReqPlayer copy = new ReqPlayer();
                 copy.name = p.name;
@@ -3808,6 +3951,11 @@ public final class Cricket {
         String contactPhone = "";
         String matchType = "blind";
         String format = "t20";
+        String level = "local";
+        String competitionType = "tournament";
+        String hostName = "";
+        String hostCountry = "";
+        int plannedMatches = 0;
         int defaultOvers = 20;
         final List<ReqManager> managers = new ArrayList<ReqManager>();
         final List<ReqTeam> teams = new ArrayList<ReqTeam>();
@@ -3854,6 +4002,23 @@ public final class Cricket {
         final Selector format = formatSelector(state.format,
             state.matchType);
         format.attach(screen);
+        final Selector level = levelSelector(state.level);
+        level.attach(screen);
+        final Selector competition =
+            competitionSelector(state.competitionType);
+        competition.attach(screen);
+        final EditText hostName = screen.field(
+            "Host name, optional", Ui.INPUT_TEXT);
+        hostName.setText(state.hostName);
+        final EditText hostCountry = screen.field(
+            "Host country, required for International",
+            Ui.INPUT_TEXT);
+        hostCountry.setText(state.hostCountry);
+        final EditText planned = screen.field(
+            "Number of matches planned, optional", Ui.INPUT_NUMBER);
+        if (state.plannedMatches > 0) {
+            planned.setText(String.valueOf(state.plannedMatches));
+        }
         final EditText name = screen.field("Event or series name",
             Ui.INPUT_TEXT);
         name.setText(state.eventName);
@@ -3897,8 +4062,26 @@ public final class Cricket {
                         + "overs between total 1 and total 50.");
                     return;
                 }
+                if ("international".equals(level.id())
+                        && trim(hostCountry).isEmpty()) {
+                    screen.err("For International, write the "
+                        + "host country. The host fills this form.");
+                    return;
+                }
+                int plannedValue = trim(planned).isEmpty() ? 0
+                    : parsePositive(planned);
+                if (plannedValue < 0 || plannedValue > 100) {
+                    screen.err("Number of matches must be "
+                        + "between total 1 and total 100.");
+                    return;
+                }
                 state.matchType = matchType.id();
                 state.format = format.id();
+                state.level = level.id();
+                state.competitionType = competition.id();
+                state.hostName = trim(hostName);
+                state.hostCountry = trim(hostCountry);
+                state.plannedMatches = plannedValue;
                 state.eventName = trim(name);
                 state.description = trim(description);
                 state.rules = trim(rules);
@@ -4155,9 +4338,14 @@ public final class Cricket {
                 + "players one by one: player name, role, batting "
                 + "hand and bowling style, then Add player. "
                 + "Normal cricket rules apply.");
-        final EditText teamName = screen.field("Team name",
-            Ui.INPUT_TEXT);
+        final EditText teamName = screen.field(
+            "international".equals(state.level)
+                ? "Team country name" : "Team name", Ui.INPUT_TEXT);
         teamName.setText(draft.name);
+        final EditText teamCountry = screen.field(
+            "Team country, required for International",
+            Ui.INPUT_TEXT);
+        teamCountry.setText(draft.country);
         screen.line("Total " + draft.players.size()
             + " players added to this team.");
         for (int idx = 0; idx < draft.players.size(); idx++) {
@@ -4169,6 +4357,7 @@ public final class Cricket {
                 new Ui.Action() {
                     public void run() {
                         draft.name = trim(teamName);
+                        draft.country = trim(teamCountry);
                         act.replaceCurrent(reqTeamStep(act, state,
                             draft, editIndex, at));
                     }
@@ -4186,6 +4375,7 @@ public final class Cricket {
                         return;
                     }
                     draft.name = trim(teamName);
+                        draft.country = trim(teamCountry);
                     draft.players.remove(at);
                     act.replaceCurrent(reqTeamStep(act, state, draft,
                         editIndex, -1));
@@ -4249,6 +4439,7 @@ public final class Cricket {
                         return;
                     }
                     draft.name = trim(teamName);
+                        draft.country = trim(teamCountry);
                     ReqPlayer player = new ReqPlayer();
                     player.name = trim(playerName);
                     player.category = blind ? category.id() : "OPEN";
@@ -4275,8 +4466,15 @@ public final class Cricket {
         screen.button("Done with team", new Ui.Action() {
             public void run() {
                 draft.name = trim(teamName);
+                        draft.country = trim(teamCountry);
                 if (draft.name.isEmpty()) {
                     screen.err("Write the team name.");
+                    return;
+                }
+                if ("international".equals(state.level)
+                        && draft.country.isEmpty()) {
+                    screen.err("For International, write the "
+                        + "team country.");
                     return;
                 }
                 if (draft.players.size() < 2) {
@@ -4481,6 +4679,20 @@ public final class Cricket {
         screen.line("Contact number: " + state.contactPhone);
         screen.line("Cricket type: " + ("open".equals(state.matchType)
             ? "Sighted Cricket" : "Blind Cricket"));
+        screen.line("Event level: " + state.level + ", "
+            + state.competitionType
+            + (state.plannedMatches > 0
+                ? ", total " + state.plannedMatches
+                    + " matches planned" : ""));
+        if (!state.hostName.isEmpty()
+                || !state.hostCountry.isEmpty()) {
+            screen.line("Host: " + state.hostName
+                + (state.hostCountry.isEmpty() ? ""
+                    : ", " + state.hostCountry));
+        }
+        screen.line("Competition structure: "
+            + structureOf(state.teams.size(),
+                state.competitionType));
         screen.line("Format: " + formatLabelOf(state.format,
             state.defaultOvers) + ". Default overs: total "
             + state.defaultOvers + " overs for each match");
@@ -4510,7 +4722,9 @@ public final class Cricket {
                 names.append(player.label(
                     !"open".equals(state.matchType)));
             }
-            screen.line(team.name + ", total " + team.players.size()
+            screen.line(team.name
+                + (team.country.isEmpty() ? "" : ", " + team.country)
+                + ", total " + team.players.size()
                 + " players: " + names.toString());
         }
         screen.button("Edit teams", new Ui.Action() {
@@ -4584,6 +4798,7 @@ public final class Cricket {
         for (ReqTeam team : state.teams) {
             JSONObject teamOut = new JSONObject();
             teamOut.put("name", team.name);
+            teamOut.put("country", team.country);
             JSONArray players = new JSONArray();
             for (ReqPlayer player : team.players) {
                 JSONObject playerOut = new JSONObject();
@@ -4619,6 +4834,11 @@ public final class Cricket {
             "contactPhone", state.contactPhone,
             "matchType", state.matchType,
             "format", state.format,
+            "level", state.level,
+            "competitionType", state.competitionType,
+            "hostName", state.hostName,
+            "hostCountry", state.hostCountry,
+            "plannedMatches", state.plannedMatches,
             "defaultOvers", state.defaultOvers,
             "managerEmails", managerEmails,
             "teams", teams,

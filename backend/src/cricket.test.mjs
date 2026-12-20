@@ -1358,6 +1358,50 @@ assert.match(r.json.match.resultText, /Sighted Beta won/);
 assert.equal(r.json.summary.pointsEffect
   .find((e) => e.team === "Sighted Beta").points, 2);
 
+
+// International event, host/team countries, planned matches,
+// structure, match number and always-available match update.
+r = await call("POST", "/api/cricket/requests", { as: "organizer",
+  body: { eventName: "Blind World Cup", contactPhone: "+923001234567",
+    level: "international", competitionType: "tournament",
+    hostName: "Pakistan Blind Cricket", hostCountry: "Pakistan",
+    plannedMatches: 3, matchType: "blind", format: "t20",
+    managerEmails: ["scorer@gmail.com"],
+    teams: [
+      { name: "Pakistan", country: "Pakistan", players: [
+        { name: "P1", category: "B1", role: "All-rounder",
+          bowlingStyle: "Spinner", bowlingAction: "Standing bowler" },
+        { name: "P2", category: "B2" }] },
+      { name: "India", country: "India", players: [
+        { name: "I1", category: "B1" }, { name: "I2", category: "B3" }] }],
+    matches: [{ teamA: "Pakistan", teamB: "India",
+      date: "2099-06-01", time: "10:00", format: "t20" }] } });
+assert.equal(r.status, 201, JSON.stringify(r.json));
+assert.equal(r.json.request.level, "international");
+assert.equal(r.json.request.plannedMatches, 3);
+const intlRequestId = r.json.request.id;
+await call("POST", `/api/admin/cricket/requests/${intlRequestId}/verify`,
+  { as: "cricketadmin", body: { note: "Host verified by call" } });
+r = await call("POST", `/api/admin/cricket/requests/${intlRequestId}/decide`,
+  { as: "owner1", body: { decision: "approved" } });
+assert.equal(r.status, 200, JSON.stringify(r.json));
+r = await call("GET", `/api/cricket/events/${r.json.eventId}`,
+  { as: "member" });
+assert.equal(r.json.event.level, "international");
+assert.equal(r.json.event.hostCountry, "Pakistan");
+assert.equal(r.json.teams.find((t) => t.name === "Pakistan").country, "Pakistan");
+assert.equal(r.json.matches[0].matchNumber, 1);
+const intlMatch = r.json.matches[0];
+r = await call("POST", `/api/cricket/matches/${intlMatch.id}/control`,
+  { as: "scorer", body: { action: "match_update",
+    updateType: "weather", update: "Rain delay, covers are on.",
+    weather: "Light rain", groundCondition: "Wet outfield",
+    date: "2099-06-02", time: "11:00" } });
+assert.equal(r.status, 200, JSON.stringify(r.json));
+assert.equal(r.json.match.latestUpdate, "Rain delay, covers are on.");
+assert.equal(r.json.match.weather, "Light rain");
+assert.equal(r.json.match.date, "2099-06-02");
+
 // Migration columns exist and the new actions were audited.
 const eventCols = sqlite.prepare(
   "PRAGMA table_info(cricket_events)").all().map((c) => c.name);
