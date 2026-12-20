@@ -143,8 +143,12 @@ export function maskUserContact(obj, admin) {
  * A non-owner manager can never grant a permission they do not hold
  * themselves (no privilege escalation); the owner can grant anything.
  */
-export function sanitizePermissions(input, actor) {
-  const out = { ...DEFAULT_PERMISSIONS };
+export function sanitizePermissions(input, actor, current) {
+  // Missing keys keep the target's current value when editing
+  // (an older client that does not know a newer right must not
+  // silently switch it off); new admins start from defaults.
+  const out = { ...DEFAULT_PERMISSIONS,
+    ...(current ? effectivePermissions(current) : {}) };
   if (input && typeof input === "object" && !Array.isArray(input)) {
     for (const k of PERMISSION_KEYS) {
       if (k in input) out[k] = Boolean(input[k]);
@@ -153,6 +157,12 @@ export function sanitizePermissions(input, actor) {
   if (actor && actor.role !== "owner") {
     const mine = effectivePermissions(actor);
     for (const k of PERMISSION_KEYS) if (!mine[k]) out[k] = false;
+    // Cricket approval right: only the Owner may give or take
+    // it (owner order 2026-12-20). A non-owner saving rights
+    // leaves the target's current value untouched.
+    out.cricketApprove = current
+      ? Boolean(effectivePermissions(current).cricketApprove)
+      : false;
   }
   return out;
 }
@@ -194,6 +204,7 @@ export async function ensureAdminsTable(env) {
   // changes auto-approve. Turning the tag off, unlinking, disabling
   // or removing the admin revokes that at once.
   for (const [name, def] of Object.entries({
+    name: "TEXT",
     linked_user_id: "TEXT",
     identity_confirmed_at: "TEXT",
     identity_confirmed_by: "TEXT",
@@ -214,10 +225,20 @@ export async function ensureAdminsTable(env) {
   adminsTableReady = true;
 }
 
+export function adminDisplayName(a) {
+  // Owner order 2026-12-20: full name first, Gmail after, never
+  // Gmail alone. Name from the linked public member identity,
+  // otherwise the admin account's own name.
+  const name = String(a?.linked_member_name || a?.name || "").trim();
+  if (name) return name;
+  return a?.role === "owner" ? "Owner" : "Admin team member";
+}
 export function publicAdmin(a) {
   if (!a) return null;
   return {
-    id: a.id, email: a.email, role: a.role, status: a.status,
+    id: a.id, name: adminDisplayName(a),
+    displayName: `${adminDisplayName(a)} (${a.email})`,
+    email: a.email, role: a.role, status: a.status,
     mustChangePassword: Boolean(a.must_change_password),
     recoveryKeySet: Boolean(a.recovery_key_hash),
     createdAt: a.created_at, createdBy: a.created_by || null,
@@ -455,6 +476,7 @@ export async function adminSetup(request, env) {
     throw new ApiError(403, "setup_token_wrong", "Setup token is wrong.");
   }
   const email = normalizeEmail(pick(body, "email"));
+  const adminName = cleanString(pick(body, "name"), 120);
   if (!adminEmail(env) || email !== adminEmail(env)) {
     throw new ApiError(403, "admin_email_mismatch", "Use the admin email configured for this app.");
   }
@@ -632,16 +654,17 @@ export async function adminAddAdmin(request, env) {
   const id = crypto.randomUUID();
   await run(env,
     `INSERT INTO admins
-       (id, email, password_hash, recovery_key_hash, role, status,
+       (id, name, email, password_hash, recovery_key_hash, role, status,
         must_change_password, created_at, created_by, permissions)
-     VALUES (?, ?, ?, NULL, 'admin', 'active', 1, ?, ?, ?)`,
-    id, email, await hashPassword(temporaryPassword), nowIso(), owner.email,
+     VALUES (?, ?, ?, ?, NULL, 'admin', 'active', 1, ?, ?, ?)`,
+    id, adminName || null, email,
+    await hashPassword(temporaryPassword), nowIso(), owner.email,
     JSON.stringify(permissions));
   await logSecurityEvent(env, "admin_added",
     `${email} by ${owner.email}`, clientIp(request));
   const created = await getAdminById(env, id);
   return ok({ admin: publicAdmin(created),
-    message: `Admin added: ${email}. Give them the BCW Admin app and this temporary password. On first log in they will set their own password.` }, 201);
+    message: `Admin added: ${adminName || "Admin team member"} (${email}). Give them the BCW Admin app and this temporary password. On first log in they will set their own password.` }, 201);
 }
 
 async function loadTeamAdmin(env, id) {
@@ -725,7 +748,7 @@ export async function adminSetAdminPermissions(request, env, id) {
       "You cannot change your own rights. Ask the owner.");
   }
   const body = await readBody(request);
-  const permissions = sanitizePermissions(pick(body, "permissions") ?? body, actor);
+  const permissions = sanitizePermissions(pick(body, "permissions") ?? body, actor, target);
   await run(env, "UPDATE admins SET permissions = ? WHERE id = ?",
     JSON.stringify(permissions), target.id);
   const on = PERMISSION_KEYS.filter((k) => permissions[k]).join(", ") || "none";
@@ -956,6 +979,83 @@ export async function adminClearActivityLog(request, env) {
       + "recorded as the first new entry." });
 }
 
+
+// Human wording for the owner (2026-12-20): log entries must read
+// like plain sentences -- who did what to whom -- never raw type
+// codes or long message/user IDs read aloud by TalkBack.
+const ACTIVITY_LABELS = {
+  admin_login: "Admin signed in",
+  admin_login_failed: "Admin sign-in failed",
+  admin_added: "Admin added",
+  admin_removed: "Admin removed",
+  admin_permissions_changed: "Admin rights changed",
+  admin_role_changed: "Admin role changed",
+  admin_password_reset_by_owner: "Admin password reset by owner",
+  admin_identity_linked: "Admin identity linked to a member account",
+  admin_tag_shown: "Admin tag shown",
+  admin_tag_hidden: "Admin tag hidden",
+  admin_identity_unlinked: "Admin identity link removed",
+  user_approve: "Member approved",
+  user_block: "Member blocked",
+  user_unblock: "Member unblocked",
+  email_marked_verified: "Email marked verified",
+  approval_requests_blocked: "Approval requests blocked",
+  approval_requests_unblocked: "Approval requests unblocked",
+  profile_approval_approved: "Profile change approved",
+  profile_approval_rejected: "Profile change rejected",
+  community_approved: "Community submission approved",
+  community_rejected: "Community submission rejected",
+  community_removed: "Community submission removed",
+  community_members_set: "Community member count set",
+  community_mode_changed: "Community section setting changed",
+  feature_states_changed: "Feature control changed",
+  allow_vpn_changed: "VPN allowance changed",
+  announcement_settings_changed: "Announcement settings changed",
+  brevo_key_saved: "Email sending key saved",
+  brevo_sender_saved: "Email sender saved",
+  chat_admin_reply: "Admin replied to a member",
+  chat_admin_voice_reply: "Admin sent a voice reply to a member",
+  chat_message_deleted: "Public chat message deleted",
+  chat_public_cleared: "Public chat cleared",
+  chat_user_muted: "Member muted in chat",
+  chat_user_unmuted: "Member unmuted in chat",
+  chat_thread_message_deleted: "Message deleted from a member thread",
+  chat_thread_cleared: "Member thread cleared",
+  admin_thread_blocked: "Member blocked from messaging Admin team",
+  admin_thread_unblocked: "Member unblocked for Admin team messages",
+  push_update_broadcast: "Update notification sent",
+  report_seen: "Report seen",
+  report_resolved: "Report resolved",
+  message_report_seen: "Message report seen",
+  admin_activity_log_cleared: "Admin activity log cleared",
+};
+function humanActivity(type, detail, memberName) {
+  let text = String(detail || "");
+  // Strip UUIDs and other long ID tokens wherever they appear.
+  text = text.replace(
+    /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi,
+    "").replace(/\b[0-9a-f]{24,}\b/gi, "")
+    .replace(/\s{2,}/g, " ").replace(/^\s*by\s+/i, "by ").trim();
+  const label = ACTIVITY_LABELS[type]
+    || String(type || "").replace(/_/g, " ")
+        .replace(/^./, (c) => c.toUpperCase());
+  if (type === "chat_thread_message_deleted"
+      && !/thread/i.test(text)) {
+    const who = memberName || "a member";
+    const by = text.replace(/^by\s+/i, "");
+    return { label, detail:
+      `A message in ${who}'s thread was deleted`
+      + (by ? ` by ${by}` : "") };
+  }
+  if (type === "chat_message_deleted" && !/message/i.test(text)) {
+    const by = text.replace(/^by\s+/i, "");
+    return { label, detail:
+      `A public chat message was deleted`
+      + (by ? ` by ${by}` : "") };
+  }
+  return { label, detail: text };
+}
+
 export async function adminActivityLog(request, env, url) {
   await requireOwner(request, env);
   const page = Math.max(1,
@@ -971,15 +1071,36 @@ export async function adminActivityLog(request, env, url) {
     `SELECT COUNT(*) AS n FROM security_events WHERE ${where}`,
     ...ACTIVITY_TYPES);
   const rows = await all(env,
-    `SELECT id, type, detail, created_at FROM security_events
+    `SELECT id, type, detail, user_id, created_at FROM security_events
      WHERE ${where} ORDER BY created_at DESC, id DESC
      LIMIT ? OFFSET ?`,
     ...ACTIVITY_TYPES, perPage, (page - 1) * perPage);
+  const adminRows = await all(env,
+    `SELECT a.email, a.name, a.role, u.name AS linked_member_name
+       FROM admins a LEFT JOIN users u ON u.id = a.linked_user_id`)
+    .catch(() => []);
+  const adminByEmail = new Map(adminRows.map((a) =>
+    [String(a.email || "").toLowerCase(),
+     `${adminDisplayName(a)} (${a.email})`]));
+  const names = new Map();
+  for (const r of rows) {
+    if (r.user_id && !names.has(r.user_id)) {
+      const u = await getUserById(env, r.user_id).catch(() => null);
+      names.set(r.user_id, u?.name || "");
+    }
+  }
   return ok({
-    entries: rows.map((r) => ({
-      id: r.id, type: r.type, detail: r.detail || "",
-      createdAt: r.created_at,
-    })),
+    entries: rows.map((r) => {
+      const human = humanActivity(r.type, r.detail,
+        names.get(r.user_id) || "");
+      human.detail = human.detail.replace(
+        /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g,
+        (em) => adminByEmail.get(em.toLowerCase()) || em);
+      return {
+        id: r.id, type: human.label, rawType: r.type,
+        detail: human.detail, createdAt: r.created_at,
+      };
+    }),
     page, perPage, total: Number(totalRow?.n) || 0,
     retentionDays: 365,
   });

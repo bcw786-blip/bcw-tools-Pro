@@ -957,8 +957,10 @@ export async function adminDeletePublicMessage(request, env, messageId) {
     "SELECT id, user_id FROM chat_messages WHERE id = ?", messageId);
   if (!row) throw new ApiError(404, "message_not_found", "Message not found.");
   await run(env, "DELETE FROM chat_messages WHERE id = ?", messageId);
+  const author = await getUserById(env, row.user_id).catch(() => null);
   await logSecurityEvent(env, "chat_message_deleted",
-    `${messageId} by ${admin.email}`, "", row.user_id);
+    `A public chat message by ${author?.name || "a member"} `
+    + `was deleted by ${admin.email}`, "", row.user_id);
   return ok({ deleted: true, message: "Message deleted." });
 }
 
@@ -1154,8 +1156,10 @@ export async function adminChatDeleteThreadMessage(request, env,
   await deleteVoiceObjects(env, [row.audio_key]);
   await run(env, "DELETE FROM admin_thread_messages WHERE id = ?",
     messageId);
+  const member = await getUserById(env, userId).catch(() => null);
   await logSecurityEvent(env, "chat_thread_message_deleted",
-    `${messageId} by ${admin.email}`, "", userId);
+    `A message in ${member?.name || "a member"}'s thread `
+    + `was deleted by ${admin.email}`, "", userId);
   return ok({
     deleted: true, audioDeleted: Boolean(row.has_audio),
     message: "Message deleted.",

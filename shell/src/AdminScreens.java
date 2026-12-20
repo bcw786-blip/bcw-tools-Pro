@@ -4578,7 +4578,16 @@ public final class AdminScreens {
         if (presence.isEmpty()) {
             presence = ", online status not known yet";
         }
-        return ApiClient.s(a, "email") + presence + ", "
+        String name = ApiClient.s(a, "name");
+        if (name.isEmpty()) {
+            name = ApiClient.s(ApiClient.obj(a, "identity"),
+                "linkedMemberName");
+        }
+        if (name.isEmpty()) {
+            name = "owner".equals(ApiClient.s(a, "role"))
+                ? "Owner" : "Admin team member";
+        }
+        return name + ", " + ApiClient.s(a, "email") + presence + ", "
             + ("owner".equals(ApiClient.s(a, "role")) ? "owner" : "team admin")
             + ", " + ("disabled".equals(ApiClient.s(a, "status"))
                 ? "disabled" : "active") + tag;
@@ -4685,7 +4694,8 @@ public final class AdminScreens {
         final Ui.Screen screen = new Ui.Screen(act, "Link a member account");
         screen.hint("Search the public member by name or email. "
             + "Then tap the member and confirm the name, email and "
-            + "status before linking to " + adminEmail + ".");
+            + "status before linking to "
+            + ApiClient.s(admin, "name") + " (" + adminEmail + ").");
         final EditText query = screen.field("Search member name or email",
             Ui.INPUT_TEXT);
         final android.widget.LinearLayout listBox =
@@ -4757,7 +4767,8 @@ public final class AdminScreens {
             final JSONObject admin, final JSONObject member) {
         final String adminId = ApiClient.s(admin, "id");
         final Ui.Screen screen = new Ui.Screen(act, "Confirm member link");
-        screen.line("Admin: " + ApiClient.s(admin, "email"));
+        screen.line("Admin: " + ApiClient.s(admin, "name")
+            + " (" + ApiClient.s(admin, "email") + ")");
         screen.line("Member name: " + ApiClient.s(member, "name"));
         screen.line("Member email: " + ApiClient.s(member, "email"));
         screen.line("Member status: " + ApiClient.s(member, "status"));
@@ -4943,6 +4954,8 @@ public final class AdminScreens {
         screen.add(listBox);
         listBox.addView(Ui.loadingText(act));
         screen.subheading("Add admin");
+        final EditText nameField = screen.field(
+            "Team member full name", Ui.INPUT_TEXT);
         final EditText email = screen.field("Team member email", Ui.INPUT_EMAIL);
         final EditText temp = screen.field("Temporary password", Ui.INPUT_PASSWORD,
             "Password must be at least 8 characters long.");
@@ -4969,11 +4982,14 @@ public final class AdminScreens {
                 }
                 addBtn[0].setEnabled(false);
                 ApiClient.post(act, "/api/admin/admins",
-                    ApiClient.body("email", em, "temporaryPassword", pass,
+                    ApiClient.body("name",
+                        nameField.getText().toString().trim(),
+                        "email", em, "temporaryPassword", pass,
                         "permissions", readRights(rights)),
                     new ApiClient.Callback() {
                         public void onOk(JSONObject data) {
                             addBtn[0].setEnabled(true);
+                            nameField.setText("");
                             email.setText("");
                             temp.setText("");
                             temp2.setText("");
@@ -5029,7 +5045,19 @@ public final class AdminScreens {
     public static Ui.Screen teamDetail(final MainActivity act,
                                        final JSONObject admin) {
         final String email = ApiClient.s(admin, "email");
-        final Ui.Screen screen = new Ui.Screen(act, email);
+        String adminName = ApiClient.s(admin, "name");
+        if (adminName.isEmpty()) {
+            adminName = ApiClient.s(
+                ApiClient.obj(admin, "identity"),
+                "linkedMemberName");
+        }
+        if (adminName.isEmpty()) {
+            adminName = "owner".equals(ApiClient.s(admin, "role"))
+                ? "Owner" : "Admin team member";
+        }
+        final String name = adminName;
+        final Ui.Screen screen = new Ui.Screen(act, name);
+        screen.line("Name: " + name);
         screen.line("Email: " + email);
         screen.line("Role: " + ("owner".equals(ApiClient.s(admin, "role"))
             ? "owner" : "team admin"));
@@ -5059,7 +5087,7 @@ public final class AdminScreens {
         final List<CheckBox> rights =
             rightsCheckboxes(screen, ApiClient.obj(admin, "permissions"));
         final Button[] saveRights = new Button[1];
-        saveRights[0] = screen.button("Save rights, " + email, new Ui.Action() {
+        saveRights[0] = screen.button("Save rights, " + name, new Ui.Action() {
             public void run() {
                 saveRights[0].setEnabled(false);
                 ApiClient.post(act, "/api/admin/admins/"
@@ -5116,14 +5144,14 @@ public final class AdminScreens {
             }
         });
         if ("disabled".equals(ApiClient.s(admin, "status"))) {
-            screen.button("Enable admin, " + email, new Ui.Action() {
+            screen.button("Enable admin, " + name, new Ui.Action() {
                 public void run() {
                     teamAct(act, screen, "/api/admin/admins/"
                         + ApiClient.enc(adminId) + "/enable");
                 }
             });
         } else {
-            screen.button("Disable admin, " + email, new Ui.Action() {
+            screen.button("Disable admin, " + name, new Ui.Action() {
                 public void run() {
                     teamAct(act, screen, "/api/admin/admins/"
                         + ApiClient.enc(adminId) + "/disable");
@@ -5132,7 +5160,7 @@ public final class AdminScreens {
         }
         final boolean[] confirmRemove = {false};
         final Button[] removeBtn = new Button[1];
-        removeBtn[0] = screen.button("Remove admin, " + email, new Ui.Action() {
+        removeBtn[0] = screen.button("Remove admin, " + name, new Ui.Action() {
             public void run() {
                 if (!confirmRemove[0]) {
                     confirmRemove[0] = true;
