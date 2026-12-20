@@ -48,6 +48,9 @@ public final class FeatureStates {
         {"tool:password-generator", "Password Generator", "Tools"},
         {"tool:stopwatch", "Stopwatch", "Tools"},
         {"public-chat", "Public chat", "App features"},
+        {"public-chat-voice",
+            "Voice messages in Public chat for all members",
+            "App features"},
         {"live-voice-room", "Live Voice Room", "App features"},
         {"live-blind-cricket", "Live Blind Cricket Matches",
             "App features"},
@@ -69,6 +72,7 @@ public final class FeatureStates {
         return key.startsWith("community-")
             || "live-blind-cricket".equals(key)
             || "live-voice-room".equals(key)
+            || "public-chat-voice".equals(key)
             || "tool:cash-reader".equals(key) ? OFF : ON;
     }
 

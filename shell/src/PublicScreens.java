@@ -2897,7 +2897,8 @@ public final class PublicScreens {
         // server-enforced). One button beside the edit box:
         // empty = Voice message, typing = Send message.
         final boolean voiceAllowed = !publicRoom
-            || FeatureStates.adminTagged(act);
+            || FeatureStates.adminTagged(act)
+            || FeatureStates.rawIsOn(act, "public-chat-voice");
         final VoiceNote[] voiceHolder = new VoiceNote[1];
         final Button[] sendBtn = new Button[1];
         final Runnable[] refreshBtn = new Runnable[1];
@@ -2908,7 +2909,7 @@ public final class PublicScreens {
                         && compose.getText().toString().trim()
                             .isEmpty()) {
                     label = voiceHolder[0].composeBusy()
-                        ? "Send voice note" : "Voice message";
+                        ? "Send voice note" : VoiceNote.VOICE_LABEL;
                 }
                 sendBtn[0].setText(label);
                 sendBtn[0].setContentDescription(label);
@@ -2926,7 +2927,8 @@ public final class PublicScreens {
                 }
             });
         sendBtn[0] = screen.button(
-                voiceAllowed ? "Voice message" : "Send message",
+                voiceAllowed ? VoiceNote.VOICE_LABEL
+                    : "Send message",
                 new Ui.Action() {
             public void run() {
                 final String text = compose.getText().toString().trim();
@@ -2992,6 +2994,7 @@ public final class PublicScreens {
         }
         if (voiceHolder[0] != null) {
             voiceHolder[0].setComposeRefresh(refreshBtn[0]);
+            voiceHolder[0].bindComposeButton(sendBtn[0]);
         }
         refreshBtn[0].run();
         screen.button("Back", new Ui.Action() {

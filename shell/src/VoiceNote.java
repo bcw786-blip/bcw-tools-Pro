@@ -53,20 +53,14 @@ public final class VoiceNote {
     static final long ADMIN_MAX_DURATION_MS = 3_600_000L;
     static final long ADMIN_MAX_BYTES = 16L * 1024L * 1024L;
 
-    private boolean unlimited() {
-        return ApiClient.isAdmin()
-            || FeatureStates.adminTagged(act);
-    }
-    private long maxDurationMs() {
-        return unlimited() ? ADMIN_MAX_DURATION_MS
-            : MAX_DURATION_MS;
-    }
-    private long maxBytes() {
-        return unlimited() ? ADMIN_MAX_BYTES : MAX_BYTES;
-    }
+    private boolean unlimited() { return true; }
+    // Owner order 2026-12-20 (later): no 2-minute limit for
+    // anyone. Only the disclosed technical ceiling (1 hour /
+    // about 16 MB for one note) applies to everyone.
+    private long maxDurationMs() { return ADMIN_MAX_DURATION_MS; }
+    private long maxBytes() { return ADMIN_MAX_BYTES; }
     private String limitText() {
-        return unlimited() ? "No time limit for the Admin team. "
-            : "Maximum 2 minutes. ";
+        return "One voice note can be up to 1 hour. ";
     }
 
     private final MainActivity act;
@@ -148,9 +142,10 @@ public final class VoiceNote {
                                   boolean attachment) {
         final VoiceNote voice = new VoiceNote(act, screen, sendPath,
             listener, attachment);
-        screen.subheading(attachment
-            ? "Voice note (optional)" : "Voice note");
-        screen.hint(attachment
+        if (attachment) {
+            screen.subheading("Voice note (optional)");
+        }
+        if (attachment) screen.hint(attachment
             ? "You can also record a voice note to send with your "
                 + "report. It goes only to the admin team. Tap Record "
                 + "voice note, speak, then tap Send report to "
@@ -168,6 +163,9 @@ public final class VoiceNote {
         voice.statusLine = screen.line("No voice note recorded yet.");
         voice.statusLine.setAccessibilityLiveRegion(
             View.ACCESSIBILITY_LIVE_REGION_NONE);
+        if (!attachment) {
+            voice.statusLine.setVisibility(View.GONE);
+        }
         voice.recordBtn = screen.button(
                 "Record voice note. Tap to start, or press and "
                     + "hold and release to send",
@@ -243,6 +241,26 @@ public final class VoiceNote {
     public void composeAction() {
         if (composeBusy()) send(); else recordClicked();
     }
+    /** The ONE compose button also carries press-and-hold. */
+    public void bindComposeButton(Button btn) {
+        btn.setLongClickable(true);
+        btn.setOnLongClickListener(new View.OnLongClickListener() {
+            public boolean onLongClick(View v) {
+                if (!composeBusy()) startFlow(true);
+                return true;
+            }
+        });
+        btn.setOnTouchListener(new View.OnTouchListener() {
+            public boolean onTouch(View v, MotionEvent event) {
+                return recordTouch(event);
+            }
+        });
+    }
+    public static final String VOICE_LABEL =
+        "Voice message. Tap to start recording, then tap "
+        + "Send voice note. Or press and hold and release "
+        + "to send; with TalkBack, double-tap and hold, "
+        + "then release.";
 
     private Button sendFocusButton() {
         return attachment && externalSendBtn != null
@@ -271,10 +289,9 @@ public final class VoiceNote {
                 ? "Voice note is longer than the 1 hour "
                     + "technical limit. Please send it in two "
                     + "parts."
-                : "Voice note is too large. Maximum 2 minutes "
-                    + "and about 1 MB. Please record a shorter "
-                    + "voice note, or delete it and send your "
-                    + "report without one.");
+                : "Voice note is longer than the 1 hour "
+                    + "technical limit. Please send it in two "
+                    + "parts.");
             return false;
         }
         return true;
@@ -420,7 +437,7 @@ public final class VoiceNote {
         boolean recording = recorder != null;
         boolean hasRecording = recordingFile != null
             && recordingFile.exists() && !recording;
-        recordBtn.setVisibility(hasRecording
+        recordBtn.setVisibility(!attachment || hasRecording
                 || (recording && !holdMode)
             ? View.GONE : View.VISIBLE);
         if (startingRecording) {
@@ -437,16 +454,15 @@ public final class VoiceNote {
         }
         // While recording: Send (focused), Cancel, Stop-and-preview.
         // After stopping / a failed send: Send stays for retry.
-        sendBtn.setVisibility(!attachment
-                && (recording || hasRecording)
-            ? View.VISIBLE : View.GONE);
+        sendBtn.setVisibility(View.GONE);
         cancelBtn.setVisibility(recording || startingRecording ? View.VISIBLE : View.GONE);
-        stopBtn.setVisibility(recording ? View.VISIBLE : View.GONE);
-        previewBtn.setVisibility(hasRecording
+        stopBtn.setVisibility(attachment && recording
             ? View.VISIBLE : View.GONE);
-        rerecordBtn.setVisibility(hasRecording
+        previewBtn.setVisibility(attachment && hasRecording
             ? View.VISIBLE : View.GONE);
-        deleteBtn.setVisibility(hasRecording
+        rerecordBtn.setVisibility(attachment && hasRecording
+            ? View.VISIBLE : View.GONE);
+        deleteBtn.setVisibility(attachment && hasRecording
             ? View.VISIBLE : View.GONE);
         sendBtn.setEnabled(!sending);
         cancelBtn.setEnabled(!sending);
@@ -948,7 +964,8 @@ public final class VoiceNote {
 
     public static boolean isVoice(JSONObject message) {
         return ApiClient.b(message, "hasAudio")
-            || "voice".equals(ApiClient.s(message, "type"));
+            || "voice".equals(ApiClient.s(message, "type"))
+            || "voice".equals(ApiClient.s(message, "kind"));
     }
 
     public static String durationText(long ms) {

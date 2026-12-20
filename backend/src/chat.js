@@ -29,7 +29,7 @@
 import {
   ApiError, ok, readBody, cleanString, pick, nowIso, pakistanDate,
 } from "./util.js";
-import { all, first, run, rateLimit, logSecurityEvent, getUserById, assertFeatureOn } from "./db.js";
+import { all, first, run, rateLimit, logSecurityEvent, getUserById, assertFeatureOn, getFeatureStates } from "./db.js";
 import { requireApprovedUser } from "./auth.js";
 import { requirePermission, ensureAdminsTable } from "./admin.js";
 import { resolveCountry, countryFields } from "./country.js";
@@ -89,16 +89,16 @@ async function readVoiceUpload(request,unlimited=false){
     const durationMs=Math.round(Number(request.headers.get("x-bcw-voice-duration-ms")||0));
     if(!bytes.length) throw new ApiError(400,"voice_required","Record a voice note first, then send it.");
     if(!Number.isFinite(durationMs)||durationMs<=0) throw new ApiError(400,"voice_duration_invalid","Voice note length could not be read. Please record it again.");
-    const maxDur=unlimited?ADMIN_VOICE_MAX_DURATION_MS:VOICE_MAX_DURATION_MS;
-    const maxBytes=unlimited?ADMIN_VOICE_MAX_BYTES:VOICE_MAX_BYTES;
-    if(durationMs>maxDur+2000) throw new ApiError(400,"voice_too_long",unlimited?"Voice note is longer than the 1 hour technical limit. Please send it in two parts.":"Voice note is too long. Maximum 2 minutes.");
-    if(bytes.length>maxBytes) throw new ApiError(400,"voice_too_large",unlimited?"Voice note is larger than the technical storage limit. Please send it in two parts.":"Voice note is too large. Maximum about 1 MB.");
+    const maxDur=ADMIN_VOICE_MAX_DURATION_MS;
+    const maxBytes=ADMIN_VOICE_MAX_BYTES;
+    if(durationMs>maxDur+2000) throw new ApiError(400,"voice_too_long","Voice note is longer than the 1 hour technical limit. Please send it in two parts.");
+    if(bytes.length>maxBytes) throw new ApiError(400,"voice_too_large","Voice note is larger than the technical storage limit. Please send it in two parts.");
     let mime=type.split(";")[0].trim();
     if(mime==="audio/x-m4a"||mime==="audio/m4a")mime="audio/mp4";
     if(!VOICE_MIME_TYPES.includes(mime)) throw new ApiError(400,"voice_type_invalid","Voice note format is not supported.");
     return {audioBytes:bytes,mime,durationMs,sizeBytes:bytes.length,caption:""};
   }
-  return cleanVoice(await readBody(request,unlimited?24_000_000:1_700_000),unlimited);
+  return cleanVoice(await readBody(request,24_000_000),true);
 }
 async function deleteVoiceObjects(env,keys){
   if(!env.BCW_FILES)return;
@@ -276,6 +276,8 @@ function publicOut(row, meId, viewer = "public") {
     replyToName: row.reply_to_name || "",
     replyToBody: row.reply_to_body || "",
     kind: (row.audio_base64 || row.audio_key) ? "voice" : "",
+    type: (row.audio_base64 || row.audio_key) ? "voice" : "text",
+    hasAudio: Boolean(row.audio_base64 || row.audio_key),
     audioDurationMs: row.audio_duration_ms || 0,
     durationMs: row.audio_duration_ms || 0,
     replyTo: replyToId ? {
@@ -408,7 +410,8 @@ export async function publicChatVoiceSend(request, env, ctx) {
   const { user } = await requireApprovedUser(request, env);
   await ensureChatTables(env);
   const role = await linkedAdminRole(env, user);
-  if (!role) {
+  const states = await getFeatureStates(env);
+  if (!role && states["public-chat-voice"] !== "on") {
     throw new ApiError(403, "public_voice_admin_only",
       "Voice messages in Public chat are only for the Owner "
       + "and Admin team. Members can write text here, and send "
@@ -438,7 +441,8 @@ export async function publicChatVoiceSend(request, env, ctx) {
     { sender: user, text: "Voice note", messageId: id }));
   return ok({ message: {
     id, seq: inserted?.seq || 0, userId: user.id, name: user.name,
-    body: "", kind: "voice", audioDurationMs: voice.durationMs,
+    body: "", kind: "voice", type: "voice", hasAudio: true,
+    audioDurationMs: voice.durationMs,
     durationMs: voice.durationMs, createdAt: now, mine: true,
     adminTag: true, adminRole: role,
     adminTagLabel: role === "owner" ? "Owner" : "Admin",
@@ -690,15 +694,10 @@ function cleanVoice(body, unlimited = false) {
     throw new ApiError(400, "voice_duration_invalid",
       "Voice note length could not be read. Please record it again.");
   }
-  if (durationMs > (unlimited
-        ? ADMIN_VOICE_MAX_DURATION_MS : VOICE_MAX_DURATION_MS)
-      + 2000) {
-    throw new ApiError(400, "voice_too_long", unlimited
-      ? "Voice note is longer than the 1 hour technical limit. "
-        + "Please send it in two parts."
-      : "Voice note is too long. Maximum 2 minutes. "
-        + "Please record a shorter voice note. وائس نوٹ بہت لمبا "
-        + "ہے۔ زیادہ سے زیادہ 2 منٹ کا وائس نوٹ ریکارڈ کریں۔");
+  if (durationMs > ADMIN_VOICE_MAX_DURATION_MS + 2000) {
+    throw new ApiError(400, "voice_too_long",
+      "Voice note is longer than the 1 hour technical limit. "
+        + "Please send it in two parts.");
   }
   let mime = cleanString(
     pick(body, "mimeType", "audioMime", "mime") ?? "audio/mp4", 60)
@@ -716,14 +715,10 @@ function cleanVoice(body, unlimited = false) {
   const padding = audioBase64.endsWith("==") ? 2
     : audioBase64.endsWith("=") ? 1 : 0;
   const sizeBytes = (audioBase64.length / 4) * 3 - padding;
-  if (sizeBytes > (unlimited
-        ? ADMIN_VOICE_MAX_BYTES : VOICE_MAX_BYTES)) {
-    throw new ApiError(400, "voice_too_large", unlimited
-      ? "Voice note is larger than the technical storage limit. "
-        + "Please send it in two parts."
-      : "Voice note is too large. Maximum about 1 MB, "
-        + "up to 2 minutes. Please record a shorter voice note. "
-        + "وائس نوٹ بہت بڑا ہے۔ چھوٹا وائس نوٹ ریکارڈ کریں۔");
+  if (sizeBytes > ADMIN_VOICE_MAX_BYTES) {
+    throw new ApiError(400, "voice_too_large",
+      "Voice note is larger than the technical storage limit. "
+        + "Please send it in two parts.");
   }
   // Optional caption text, same limit as a text message.
   let caption = "";

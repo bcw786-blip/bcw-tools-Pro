@@ -593,7 +593,7 @@ export const FEATURE_KEYS = [
   "tool:tasbih-counter", "tool:unit-currency-converter",
   "tool:zakat-percent-calculator", "tool:age-calculator",
   "tool:password-generator", "tool:stopwatch", "tool:cash-reader",
-  "public-chat", "message-admin-team", "community-whatsapp-groups",
+  "public-chat", "public-chat-voice", "message-admin-team", "community-whatsapp-groups",
   "community-youtube-channels", "join-section", "latest-videos",
   "name-change", "better-document-reading",
   // Live Voice Room (voiceroom.js): starts OFF (coming soon) until
@@ -605,7 +605,7 @@ export const FEATURE_KEYS = [
 ];
 export const FEATURE_DEFAULTS = Object.fromEntries(
   FEATURE_KEYS.map((k) => [k,
-    k.startsWith("community-") || k === "live-voice-room" || k === "live-blind-cricket" || k === "tool:cash-reader"
+    k.startsWith("community-") || k === "live-voice-room" || k === "live-blind-cricket" || k === "tool:cash-reader" || k === "public-chat-voice"
       ? "off" : "on"]));
 
 export function normalizeFeatureState(value, fallback = "on") {

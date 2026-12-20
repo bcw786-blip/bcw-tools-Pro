@@ -3196,7 +3196,7 @@ public final class AdminScreens {
                         && reply.getText().toString().trim()
                             .isEmpty()) {
                     label = voiceHolder[0].composeBusy()
-                        ? "Send voice note" : "Voice message";
+                        ? "Send voice note" : VoiceNote.VOICE_LABEL;
                 }
                 sendBtn[0].setText(label);
                 sendBtn[0].setContentDescription(label);
@@ -3213,7 +3213,8 @@ public final class AdminScreens {
                     refreshBtn[0].run();
                 }
             });
-        sendBtn[0] = screen.button("Voice message", new Ui.Action() {
+        sendBtn[0] = screen.button(VoiceNote.VOICE_LABEL,
+                new Ui.Action() {
             public void run() {
                 String text = reply.getText().toString().trim();
                 if (text.isEmpty() && voiceHolder[0] != null) {
@@ -3262,6 +3263,7 @@ public final class AdminScreens {
             });
         voiceHolder[0] = voice;
         voice.setComposeRefresh(refreshBtn[0]);
+        voice.bindComposeButton(sendBtn[0]);
         refreshBtn[0].run();
         // Block/unblock messaging the admin team: separate from the
         // public chat mute below and from the account block. The
