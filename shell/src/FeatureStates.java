@@ -32,6 +32,7 @@ public final class FeatureStates {
     /** All controllable items: {key, label, group}. Tools first. */
     public static final String[][] ITEMS = {
         {"tool:document-reader", "Document Reader", "Tools"},
+        {"tool:cash-reader", "Cash Reader", "Tools"},
         {"tool:notepad", "Notepad", "Tools"},
         {"tool:file-manager", "File Manager", "Tools"},
         {"tool:calculator", "Calculator", "Tools"},
@@ -67,7 +68,8 @@ public final class FeatureStates {
     public static String defaultState(String key) {
         return key.startsWith("community-")
             || "live-blind-cricket".equals(key)
-            || "live-voice-room".equals(key) ? OFF : ON;
+            || "live-voice-room".equals(key)
+            || "tool:cash-reader".equals(key) ? OFF : ON;
     }
 
     /** Cached state for one item; the default until first fetch. */

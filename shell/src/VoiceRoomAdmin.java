@@ -1253,6 +1253,32 @@ public final class VoiceRoomAdmin {
             "Free limit warning percent", Ui.INPUT_NUMBER,
             "Warn in Room usage when estimated voice data "
             + "passes this percent of the free limit.");
+        final boolean[] musicMembers = {false};
+        final android.widget.Button[] musicBtn = {null};
+        musicBtn[0] = screen.button(
+            "Music for ordinary members: off. Tap to turn on",
+            new Ui.Action() {
+                public void run() {
+                    musicMembers[0] = !musicMembers[0];
+                    Ui.relabel(musicBtn[0], musicMembers[0]
+                        ? "Music for ordinary members: on. "
+                            + "Tap to turn off"
+                        : "Music for ordinary members: off. "
+                            + "Tap to turn on");
+                    screen.info(musicMembers[0]
+                        ? "Member music will turn on when you "
+                            + "save room settings. Owner, Admin "
+                            + "team and event hosts can always "
+                            + "play music."
+                        : "Member music will turn off when you "
+                            + "save room settings. Owner, Admin "
+                            + "team and event hosts can still "
+                            + "play music.");
+                }
+            });
+        screen.hint("Owner, Admin team and event hosts can "
+            + "always play music. This switch is only for "
+            + "ordinary members. It starts off.");
         screen.placeStatus();
         screen.button("Save room settings", new Ui.Action() {
             public void run() {
@@ -1301,6 +1327,7 @@ public final class VoiceRoomAdmin {
                     body.put("idleWarningSeconds", warnSecs);
                     body.put("audioBitrateKbps", kbps);
                     body.put("freeLimitWarningPercent", warnPct);
+                    body.put("musicMembersAllowed", musicMembers[0]);
                 } catch (Exception ignored) {}
                 post(act, screen,
                     "/api/admin/voice-room/settings", body,
@@ -1331,6 +1358,13 @@ public final class VoiceRoomAdmin {
                     "audioBitrateKbps", 32)));
                 warningPercent.setText(String.valueOf(
                     settings.optInt("freeLimitWarningPercent", 80)));
+                musicMembers[0] = settings.optBoolean(
+                    "musicMembersAllowed", false);
+                Ui.relabel(musicBtn[0], musicMembers[0]
+                    ? "Music for ordinary members: on. "
+                        + "Tap to turn off"
+                    : "Music for ordinary members: off. "
+                        + "Tap to turn on");
             }
         });
         return screen;

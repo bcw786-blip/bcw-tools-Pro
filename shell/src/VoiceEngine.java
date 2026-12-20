@@ -130,6 +130,10 @@ public final class VoiceEngine {
     private volatile boolean published;
     private volatile boolean micSeat;
     private volatile boolean micMuted;
+    // Screen-reader auto-mute (owner option, default off in UI):
+    // zeroes only the mic voice in gateAndMix; music mix and the
+    // connection/seat are untouched.
+    private volatile boolean readerMuted;
     private volatile boolean eventHost;
     private volatile boolean remoteSpeaking;
     private String sessionId = "";
@@ -155,6 +159,11 @@ public final class VoiceEngine {
     public boolean isJoined() { return joined; }
     public boolean hasMicSeat() { return micSeat; }
     public boolean isMicMuted() { return micMuted; }
+    public boolean isReaderMuted() { return readerMuted; }
+    public void setReaderMuted(boolean muted) {
+        readerMuted = muted;
+        if (muted) vadSpeaking = false;
+    }
     public boolean isSpeaking() {
         return micSeat && !micMuted && vadSpeaking;
     }
@@ -631,6 +640,8 @@ public final class VoiceEngine {
 
     public void setMicMuted(boolean muted) {
         micMuted = muted;
+        // Manual mic button always overrides reader auto-mute.
+        readerMuted = false;
         if (muted) vadSpeaking = false;
     }
 
@@ -1299,7 +1310,7 @@ public final class VoiceEngine {
         double threshold = gentle
             ? Math.max(0.006, noiseFloor * 2.0)
             : Math.max(0.014, noiseFloor * 3.5);
-        boolean voiceNow = micSeat && !micMuted && rms > threshold;
+        boolean voiceNow = micSeat && !micMuted && !readerMuted && rms > threshold;
         if (voiceNow) {
             lastVoiceAt = now;
         } else if (rms < noiseFloor * 1.5) {
@@ -1309,7 +1320,7 @@ public final class VoiceEngine {
             if (noiseFloor > 0.05) noiseFloor = 0.05;
         }
         long hangover = gentle ? 1500 : 350;
-        boolean speaking = micSeat && !micMuted
+        boolean speaking = micSeat && !micMuted && !readerMuted
             && now - lastVoiceAt <= hangover && lastVoiceAt > 0;
         if (speaking != vadSpeaking) {
             vadSpeaking = speaking;
@@ -1325,20 +1336,38 @@ public final class VoiceEngine {
         float gateTarget = speaking ? 1f : 0f;
         float duckTarget = 1f;
         if (music.ducking && (speaking || remoteSpeaking)) {
-            duckTarget = 0.22f;
+            duckTarget = 0.25f; // quieter, never near-silent
         }
         short[] musicFrame = music.playing && !music.paused
             ? music.readFrame(frames) : null;
         short[] out = new short[frames];
+        // Ducking smoothness (owner order): short smooth fade,
+        // asymmetric -- down fast (~60 ms time constant) so
+        // speech is never covered, back up a little gentler
+        // (~180 ms). Both short, never seconds, no sudden jump.
+        // Interpolated
+        // across the frame, so music eases down when anyone speaks
+        // (own voice or a remote speaker) and eases back up to the
+        // exact set volume in breaks -- never a sudden jump.
+        float duckStart = duckGain;
+        double tau = duckTarget < duckGain ? 0.06 : 0.18;
+        double alpha = 1.0 - Math.exp(
+            -(frames / (double) SAMPLE_RATE) / tau);
+        duckGain += (duckTarget - duckGain) * (float) alpha;
         for (int i = 0; i < frames; i++) {
             // Fast attack so the first syllable is kept, slower
             // release so word endings are not chopped.
             float rate = gateTarget > gateGain ? 0.35f : 0.02f;
             gateGain += (gateTarget - gateGain) * rate;
-            duckGain += (duckTarget - duckGain) * 0.01f;
             float v = mono[i] * gateGain;
             if (musicFrame != null) {
-                v += musicFrame[i] * music.volume * duckGain;
+                float duck = duckStart + (duckGain - duckStart)
+                    * (frames <= 1 ? 1f : i / (float) (frames - 1));
+                // Exact set volume: gain = percent/100, times the
+                // duck factor only while ducking is on and someone
+                // is speaking. Mic mute / reader mute do not touch
+                // this mix.
+                v += musicFrame[i] * music.volume * duck;
             }
             out[i] = clampShort(v);
         }
@@ -1360,13 +1389,11 @@ public final class VoiceEngine {
     public long musicDurationMs() { return music.durationMs; }
 
     public void playMusic(Uri uri, String title) {
-        // Paused in v2.5.5 while voice joining stability is
-        // proven on real phones (see joinInner). Say so plainly
-        // instead of pretending the room hears it.
-        notifyMusic("Playing music into the room is paused in "
-            + "this version while voice joining is made stable. "
-            + "Speaking and listening work as normal. Music "
-            + "will return in a later update.");
+        // Owner final order 2026-12-20: music ON. Permission is
+        // server-enforced (canMusic) before the UI reaches here.
+        // Music mixes into the mic track after the voice gate, so
+        // manual mic mute and reader auto-mute never stop it.
+        music.start(uri, title);
     }
     public void pauseMusic(boolean pause) {
         music.paused = pause;
@@ -1612,7 +1639,9 @@ public final class VoiceEngine {
                     monitorRing.read(frame);
                     if (monitorOn && !paused) {
                         short[] scaled = new short[FRAME];
-                        float gain = volume * duckGain * 0.9f;
+                        // Same gain as the room mix, so what the host hears
+                        // locally matches what is sent (no hidden 0.9 cut).
+                        float gain = volume * duckGain;
                         for (int i = 0; i < FRAME; i++) {
                             scaled[i] = clampShort(frame[i] * gain);
                         }

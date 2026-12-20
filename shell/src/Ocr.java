@@ -347,6 +347,38 @@ public final class Ocr {
         }
     }
 
+    /** Cash Reader detail (serial number / printed year): plain
+     *  English OCR on one still frame, after the value has already
+     *  been announced. Returns {text, meanConfidence}. Caller must
+     *  only show what matches a strict pattern; never guess. */
+    public static String[] readCashDetail(Context ctx, Bitmap bmp) {
+        synchronized (Ocr.class) {
+            try {
+                ensureModels(ctx);
+                TessBaseAPI api = engine(ctx, "eng");
+                api.setPageSegMode(
+                    TessBaseAPI.PageSegMode.PSM_AUTO);
+                try {
+                    api.setVariable("tessedit_char_whitelist",
+                        "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ");
+                } catch (Throwable ignored) {}
+                api.setImage(bmp);
+                String text = api.getUTF8Text();
+                int conf = 0;
+                try { conf = api.meanConfidence(); }
+                catch (Throwable ignored) {}
+                api.clear();
+                try {
+                    api.setVariable("tessedit_char_whitelist", "");
+                } catch (Throwable ignored) {}
+                return new String[]{text == null ? "" : text,
+                    String.valueOf(conf)};
+            } catch (Throwable t) {
+                return new String[]{"", "0"};
+            }
+        }
+    }
+
     private static Result runOcr(Context ctx, Bitmap bmp, String lang)
             throws Exception {
         return runOcr(ctx, bmp, lang,

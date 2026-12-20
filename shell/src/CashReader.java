@@ -1,0 +1,1199 @@
+package __PACKAGE__;
+
+import ai.onnxruntime.OnnxTensor;
+import ai.onnxruntime.OrtEnvironment;
+import ai.onnxruntime.OrtSession;
+import android.content.Context;
+import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.ImageFormat;
+import android.graphics.SurfaceTexture;
+import android.hardware.camera2.CameraAccessException;
+import android.hardware.camera2.CameraCaptureSession;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraDevice;
+import android.hardware.camera2.CameraManager;
+import android.hardware.camera2.CaptureRequest;
+import android.media.Image;
+import android.media.ImageReader;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.Vibrator;
+import android.util.Base64InputStream;
+import android.view.Surface;
+import android.view.TextureView;
+import android.view.View;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.ByteBuffer;
+import java.nio.FloatBuffer;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/**
+ * Cash Reader: offline banknote denomination recognition for
+ * Pakistani and Indian rupees. Camera frames are analysed on
+ * this phone only; no image is saved or sent anywhere. The
+ * shared recognition model and one small pack per currency
+ * download once (hash-checked) and then work fully offline.
+ * Every denomination is free; there is no paywall.
+ *
+ * Honest limits, stated in the UI: this tells the value and
+ * the side (front/back). It can look for visible signs of a
+ * photocopy or print, but it can NEVER confirm a note is
+ * genuine. When it is not sure of the value it says so
+ * instead of guessing.
+ */
+public final class CashReader {
+    private CashReader() {}
+
+    static final String FEATURE_KEY = "tool:cash-reader";
+    private static final String MODEL_BASE =
+        "https://raw.githubusercontent.com/bcw786-blip/"
+        + "bcw-tools-Pro/main/model-cash-v1/";
+    private static final int ENCODER_PARTS = 19;
+    private static final long ENCODER_BYTES = 8311417L;
+    private static final String ENCODER_SHA =
+        "7d466e48f21cb6012ee9ed90ce5c0050434b7d4017da18d577ee34e58bd85f9c";
+    private static final String[][] CURRENCIES = {
+        {"pkr", "Pakistani Rupee", "770754",
+         "9e7556c373659964c0cbeeb17546cdd6a16a580a2b65c74e48fbf5ccfb14ce82",
+         "10, 20, 50, 100, 500, 1000 and 5000 rupees"},
+        {"inr", "Indian Rupee", "770558",
+         "5bd722e4cde6d8f6a67e905a216474e32bc99bc147846fb1f50d928595564bbb",
+         "10, 20, 50, 100, 200, 500 and 2000 rupees"},
+    };
+
+    private static File dir(Context ctx) {
+        File d = new File(new File(ctx.getFilesDir(), "cash"), "v1");
+        if (!d.exists()) d.mkdirs();
+        return d;
+    }
+    private static File encoderFile(Context ctx) {
+        return new File(dir(ctx), "encoder.onnx");
+    }
+    private static File packFile(Context ctx, String code) {
+        return new File(dir(ctx), code + "_pack.json");
+    }
+    static boolean encoderReady(Context ctx) {
+        File f = encoderFile(ctx);
+        return f.isFile() && f.length() == ENCODER_BYTES;
+    }
+    static boolean packReady(Context ctx, int i) {
+        File f = packFile(ctx, CURRENCIES[i][0]);
+        return f.isFile()
+            && f.length() == Long.parseLong(CURRENCIES[i][2]);
+    }
+
+    // ---------------- entry screen ----------------
+    public static Ui.Screen intro(final MainActivity act) {
+        final Ui.Screen screen = new Ui.Screen(act, "Cash Reader");
+        screen.line("Show a banknote to the camera. Cash Reader "
+            + "tells its value and whether the front or back side "
+            + "is showing, so you can straighten the note. "
+            + "Either side works, straight or upside down.");
+        screen.line("Every value is free. The picture stays on "
+            + "this phone; it is not saved and not sent anywhere. "
+            + "After a one-time download it works offline.");
+        screen.line("Important: Cash Reader cannot confirm that "
+            + "a note is genuine. It can only look for visible "
+            + "signs of a photocopy or print and warn you if the "
+            + "note looks suspicious.");
+        for (int i = 0; i < CURRENCIES.length; i++) {
+            final int idx = i;
+            boolean ready = encoderReady(act) && packReady(act, i);
+            screen.button(CURRENCIES[i][1] + ", "
+                + CURRENCIES[i][4] + ". "
+                + (ready ? "Ready, works offline."
+                         : "Download once, about 9 MB, then offline."),
+                new Ui.Action() {
+                    public void run() {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return reader(act, idx);
+                            }
+                        });
+                    }
+                });
+        }
+        screen.hint("Counting mode is inside each currency. "
+            + "Turn counting on first, then show notes one by "
+            + "one and the total is announced with each note.");
+        return screen;
+    }
+
+    // ---------------- reader screen ----------------
+    private static Ui.Screen reader(final MainActivity act,
+            final int currencyIdx) {
+        final Session s = new Session(act, currencyIdx);
+        return s.build();
+    }
+
+    private static final class Session {
+        final MainActivity act;
+        final int idx;
+        final String code;
+        final String currencyName;
+        Ui.Screen screen;
+        TextView resultLine;
+        TextView detailLine;
+        TextView countLine;
+        Button countBtn;
+        Button torchBtn;
+        Ui.ProgressLine progress;
+        TextureView preview;
+
+        // model
+        OrtSession ort;
+        int[] denominations;
+        float[] mu, sd, b1, b2;
+        float[][] w1, w2;
+        volatile boolean modelReady;
+        volatile boolean downloading;
+
+        // camera
+        HandlerThread camThread;
+        Handler camHandler;
+        CameraDevice camera;
+        CameraCaptureSession capture;
+        ImageReader imageReader;
+        volatile boolean running;
+        volatile boolean torchOn;
+        boolean torchAutoAnnounced;
+
+        // recognition state
+        final List<Integer> recentDenom = new ArrayList<Integer>();
+        final List<Float> recentConf = new ArrayList<Float>();
+        int lastAnnounced = -1;
+        int lastFace = 0;
+        float lastConf;
+        int lowFrames;
+        long lastGuideAt;
+        String lastGuide = "";
+        Bitmap lastFrame; // 448x224 copy for the suspicious check
+        float lastBrightness = -1;
+        float lastSharpness;
+
+        // counting
+        boolean counting;
+        long total;
+        int noteCount;
+        boolean waitingRemoval;
+
+        Session(MainActivity act, int idx) {
+            this.act = act;
+            this.idx = idx;
+            this.code = CURRENCIES[idx][0];
+            this.currencyName = CURRENCIES[idx][1];
+        }
+
+        Ui.Screen build() {
+            screen = new Ui.Screen(act, "Cash Reader, "
+                + currencyName);
+            resultLine = screen.line("Preparing. Please wait.");
+            detailLine = screen.line(
+                "Details will appear here: value, side, serial number and printed year when they can be read clearly. Swipe to hear them.");
+            countLine = screen.line("Counting mode is off.");
+            preview = new TextureView(act);
+            preview.setImportantForAccessibility(
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            LinearLayout.LayoutParams pp =
+                new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    Math.round(220 * act.getResources()
+                        .getDisplayMetrics().density));
+            screen.add(preview, 10);
+            preview.setLayoutParams(pp);
+            progress = screen.progressLine(
+                "Cash Reader download progress");
+            progress.setVisible(false);
+            countBtn = screen.button(
+                "Turn counting mode on", new Ui.Action() {
+                    public void run() { toggleCounting(); }
+                });
+            screen.button("Reset counting total",
+                new Ui.Action() {
+                    public void run() {
+                        total = 0; noteCount = 0;
+                        waitingRemoval = false;
+                        paintCount();
+                        screen.announce("Counting total reset "
+                            + "to zero.");
+                    }
+                });
+            screen.button("Check this note for suspicious signs",
+                new Ui.Action() {
+                    public void run() { suspiciousCheck(); }
+                });
+            torchBtn = screen.button("Turn flashlight on",
+                new Ui.Action() {
+                    public void run() { toggleTorch(); }
+                });
+            screen.hint("Hold one note flat in front of the "
+                + "back camera, about a hand-span away, in good "
+                + "light. The value is announced by itself. "
+                + "Details are on the swipe lines above.");
+            screen.hint("This cannot confirm a note is genuine. "
+                + "A good fake note may not be caught.");
+            screen.onHide = new Runnable() {
+                public void run() { stopAll(); }
+            };
+            ensureModel();
+            return screen;
+        }
+
+        void paintCount() {
+            if (counting) {
+                countLine.setText("Counting mode is on. "
+                    + "Notes counted: " + noteCount
+                    + ". Total: " + total + " rupees.");
+                Ui.relabel(countBtn, "Turn counting mode off");
+            } else {
+                countLine.setText("Counting mode is off. "
+                    + "Turn it on first, then show notes one "
+                    + "by one.");
+                Ui.relabel(countBtn, "Turn counting mode on");
+            }
+        }
+
+        void toggleCounting() {
+            counting = !counting;
+            if (counting) {
+                total = 0; noteCount = 0; waitingRemoval = false;
+                lastAnnounced = -1;
+            }
+            paintCount();
+            screen.announce(counting
+                ? "Counting mode on. Show the first note."
+                : "Counting mode off. Total was " + total
+                    + " rupees from " + noteCount + " notes.");
+        }
+
+        // ---------- model download / load ----------
+        void ensureModel() {
+            if (encoderReady(act) && packReady(act, idx)) {
+                loadModel();
+                return;
+            }
+            if (downloading) return;
+            downloading = true;
+            progress.setVisible(true);
+            progress.setPercent(0);
+            resultLine.setText("Downloading Cash Reader once, "
+                + "about 9 MB. After this it works offline.");
+            final long totalBytes = ENCODER_BYTES
+                + Long.parseLong(CURRENCIES[idx][2]);
+            new Thread(new Runnable() {
+                public void run() {
+                    try {
+                        long done = 0;
+                        if (!packReady(act, idx)) {
+                            done = downloadFile(
+                                MODEL_BASE + code + "_pack.json",
+                                packFile(act, code),
+                                Long.parseLong(CURRENCIES[idx][2]),
+                                CURRENCIES[idx][3], false,
+                                done, totalBytes);
+                        } else {
+                            done += Long.parseLong(
+                                CURRENCIES[idx][2]);
+                        }
+                        if (!encoderReady(act)) {
+                            File tmp = new File(
+                                encoderFile(act).getPath() + ".part");
+                            java.io.FileOutputStream out =
+                                new FileOutputStream(tmp);
+                            try {
+                                for (int i = 0;
+                                        i < ENCODER_PARTS; i++) {
+                                    done = downloadInto(
+                                        MODEL_BASE + "part"
+                                            + (i < 10 ? "0" : "")
+                                            + i + ".txt",
+                                        out, true, done,
+                                        totalBytes);
+                                }
+                            } finally { out.close(); }
+                            if (tmp.length() != ENCODER_BYTES
+                                    || !ENCODER_SHA.equals(
+                                        sha256(tmp))) {
+                                tmp.delete();
+                                throw new Exception("hash");
+                            }
+                            rename(tmp, encoderFile(act));
+                        }
+                        act.runOnUiThread(new Runnable() {
+                            public void run() {
+                                downloading = false;
+                                progress.setPercent(100);
+                                progress.setVisible(false);
+                                loadModel();
+                            }
+                        });
+                    } catch (final Throwable t) {
+                        act.runOnUiThread(new Runnable() {
+                            public void run() {
+                                downloading = false;
+                                progress.setVisible(false);
+                                resultLine.setText(
+                                    "The download did not finish. "
+                                    + "Check the internet and open "
+                                    + "Cash Reader again to retry.");
+                                screen.announce(resultLine.getText()
+                                    .toString());
+                            }
+                        });
+                    }
+                }
+            }, "bcw-cash-download").start();
+        }
+
+        long downloadFile(String url, File dest, long bytes,
+                String sha, boolean base64, long done, long total)
+                throws Exception {
+            File tmp = new File(dest.getPath() + ".part");
+            java.io.FileOutputStream out = new FileOutputStream(tmp);
+            try {
+                done = downloadInto(url, out, base64, done, total);
+            } finally { out.close(); }
+            if (tmp.length() != bytes || !sha.equals(sha256(tmp))) {
+                tmp.delete();
+                throw new Exception("hash " + url);
+            }
+            rename(tmp, dest);
+            return done;
+        }
+
+        long downloadInto(String url, java.io.OutputStream out,
+                boolean base64, long done, long total)
+                throws Exception {
+            HttpURLConnection conn = (HttpURLConnection)
+                new URL(url).openConnection();
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(120000);
+            InputStream raw = conn.getInputStream();
+            InputStream in = base64
+                ? new Base64InputStream(raw,
+                    android.util.Base64.DEFAULT) : raw;
+            try {
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    out.write(buf, 0, n);
+                    done += n;
+                    final int pct = (int) Math.min(100,
+                        done * 100 / Math.max(1, total));
+                    act.runOnUiThread(new Runnable() {
+                        public void run() {
+                            progress.setPercent(pct);
+                        }
+                    });
+                }
+            } finally {
+                in.close();
+                conn.disconnect();
+            }
+            return done;
+        }
+
+        void rename(File tmp, File dest) throws Exception {
+            if (tmp.renameTo(dest)) return;
+            if (dest.exists()) dest.delete();
+            if (!tmp.renameTo(dest)) {
+                tmp.delete();
+                throw new Exception("store");
+            }
+        }
+
+        String sha256(File f) throws Exception {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            InputStream in = new java.io.FileInputStream(f);
+            try {
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
+            } finally { in.close(); }
+            StringBuilder sb = new StringBuilder(64);
+            for (byte b : md.digest()) {
+                sb.append(Character.forDigit((b >> 4) & 0xF, 16));
+                sb.append(Character.forDigit(b & 0xF, 16));
+            }
+            return sb.toString();
+        }
+
+        void loadModel() {
+            new Thread(new Runnable() {
+                public void run() {
+                    try {
+                        String text = new String(
+                            java.nio.file.Files.readAllBytes(
+                                packFile(act, code).toPath()),
+                            "UTF-8");
+                        JSONObject p = new JSONObject(text);
+                        JSONArray den = p.getJSONArray(
+                            "denominations");
+                        denominations = new int[den.length()];
+                        for (int i = 0; i < den.length(); i++) {
+                            denominations[i] = den.getInt(i);
+                        }
+                        mu = floats(p.getJSONArray("mu"));
+                        sd = floats(p.getJSONArray("sd"));
+                        b1 = floats(p.getJSONArray("b1"));
+                        b2 = floats(p.getJSONArray("b2"));
+                        w1 = matrix(p.getJSONArray("W1"));
+                        w2 = matrix(p.getJSONArray("W2"));
+                        OrtSession.SessionOptions opts =
+                            new OrtSession.SessionOptions();
+                        opts.setIntraOpNumThreads(2);
+                        ort = OrtEnvironment.getEnvironment()
+                            .createSession(
+                                encoderFile(act).getPath(), opts);
+                        modelReady = true;
+                        act.runOnUiThread(new Runnable() {
+                            public void run() {
+                                resultLine.setText("Ready. Show a "
+                                    + currencyName + " note to "
+                                    + "the camera.");
+                                startCameraWithPermission();
+                            }
+                        });
+                    } catch (Throwable t) {
+                        act.runOnUiThread(new Runnable() {
+                            public void run() {
+                                resultLine.setText(
+                                    "Cash Reader could not start "
+                                    + "on this phone.");
+                                screen.announce(resultLine.getText()
+                                    .toString());
+                            }
+                        });
+                    }
+                }
+            }, "bcw-cash-load").start();
+        }
+
+        float[] floats(JSONArray a) throws Exception {
+            float[] out = new float[a.length()];
+            for (int i = 0; i < a.length(); i++) {
+                out[i] = (float) a.getDouble(i);
+            }
+            return out;
+        }
+        float[][] matrix(JSONArray a) throws Exception {
+            float[][] out = new float[a.length()][];
+            for (int i = 0; i < a.length(); i++) {
+                out[i] = floats(a.getJSONArray(i));
+            }
+            return out;
+        }
+
+        // ---------- camera ----------
+        void startCameraWithPermission() {
+            if (act.hasPermission(
+                    android.Manifest.permission.CAMERA)) {
+                startCamera();
+            } else {
+                resultLine.setText("Cash Reader needs the camera. "
+                    + "Please allow camera permission.");
+                act.requestNativePermission(
+                    android.Manifest.permission.CAMERA,
+                    new Runnable() {
+                        public void run() {
+                            if (act.hasPermission(
+                                    android.Manifest.permission
+                                        .CAMERA)) {
+                                startCamera();
+                            } else {
+                                resultLine.setText(
+                                    "Camera permission was not "
+                                    + "allowed, so Cash Reader "
+                                    + "cannot see the note. Allow "
+                                    + "camera for BCW Tools Pro in "
+                                    + "phone Settings, then come "
+                                    + "back.");
+                                screen.announce(resultLine.getText()
+                                    .toString());
+                            }
+                        }
+                    });
+            }
+        }
+
+        void startCamera() {
+            if (running) return;
+            running = true;
+            camThread = new HandlerThread("bcw-cash-camera");
+            camThread.start();
+            camHandler = new Handler(camThread.getLooper());
+            if (preview.isAvailable()) {
+                openCamera();
+            } else {
+                preview.setSurfaceTextureListener(
+                    new TextureView.SurfaceTextureListener() {
+                        public void onSurfaceTextureAvailable(
+                                SurfaceTexture st, int w, int h) {
+                            openCamera();
+                        }
+                        public void onSurfaceTextureSizeChanged(
+                                SurfaceTexture st, int w, int h) {}
+                        public boolean onSurfaceTextureDestroyed(
+                                SurfaceTexture st) { return true; }
+                        public void onSurfaceTextureUpdated(
+                                SurfaceTexture st) {}
+                    });
+            }
+        }
+
+        void openCamera() {
+            try {
+                CameraManager cm = (CameraManager)
+                    act.getSystemService(Context.CAMERA_SERVICE);
+                String chosen = null;
+                for (String id : cm.getCameraIdList()) {
+                    CameraCharacteristics cc =
+                        cm.getCameraCharacteristics(id);
+                    Integer facing = cc.get(
+                        CameraCharacteristics.LENS_FACING);
+                    if (facing != null && facing
+                            == CameraCharacteristics
+                                .LENS_FACING_BACK) {
+                        chosen = id;
+                        break;
+                    }
+                    if (chosen == null) chosen = id;
+                }
+                if (chosen == null) throw new Exception("no camera");
+                imageReader = ImageReader.newInstance(640, 480,
+                    ImageFormat.YUV_420_888, 2);
+                imageReader.setOnImageAvailableListener(
+                    new ImageReader.OnImageAvailableListener() {
+                        public void onImageAvailable(
+                                ImageReader reader) {
+                            onFrame(reader);
+                        }
+                    }, camHandler);
+                cm.openCamera(chosen,
+                    new CameraDevice.StateCallback() {
+                        public void onOpened(CameraDevice device) {
+                            camera = device;
+                            createSession();
+                        }
+                        public void onDisconnected(
+                                CameraDevice device) {
+                            device.close();
+                        }
+                        public void onError(CameraDevice device,
+                                int error) {
+                            device.close();
+                            act.runOnUiThread(new Runnable() {
+                                public void run() {
+                                    resultLine.setText(
+                                        "The camera could not "
+                                        + "open. Close other "
+                                        + "camera apps and try "
+                                        + "again.");
+                                }
+                            });
+                        }
+                    }, camHandler);
+            } catch (Throwable t) {
+                resultLine.setText("The camera could not open "
+                    + "on this phone.");
+            }
+        }
+
+        void createSession() {
+            try {
+                SurfaceTexture st = preview.getSurfaceTexture();
+                st.setDefaultBufferSize(640, 480);
+                Surface previewSurface = new Surface(st);
+                List<Surface> surfaces = Arrays.asList(
+                    previewSurface, imageReader.getSurface());
+                camera.createCaptureSession(surfaces,
+                    new CameraCaptureSession.StateCallback() {
+                        public void onConfigured(
+                                CameraCaptureSession session) {
+                            capture = session;
+                            sendRequest();
+                        }
+                        public void onConfigureFailed(
+                                CameraCaptureSession session) {}
+                    }, camHandler);
+            } catch (Throwable ignored) {}
+        }
+
+        void sendRequest() {
+            if (camera == null || capture == null) return;
+            try {
+                CaptureRequest.Builder b = camera
+                    .createCaptureRequest(
+                        CameraDevice.TEMPLATE_PREVIEW);
+                SurfaceTexture st = preview.getSurfaceTexture();
+                if (st != null) b.addTarget(new Surface(st));
+                b.addTarget(imageReader.getSurface());
+                b.set(CaptureRequest.CONTROL_AF_MODE,
+                    CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+                b.set(CaptureRequest.FLASH_MODE, torchOn
+                    ? CaptureRequest.FLASH_MODE_TORCH
+                    : CaptureRequest.FLASH_MODE_OFF);
+                capture.setRepeatingRequest(b.build(), null,
+                    camHandler);
+            } catch (Throwable ignored) {}
+        }
+
+        void toggleTorch() {
+            torchOn = !torchOn;
+            Ui.relabel(torchBtn, torchOn
+                ? "Turn flashlight off" : "Turn flashlight on");
+            sendRequest();
+            screen.announce(torchOn ? "Flashlight on."
+                : "Flashlight off.");
+        }
+
+        void stopAll() {
+            running = false;
+            try {
+                if (capture != null) capture.close();
+            } catch (Throwable ignored) {}
+            try {
+                if (camera != null) camera.close();
+            } catch (Throwable ignored) {}
+            try {
+                if (imageReader != null) imageReader.close();
+            } catch (Throwable ignored) {}
+            capture = null; camera = null; imageReader = null;
+            if (camThread != null) camThread.quitSafely();
+            camThread = null;
+            if (ort != null) {
+                try { ort.close(); } catch (Throwable ignored) {}
+                ort = null;
+            }
+            modelReady = false;
+        }
+
+        // ---------- frame analysis ----------
+        long lastFrameAt;
+        void onFrame(ImageReader reader) {
+            Image image = null;
+            try {
+                image = reader.acquireLatestImage();
+                if (image == null) return;
+                long now = System.currentTimeMillis();
+                if (!modelReady || now - lastFrameAt < 150) return;
+                lastFrameAt = now;
+                Bitmap bmp = yuvToBitmap(image);
+                if (bmp == null) return;
+                analyse(bmp);
+            } catch (Throwable ignored) {
+            } finally {
+                if (image != null) image.close();
+            }
+        }
+
+        Bitmap yuvToBitmap(Image image) {
+            // Centre square only: converting the whole frame was
+            // wasted work; the note fills the centre.
+            int fullW = image.getWidth(), fullH = image.getHeight();
+            int w = Math.min(fullW, fullH), h = w;
+            int xOff = (fullW - w) / 2, yOff = (fullH - h) / 2;
+            Image.Plane[] planes = image.getPlanes();
+            ByteBuffer yBuf = planes[0].getBuffer();
+            ByteBuffer uBuf = planes[1].getBuffer();
+            ByteBuffer vBuf = planes[2].getBuffer();
+            int yStride = planes[0].getRowStride();
+            int uvStride = planes[1].getRowStride();
+            int uvPixel = planes[1].getPixelStride();
+            int[] pixels = new int[w * h];
+            for (int row = 0; row < h; row++) {
+                for (int col = 0; col < w; col++) {
+                    int yv = yBuf.get((row + yOff) * yStride
+                        + col + xOff) & 0xFF;
+                    int uvIndex = ((row + yOff) / 2) * uvStride
+                        + ((col + xOff) / 2) * uvPixel;
+                    int uv = uBuf.get(uvIndex) & 0xFF;
+                    int vv = vBuf.get(uvIndex) & 0xFF;
+                    int r = (int) (yv + 1.402 * (vv - 128));
+                    int g = (int) (yv - 0.344 * (uv - 128)
+                        - 0.714 * (vv - 128));
+                    int b = (int) (yv + 1.772 * (uv - 128));
+                    pixels[row * w + col] = 0xFF000000
+                        | (clamp(r) << 16) | (clamp(g) << 8)
+                        | clamp(b);
+                }
+            }
+            Bitmap bmp = Bitmap.createBitmap(pixels, w, h,
+                Bitmap.Config.ARGB_8888);
+            // Camera sensors are landscape; the note is usually
+            // held portrait in front of a portrait phone, so
+            // also try the rotated view in analyse() by keeping
+            // the square centre crop (rotation handled there).
+            return bmp;
+        }
+
+        int clamp(int v) {
+            return v < 0 ? 0 : (v > 255 ? 255 : v);
+        }
+
+        void analyse(Bitmap bmp) {
+            // centre square, then 224x224, upright and rotated
+            int side = Math.min(bmp.getWidth(), bmp.getHeight());
+            int x = (bmp.getWidth() - side) / 2;
+            int y = (bmp.getHeight() - side) / 2;
+            Bitmap square = Bitmap.createBitmap(bmp, x, y, side,
+                side);
+            Bitmap small = Bitmap.createScaledBitmap(square, 224,
+                224, true);
+            float[] best = classify(small);
+            // Rotated pass only when the upright pass is unsure:
+            // most notes read upright, and skipping the second
+            // pass keeps the answer near one second.
+            if (best[2] < 0.78f) {
+                android.graphics.Matrix m =
+                    new android.graphics.Matrix();
+                m.postRotate(90);
+                Bitmap rot = Bitmap.createBitmap(small, 0, 0,
+                    224, 224, m, true);
+                float[] rotResult = classify(rot);
+                if (rotResult[2] > best[2]) best = rotResult;
+                m = new android.graphics.Matrix();
+                m.postRotate(270);
+                rot = Bitmap.createBitmap(small, 0, 0, 224, 224,
+                    m, true);
+                rotResult = classify(rot);
+                if (rotResult[2] > best[2]) best = rotResult;
+            }
+            // keep a wide copy for the suspicious-sign check
+            Bitmap wide = Bitmap.createScaledBitmap(bmp, 448, 448,
+                true);
+            synchronized (this) { lastFrame = wide; }
+            frameStats(small);
+            int denom = (int) best[0];
+            int face = (int) best[1];
+            float conf = best[2];
+            onPrediction(denom, face, conf);
+        }
+
+        /** Returns {denomination, face 1/2, confidence}. */
+        float[] classify(Bitmap small) {
+            int[] px = new int[224 * 224];
+            small.getPixels(px, 0, 224, 0, 0, 224, 224);
+            float[] input = new float[224 * 224 * 3];
+            for (int i = 0; i < px.length; i++) {
+                input[i * 3] = ((px[i] >> 16) & 0xFF) / 255f;
+                input[i * 3 + 1] = ((px[i] >> 8) & 0xFF) / 255f;
+                input[i * 3 + 2] = (px[i] & 0xFF) / 255f;
+            }
+            try {
+                OnnxTensor tensor = OnnxTensor.createTensor(
+                    OrtEnvironment.getEnvironment(),
+                    FloatBuffer.wrap(input),
+                    new long[]{1, 224, 224, 3});
+                OrtSession.Result result = ort.run(
+                    java.util.Collections.singletonMap(
+                        "input", tensor));
+                float[][] out = (float[][]) result.get(0)
+                    .getValue();
+                tensor.close();
+                result.close();
+                float[] emb = out[0];
+                float[] hidden = new float[b1.length];
+                for (int j = 0; j < hidden.length; j++) {
+                    float sum = b1[j];
+                    for (int i = 0; i < emb.length; i++) {
+                        sum += ((emb[i] - mu[i]) / sd[i])
+                            * w1[i][j];
+                    }
+                    hidden[j] = Math.max(0, sum);
+                }
+                float[] logits = new float[b2.length];
+                float max = -1e9f;
+                for (int j = 0; j < logits.length; j++) {
+                    float sum = b2[j];
+                    for (int i = 0; i < hidden.length; i++) {
+                        sum += hidden[i] * w2[i][j];
+                    }
+                    logits[j] = sum;
+                    if (sum > max) max = sum;
+                }
+                float[] p = new float[logits.length];
+                float totalP = 0;
+                for (int j = 0; j < p.length; j++) {
+                    p[j] = (float) Math.exp(logits[j] - max);
+                    totalP += p[j];
+                }
+                for (int j = 0; j < p.length; j++) p[j] /= totalP;
+                int bestIdx = 0;
+                float bestConf = -1;
+                for (int i = 0; i < denominations.length; i++) {
+                    float conf = p[i * 2] + p[i * 2 + 1];
+                    if (conf > bestConf) {
+                        bestConf = conf;
+                        bestIdx = i;
+                    }
+                }
+                int face = p[bestIdx * 2] >= p[bestIdx * 2 + 1]
+                    ? 1 : 2;
+                return new float[]{denominations[bestIdx], face,
+                    bestConf};
+            } catch (Throwable t) {
+                return new float[]{-1, 0, 0};
+            }
+        }
+
+        void frameStats(Bitmap small) {
+            int[] px = new int[224 * 224];
+            small.getPixels(px, 0, 224, 0, 0, 224, 224);
+            long sum = 0;
+            for (int c : px) {
+                sum += ((c >> 16) & 0xFF) + ((c >> 8) & 0xFF)
+                    + (c & 0xFF);
+            }
+            lastBrightness = sum / (float) (px.length * 3);
+            double lapSum = 0;
+            int count = 0;
+            for (int row = 1; row < 223; row += 2) {
+                for (int col = 1; col < 223; col += 2) {
+                    int i = row * 224 + col;
+                    int centre = grey(px[i]);
+                    int lap = -4 * centre + grey(px[i - 224])
+                        + grey(px[i + 224]) + grey(px[i - 1])
+                        + grey(px[i + 1]);
+                    lapSum += lap * lap;
+                    count++;
+                }
+            }
+            lastSharpness = (float) (lapSum / Math.max(1, count));
+        }
+
+        int grey(int c) {
+            return (((c >> 16) & 0xFF) + ((c >> 8) & 0xFF)
+                + (c & 0xFF)) / 3;
+        }
+
+        void guide(String message) {
+            long now = System.currentTimeMillis();
+            if (message.equals(lastGuide)
+                    && now - lastGuideAt < 8000) return;
+            if (now - lastGuideAt < 3500) return;
+            lastGuide = message;
+            lastGuideAt = now;
+            act.runOnUiThread(new Runnable() {
+                public void run() {
+                    if (act.isCurrent(screen)) {
+                        screen.announce(message);
+                    }
+                }
+            });
+        }
+
+        void onPrediction(final int denom, final int face,
+                final float conf) {
+            if (denom < 0) return;
+            synchronized (recentDenom) {
+                recentDenom.add(denom);
+                recentConf.add(conf);
+                while (recentDenom.size() > 5) {
+                    recentDenom.remove(0);
+                    recentConf.remove(0);
+                }
+            }
+            if (conf < 0.55f) {
+                lowFrames++;
+                if (lowFrames >= 4) {
+                    waitingRemoval = false;
+                    if (lastAnnounced != -1 && !counting) {
+                        lastAnnounced = -1;
+                    }
+                }
+                if (lastBrightness >= 0 && lastBrightness < 45
+                        && !torchOn) {
+                    if (!torchAutoAnnounced) {
+                        torchAutoAnnounced = true;
+                        torchOn = true;
+                        act.runOnUiThread(new Runnable() {
+                            public void run() {
+                                Ui.relabel(torchBtn,
+                                    "Turn flashlight off");
+                                sendRequest();
+                                screen.announce("It is dark. "
+                                    + "Flashlight turned on.");
+                            }
+                        });
+                    }
+                } else if (lastSharpness < 60) {
+                    guide("The picture is not clear. Hold the "
+                        + "note flat and still, a little "
+                        + "further away.");
+                } else {
+                    guide("No note recognised yet. Show the "
+                        + "whole note to the camera.");
+                }
+                return;
+            }
+            lowFrames = 0;
+            // stability: same value in at least 3 of last 5
+            int same = 0;
+            float confSum = 0;
+            synchronized (recentDenom) {
+                for (int i = 0; i < recentDenom.size(); i++) {
+                    if (recentDenom.get(i) == denom) {
+                        same++;
+                        confSum += recentConf.get(i);
+                    }
+                }
+            }
+            // Fast path: very sure readings announce at once;
+            // ordinary readings need 3 agreeing frames. The
+            // suspicious/detail checks run afterwards and never
+            // delay the value.
+            boolean fast = conf >= 0.97f
+                || (same >= 2 && conf >= 0.90f);
+            if (!fast && (same < 3 || confSum / same < 0.72f)) {
+                return;
+            }
+            final float avgConf = confSum / same;
+            act.runOnUiThread(new Runnable() {
+                public void run() {
+                    announceNote(denom, face, avgConf);
+                }
+            });
+        }
+
+        void announceNote(int denom, int face, float conf) {
+            String side = face == 1 ? "front side" : "back side";
+            String urduSide = face == 1
+                ? "\u0633\u06cc\u062f\u06be\u06cc \u0633\u0627\u0626\u06cc\u0688"
+                : "\u0627\u0644\u0679\u06cc \u0633\u0627\u0626\u06cc\u0688";
+            detailLine.setText("Value " + denom + " rupees, "
+                + side + " showing. Confidence about "
+                + Math.round(conf * 100) + " percent. "
+                + "This does not confirm the note is genuine.");
+            if (counting) {
+                if (waitingRemoval) return;
+                waitingRemoval = true;
+                total += denom;
+                noteCount++;
+                lastAnnounced = denom;
+                lastFace = face;
+                lastConf = conf;
+                paintCount();
+                resultLine.setText(denom + " rupees, " + side
+                    + ". Total " + total + " rupees.");
+                screen.announce(denom + " rupees. Total "
+                    + total + " rupees. Remove this note and "
+                    + "show the next one.");
+                vibrate(120);
+                readSerialAndYear(denom, face, conf);
+                return;
+            }
+            if (denom == lastAnnounced && face == lastFace) return;
+            lastAnnounced = denom;
+            lastFace = face;
+            lastConf = conf;
+            resultLine.setText(denom + " rupees, " + side
+                + " showing.");
+            screen.announce(denom + " rupees, " + side
+                + " showing. " + urduSide + ".");
+            vibrate(80);
+            readSerialAndYear(denom, face, conf);
+        }
+
+
+        int detailSeq;
+        /**
+         * Serial number + printed year, detail swipe only, read
+         * AFTER the value announcement so speed is untouched.
+         * Strict patterns only; anything unclear is reported as
+         * not read clearly. Never invented.
+         */
+        void readSerialAndYear(final int denom, final int face,
+                final float conf) {
+            final Bitmap frame;
+            synchronized (this) { frame = lastFrame; }
+            if (frame == null) return;
+            final int seq = ++detailSeq;
+            new Thread(new Runnable() {
+                public void run() {
+                    Bitmap big = Bitmap.createScaledBitmap(frame,
+                        896, 896, true);
+                    String[] r = Ocr.readCashDetail(act, big);
+                    String text = r[0].toUpperCase(
+                        java.util.Locale.ENGLISH);
+                    int ocrConf = 0;
+                    try { ocrConf = Integer.parseInt(r[1]); }
+                    catch (Exception ignored) {}
+                    String serial = "";
+                    String year = "";
+                    if (ocrConf >= 45) {
+                        java.util.regex.Matcher m =
+                            java.util.regex.Pattern.compile(
+                                "\\b([A-Z]{1,3})\\s?(\\d{6,7})\\b")
+                                .matcher(text);
+                        if (m.find()) {
+                            serial = m.group(1) + " " + m.group(2);
+                        }
+                        m = java.util.regex.Pattern.compile(
+                            "\\b(19[5-9]\\d|20[0-2]\\d)\\b")
+                            .matcher(text);
+                        while (m.find()) {
+                            String y = m.group(1);
+                            if (!y.equals(String.valueOf(denom))) {
+                                year = y;
+                                break;
+                            }
+                        }
+                    }
+                    final String detail = "Value " + denom
+                        + " rupees, " + (face == 1 ? "front side"
+                            : "back side") + " showing. Confidence "
+                        + "about " + Math.round(conf * 100)
+                        + " percent. Serial number: "
+                        + (serial.isEmpty()
+                            ? "not read clearly." : serial + ".")
+                        + " Printed year: "
+                        + (year.isEmpty()
+                            ? "not read clearly." : year + ".")
+                        + " This does not confirm the note is "
+                        + "genuine.";
+                    act.runOnUiThread(new Runnable() {
+                        public void run() {
+                            if (seq == detailSeq
+                                    && act.isCurrent(screen)) {
+                                detailLine.setText(detail);
+                            }
+                        }
+                    });
+                }
+            }, "bcw-cash-detail").start();
+        }
+
+        void vibrate(long ms) {
+            try {
+                Vibrator v = (Vibrator) act.getSystemService(
+                    Context.VIBRATOR_SERVICE);
+                if (v != null && v.hasVibrator()) v.vibrate(ms);
+            } catch (Throwable ignored) {}
+        }
+
+        // ---------- suspicious-sign check ----------
+        void suspiciousCheck() {
+            final Bitmap frame;
+            synchronized (this) { frame = lastFrame; }
+            if (frame == null || lastAnnounced < 0) {
+                screen.announce("First show the note until its "
+                    + "value is announced, in good light, then "
+                    + "press this check.");
+                return;
+            }
+            new Thread(new Runnable() {
+                public void run() {
+                    final String[] verdict = checkFrame(frame);
+                    act.runOnUiThread(new Runnable() {
+                        public void run() {
+                            detailLine.setText(verdict[1]);
+                            screen.announce(verdict[0]);
+                            if (verdict[0].startsWith(
+                                    "Suspicious")) {
+                                vibrate(350);
+                            }
+                        }
+                    });
+                }
+            }, "bcw-cash-check").start();
+        }
+
+        /**
+         * Visible-sign heuristics only. Returns
+         * {announcement, swipe detail}. Never says genuine.
+         */
+        String[] checkFrame(Bitmap frame) {
+            int w = frame.getWidth(), h = frame.getHeight();
+            int[] px = new int[w * h];
+            frame.getPixels(px, 0, w, 0, 0, w, h);
+            double satSum = 0, brightSum = 0;
+            for (int c : px) {
+                int r = (c >> 16) & 0xFF, g = (c >> 8) & 0xFF,
+                    b = c & 0xFF;
+                int mx = Math.max(r, Math.max(g, b));
+                int mn = Math.min(r, Math.min(g, b));
+                satSum += mx == 0 ? 0 : (mx - mn) / (double) mx;
+                brightSum += (r + g + b) / 3.0;
+            }
+            double sat = satSum / px.length;
+            double bright = brightSum / px.length;
+            double lapVar = 0, lapMean = 0;
+            int count = 0;
+            for (int row = 1; row < h - 1; row++) {
+                for (int col = 1; col < w - 1; col++) {
+                    int i = row * w + col;
+                    int lap = -4 * grey(px[i])
+                        + grey(px[i - w]) + grey(px[i + w])
+                        + grey(px[i - 1]) + grey(px[i + 1]);
+                    lapMean += lap;
+                    count++;
+                }
+            }
+            lapMean /= Math.max(1, count);
+            for (int row = 1; row < h - 1; row++) {
+                for (int col = 1; col < w - 1; col++) {
+                    int i = row * w + col;
+                    int lap = -4 * grey(px[i])
+                        + grey(px[i - w]) + grey(px[i + w])
+                        + grey(px[i - 1]) + grey(px[i + 1]);
+                    lapVar += (lap - lapMean) * (lap - lapMean);
+                }
+            }
+            lapVar /= Math.max(1, count);
+            double lapNorm = lapVar / (255.0 * 255.0);
+            List<String> signs = new ArrayList<String>();
+            if (sat < 0.10) {
+                signs.add("almost no colour, like a black and "
+                    + "white photocopy");
+            }
+            if (lapNorm < 0.002 && sat < 0.18) {
+                signs.add("print looks soft and washed out, "
+                    + "like a print or photocopy");
+            }
+            String detail = "Check details: colour strength "
+                + Math.round(sat * 100) + " percent, print "
+                + "sharpness " + Math.round(lapNorm * 10000)
+                + ", light level " + Math.round(bright)
+                + ". A good fake note may show none of these "
+                + "signs. Only a bank can confirm a note.";
+            if (bright < 40) {
+                return new String[]{
+                    "Not sure. The light is too low for this "
+                    + "check. Move to good light and check "
+                    + "again. This cannot confirm the note is "
+                    + "genuine.", detail};
+            }
+            if (!signs.isEmpty()) {
+                StringBuilder sb = new StringBuilder();
+                for (String s : signs) {
+                    if (sb.length() > 0) sb.append("; ");
+                    sb.append(s);
+                }
+                return new String[]{
+                    "Suspicious. This note looks suspicious: "
+                    + sb + ". Do not rely on it. Get it checked "
+                    + "at a bank or by a trusted person.",
+                    detail};
+            }
+            return new String[]{
+                "No suspicious sign found in this check, but "
+                + "this does not confirm the note is genuine. "
+                + "A good fake note may not be caught.",
+                detail};
+        }
+    }
+}

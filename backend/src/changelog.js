@@ -22,6 +22,14 @@
 
 export const CHANGELOG = [
   {
+    version: "2.8.5",
+    versionCode: 46,
+    seq: 43,
+    date: "20 Dec 2026",
+    changes: "New tool being prepared: Cash Reader, in Tools in the first category, right after Document Reader. Show a Pakistani or Indian banknote to the camera and it will tell the value and whether the front or back side is showing, either way up. Every value is free. Counting mode can be turned on first, then notes are shown one by one and the total is announced with each note. A check can look for visible signs of a photocopy or print and warn if a note looks suspicious, but it can never confirm a note is genuine, and a good fake may not be caught. The picture stays on your phone, is not saved, and after a one-time download of about 9 MB it works offline. For now Cash Reader stays Coming soon while the admin team tests it. Live Voice Room, still Coming soon for testing: music can now be played in the room. Owner, Admin team and event hosts can always play music; music for ordinary members is controlled by the Admin team and starts off, and tapping it while off clearly says so. Music volume can be set in percent and that exact percent is what the room hears. With ducking on, music smoothly goes quieter while you or anyone else speaks and smoothly returns to your set percent in breaks. Muting your mic does not stop your music. A new optional setting, off by default, briefly mutes only your mic voice while your screen reader speaks as you swipe in the room, so the room does not hear your reader; your seat, connection and music stay, it does not work with headphones, and if it does not suit you, turn it off.",
+    changesUr: "نیا ٹول تیار کیا جا رہا ہے: Cash Reader، Tools کی پہلی کیٹیگری میں، Document Reader کے فوراً بعد۔ پاکستانی یا بھارتی نوٹ کیمرے کے سامنے رکھیں تو یہ اس کی قیمت بتائے گا اور یہ بھی کہ سامنے والی سائیڈ ہے یا الٹی سائیڈ، نوٹ سیدھا ہو یا الٹا۔ ہر قیمت مفت ہے۔ Counting mode پہلے آن کریں، پھر ایک ایک نوٹ دکھائیں، ہر نوٹ کے ساتھ مجموعہ بھی بتایا جائے گا۔ ایک جانچ فوٹو کاپی یا پرنٹ کی ظاہری نشانیاں دیکھ کر مشکوک نوٹ کی تنبیہ کر سکتی ہے، مگر یہ کبھی تصدیق نہیں کر سکتی کہ نوٹ اصلی ہے، اور اچھا جعلی نوٹ پکڑا نہ بھی جائے۔ تصویر آپ کے فون پر ہی رہتی ہے، محفوظ نہیں ہوتی، اور تقریباً 9 MB کی ایک مرتبہ ڈاؤن لوڈ کے بعد یہ آف لائن کام کرے گا۔ فی الحال Cash Reader ایڈمن ٹیم کی جانچ کے دوران Coming soon رہے گا۔ Live Voice Room، جو جانچ کے لیے ابھی Coming soon ہے: اب روم میں موسیقی چلائی جا سکے گی۔ مالک، ایڈمن ٹیم اور ایونٹ میزبان ہمیشہ موسیقی چلا سکیں گے؛ عام ممبران کے لیے موسیقی ایڈمن ٹیم کے اختیار میں ہوگی اور شروع میں بند ہوگی، اور بند حالت میں دبانے پر واضح بتایا جائے گا۔ موسیقی کی آواز فیصد میں مقرر کی جا سکے گی اور روم کو بالکل وہی فیصد سنائی دے گا۔ Ducking آن ہو تو آپ یا کوئی اور بولے تو موسیقی آہستہ کم ہو جائے گی اور وقفے میں آہستہ آپ کے مقررہ فیصد پر واپس آ جائے گی۔ اپنا مائیک بند کرنے سے آپ کی موسیقی نہیں رکے گی۔ ایک نئی اختیاری ترتیب، جو شروع میں بند ہے، روم میں سوائپ کرتے وقت جب آپ کا اسکرین ریڈر بولے تو صرف آپ کے مائیک کی آواز تھوڑی دیر بند کر دے گی تاکہ روم کو آپ کا ریڈر نہ سنائی دے؛ آپ کی سیٹ، رابطہ اور موسیقی برقرار رہیں گے، یہ ہیڈفون کے ساتھ کام نہیں کرے گی، اور اگر آپ کو مناسب نہ لگے تو اسے بند کر دیں۔",
+  },
+  {
     version: "2.8.4",
     versionCode: 45,
     seq: 42,
@@ -371,8 +379,8 @@ export const CHANGELOG = [
 // visitors) shipped between shell vc6 and vc7, so a vc6 user updating
 // straight to latest must still see them: vc6 maps to seq 1.
 export const INSTALLED_SEQ = {
-  public: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33, 37: 34, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42 },
-  admin: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 23: 20, 24: 23, 25: 25, 26: 26, 27: 27, 28: 28, 29: 29, 30: 30, 31: 31, 32: 32, 33: 33, 34: 34, 38: 35, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42 },
+  public: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33, 37: 34, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43 },
+  admin: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 23: 20, 24: 23, 25: 25, 26: 26, 27: 27, 28: 28, 29: 29, 30: 30, 31: 31, 32: 32, 33: 33, 34: 34, 38: 35, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43 },
 };
 
 /**

@@ -279,6 +279,17 @@ public final class NativeTools {
                 nativeTool(new Ui.Factory() {
                     public Ui.Screen create() { return DocReader.intro(act); }
                 })),
+            new ToolEntry("tool:cash-reader", "Cash Reader",
+                "Pakistani and Indian banknote value by camera, "
+                    + "front or back side, counting mode, every "
+                    + "value free",
+                "Text and documents",
+                android.R.drawable.ic_menu_camera,
+                nativeTool(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return CashReader.intro(act);
+                    }
+                })),
             new ToolEntry("tool:notepad", "Notepad",
                 "Write assignments and large notes, text tools and export inside",
                 "Text and documents", android.R.drawable.ic_menu_edit,

@@ -1,6 +1,10 @@
 package __PACKAGE__;
 
+import android.content.Context;
+import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
 import android.net.Uri;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.os.Handler;
 import android.os.Looper;
 import android.widget.Button;
@@ -419,6 +423,13 @@ public final class VoiceRoom {
         Button leaveBtn;
         Button seatBtn;
         Button muteBtn;
+        Button readerMuteBtn;
+        String lastFocusLabel = "";
+        final Runnable readerUnmute = new Runnable() {
+            public void run() {
+                VoiceEngine.get().setReaderMuted(false);
+            }
+        };
         Button handBtn;
         Button stillHereBtn;
         Button speakerBtn;
@@ -476,6 +487,20 @@ public final class VoiceRoom {
             muteBtn = screen.button("Mute my mic", new Ui.Action() {
                 public void run() { toggleMute(); }
             });
+            readerMuteBtn = screen.button(
+                "Mute mic while screen reader speaks: off",
+                new Ui.Action() {
+                    public void run() { toggleReaderMute(); }
+                });
+            screen.hint("Optional, off by default. When on, "
+                + "swiping in this room briefly mutes only your "
+                + "mic voice while your screen reader speaks, so "
+                + "the room does not hear it. Your seat and "
+                + "connection stay, music keeps playing, and the "
+                + "Mute my mic button always overrides it. It "
+                + "does not work with headphones, because the "
+                + "room cannot hear your reader then. If it does "
+                + "not suit you, turn it off.");
             handBtn = screen.button("Raise hand", new Ui.Action() {
                 public void run() { toggleHand(); }
             });
@@ -592,6 +617,9 @@ public final class VoiceRoom {
                 public void run() {
                     stopped = true;
                     handler.removeCallbacks(poll[0]);
+                    handler.removeCallbacks(readerUnmute);
+                    VoiceEngine.get().setReaderMuted(false);
+                    lastFocusLabel = "";
                 }
             };
             screen.onResume = new Runnable() {
@@ -602,6 +630,8 @@ public final class VoiceRoom {
                     refresh(false);
                 }
             };
+            paintReaderMute();
+            startReaderFocusWatcher();
             refresh(true);
             paint();
         }
@@ -1174,6 +1204,112 @@ public final class VoiceRoom {
             paintMyMic();
         }
 
+        boolean readerMuteOn() {
+            return ApiClient.prefBool(act, "bcw_reader_auto_mute");
+        }
+        void paintReaderMute() {
+            if (readerMuteBtn != null) {
+                Ui.relabel(readerMuteBtn,
+                    "Mute mic while screen reader speaks: "
+                    + (readerMuteOn() ? "on" : "off"));
+            }
+        }
+        void toggleReaderMute() {
+            boolean on = !readerMuteOn();
+            ApiClient.putPrefBool(act, "bcw_reader_auto_mute", on);
+            if (!on) {
+                handler.removeCallbacks(readerUnmute);
+                VoiceEngine.get().setReaderMuted(false);
+            }
+            paintReaderMute();
+            screen.ok(on
+                ? "On. Swiping here will briefly mute only your "
+                    + "mic voice while your screen reader speaks. "
+                    + "Music keeps playing."
+                : "Off. Your mic will not mute by itself.");
+        }
+        boolean headphonesInUse() {
+            try {
+                AudioManager am = (AudioManager) act
+                    .getSystemService(Context.AUDIO_SERVICE);
+                if (am == null) return false;
+                for (AudioDeviceInfo d : am.getDevices(
+                        AudioManager.GET_DEVICES_OUTPUTS)) {
+                    int t = d.getType();
+                    if (t == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+                            || t == AudioDeviceInfo.TYPE_WIRED_HEADSET
+                            || t == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+                            || t == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                            || t == AudioDeviceInfo.TYPE_USB_HEADSET
+                            || t == AudioDeviceInfo.TYPE_BLE_HEADSET) {
+                        return true;
+                    }
+                }
+            } catch (Throwable ignored) {}
+            return false;
+        }
+        /**
+         * Any screen reader: poll the system accessibility focus
+         * (not tied to one reader). On a focus change, mute only
+         * the mic voice for the estimated speech time of the new
+         * label plus a buffer; a new swipe extends it. The only
+         * cap is a very long anti-stuck limit, never a short
+         * fixed failsafe that would reopen mid-speech.
+         */
+        void startReaderFocusWatcher() {
+            final Runnable[] watch = new Runnable[1];
+            watch[0] = new Runnable() {
+                public void run() {
+                    if (!stopped && act.isCurrent(screen)
+                            && readerMuteOn()
+                            && VoiceEngine.get().hasMicSeat()
+                            && !VoiceEngine.get().isMicMuted()
+                            && !headphonesInUse()) {
+                        String label = accessibilityFocusLabel();
+                        if (!label.isEmpty()
+                                && !label.equals(lastFocusLabel)) {
+                            lastFocusLabel = label;
+                            VoiceEngine.get().setReaderMuted(true);
+                            // ~14 chars/sec slow reader + 900ms
+                            // buffer, min 1200ms, cap 120s.
+                            long ms = 900 + label.length() * 72L;
+                            if (ms < 1200) ms = 1200;
+                            if (ms > 120000) ms = 120000;
+                            handler.removeCallbacks(readerUnmute);
+                            handler.postDelayed(readerUnmute, ms);
+                        }
+                    }
+                    handler.postDelayed(watch[0], 300);
+                }
+            };
+            handler.postDelayed(watch[0], 300);
+        }
+        String accessibilityFocusLabel() {
+            try {
+                android.view.View decor = act.getWindow()
+                    .getDecorView();
+                AccessibilityNodeInfo root =
+                    decor.createAccessibilityNodeInfo();
+                if (root == null) return "";
+                AccessibilityNodeInfo focused = root.findFocus(
+                    AccessibilityNodeInfo.FOCUS_ACCESSIBILITY);
+                if (focused == null) return "";
+                CharSequence cd = focused.getContentDescription();
+                CharSequence tx = focused.getText();
+                String label = cd != null && cd.length() > 0
+                    ? cd.toString()
+                    : (tx == null ? "" : tx.toString());
+                // Include bounds so two items with the same words
+                // still count as a new swipe.
+                android.graphics.Rect r =
+                    new android.graphics.Rect();
+                focused.getBoundsInScreen(r);
+                return label + "@" + r.left + "," + r.top;
+            } catch (Throwable t) {
+                return "";
+            }
+        }
+
         void toggleHand() {
             if (!VoiceEngine.get().isJoined()) {
                 screen.info("Join the voice room first.");
@@ -1260,18 +1396,19 @@ public final class VoiceRoom {
         Button musicMonitorBtn;
 
         String musicNotAllowed() {
-            return "Music is not allowed for you right now. "
-                + "Only hosts given music permission by the "
-                + "admin team can play music. During an event, "
-                + "only granted hosts can use the mic and music. "
-                + "You can still listen and speak as normal.";
+            return "Music is off for members right now. "
+                + "The Admin team has turned member music off. "
+                + "Owner, Admin team and event hosts can still "
+                + "play music. You can still listen and speak "
+                + "as normal.";
         }
 
         void buildMusicSection() {
             screen.subheading("Music in the room");
             musicLine = screen.line(
-                "Music can be played only by hosts with music "
-                + "permission from the admin team.");
+                "Music in the room. Owner, Admin team and event "
+                + "hosts can always play music. Member music is "
+                + "controlled by the Admin team.");
             screen.hint("Copyright notice: only play music or "
                 + "audio you have the right to share. You are "
                 + "responsible for what you play in the room.");
@@ -1386,9 +1523,9 @@ public final class VoiceRoom {
             if (musicLine == null) return;
             VoiceEngine engine = VoiceEngine.get();
             if (!state.meCanMusic()) {
-                musicLine.setText("Music is not allowed for you "
-                    + "right now. Only hosts with music "
-                    + "permission can play music.");
+                musicLine.setText("Music is off for members "
+                    + "right now. The Admin team has turned "
+                    + "member music off.");
             } else if (engine.isMusicPlaying()) {
                 musicLine.setText("Music "
                     + (engine.isMusicPaused() ? "paused" : "playing")
@@ -1397,8 +1534,9 @@ public final class VoiceRoom {
                     + " percent.");
             } else {
                 musicLine.setText("You can play music. Pick a "
-                    + "file; it mixes with your voice and goes "
-                    + "quieter while anyone speaks.");
+                    + "file; it mixes with your voice at your set "
+                    + "volume and goes quieter while anyone "
+                    + "speaks, then returns to your set volume.");
             }
             Ui.relabel(musicPlayBtn, engine.isMusicPaused()
                 ? "Play music again" : "Pause music");
@@ -1613,15 +1751,19 @@ public final class VoiceRoom {
             public void run() {
                 line.setText("Music volume is "
                     + VoiceEngine.get().musicVolumePercent()
-                    + " percent. Ducking under voice is "
+                    + " percent. That exact percent is what the "
+                    + "room hears. Ducking under voice is "
                     + (VoiceEngine.get().isMusicDucking()
-                        ? "on, so music goes quieter while anyone "
-                            + "speaks and rises in breaks."
-                        : "off."));
+                        ? "on, so while you or anyone else speaks "
+                            + "the music smoothly goes quieter, "
+                            + "and in breaks it smoothly returns "
+                            + "to your set percent."
+                        : "off, so the music stays at your set "
+                            + "percent even while people speak."));
             }
         };
         paint.run();
-        int[] steps = {100, 80, 60, 40, 20, 0};
+        int[] steps = {100, 90, 80, 70, 60, 50, 40, 30, 20, 10, 0};
         for (final int percent : steps) {
             screen.button("Set music volume to " + percent
                     + " percent", new Ui.Action() {

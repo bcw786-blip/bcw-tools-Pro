@@ -41,6 +41,7 @@ import {
 import {
   all, first, run, getSession, getUserById, rateLimit,
   logSecurityEvent, assertFeatureOn, getFeatureStates,
+  getSetting, setSetting,
 } from "./db.js";
 import { requireApprovedUser } from "./auth.js";
 import { requireAdmin, requirePermission, effectivePermissions,
@@ -326,7 +327,10 @@ async function assertRoomOpenFor(env, actor) {
   if (actor.kind === "admin") return;
   const states = await getFeatureStates(env);
   if ((states[VOICE_FEATURE_KEY] || "off") === "on") return;
-  if (actor.adminTag) { actor.listenOnly = true; return; }
+  // Owner final order 2026-12-20: Owner/Admin-tagged members in
+  // the public app (linked identity) have mic + music at all
+  // times, even while the room is Off for ordinary members.
+  if (actor.adminTag) return;
   await assertFeatureOn(env, VOICE_FEATURE_KEY, "Live Voice Room");
 }
 
@@ -377,18 +381,27 @@ async function hostRow(env, userId) {
  * settings / moderation) -- a plain team admin without any voice
  * right can listen and talk on a seat but not play music.
  */
+export async function musicMembersAllowed(env) {
+  // Ordinary-member music: Admin/Owner backend switch, default OFF.
+  return (await getSetting(env, "voice_music_members", "off")) === "on";
+}
+
 async function hostStanding(env, actor) {
+  // Owner final order 2026-12-20: music ON. Owner/Admin always
+  // (Admin app directly, or public app with linked Admin tag),
+  // event hosts with music grant always, ordinary members only
+  // when the Admin/Owner switch is on (default off).
   if (actor.kind === "admin") {
-    const p = actor.permissions || {};
-    const music = actor.admin.role === "owner" || p.voiceRoomEvent
-      || p.voiceRoomHostGrant || p.voiceRoomRecording
-      || p.voiceRoomSettings || p.voiceRoomModeration;
-    return { isHost: true, musicAllowed: Boolean(music), host: null };
+    return { isHost: true, musicAllowed: true, host: null };
+  }
+  if (actor.adminTag) {
+    return { isHost: true, musicAllowed: true, host: null };
   }
   const host = await hostRow(env, actor.id);
+  const granted = Boolean(host && host.music_allowed);
   return {
     isHost: Boolean(host),
-    musicAllowed: Boolean(host && host.music_allowed),
+    musicAllowed: granted || await musicMembersAllowed(env),
     host,
   };
 }
@@ -982,6 +995,7 @@ async function buildState(env, room, actor) {
       idleReleaseSeconds: room.idle_release_seconds,
       idleWarningSeconds: room.idle_warning_seconds,
       audioBitrateKbps: room.audio_bitrate_kbps,
+      musicMembersAllowed: await musicMembersAllowed(env),
       event, recording: recordingState(room, nowMs),
       rtc: rtcStatus(env, room),
       serverTime: new Date(nowMs).toISOString(),
@@ -2050,6 +2064,7 @@ async function adminStatePayload(env, room, admin) {
       idleWarningSeconds: room.idle_warning_seconds,
       audioBitrateKbps: room.audio_bitrate_kbps,
       freeLimitWarningPercent: room.free_limit_warning_percent,
+      musicMembersAllowed: await musicMembersAllowed(env),
       featureState: state.room.featureState,
     },
     hosts: hosts.map((h) => ({
@@ -2122,6 +2137,10 @@ export async function adminVoiceRoomSettings(request, env) {
       room.free_limit_warning_percent);
   const title = body.title === undefined
     ? room.title : cleanString(body.title, 120) || room.title;
+  if (body.musicMembersAllowed !== undefined) {
+    await setSetting(env, "voice_music_members",
+      boolVal(body.musicMembersAllowed) ? "on" : "off");
+  }
   await run(env,
     `UPDATE voice_room_state SET provider = ?, title = ?,
         seat_count = ?, idle_release_seconds = ?,
