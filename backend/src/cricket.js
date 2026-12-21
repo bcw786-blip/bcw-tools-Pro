@@ -11,7 +11,7 @@ import {
 } from "./util.js";
 import {
   all, first, run, rateLimit, logSecurityEvent, assertFeatureOn,
-  assertApprovalRequestsAllowed,
+  assertApprovalRequestsAllowed, getSetting, setSetting,
 } from "./db.js";
 import { requireApprovedUser } from "./auth.js";
 import { requireAdmin, requireOwner, requirePermission } from "./admin.js";
@@ -134,6 +134,16 @@ function formatLabel(format, overs) {
 let tablesReady = false;
 export async function ensureCricketTables(env) {
   if (tablesReady) return;
+  // Schema is already built on the live database; re-running ~50
+  // sequential DDL checks on every cold start made the first
+  // cricket request crawl past the app timeout ("check your
+  // internet"). One flag read replaces all of it.
+  try {
+    if (await getSetting(env, "cricket_schema_v3") === "done") {
+      tablesReady = true;
+      return;
+    }
+  } catch { /* fall through and build */ }
   const stmts = [
     `CREATE TABLE IF NOT EXISTS cricket_requests (
       id TEXT PRIMARY KEY, requester_id TEXT NOT NULL,
@@ -333,6 +343,8 @@ export async function ensureCricketTables(env) {
   await addColumn("cricket_matches", "ground_condition",
     "TEXT NOT NULL DEFAULT ''");
   tablesReady = true;
+  try { await setSetting(env, "cricket_schema_v3", "done"); }
+  catch { /* next cold start retries */ }
 }
 
 async function gate(env, userId) {

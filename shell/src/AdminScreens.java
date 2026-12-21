@@ -631,6 +631,15 @@ public final class AdminScreens {
                 }
             });
         }
+        addButton(act, body, "App update release", new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return updateRelease(act);
+                    }
+                });
+            }
+        });
         if (ApiClient.can(act, "manageSettings")) {
             addButton(act, body, "Announcements and settings", new Ui.Action() {
                 public void run() {
@@ -4398,6 +4407,20 @@ public final class AdminScreens {
                 });
             }
         });
+        screen.subheading("App update release");
+        screen.hint("A new update first goes to testers only. "
+            + "Make it public for everyone only after testing.");
+        screen.button("App update release. Send update to testers "
+                + "only, or make the update public for everyone",
+                new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return updateRelease(act);
+                    }
+                });
+            }
+        });
         screen.placeStatus();
         final Button[] saveBtn = new Button[1];
         saveBtn[0] = screen.button("Save settings", new Ui.Action() {
@@ -4480,10 +4503,15 @@ public final class AdminScreens {
                     testerSearch.getText().toString().trim());
             }
         });
+        final android.widget.TextView installStatus = screen.line(
+            "Install status: not started yet.");
         screen.button("Install public app tester update on this phone",
             new Ui.Action() {
             public void run() {
-                screen.announce("Downloading the public app tester update.");
+                installStatus.setText("Install status: downloading "
+                    + "the public app tester update on this phone. "
+                    + "Please wait on this screen.");
+                screen.announce(installStatus.getText().toString());
                 JSONObject info = new JSONObject();
                 try {
                     info.put("downloadUrl", ApiClient.BASE
@@ -4491,8 +4519,14 @@ public final class AdminScreens {
                 } catch (Exception ignored) {}
                 SelfUpdater.downloadAndInstall(act, info,
                     new SelfUpdater.Listener() {
-                    public void onStatus(String m) { screen.announce(m); }
-                    public void onError(String m) { screen.err(m); }
+                    public void onStatus(String m) {
+                        installStatus.setText("Install status: " + m);
+                        screen.announce(m);
+                    }
+                    public void onError(String m) {
+                        installStatus.setText("Install status: " + m);
+                        screen.err(m);
+                    }
                 });
             }
         });

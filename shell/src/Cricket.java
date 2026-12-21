@@ -3856,6 +3856,23 @@ public final class Cricket {
                             ? "Ball saved." : commentary);
                 }
                 public void onError(ApiClient.ApiException e) {
+                    if (e.status == 0) {
+                        // Internet dropped: keep this exact ball
+                        // safe on the phone and keep sending it
+                        // by itself until it lands. clientBallId
+                        // dedupes on the server, so no duplicate.
+                        queueBall(act, matchId, body);
+                        if (act.isCurrent(screen)) {
+                            screen.err("Internet is not reaching. "
+                                + "This ball is saved safely on "
+                                + "this phone and will be sent by "
+                                + "itself as soon as internet "
+                                + "returns. Do not add it again.");
+                        }
+                        retryQueuedBalls(act, screen, matchId,
+                            sending, quickButtons);
+                        return;
+                    }
                     if (!act.isCurrent(screen)) return;
                     sending[0] = false;
                     for (Button btn : quickButtons) {
@@ -3864,6 +3881,97 @@ public final class Cricket {
                     screen.err(e.getMessage());
                 }
             });
+    }
+
+    // Offline ball queue (owner 2026-12-20): a ball that cannot
+    // reach the server is stored on the phone in order and sent
+    // by itself when internet returns; nothing is lost and the
+    // server dedupes by clientBallId, so nothing doubles.
+    static void queueBall(MainActivity act, String matchId,
+            JSONObject body) {
+        try {
+            String raw = ApiClient.pref(act,
+                "bcw_cricket_ball_queue");
+            org.json.JSONArray q = raw.isEmpty()
+                ? new org.json.JSONArray()
+                : new org.json.JSONArray(raw);
+            JSONObject item = new JSONObject();
+            item.put("matchId", matchId);
+            item.put("body", body);
+            q.put(item);
+            ApiClient.putPref(act, "bcw_cricket_ball_queue",
+                q.toString());
+        } catch (Exception ignored) {}
+    }
+    static void retryQueuedBalls(final MainActivity act,
+            final Ui.Screen screen, final String matchId,
+            final boolean[] sending,
+            final List<Button> quickButtons) {
+        new Thread(new Runnable() {
+            public void run() {
+                for (int attempt = 0; attempt < 120; attempt++) {
+                    try { Thread.sleep(10000); }
+                    catch (Exception e) { return; }
+                    org.json.JSONArray q;
+                    try {
+                        q = new org.json.JSONArray(ApiClient.pref(
+                            act, "bcw_cricket_ball_queue"));
+                    } catch (Exception e) { return; }
+                    if (q.length() == 0) return;
+                    JSONObject item = q.optJSONObject(0);
+                    if (item == null) return;
+                    try {
+                        JSONObject out = ApiClient.request(act,
+                            "POST", "/api/cricket/matches/"
+                            + ApiClient.enc(item.optString("matchId"))
+                            + "/balls",
+                            item.optJSONObject("body"), true, 20000);
+                        org.json.JSONArray rest =
+                            new org.json.JSONArray();
+                        for (int i = 1; i < q.length(); i++) {
+                            rest.put(q.optJSONObject(i));
+                        }
+                        ApiClient.putPref(act,
+                            "bcw_cricket_ball_queue", rest.toString());
+                        final String commentary =
+                            ApiClient.s(out, "commentary");
+                        act.runOnUiThread(new Runnable() {
+                            public void run() {
+                                sending[0] = false;
+                                if (act.isCurrent(screen)) {
+                                    refreshScorer(act, screen,
+                                        matchId, commentary.isEmpty()
+                                        ? "Saved ball sent. Internet "
+                                          + "is back."
+                                        : commentary);
+                                }
+                            }
+                        });
+                        return;
+                    } catch (ApiClient.ApiException e) {
+                        if (e.status != 0) {
+                            // Server refused it for a real reason:
+                            // drop from queue and say why.
+                            ApiClient.putPref(act,
+                                "bcw_cricket_ball_queue", "[]");
+                            final String msg = e.getMessage();
+                            act.runOnUiThread(new Runnable() {
+                                public void run() {
+                                    sending[0] = false;
+                                    for (Button btn : quickButtons) {
+                                        btn.setEnabled(true);
+                                    }
+                                    if (act.isCurrent(screen)) {
+                                        screen.err(msg);
+                                    }
+                                }
+                            });
+                            return;
+                        }
+                    }
+                }
+            }
+        }, "bcw-cricket-queue").start();
     }
 
 
@@ -4762,7 +4870,7 @@ public final class Cricket {
                 }
                 screen.busy(send[0], true);
                 screen.announce("Sending request.");
-                ApiClient.post(act, "/api/cricket/requests", body,
+                ApiClient.postLong(act, "/api/cricket/requests", body,
                     new ApiClient.Callback() {
                         public void onOk(JSONObject out) {
                             if (!act.isCurrent(screen)) return;

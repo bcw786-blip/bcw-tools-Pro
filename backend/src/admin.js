@@ -1143,42 +1143,28 @@ export async function adminStats(request, env) {
   // Approvals hub total: profile approvals + community submissions.
   // Waiting new users are NOT in the hub; they stay in their own
   // Users / Waiting for approval section (categories.waiting).
-  const [profileCounts, pendingCommunity] = await Promise.all([
+  // All approval/report counts in ONE parallel round: these used
+  // to run one after another, so the dashboard refresh crawled.
+  const safe = (fn) => fn().catch(() => 0);
+  const [profileCounts, pendingCommunity, unreadMessageReports,
+      unreadVoiceRoomReports, pendingEventRequests,
+      pendingCricketRequests] = await Promise.all([
     (await import("./profile.js")).pendingProfileApprovalCounts(env),
     (await import("./community.js")).pendingCommunityCounts(env),
+    safe(async () => (await import("./chat.js")).unreadReportCount(env)),
+    safe(async () => (await import("./voiceroom.js"))
+      .unreadVoiceRoomReportCount(env)),
+    safe(async () => (await import("./voiceroom.js"))
+      .pendingEventRequestCount(env)),
+    // No cricketApprove right = requests do not exist for this
+    // admin: no count in the hub total either (owner rule).
+    hasPermission(me, "cricketApprove")
+      ? safe(async () => (await import("./cricket.js"))
+          .pendingCricketRequestCount(env))
+      : Promise.resolve(0),
   ]);
   const pendingProfileApprovals = profileCounts.total;
-  // Compatibility: bundled requests that contain a name change.
   const pendingNameChanges = profileCounts.withNameChange;
-  // Unread message reports (separate admin notification kind).
-  // Dynamic import: chat.js imports requirePermission from here.
-  let unreadMessageReports = 0;
-  try {
-    unreadMessageReports = await (await import("./chat.js"))
-      .unreadReportCount(env);
-  } catch { /* chat tables unavailable: count stays 0 */ }
-  // Unread Live Voice Room reports (separate notification kind,
-  // like message reports). Dynamic import: voiceroom.js imports
-  // requirePermission from here.
-  let unreadVoiceRoomReports = 0;
-  try {
-    unreadVoiceRoomReports = await (await import("./voiceroom.js"))
-      .unreadVoiceRoomReportCount(env);
-  } catch { /* voice tables unavailable: count stays 0 */ }
-  let pendingEventRequests = 0;
-  try {
-    pendingEventRequests = await (await import("./voiceroom.js"))
-      .pendingEventRequestCount(env);
-  } catch { /* count stays 0 */ }
-  let pendingCricketRequests = 0;
-  // No cricketApprove right = requests do not exist for this
-  // admin: no count in the hub total either (owner rule).
-  if (hasPermission(me, "cricketApprove")) {
-    try {
-      pendingCricketRequests = await (await import("./cricket.js"))
-        .pendingCricketRequestCount(env);
-    } catch { /* count stays 0 */ }
-  }
   return ok({
     totalUsers: total,
     registeredUsers: total,

@@ -299,7 +299,8 @@ public final class ApiClient {
                     // blindly, so nothing can be sent twice.
                     JSONObject data = null;
                     ApiException lastError = null;
-                    int attempts = "GET".equals(method) ? 3 : 1;
+                    int attempts = "GET".equals(method) ? 3
+                        : (body != null && body.has("clientBallId") ? 2 : 1);
                     for (int attempt = 0; attempt < attempts; attempt++) {
                         try {
                             data = request(act, method, path, body, auth);
@@ -444,6 +445,33 @@ public final class ApiClient {
             }
         }, "bcw-voice-api").start();
     }
+    /** One long request, no retry (cricket event request): a
+     *  slow connection must not fail a healthy submission, and a
+     *  retry could create a duplicate request. */
+    public static void postLong(final MainActivity act,
+            final String path, final JSONObject body,
+            final Callback cb) {
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    final JSONObject data = request(act, "POST", path,
+                        body == null ? new JSONObject() : body, true,
+                        35000);
+                    act.runOnUiThread(new Runnable() {
+                        public void run() {
+                            if (!act.isFinishing()) cb.onOk(data);
+                        }
+                    });
+                } catch (final ApiException e) {
+                    act.runOnUiThread(new Runnable() {
+                        public void run() {
+                            if (!act.isFinishing()) cb.onError(e);
+                        }
+                    });
+                }
+            }
+        }, "bcw-api-long").start();
+    }
     public static void postNoAuth(MainActivity act, String path, JSONObject body, Callback cb) {
         call(act, "POST", path, body == null ? new JSONObject() : body, false, cb);
     }
@@ -451,7 +479,7 @@ public final class ApiClient {
     /** Blocking request. Short timeouts so offline never hangs the app. */
     public static JSONObject request(Context ctx, String method, String path,
                                      JSONObject body, boolean auth) throws ApiException {
-        return request(ctx, method, path, body, auth, 10000);
+        return request(ctx, method, path, body, auth, 20000);
     }
     /** Request with an explicit session token (push unregister
      *  after the stored token has already been cleared). */
@@ -488,7 +516,7 @@ public final class ApiClient {
         HttpURLConnection c = null;
         try {
             c = (HttpURLConnection) new URL(BASE + path).openConnection();
-            c.setConnectTimeout(8000);
+            c.setConnectTimeout(10000);
             c.setReadTimeout(readTimeoutMs);
             c.setRequestMethod(method);
             c.setRequestProperty("Accept", "application/json");
