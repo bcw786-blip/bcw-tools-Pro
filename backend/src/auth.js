@@ -532,6 +532,45 @@ export async function me(request, env) {
       .pushStatus(env, "user", user.id, "public");
   } catch { /* status stays null; client keeps periodic checks */ }
   const adminRole = await adminTaggedRole(env, user.id);
+  const settings = await publicSettings(env);
+  // Tester on an old public version: that app's update check
+  // cannot identify them, so no test update appears inside it.
+  // Tell only that member, on Home, that the download message
+  // has gone to their Gmail. Ordinary members never see this.
+  try {
+    const info = await getJsonSetting(env, "apk_info_public", null);
+    const client = String(request.headers.get("x-bcw-client") || "");
+    const m = client.match(/^public\/(\d+)\.(\d+)\.(\d+)$/);
+    const t = String(info?.versionName || "")
+      .match(/^(\d+)\.(\d+)\.(\d+)$/);
+    if (info?.stage === "testers" && m && t) {
+      const cur = m.slice(1).map(Number);
+      const next = t.slice(1).map(Number);
+      const older = cur[0] !== next[0] ? cur[0] < next[0]
+        : cur[1] !== next[1] ? cur[1] < next[1]
+        : cur[2] < next[2];
+      const testerIds = await getJsonSetting(env, "update_testers", []);
+      const isTester = Boolean(adminRole)
+        || (Array.isArray(testerIds)
+          && testerIds.map(String).includes(String(user.id)));
+      if (older && isTester) {
+        const notice = "BCW test update " + info.versionName
+          + " is ready for you. Your installed app is an older "
+          + "version, so this first test update cannot appear "
+          + "inside it. A download message has been sent to your "
+          + "Gmail; please download and install it from there. "
+          + "After that, test updates will arrive inside the app "
+          + "by themselves. آپ کے لیے BCW ٹیسٹ اپڈیٹ "
+          + info.versionName + " تیار ہے۔ آپ کی موجودہ ایپ پرانا "
+          + "ورژن ہے، اس لیے یہ پہلی ٹیسٹ اپڈیٹ ایپ کے اندر نہیں "
+          + "آ سکتی۔ ڈاؤن لوڈ کا پیغام آپ کی Gmail پر بھیج دیا گیا "
+          + "ہے؛ وہاں سے ڈاؤن لوڈ کر کے انسٹال کریں۔ اس کے بعد "
+          + "ٹیسٹ اپڈیٹس ایپ کے اندر خود آئیں گی۔";
+        settings.announcement = settings.announcement
+          ? notice + "\n" + settings.announcement : notice;
+      }
+    }
+  } catch { /* notice is best-effort; /api/me must still answer */ }
   return ok({
     user: { ...publicUser(user),
       adminTag: Boolean(adminRole), adminRole,
@@ -540,7 +579,7 @@ export async function me(request, env) {
     presence: presenceOut(user, "self"),
     push,
     status: user.status, // waiting screen polls this until "approved"
-    ...(await publicSettings(env)),
+    ...settings,
   });
 }
 

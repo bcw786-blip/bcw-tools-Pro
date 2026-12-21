@@ -213,8 +213,6 @@ public final class CashReader {
         boolean torchAutoAnnounced;
 
         // recognition state
-        final List<Integer> recentDenom = new ArrayList<Integer>();
-        final List<Float> recentConf = new ArrayList<Float>();
         int lastAnnounced = -1;
         int lastFace = 0;
         float lastConf;
@@ -233,6 +231,26 @@ public final class CashReader {
         long lastGuideSoundAt;
         float lastBrightness = -1;
         float lastSharpness;
+        float lastSaturation;
+        float lastEdgeFrac;
+        float lastStdDev;
+        // One announced note stays latched until removal is
+        // confirmed. lastAnnounced is only the swipe detail and
+        // is never cleared by removal, so the last result stays
+        // readable without ever re-announcing itself.
+        boolean notePresent;
+        int presentDenom = -1;
+        int presentFace;
+        // Consecutive-candidate tracking: only frames in a row
+        // for the same value and side, spanning about a second,
+        // can announce. Stale frames from an earlier note and
+        // brief glimpses while the phone moves never count.
+        int candDenom = -1;
+        int candFace;
+        int candFrames;
+        int candMisses;
+        float candConfSum;
+        long candSince;
 
         // counting
         boolean counting;
@@ -289,6 +307,8 @@ public final class CashReader {
                     public void run() {
                         total = 0; noteCount = 0;
                         waitingRemoval = false;
+                        notePresent = false; presentDenom = -1;
+                        resetCandidate();
                         paintCount();
                         screen.announce("Counting total reset "
                             + "to zero.");
@@ -365,7 +385,8 @@ public final class CashReader {
             counting = !counting;
             if (counting) {
                 total = 0; noteCount = 0; waitingRemoval = false;
-                lastAnnounced = -1;
+                notePresent = false; presentDenom = -1;
+                resetCandidate();
             }
             paintCount();
             screen.announce(counting
@@ -1072,6 +1093,43 @@ public final class CashReader {
                     + (c & 0xFF);
             }
             lastBrightness = sum / (float) (px.length * 3);
+            // Presence measures: a printed note, even half or
+            // side-on, has colour, print edges and varied light
+            // and dark areas. A plain table, wall or hand has
+            // very little of these, even when the value model
+            // (which must always pick some value) sounds sure.
+            double satSum = 0, greySum = 0, greySq = 0;
+            int edgeCount = 0, edgeTotal = 0;
+            for (int row = 0; row < 224; row += 2) {
+                for (int col = 0; col < 224; col += 2) {
+                    int c = px[row * 224 + col];
+                    int r = (c >> 16) & 0xFF;
+                    int g = (c >> 8) & 0xFF;
+                    int b = c & 0xFF;
+                    int mx = Math.max(r, Math.max(g, b));
+                    int mn = Math.min(r, Math.min(g, b));
+                    satSum += mx == 0 ? 0
+                        : (mx - mn) / (double) mx;
+                    int gy = (r + g + b) / 3;
+                    greySum += gy;
+                    greySq += (double) gy * gy;
+                    if (col + 2 < 224 && row + 2 < 224) {
+                        int gx = Math.abs(gy
+                            - grey(px[row * 224 + col + 2]));
+                        int gz = Math.abs(gy
+                            - grey(px[(row + 2) * 224 + col]));
+                        if (gx + gz > 36) edgeCount++;
+                        edgeTotal++;
+                    }
+                }
+            }
+            int samples = 112 * 112;
+            lastSaturation = (float) (satSum / samples);
+            lastEdgeFrac = edgeTotal == 0 ? 0
+                : edgeCount / (float) edgeTotal;
+            double mean = greySum / samples;
+            lastStdDev = (float) Math.sqrt(Math.max(0,
+                greySq / samples - mean * mean));
             double lapSum = 0;
             int count = 0;
             for (int row = 1; row < 223; row += 2) {
@@ -1109,41 +1167,67 @@ public final class CashReader {
             });
         }
 
+        void resetCandidate() {
+            candDenom = -1; candFace = 0; candFrames = 0;
+            candMisses = 0; candConfSum = 0; candSince = 0;
+        }
+
+        /** Printed-note presence, deliberately lenient so a
+         *  half-visible or side-positioned note still passes:
+         *  it only rejects plain surfaces with almost no
+         *  colour, print edges or light variation. */
+        boolean noteLikelyPresent() {
+            return lastEdgeFrac >= 0.012f
+                && lastSaturation >= 0.045f
+                && lastStdDev >= 11f;
+        }
+
+        void confirmRemoval() {
+            removalFrames = 0;
+            boolean wasWaiting = waitingRemoval;
+            waitingRemoval = false;
+            notePresent = false;
+            presentDenom = -1;
+            presentFace = 0;
+            resetCandidate();
+            stopGuidance();
+            // lastAnnounced/detail intentionally kept for swipe.
+            if (wasWaiting && counting) {
+                act.runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (act.isCurrent(screen)) {
+                            screen.announce("Note removed. "
+                                + "Show the next note.");
+                        }
+                    }
+                });
+            }
+        }
+
         void onPrediction(final int denom, final int face,
                 final float conf) {
             if (denom < 0) return;
-            synchronized (recentDenom) {
-                recentDenom.add(denom);
-                recentConf.add(conf);
-                while (recentDenom.size() > 8) {
-                    recentDenom.remove(0);
-                    recentConf.remove(0);
-                }
-            }
-            if (conf >= 0.45f) guidanceSound(conf);
-            if (conf < 0.60f) {
+            boolean present = noteLikelyPresent();
+            // Guidance only while a printed note is plausibly
+            // in front and being recognised; never for a plain
+            // surface, and it stops quickly when the note goes.
+            if (present && conf >= 0.60f) guidanceSound(conf);
+            if (!present || conf < 0.60f) {
+                resetCandidate();
                 lowFrames++;
-                if (lowFrames >= 6) stopGuidance();
-                // Removal is confirmed only after about 1.5
-                // seconds with no note recognised, so a brief
-                // flicker never lets the same note count again.
-                if (conf < 0.50f) removalFrames++;
+                if (lowFrames >= 3) stopGuidance();
+                // Removal after about 1.5 seconds with no note
+                // recognised OR no printed note in front, so a
+                // brief flicker never lets the same note count
+                // again, and a plain surface ends the latch
+                // even if the value model sounds sure about it.
+                if (!present || conf < 0.50f) removalFrames++;
                 else removalFrames = 0;
-                if (removalFrames >= 10) {
+                if (removalFrames >= 10
+                        && (notePresent || waitingRemoval)) {
+                    confirmRemoval();
+                } else if (removalFrames >= 10) {
                     removalFrames = 0;
-                    boolean wasWaiting = waitingRemoval;
-                    waitingRemoval = false;
-                    if (!counting) lastAnnounced = -1;
-                    if (wasWaiting && counting) {
-                        act.runOnUiThread(new Runnable() {
-                            public void run() {
-                                if (act.isCurrent(screen)) {
-                                    screen.announce("Note removed. "
-                                        + "Show the next note.");
-                                }
-                            }
-                        });
-                    }
                 }
                 if (lastBrightness >= 0 && lastBrightness < 45
                         && !torchOn) {
@@ -1160,11 +1244,11 @@ public final class CashReader {
                             }
                         });
                     }
-                } else if (lastSharpness < 60) {
+                } else if (present && lastSharpness < 60) {
                     guide("The picture is not clear. Hold the "
                         + "note flat and still, a little "
                         + "further away.");
-                } else {
+                } else if (present) {
                     guide("No note recognised yet. Show the "
                         + "whole note to the camera.");
                 }
@@ -1172,35 +1256,62 @@ public final class CashReader {
             }
             lowFrames = 0;
             removalFrames = 0;
-            // stability: same value in at least 3 of last 5
-            int same = 0;
-            float confSum = 0;
-            synchronized (recentDenom) {
-                for (int i = 0; i < recentDenom.size(); i++) {
-                    if (recentDenom.get(i) == denom) {
-                        same++;
-                        confSum += recentConf.get(i);
-                    }
-                }
+            // Already announced and not yet removed: the same
+            // note can never sound again, however the phone is
+            // moved. A different value/side must still prove
+            // itself below before it replaces the detail.
+            if (notePresent && denom == presentDenom
+                    && face == presentFace) {
+                resetCandidate();
+                return;
             }
-            // No fast path: a brief glimpse must never announce
-            // or count. The same value must agree across
-            // several frames with strong average confidence;
-            // counting is stricter still. Uncertain readings
-            // keep guiding instead of guessing.
+            if (counting && waitingRemoval) {
+                resetCandidate();
+                return;
+            }
+            // Consecutive stability only: same value and side
+            // in a row (one weaker frame forgiven), strong
+            // average confidence, spanning about one second of
+            // staying still. Any change restarts the wait, so
+            // shaking or a glimpse can never announce/count.
+            long now = System.currentTimeMillis();
+            if (denom != candDenom || face != candFace) {
+                if (conf < 0.70f) {
+                    resetCandidate();
+                    guide("Not sure yet. Hold the whole note "
+                        + "flat and still in good light.");
+                    return;
+                }
+                candDenom = denom; candFace = face;
+                candFrames = 1; candMisses = 0;
+                candConfSum = conf; candSince = now;
+                return;
+            }
+            if (conf >= 0.70f) {
+                candFrames++;
+                candConfSum += conf;
+            } else if (++candMisses > 1) {
+                resetCandidate();
+                return;
+            }
             int need = counting ? 5 : 4;
             float needConf = counting ? 0.85f : 0.80f;
-            if (same < need || confSum / same < needConf) {
+            long needSpan = counting ? 1100 : 900;
+            float avgConf = candFrames == 0 ? 0
+                : candConfSum / candFrames;
+            if (candFrames < need || avgConf < needConf
+                    || now - candSince < needSpan) {
                 if (conf < 0.75f) {
                     guide("Not sure yet. Hold the whole note "
                         + "flat and still in good light.");
                 }
                 return;
             }
-            final float avgConf = confSum / same;
+            final float announceConf = avgConf;
+            resetCandidate();
             act.runOnUiThread(new Runnable() {
                 public void run() {
-                    announceNote(denom, face, avgConf);
+                    announceNote(denom, face, announceConf);
                 }
             });
         }
@@ -1264,8 +1375,11 @@ public final class CashReader {
             // Stable result: never rewrite or re-announce the
             // same note, so swiping does not repeat it.
             if (counting && waitingRemoval) return;
-            if (!counting && denom == lastAnnounced
-                    && face == lastFace) return;
+            if (notePresent && denom == presentDenom
+                    && face == presentFace) return;
+            notePresent = true;
+            presentDenom = denom;
+            presentFace = face;
             String side = face == 1 ? "front side" : "back side";
             detailLine.setText(bilingual(
                 "Value " + denom + " rupees, " + side

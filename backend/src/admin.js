@@ -26,7 +26,7 @@ import { buildSearchText } from "./util.js";
 import {
   resolveCountry, countryFields, countrySearchSql,
 } from "./country.js";
-import { emailStatus, emailDiagnostics, saveBrevoApiKey, saveSenderEmail, sendTestEmail } from "./email.js";
+import { emailStatus, emailDiagnostics, saveBrevoApiKey, saveSenderEmail, sendTestEmail, sendEmail } from "./email.js";
 import {
   presenceOut, touchAdminPresence, ensurePresenceColumns,
 } from "./presence.js";
@@ -1947,6 +1947,12 @@ export async function adminSetUpdateStage(request, env, ctx) {
   await setSetting(env, `apk_info_${app}`, JSON.stringify(info));
   await logSecurityEvent(env, "update_stage_" + stage, app, clientIp(request));
   let push = null;
+  if (stage === "testers" && app === "public") {
+    // Clicking "send to testers only" again re-notifies every
+    // tester, so a tester still on an old version gets the
+    // download message without needing the Admin app.
+    push = await notifyAllTesters(env, info);
+  }
   if (stage === "all") {
     push = await notifyAppUpdate(env, { app,
       version: info.versionName || "",
@@ -1970,6 +1976,73 @@ async function testerIds(env) {
 export async function isUpdateTester(env, userId) {
   return (await testerIds(env)).includes(String(userId));
 }
+
+// First tester update for a member still on an old public version:
+// that old app's update check does not identify the member, so a
+// testers-only update cannot appear inside it, and a non-admin
+// tester has no Admin install button. The secure route is a
+// message to the tester's own Gmail with BCW's download link plus
+// the in-app notice (see auth.me); after installing that one
+// version, later test updates arrive inside the app by themselves.
+async function emailTesterFirstUpdate(env, user, info) {
+  const version = info?.versionName || "";
+  const link = "https://bcw-tools-pro-api.bcw786.workers.dev"
+    + "/api/app/apk-file?app=public";
+  const text = [
+    "Assalam-o-Alaikum " + (user.name || "") + ",",
+    "",
+    "You are now a BCW update tester. Test version " + version
+      + " of BCW Tools Pro is ready for you.",
+    "",
+    "Your installed app is an older version, so this first test "
+      + "update cannot appear inside it. Please download it from "
+      + "this BCW link:",
+    link,
+    "",
+    "Open the downloaded file and tap Install. If the phone asks, "
+      + "allow installing from your browser. Install it over your "
+      + "present BCW Tools Pro; your account and data stay as they "
+      + "are. After this one install, later test updates will "
+      + "arrive inside the app by themselves.",
+    "",
+    "آپ اب BCW اپڈیٹ ٹیسٹر ہیں۔ ٹیسٹ ورژن " + version
+      + " آپ کے لیے تیار ہے۔ آپ کی موجودہ ایپ پرانا ورژن ہے، اس لیے "
+      + "یہ پہلی ٹیسٹ اپڈیٹ ایپ کے اندر نہیں آ سکتی۔ اوپر دیے گئے "
+      + "BCW لنک سے ڈاؤن لوڈ کریں، ڈاؤن لوڈ شدہ فائل کھول کر Install "
+      + "دبائیں۔ اگر فون پوچھے تو براؤزر سے انسٹال کی اجازت دیں۔ "
+      + "موجودہ BCW Tools Pro کے اوپر ہی انسٹال کریں؛ آپ کا اکاؤنٹ "
+      + "اور ڈیٹا ویسا ہی رہے گا۔ اس ایک انسٹال کے بعد اگلی ٹیسٹ "
+      + "اپڈیٹس ایپ کے اندر خود آئیں گی۔",
+    "",
+    "Blind Communication World",
+  ].join("\n");
+  try {
+    await sendEmail(env, { to: user.email,
+      subject: "BCW test update " + version + " for you",
+      text, html: "<p>" + text.replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;").replace(/\n/g, "<br>") + "</p>" });
+    return { sent: true };
+  } catch (e) {
+    return { sent: false, error: String(e?.message || e).slice(0, 200) };
+  }
+}
+async function notifyAllTesters(env, info) {
+  const ids = await testerIds(env);
+  let pushed = 0, emailed = 0;
+  for (const id of ids.slice(0, 50)) {
+    const user = await getUserById(env, id);
+    if (!user || !user.email) continue;
+    try {
+      await notifyTestUpdateToUser(env,
+        { userId: id, version: info?.versionName || "" });
+      pushed++;
+    } catch { /* push is best-effort; email still goes */ }
+    const r = await emailTesterFirstUpdate(env, user, info);
+    if (r.sent) emailed++;
+  }
+  return { testers: ids.length, pushed, emailed };
+}
+
 export async function adminListTesters(request, env, url) {
   await requireAdmin(request, env);
   const ids = await testerIds(env);
@@ -2010,14 +2083,16 @@ export async function adminSetTester(request, env) {
   await logSecurityEvent(env, make ? "update_tester_added" : "update_tester_removed",
     user.email || "", clientIp(request));
   let push = null;
+  let email = null;
   if (make) {
     const info = await getJsonSetting(env, "apk_info_public", null) || {};
     if (info.stage === "testers") {
       push = await notifyTestUpdateToUser(env,
         { userId, version: info.versionName || "" });
+      email = await emailTesterFirstUpdate(env, user, info);
     }
   }
-  return ok({ userId, isTester: make, name: user.name || "", push,
+  return ok({ userId, isTester: make, name: user.name || "", push, email,
     message: make ? `${user.name || user.email} is now an update tester. Test updates will go to them.`
       : `${user.name || user.email} is no longer an update tester.` });
 }
