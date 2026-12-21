@@ -84,14 +84,14 @@ public final class Changelog {
         {18, 15}, {19, 16}, {20, 17}, {21, 18}, {22, 19}, {23, 20},
         {24, 21}, {25, 22}, {26, 23}, {27, 24}, {28, 25}, {29, 26},
         {30, 27}, {31, 28}, {32, 29}, {33, 30}, {34, 31}, {35, 32},
-        {36, 33}, {37, 34}, {39, 36}, {40, 37}, {41, 38}, {42, 39}, {43, 40}, {44, 41}, {45, 42}, {46, 43}, {47, 44}, {48, 45}, {49, 46}, {50, 47}, {51, 48}, {52, 49}, {53, 50}, {54, 51}, {55, 52},
+        {36, 33}, {37, 34}, {39, 36}, {40, 37}, {41, 38}, {42, 39}, {43, 40}, {44, 41}, {45, 42}, {46, 43}, {47, 44}, {48, 45}, {49, 46}, {50, 47}, {51, 48}, {52, 49}, {53, 50}, {54, 51}, {55, 52}, {56, 53},
     };
     private static final int[][] ADMIN_SEQ = {
         {5, 1}, {6, 1}, {7, 4}, {8, 5}, {9, 6}, {10, 7}, {11, 8},
         {12, 9}, {13, 10}, {14, 11}, {15, 12}, {16, 13}, {17, 14},
         {18, 15}, {19, 16}, {20, 17}, {21, 18}, {23, 20}, {24, 23},
         {25, 25}, {26, 26}, {27, 27}, {28, 28}, {29, 29}, {30, 30},
-        {31, 31}, {32, 32}, {33, 33}, {34, 34}, {38, 35}, {39, 36}, {40, 37}, {41, 38}, {42, 39}, {43, 40}, {44, 41}, {45, 42}, {46, 43}, {47, 44}, {48, 45}, {49, 46}, {50, 47}, {51, 48}, {52, 49}, {53, 50}, {54, 51}, {55, 52},
+        {31, 31}, {32, 32}, {33, 33}, {34, 34}, {38, 35}, {39, 36}, {40, 37}, {41, 38}, {42, 39}, {43, 40}, {44, 41}, {45, 42}, {46, 43}, {47, 44}, {48, 45}, {49, 46}, {50, 47}, {51, 48}, {52, 49}, {53, 50}, {54, 51}, {55, 52}, {56, 53},
     };
 
     /**
@@ -257,6 +257,9 @@ public final class Changelog {
     static JSONArray bundled(MainActivity act) {
         JSONArray a = new JSONArray();
         try {
+            a.put(entry("2.9.5", 53, "21 Dec 2026",
+                "Screen problem fixed: opening a new screen could leave the previous screen's heading on top and hide the Back button, More options and the writing box, and the app could close. Now every screen opens properly with its own heading, Back at the top left, More options at the top right where it belongs, and the writing box fixed at the bottom in chat.",
+                "اسکرین کا مسئلہ حل ہو گیا: نئی اسکرین کھولنے پر پچھلی اسکرین کا عنوان اوپر رہ سکتا تھا اور Back بٹن، More options اور لکھنے والا خانہ غائب ہو سکتے تھے، اور ایپ بند بھی ہو سکتی تھی۔ اب ہر اسکرین درست کھلے گی، اپنے عنوان کے ساتھ، Back اوپر بائیں طرف، More options اپنی جگہ اوپر دائیں طرف، اور چیٹ میں لکھنے والا خانہ نیچے مقرر رہے گا۔"));
             a.put(entry("2.9.4", 52, "21 Dec 2026",
                 "Chat screen problem fixed: in Public chat and Message Admin team, scrolling messages could move the Back button, online count and More options away, and the writing box was hard to reach. Now Back, the online count and More options stay fixed at the top, messages scroll in the middle, and the writing box stays fixed at the bottom.",
                 "چیٹ اسکرین کا مسئلہ حل ہو گیا: Public chat اور Message Admin team میں پیغامات اسکرول کرنے سے Back بٹن، آن لائن تعداد اور More options اوپر چلے جاتے تھے اور لکھنے والا خانہ ملنا مشکل تھا۔ اب Back، آن لائن تعداد اور More options اوپر مقرر رہیں گے، پیغامات درمیان میں اسکرول ہوں گے اور لکھنے والا خانہ نیچے مقرر رہے گا۔"));

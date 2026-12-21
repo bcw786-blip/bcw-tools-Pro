@@ -2580,7 +2580,12 @@ export async function adminSetUpdateStage(request, env, ctx) {
     // Clicking "send to testers only" again re-notifies every
     // tester, so a tester still on an old version gets the
     // download message without needing the Admin app.
-    push = await notifyAllTesters(env, info);
+    // Tester notification is best-effort: the stage is already
+    // saved, so a push/email failure must not turn this into
+    // "Something went wrong" for the owner (2026-12-21).
+    try { push = await notifyAllTesters(env, info); }
+    catch { push = { testers: 0, pushed: 0, emailed: 0,
+      notifyFailed: true }; }
   }
   if (stage === "all") {
     push = await notifyAppUpdate(env, { app,

@@ -753,6 +753,17 @@ public class MainActivity extends Activity {
                 new android.widget.LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT));
+            // The ScrollView is reused for every screen and is
+            // still a child of the previous screen's wrap.
+            // Android refuses to add a child that already has a
+            // parent, so display() threw here and the new
+            // screen's messages appeared under the previous
+            // screen's header with no Back/More/edit box
+            // (owner screenshot 2026-12-21, v2.9.4). Detach first.
+            if (scrollView.getParent() != null) {
+                ((ViewGroup) scrollView.getParent())
+                    .removeView(scrollView);
+            }
             wrap.addView(scrollView,
                 new android.widget.LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
