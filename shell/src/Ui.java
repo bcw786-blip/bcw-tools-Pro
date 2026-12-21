@@ -330,6 +330,8 @@ public final class Ui {
          *  this button instead of adding a bottom button. */
         public final Button topBackButton;
         private final LinearLayout headerRow;
+        private final TextView taglineView;
+        private LinearLayout fixedHeader;
         private Action topBackAction;
         private TextView statusView;
 
@@ -370,12 +372,65 @@ public final class Ui {
             // Blind Communication World tagline: permanent on every
             // screen, one swipe stop under the heading (heading keeps
             // first focus), small muted centred text.
-            TextView tagline = lineText(act, TAGLINE);
-            tagline.setTextSize(14);
-            tagline.setTag("bcw_muted");
-            tagline.setTextColor(mutedColor(act));
-            tagline.setGravity(Gravity.CENTER);
-            root.addView(tagline, matchWrap(act, 2));
+            taglineView = lineText(act, TAGLINE);
+            taglineView.setTextSize(14);
+            taglineView.setTag("bcw_muted");
+            taglineView.setTextColor(mutedColor(act));
+            taglineView.setGravity(Gravity.CENTER);
+            root.addView(taglineView, matchWrap(act, 2));
+        }
+
+        /**
+         * Fixed header for chat-like screens (owner phone test
+         * 2026-12-21): Back, heading, online count and More
+         * options must NOT scroll away with the messages.
+         * MainActivity puts this above the ScrollView whenever
+         * the screen has a fixed bottom bar, so the layout is
+         * fixed header / scrolling messages / fixed edit box.
+         * Ordinary screens keep the header inside the scroll.
+         */
+        public LinearLayout fixedHeader() {
+            if (fixedHeader == null) {
+                fixedHeader = new LinearLayout(act);
+                fixedHeader.setOrientation(LinearLayout.VERTICAL);
+                fixedHeader.setBackgroundColor(bgColor(act));
+                int pad = dp(act, 20);
+                fixedHeader.setPadding(pad, pad, pad, dp(act, 4));
+            }
+            if (headerRow.getParent() != fixedHeader) {
+                if (headerRow.getParent() != null) {
+                    ((ViewGroup) headerRow.getParent())
+                        .removeView(headerRow);
+                }
+                fixedHeader.addView(headerRow, matchWrap(act, 0));
+            }
+            if (taglineView.getParent() != fixedHeader) {
+                if (taglineView.getParent() != null) {
+                    ((ViewGroup) taglineView.getParent())
+                        .removeView(taglineView);
+                }
+                fixedHeader.addView(taglineView, matchWrap(act, 2));
+            }
+            return fixedHeader;
+        }
+        /** Put the header back into the scrolling root (ordinary
+         *  screens, and a chat screen redisplayed without a
+         *  bottom bar). */
+        public void restoreHeaderToRoot() {
+            if (headerRow.getParent() != root) {
+                if (headerRow.getParent() != null) {
+                    ((ViewGroup) headerRow.getParent())
+                        .removeView(headerRow);
+                }
+                root.addView(headerRow, 0, matchWrap(act, 0));
+            }
+            if (taglineView.getParent() != root) {
+                if (taglineView.getParent() != null) {
+                    ((ViewGroup) taglineView.getParent())
+                        .removeView(taglineView);
+                }
+                root.addView(taglineView, 1, matchWrap(act, 2));
+            }
         }
 
         /** Extra view in the header row, between the heading

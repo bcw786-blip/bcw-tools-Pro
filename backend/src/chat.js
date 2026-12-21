@@ -1266,6 +1266,38 @@ export async function adminThreadList(request, env, url) {
   });
 }
 
+/** Search own Message Admin team thread / one member thread
+ *  (admin). Exact text in body, sender name, file or contact. */
+async function threadSearch(env, userId, q) {
+  const like = "%" + q.replace(/[%_\\]/g, "\\$&") + "%";
+  const rows = await all(env,
+    `SELECT ${THREAD_COLS} FROM admin_thread_messages
+     WHERE user_id = ?
+       AND (body LIKE ? ESCAPE '\\'
+         OR sender_name LIKE ? ESCAPE '\\'
+         OR attach_name LIKE ? ESCAPE '\\'
+         OR contact_name LIKE ? ESCAPE '\\')
+     ORDER BY seq DESC LIMIT 50`,
+    userId, like, like, like, like);
+  return rows.map(threadOut);
+}
+export async function adminThreadSearch(request, env, url) {
+  const { user } = await requireApprovedUser(request, env);
+  await ensureChatTables(env);
+  const q = cleanString(url.searchParams.get("q") || "", 200).trim();
+  if (q.length < 2) throw new ApiError(400, "search_too_short",
+    "Write at least two letters to search.");
+  return ok({ query: q, messages: await threadSearch(env, user.id, q) });
+}
+export async function adminChatThreadSearch(request, env, url, userId) {
+  await requireChatAdmin(request, env, "reply");
+  await ensureChatTables(env);
+  const q = cleanString(url.searchParams.get("q") || "", 200).trim();
+  if (q.length < 2) throw new ApiError(400, "search_too_short",
+    "Write at least two letters to search.");
+  return ok({ query: q, messages: await threadSearch(env, userId, q) });
+}
+
 export async function adminThreadSend(request, env, ctx) {
   const { user } = await requireApprovedUser(request, env);
   await ensureChatTables(env);

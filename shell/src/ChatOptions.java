@@ -86,9 +86,23 @@ public final class ChatOptions {
 
     /** Clear-for-me: hide public messages up to this seq, phone only. */
     public static void clearPublicForMe(MainActivity act, long seq) {
-        if (seq > clearedPublicSeq(act)) {
+        clearForMe(act, SCOPE_PUBLIC, seq);
+    }
+    public static long clearedSeq(MainActivity act, String scope) {
+        if (SCOPE_PUBLIC.equals(scope)) return clearedPublicSeq(act);
+        try {
+            return Long.parseLong(ApiClient.pref(act,
+                "bcw_cleared_" + scope + "_seq_" + accountKey(act)));
+        } catch (Exception e) { return 0; }
+    }
+    public static void clearForMe(MainActivity act, String scope,
+                                  long seq) {
+        if (seq > clearedSeq(act, scope)) {
             ApiClient.putPref(act,
-                "bcw_cleared_public_seq_" + accountKey(act),
+                (SCOPE_PUBLIC.equals(scope)
+                    ? "bcw_cleared_public_seq_"
+                    : "bcw_cleared_" + scope + "_seq_")
+                    + accountKey(act),
                 String.valueOf(seq));
         }
     }

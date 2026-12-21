@@ -3739,6 +3739,56 @@ public final class PublicScreens {
                 });
             moreBtn.setContentDescription("More options");
             screen.setHeaderRight(moreBtn);
+        } else {
+            // Message Admin team: same More options (owner
+            // 2026-12-21): Search and Clear chat for me.
+            Button moreBtn = Ui.barButton(act, "More options",
+                new Ui.Action() {
+                    public void run() {
+                        ChatOptions.show(act, "More options",
+                            new String[]{"Search",
+                                "Clear chat for me"},
+                            new Ui.Action[]{
+                                new Ui.Action() {
+                                    public void run() {
+                                        act.navShow(
+                                            new Ui.Factory() {
+                                                public Ui.Screen
+                                                        create() {
+                                                    return chatSearch(
+                                                        act, false);
+                                                }
+                                            });
+                                    }
+                                },
+                                new Ui.Action() {
+                                    public void run() {
+                                        ChatOptions.confirmDelete(
+                                            act,
+                                            "Clear chat for me?",
+                                            "All messages up to "
+                                                + "now will be "
+                                                + "hidden on your "
+                                                + "phone only. The "
+                                                + "Admin team can "
+                                                + "still see them. "
+                                                + "New messages "
+                                                + "will appear.",
+                                            "Clear chat for me",
+                                            new Ui.Action() {
+                                                public void
+                                                        run() {
+                                                    clearPublicForMe(
+                                                        act, screen);
+                                                }
+                                            });
+                                    }
+                                },
+                            });
+                    }
+                });
+            moreBtn.setContentDescription("More options");
+            screen.setHeaderRight(moreBtn);
         }
         screen.hint(hint);
         final Button[] olderBtn = new Button[1];
@@ -3935,6 +3985,7 @@ public final class PublicScreens {
         });
 
         ChatState state = new ChatState();
+        state.publicRoom = publicRoom;
         state.emptyText = emptyText;
         state.voice = voiceHolder[0];
         state.threadBlockedNotice = threadBlockedNotice;
@@ -4216,6 +4267,7 @@ public final class PublicScreens {
         VoiceNote voice;
         android.widget.TextView threadBlockedNotice;
         boolean threadBlocked;
+        boolean publicRoom;
         String emptyText = "";
         final java.util.List<View> messageViews =
             new ArrayList<View>();
@@ -4481,13 +4533,18 @@ public final class PublicScreens {
      *  file name. Results newest first; tapping a result opens
      *  the poll/contact/file, or reads the full message. */
     static Ui.Screen publicChatSearch(final MainActivity act) {
+        return chatSearch(act, true);
+    }
+    static Ui.Screen chatSearch(final MainActivity act,
+                                final boolean publicRoom) {
         final Ui.Screen screen = new Ui.Screen(act, "Search");
         screen.hint("Write a word, a sentence, a member name, or "
             + "the name of an attached file, then tap Search. "
             + "Matching messages and files will appear below, "
             + "newest first.");
         final EditText query = screen.field(
-            "Search Public chat", Ui.INPUT_TEXT);
+            publicRoom ? "Search Public chat"
+                : "Search Message Admin team", Ui.INPUT_TEXT);
         final android.widget.LinearLayout results =
             new android.widget.LinearLayout(act);
         results.setOrientation(
@@ -4501,7 +4558,9 @@ public final class PublicScreens {
                     return;
                 }
                 screen.info("Searching. Please wait.");
-                ApiClient.get(act, "/api/chat/public/search?q="
+                ApiClient.get(act, (publicRoom
+                        ? "/api/chat/public/search?q="
+                        : "/api/chat/admin-thread/search?q=")
                     + ApiClient.enc(q), true,
                     new ApiClient.Callback() {
                         public void onOk(JSONObject data) {
@@ -4525,11 +4584,12 @@ public final class PublicScreens {
                                     messages.optJSONObject(i);
                                 if (m == null) continue;
                                 screen.buttonIn(results,
-                                    messageLabel(m, true), 0,
+                                    messageLabel(m, publicRoom), 0,
                                     new Ui.Action() {
                                         public void run() {
                                             openSearchResult(
-                                                act, screen, m);
+                                                act, screen, m,
+                                                publicRoom);
                                         }
                                     });
                             }
@@ -4550,7 +4610,8 @@ public final class PublicScreens {
     }
 
     private static void openSearchResult(final MainActivity act,
-            final Ui.Screen screen, final JSONObject m) {
+            final Ui.Screen screen, final JSONObject m,
+            final boolean publicRoom) {
         JSONObject a = ApiClient.obj(m, "attachment");
         String kind = ApiClient.s(a, "kind");
         if ("poll".equals(kind)) {
@@ -4566,12 +4627,13 @@ public final class PublicScreens {
         } else if (!kind.isEmpty()
                 && !ApiClient.b(a, "expired")) {
             Attachments.downloadAndOpen(act, screen,
-                "/api/chat/public/messages/"
+                (publicRoom ? "/api/chat/public/messages/"
+                    : "/api/chat/admin-thread/messages/")
                     + ApiClient.enc(ApiClient.s(m, "id"))
                     + "/attachment",
                 ApiClient.s(a, "name"), ApiClient.s(a, "mime"));
         } else {
-            screen.info(messageLabel(m, true));
+            screen.info(messageLabel(m, publicRoom));
         }
     }
 
@@ -4984,7 +5046,7 @@ public final class PublicScreens {
                                          Ui.Screen screen) {
         ChatState state = screenState.get(screen);
         if (state == null) return;
-        ChatOptions.clearPublicForMe(act, state.lastSeq);
+        ChatOptions.clearForMe(act, state.publicRoom ? ChatOptions.SCOPE_PUBLIC : ChatOptions.SCOPE_THREAD, state.lastSeq);
         for (View v : state.messageViews) screen.remove(v);
         state.messageViews.clear();
         state.firstMessageView = null;
@@ -5018,9 +5080,9 @@ public final class PublicScreens {
                 ApiClient.s(m, "id"))) {
             return true;
         }
-        return publicRoom
-            && m.optLong("seq", 0)
-                <= ChatOptions.clearedPublicSeq(act);
+        return m.optLong("seq", 0) <= ChatOptions.clearedSeq(act,
+            publicRoom ? ChatOptions.SCOPE_PUBLIC
+                : ChatOptions.SCOPE_THREAD);
     }
 
     private static int appendMessages(MainActivity act, Ui.Screen screen, View notice,

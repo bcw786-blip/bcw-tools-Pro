@@ -3922,6 +3922,78 @@ public final class AdminScreens {
         });
     }
 
+
+    /** More options > Search in one member thread (owner 2026-12-21). */
+    static Ui.Screen threadSearch(final MainActivity act,
+                                  final String userId,
+                                  final String userName) {
+        final Ui.Screen screen = new Ui.Screen(act, "Search");
+        screen.hint("Write a word, a sentence, or the name of an "
+            + "attached file, then tap Search. Matching messages "
+            + "with " + userName + " will appear below, newest first.");
+        final android.widget.EditText query = screen.field(
+            "Search messages with " + userName, Ui.INPUT_TEXT);
+        final android.widget.LinearLayout results =
+            new android.widget.LinearLayout(act);
+        results.setOrientation(android.widget.LinearLayout.VERTICAL);
+        screen.button("Search", new Ui.Action() {
+            public void run() {
+                final String q = query.getText().toString().trim();
+                if (q.length() < 2) {
+                    screen.err("Write at least two letters to search.");
+                    return;
+                }
+                screen.info("Searching. Please wait.");
+                ApiClient.get(act, "/api/admin/chat/threads/"
+                    + ApiClient.enc(userId) + "/search?q="
+                    + ApiClient.enc(q), true,
+                    new ApiClient.Callback() {
+                        public void onOk(JSONObject data) {
+                            results.removeAllViews();
+                            org.json.JSONArray messages =
+                                ApiClient.arr(data, "messages");
+                            if (messages.length() == 0) {
+                                results.addView(Ui.lineText(act,
+                                    "Nothing found."));
+                                screen.ok("Nothing found.");
+                                return;
+                            }
+                            screen.ok(messages.length()
+                                + " results found.");
+                            for (int i = 0;
+                                    i < messages.length(); i++) {
+                                JSONObject m =
+                                    messages.optJSONObject(i);
+                                if (m == null) continue;
+                                String who = "admin".equals(
+                                    ApiClient.s(m, "senderType"))
+                                    ? "Admin team" : userName;
+                                String body = ApiClient.s(m, "body");
+                                org.json.JSONObject a =
+                                    ApiClient.obj(m, "attachment");
+                                String file = ApiClient.s(a, "name");
+                                String label = who + ": "
+                                    + (body.isEmpty() ? file : body)
+                                    + (file.isEmpty() || body.isEmpty()
+                                        ? "" : " File: " + file);
+                                results.addView(Ui.lineText(act, label));
+                            }
+                        }
+                        public void onError(
+                                ApiClient.ApiException e) {
+                            screen.err("Search failed. "
+                                + e.getMessage());
+                        }
+                    });
+            }
+        });
+        screen.add(results);
+        screen.button("Back", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        return screen;
+    }
+
     public static Ui.Screen chatThread(final MainActivity act,
                                        final JSONObject thread) {
         final String userId = ApiClient.s(thread, "userId");
@@ -4162,12 +4234,26 @@ public final class AdminScreens {
                 public void run() {
                     ChatOptions.show(act, "More options",
                         new String[]{
+                            "Search",
                             threadBlockBtn[0].getText()
                                 .toString(),
                             muteBtn[0].getText().toString(),
                             clearBtn[0].getText().toString(),
                         },
                         new Ui.Action[]{
+                            new Ui.Action() {
+                                public void run() {
+                                    act.navShow(
+                                        new Ui.Factory() {
+                                            public Ui.Screen
+                                                    create() {
+                                                return threadSearch(
+                                                    act, userId,
+                                                    userName);
+                                            }
+                                        });
+                                }
+                            },
                             new Ui.Action() {
                                 public void run() {
                                     threadBlockBtn[0]

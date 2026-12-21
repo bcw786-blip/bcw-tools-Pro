@@ -724,29 +724,50 @@ public class MainActivity extends Activity {
                 ? View.GONE : View.VISIBLE);
         }
         Ui.applyTheme(screen.root);
-        if (screen.bottomBar != null) {
-            // Fixed bottom bar (Public chat / Voice Room): content
-            // scrolls above, edit box + control line stay at the
-            // bottom just above the phone navigation buttons.
-            if (screen.bottomBar.getParent() != null) {
+        if (true) { // fixed header on every screen (owner 2026-12-21)
+            // Chat layout (owner 2026-12-21, phone-test fix):
+            // FIXED header (Back top-left, heading, online
+            // count, More options top-right) / messages scroll
+            // in the middle / FIXED bottom bar (edit box +
+            // controls) just above the phone navigation
+            // buttons. The header used to live inside the
+            // scrolling root, so Back/More/online scrolled away
+            // with the messages.
+            if (screen.bottomBar != null && screen.bottomBar.getParent() != null) {
                 ((ViewGroup) screen.bottomBar.getParent())
                     .removeView(screen.bottomBar);
+            }
+            if (screen.bottomBar != null) screen.bottomBar.setVisibility(View.VISIBLE);
+            android.widget.LinearLayout header =
+                screen.fixedHeader();
+            if (header.getParent() != null) {
+                ((ViewGroup) header.getParent())
+                    .removeView(header);
             }
             android.widget.LinearLayout wrap =
                 new android.widget.LinearLayout(this);
             wrap.setOrientation(
                 android.widget.LinearLayout.VERTICAL);
             wrap.setBackgroundColor(Ui.bgColor(this));
-            wrap.addView(scrollView,
-                new android.widget.LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-            wrap.addView(screen.bottomBar,
+            wrap.addView(header,
                 new android.widget.LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT));
-            Ui.applyTheme(screen.bottomBar);
+            wrap.addView(scrollView,
+                new android.widget.LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            if (screen.bottomBar != null) {
+                wrap.addView(screen.bottomBar,
+                    new android.widget.LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT));
+            }
+            Ui.applyTheme(header);
+            if (screen.bottomBar != null) Ui.applyTheme(screen.bottomBar);
             setContentView(wrap);
         } else {
+            screen.restoreHeaderToRoot();
+            Ui.applyTheme(screen.root);
             setContentView(scrollView);
         }
         scrollView.scrollTo(0, 0);
