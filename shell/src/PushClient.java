@@ -474,6 +474,15 @@ public interface ChatPushHandler {
         if (parsed > 0) when = parsed;
 
         if (applyChatPush(data)) return;
+        if (type.startsWith("poll_")) {
+            BcwNotifications.showPoll(ctx,
+                first(data, "pollEvent").isEmpty()
+                    ? type.substring("poll_".length())
+                        .replace("created", "created")
+                    : first(data, "pollEvent"),
+                title, body, first(data, "pollId"));
+            return;
+        }
         if (type.contains("public") && type.contains("chat")) {
             BcwNotifications.showPublicChatMessage(ctx,
                 sender.isEmpty() ? "Member" : sender, body, when);
@@ -483,12 +492,12 @@ public interface ChatPushHandler {
                 || type.contains("thread") || type.contains("reply")
                 || type.contains("chat"))) {
             if (ApiClient.isAdmin()) {
+                // Title is the place, sender is the name:
+                // each once (owner 2026-12-21), never the
+                // member's name as both title and sender.
                 BcwNotifications.showAdminMessage(ctx,
                     chat.isEmpty() ? "admin" : chat,
-                    title.isEmpty()
-                        ? (sender.isEmpty()
-                            ? "Admin team messages" : sender)
-                        : title,
+                    "Message Admin team",
                     sender, body, "chat-thread", chat, when);
             } else {
                 BcwNotifications.showAdminMessage(ctx, "admin-team",

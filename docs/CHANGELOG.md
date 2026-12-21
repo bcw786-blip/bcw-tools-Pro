@@ -27,7 +27,23 @@ The permanent version history users read in both apps:
   info + full `changelog` + pending `changesSince`, capped at the
   update being offered to that app.
 - `shell/src/Changelog.java` carries a bundled copy as offline
-  fallback, with text identical to the backend list.
+  fallback, with text identical to the backend **public** list.
+
+## Two audiences: tester notes vs public notes (owner, 2026-12-21)
+
+`changes`/`changesUr` are the **public** notes: clean, no tester or
+admin-team-testing wording, no admin-only detail. A real user feature
+that mentions the Admin team (Message Admin team, password help) may
+stay. Optional `testerChanges`/`testerChangesUr` hold the staged
+wording and are served **only** to an authenticated admin or an
+authenticated Owner/Admin-tagged member or update tester, and only
+while the update is staged for testers. The moment the owner presses
+Make public (stage `all`), `/api/app/apk` serves the public notes to
+everyone, tester included — no rebuild. The same applies to the
+short release notes: publish `releaseNotes`/`releaseNotesUr` (public)
+plus `testerReleaseNotes`/`testerReleaseNotesUr` (staged only); the
+Make-public notification uses the public text. Tester fields are
+stripped from every public response and never bundled into the APK.
 
 Entries are keyed by `versionCode` and a `seq` (release order).
 `changesSince(installed, app, target)` compares seq, not raw
@@ -42,15 +58,49 @@ visitors) that shipped between shell vc6 and vc7, so a vc6 user must
 still see them when updating straight to latest. A missing installed
 versionCode returns an empty pending list, never the full history.
 
+## Feature parts: closed features stay out of public notes (owner, 2026-12-21)
+
+An entry may carry `parts`: each part is tagged with the feature key
+it belongs to (`feature: "tool:cash-reader"`), or untagged for
+everyone, with `text`/`textUr` and optional
+`testerText`/`testerTextUr`. Parts joined with spaces must equal
+`changes`/`changesUr` (and the tester pair) — the test enforces it.
+
+- **Tester notes** always show every part.
+- **Public notes** (update screen and What's new) are composed
+  against the live feature states: only parts whose feature is **On**
+  for ordinary members show. A part about an Off / Hidden / Coming
+  soon feature drops out by itself — people are never told about
+  improvements to a feature they cannot open (e.g. Document Reader
+  or Cash Reader while closed). An entry left with no public part is
+  not shown to the public at all. The offline bundled list applies
+  the same removal with the phone's cached states (Admin app shows
+  everything); its `FEATURE_PARTS` table mirrors the tagged parts.
+- **When the owner turns the feature On** in Feature control, its
+  parts return to What's new by themselves, and an opening
+  announcement is built from the tagged parts not yet announced
+  (`feature_note_announced` marks the seq already told): "X is now
+  open for everyone." + those parts, English + Urdu, served ahead of
+  the owner's announcement for 14 days while the feature stays On,
+  plus a push notification. The old update is never sent again.
+  Turning it On again later announces only newer parts.
+- Parts were added to 2.8.5 onward (Cash Reader, Document Reader,
+  Live Voice Room). Older entries were already public history while
+  their features were open and stay as written. Every future entry
+  mentioning a feature that can be Off/Hidden **must** split that
+  mention into a tagged part, and a new feature key needs a name in
+  `FEATURE_NOTE_NAMES` in `changelog.js` for its opening note.
+
 ## Rule for every future release
 
 1. Add one entry at the **top** of `CHANGELOG` in
    `backend/src/changelog.js`: version, versionCode, next `seq`, date,
-   plain-language `changes` (English) + `changesUr` (Urdu), following
-   the wording rule below.
+   plain-language public `changes` (English) + `changesUr` (Urdu),
+   following the wording rule below, plus `testerChanges` +
+   `testerChangesUr` when the staged note differs.
 2. Add the new versionCode → seq pair to `INSTALLED_SEQ` **for the
    app that changed**, and mirror that pair in `Changelog.java`.
-3. Mirror the entry, identical text, in the bundled fallback in
+3. Mirror the entry's **public** text, identical, in the bundled fallback in
    `shell/src/Changelog.java`.
 4. Bump only the changed app in `VERSIONS` in `shell/build-apk.py`
    (single source for manifest + code), build that app, rebuild

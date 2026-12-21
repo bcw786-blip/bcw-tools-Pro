@@ -49,6 +49,7 @@ import {
   notifyAdminApproval, notifyUserApproval, schedulePush,
   getPushPreferences, setPushPreferences,
 } from "./push.js";
+import { assertExtraControlOpen } from "./extracontrols.js";
 
 export const QUALIFICATION_MAX = 120;
 export const ABOUT_ME_MAX = 500;
@@ -379,6 +380,15 @@ export async function submitProfileChanges(env, user, submitted, ctx) {
         "UPDATE profile_change_requests SET changes = ?, updated_at = ? "
         + "WHERE id = ? AND status = 'pending'",
         JSON.stringify(changes), now, pending.id);
+      // Editing a waiting request still alerts, so a missed
+      // first notification is not the end of it.
+      await schedulePush(ctx, notifyAdminApproval(env, {
+        permissionKey: "profileApprovals",
+        title: "Profile approval still waiting",
+        message: `${user.name || "A member"} updated profile `
+          + "changes that are still waiting for approval.",
+        target: "profile-approvals",
+      }));
       return {
         request: pendingOut(await rawPendingRow(env, user.id)),
         withdrew: false,
@@ -394,7 +404,7 @@ export async function submitProfileChanges(env, user, submitted, ctx) {
       // New bundled request (not an edit of a waiting one): alert
       // admins who can approve. Push is a no-op until FCM is set up.
       await schedulePush(ctx, notifyAdminApproval(env, {
-        permissionKey: "approveUsers",
+        permissionKey: "profileApprovals",
         title: "Profile approval waiting",
         message: `${user.name || "A member"} sent profile changes `
           + "for approval.",
@@ -728,6 +738,14 @@ export async function saveMyProfile(request, env, ctx) {
   // member) means the normal approval flow below, unchanged.
   const recognizedAdmin = hasChanges
     ? await recognizedAdminForUser(env, current) : null;
+  if (hasChanges && !recognizedAdmin) {
+    try {
+      await assertExtraControlOpen(env, "profileChangeRequestsOpen");
+    } catch (err) {
+      await applyImmediate();
+      throw err;
+    }
+  }
   if (hasChanges && !recognizedAdmin
       && await approvalBlockedFor(env, user.id)) {
     await applyImmediate();
@@ -793,7 +811,7 @@ export async function memberProfile(request, env, userId) {
 // ---------- Admin: profile approvals (approveUsers right) ----------
 
 export async function adminProfileApprovals(request, env) {
-  const admin = await requirePermission(request, env, "approveUsers");
+  const admin = await requirePermission(request, env, "profileApprovals");
   await ensureUsersProfileColumns(env);
   await ensurePresenceColumns(env);
   await migrateLegacyNameChanges(env);
@@ -823,7 +841,7 @@ export async function adminProfileApprovals(request, env) {
 }
 
 async function decideProfileApproval(request, env, id, approve, ctx) {
-  const admin = await requirePermission(request, env, "approveUsers");
+  const admin = await requirePermission(request, env, "profileApprovals");
   await ensureUsersProfileColumns(env);
   await migrateLegacyNameChanges(env);
   const row = await first(env,

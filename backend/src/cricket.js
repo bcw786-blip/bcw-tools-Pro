@@ -14,11 +14,12 @@ import {
   assertApprovalRequestsAllowed, getSetting, setSetting,
 } from "./db.js";
 import { requireApprovedUser } from "./auth.js";
-import { requireAdmin, requireOwner, requirePermission } from "./admin.js";
+import { requireAdmin, requireOwner, requirePermission, alertOwnerOfAdminAction } from "./admin.js";
 import {
   schedulePush, sendPushToTokens, userTokenRows, adminTokenRows,
   ensurePushTables,
 } from "./push.js";
+import { assertExtraControlOpen } from "./extracontrols.js";
 
 export const CRICKET_FEATURE_KEY = "live-blind-cricket";
 export const CRICKET_LABEL = "Live Blind Cricket Matches";
@@ -1661,6 +1662,7 @@ export async function cricketManagerLookup(request, env) {
 export async function cricketRequestCreate(request, env, ctx) {
   const { user } = await requireApprovedUser(request, env);
   await gate(env, user.id);
+  await assertExtraControlOpen(env, "cricketMatchRequestsOpen");
   await assertApprovalRequestsAllowed(env, user);
   await rateLimit(env, `cricket-request:${user.id}`, 5, 86400);
   const body = await readBody(request, 200_000);
@@ -1883,6 +1885,8 @@ export async function adminCricketDecide(request, env, requestId, ctx) {
     `Cricket request ${row.event_name} ${decision} by ${owner.email}`
       + (owner.role === "owner" ? " (Owner)" : " (cricket approval right)"),
     clientIp(request));
+  await alertOwnerOfAdminAction(env, owner,
+    `${decision} cricket request ${row.event_name}`);
   try {
     const rows = await userTokenRows(env, row.requester_id, "approvals");
     await schedulePush(ctx, sendPushToTokens(env, rows, {
@@ -1933,6 +1937,7 @@ async function playingXiIds(env, matchId) {
 export async function cricketEventMatchAdd(request, env, eventId) {
   const { user } = await requireApprovedUser(request, env);
   await gate(env, user.id);
+  await assertExtraControlOpen(env, "cricketScoringOpen");
   await rateLimit(env, `cricket-add-match:${user.id}`, 60, 3600);
   const event = await managerEvent(env, eventId, user.id);
   if (event.status !== "active") {
@@ -1992,6 +1997,7 @@ export async function cricketEventMatchAdd(request, env, eventId) {
 export async function cricketEventManagers(request, env, eventId) {
   const { user } = await requireApprovedUser(request, env);
   await gate(env, user.id);
+  await assertExtraControlOpen(env, "cricketScoringOpen");
   await rateLimit(env, `cricket-managers:${user.id}`, 60, 3600);
   const event = await managerEvent(env, eventId, user.id);
   if (event.status === "cancelled") {
@@ -2057,6 +2063,7 @@ export async function cricketEventManagers(request, env, eventId) {
 export async function cricketMatchSchedule(request, env, matchId) {
   const { user } = await requireApprovedUser(request, env);
   await gate(env, user.id);
+  await assertExtraControlOpen(env, "cricketScoringOpen");
   await rateLimit(env, `cricket-schedule:${user.id}`, 300, 3600);
   const match = await scorerMatch(env, matchId, user.id);
   if (match.status !== "scheduled") {
@@ -2111,6 +2118,7 @@ export async function cricketMatchSchedule(request, env, matchId) {
 export async function cricketBallCommentary(request, env, matchId, ballId) {
   const { user } = await requireApprovedUser(request, env);
   await gate(env, user.id);
+  await assertExtraControlOpen(env, "cricketScoringOpen");
   await rateLimit(env, `cricket-commentary:${user.id}`, 300, 3600);
   await scorerMatch(env, matchId, user.id);
   const body = await readBody(request);
@@ -2146,6 +2154,7 @@ async function playerInTeam(env, playerId, teamId) {
 export async function cricketMatchSetup(request, env, matchId, ctx) {
   const { user } = await requireApprovedUser(request, env);
   await gate(env, user.id);
+  await assertExtraControlOpen(env, "cricketScoringOpen");
   const match = await scorerMatch(env, matchId, user.id);
   if (!["scheduled", "live"].includes(match.status)) {
     bad("match_not_startable", "This match cannot be started now.");
@@ -2243,6 +2252,7 @@ export async function cricketMatchSetup(request, env, matchId, ctx) {
 export async function cricketSecondInnings(request, env, matchId, ctx) {
   const { user } = await requireApprovedUser(request, env);
   await gate(env, user.id);
+  await assertExtraControlOpen(env, "cricketScoringOpen");
   const match = await scorerMatch(env, matchId, user.id);
   if (match.status !== "innings_break") bad("not_innings_break", "The first innings is not complete yet.");
   const firstInn = await first(env,
@@ -2350,6 +2360,7 @@ async function finalize(env, match, inn, runs, wickets) {
 export async function cricketBallCreate(request, env, matchId, ctx) {
   const { user } = await requireApprovedUser(request, env);
   await gate(env, user.id);
+  await assertExtraControlOpen(env, "cricketScoringOpen");
   await rateLimit(env, `cricket-ball:${user.id}`, 600, 3600);
   const match = await scorerMatch(env, matchId, user.id);
   const body = await readBody(request, 20_000);
@@ -2557,6 +2568,7 @@ export async function cricketBallCreate(request, env, matchId, ctx) {
 export async function cricketUndoBall(request, env, matchId, ctx) {
   const { user } = await requireApprovedUser(request, env);
   await gate(env, user.id);
+  await assertExtraControlOpen(env, "cricketScoringOpen");
   const match = await scorerMatch(env, matchId, user.id);
   const body = await readBody(request);
   const inningsId = cleanString(body.inningsId, 80);
@@ -2726,6 +2738,7 @@ async function adjustMatch(env, match, user, body, ctx) {
 export async function cricketMatchAdjust(request, env, matchId, ctx) {
   const { user } = await requireApprovedUser(request, env);
   await gate(env, user.id);
+  await assertExtraControlOpen(env, "cricketScoringOpen");
   await rateLimit(env, `cricket-adjust:${user.id}`, 300, 3600);
   const match = await scorerMatch(env, matchId, user.id);
   const body = await readBody(request);
@@ -2775,6 +2788,7 @@ async function selectPlayerOfMatch(env, match, user, body) {
 export async function cricketPlayerOfMatch(request, env, matchId) {
   const { user } = await requireApprovedUser(request, env);
   await gate(env, user.id);
+  await assertExtraControlOpen(env, "cricketScoringOpen");
   await rateLimit(env, `cricket-potm:${user.id}`, 300, 3600);
   const match = await scorerMatch(env, matchId, user.id);
   const body = await readBody(request);
@@ -2786,6 +2800,7 @@ export async function cricketPlayerOfMatch(request, env, matchId) {
 export async function cricketPlayerOfTournament(request, env, eventId) {
   const { user } = await requireApprovedUser(request, env);
   await gate(env, user.id);
+  await assertExtraControlOpen(env, "cricketScoringOpen");
   await rateLimit(env, `cricket-pott:${user.id}`, 300, 3600);
   const event = await managerEvent(env, eventId, user.id);
   if (event.status === "cancelled") {
@@ -2865,6 +2880,7 @@ export async function cricketPlayerOfTournament(request, env, eventId) {
 export async function cricketEventRules(request, env, eventId) {
   const { user } = await requireApprovedUser(request, env);
   await gate(env, user.id);
+  await assertExtraControlOpen(env, "cricketScoringOpen");
   await rateLimit(env, `cricket-rules:${user.id}`, 300, 3600);
   const event = await managerEvent(env, eventId, user.id);
   if (event.status === "cancelled") {
@@ -3053,6 +3069,7 @@ async function matchUpdate(env, match, user, body, ctx) {
 export async function cricketMatchControl(request, env, matchId, ctx) {
   const { user } = await requireApprovedUser(request, env);
   await gate(env, user.id);
+  await assertExtraControlOpen(env, "cricketScoringOpen");
   await rateLimit(env, `cricket-control:${user.id}`, 300, 3600);
   const match = await scorerMatch(env, matchId, user.id);
   const body = await readBody(request);

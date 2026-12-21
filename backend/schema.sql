@@ -420,3 +420,31 @@ CREATE TABLE IF NOT EXISTS push_preferences (
   updated_at TEXT NOT NULL,
   PRIMARY KEY (owner_type, owner_id, app)
 );
+
+-- Gmail change requests (2026-12-21): member asks, an admin
+-- with the emailChange right approves, only then a code goes
+-- to the new Gmail (valid 24 hours, approval lasts 7 days).
+-- Also created additively by ensureEmailChangeTable
+-- (accounts.js), so the live database needs no migration.
+CREATE TABLE IF NOT EXISTS email_change_requests (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  old_email TEXT NOT NULL DEFAULT '',
+  new_email TEXT NOT NULL,
+  reason TEXT NOT NULL DEFAULT '',
+  source TEXT NOT NULL DEFAULT 'profile',
+  status TEXT NOT NULL DEFAULT 'pending',
+  code_hash TEXT,
+  code_attempts INTEGER NOT NULL DEFAULT 0,
+  code_sent_at TEXT,
+  code_expires_at TEXT,
+  approved_expires_at TEXT,
+  created_at TEXT NOT NULL,
+  decided_by TEXT,
+  decided_at TEXT,
+  completed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_email_change_user
+  ON email_change_requests (user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_email_change_status
+  ON email_change_requests (status, created_at DESC);

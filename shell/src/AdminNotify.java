@@ -43,8 +43,8 @@ import org.json.JSONObject;
  * as safety. Before push setup it is the fallback and runs as
  * before. Categories respect
  * the admin's rights: waiting users need viewUsers or approveUsers,
- * profile approvals need approveUsers, WhatsApp/YouTube submissions
- * need communityModeration, chat needs chatModeration; the owner
+ * profile approvals need profileApprovals, WhatsApp/YouTube submissions
+ * need communityModeration, chat needs chatReply or reportsModeration; the owner
  * has every right (ApiClient.can).
  */
 public class AdminNotify extends JobService {
@@ -198,9 +198,10 @@ public class AdminNotify extends JobService {
         if (!ApiClient.isAdmin() || ApiClient.token(ctx).isEmpty()) return;
         boolean wantWaiting = ApiClient.can(ctx, "viewUsers")
             || ApiClient.can(ctx, "approveUsers");
-        boolean wantProfile = ApiClient.can(ctx, "approveUsers");
+        boolean wantProfile = ApiClient.can(ctx, "profileApprovals");
         boolean wantCommunity = ApiClient.can(ctx, "communityModeration");
-        boolean wantChat = ApiClient.can(ctx, "chatModeration");
+        boolean wantChat = ApiClient.can(ctx, "chatReply")
+            || ApiClient.can(ctx, "reportsModeration");
         if (!wantWaiting && !wantProfile && !wantCommunity
                 && !wantChat) return;
 

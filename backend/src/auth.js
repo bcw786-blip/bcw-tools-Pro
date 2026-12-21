@@ -20,6 +20,10 @@ import { sendVerificationCode, sendPasswordResetCode } from "./email.js";
 import { touchUserPresence, presenceOut } from "./presence.js";
 import { fcmConfigured } from "./push.js";
 import { checkTempPassword } from "./passwordhelp.js";
+import { emailChangeStateForUser } from "./accounts.js";
+import {
+  assertExtraControlOpen, getExtraControls, publicExtraControls,
+} from "./extracontrols.js";
 
 export const GMAIL_ONLY_MESSAGE =
   "Please use a Gmail address ending in @gmail.com. " +
@@ -62,8 +66,11 @@ export async function requireApprovedUser(request, env) {
 }
 
 async function publicSettings(env) {
+  const controls = await getExtraControls(env);
   return {
-    announcement: (await getSetting(env, "announcement", "")) || "",
+    announcement: controls.announcementVisible
+      ? (await getSetting(env, "announcement", "")) || "" : "",
+    extraControls: publicExtraControls(controls),
     toolVisibility: await getJsonSetting(env, "tool_visibility", {}),
     // Owner toggle (Admin settings), default false. This only tells the
     // client whether VPN use is allowed; the server does not detect VPNs.
@@ -177,6 +184,7 @@ async function findUserByEmail(env, email) {
 // ---------- Endpoints ----------
 
 export async function register(request, env) {
+  await assertExtraControlOpen(env, "registrationsOpen");
   const ip = clientIp(request);
   await rateLimit(env, `register:${ip}`, 5, 3600);
   const body = await readBody(request);
@@ -498,9 +506,11 @@ export async function login(request, env) {
   await run(env, "UPDATE users SET search_text = ? WHERE id = ?",
     buildSearchText(userSearchFields(fresh)), user.id);
   const token = await createSession(env, user.id, "user", request);
+  const emailChange = await emailChangeStateForUser(env, user.id);
   return ok({
     token,
-    user: publicUser(fresh),
+    emailChange,
+    user: { ...publicUser(fresh), emailChange },
     status: fresh.status, // "waiting" -> waiting screen + poll /api/me; "approved" -> enter app
     ...(await publicSettings(env)),
     message: fresh.status === "approved"
@@ -615,8 +625,10 @@ export async function me(request, env) {
       }
     }
   } catch { /* notice is best-effort; /api/me must still answer */ }
+  const emailChange = await emailChangeStateForUser(env, user.id);
   return ok({
-    user: { ...publicUser(user),
+    emailChange,
+    user: { ...publicUser(user), emailChange,
       adminTag: Boolean(adminRole), adminRole,
       adminTagLabel: adminRole === "owner" ? "Owner"
         : adminRole === "admin" ? "Admin" : "",

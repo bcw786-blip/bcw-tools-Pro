@@ -395,18 +395,35 @@ export async function emailDiagnostics(env) {
   return result;
 }
 
-function codeEmail({ heading, intro, code }) {
+function codeEmail({ heading, intro, code, expiry = "15 minutes" }) {
   const text =
     `${heading}\n\n${intro}\n\nYour code is: ${code}\n\n` +
-    "The code expires in 15 minutes. If you did not ask for this, ignore this email.\n\nBCW";
+    `The code expires in ${expiry}. If you did not ask for this, ignore this email.\n\nBCW`;
   const html =
     `<div style="font-family:Arial,sans-serif;font-size:18px;line-height:1.5">` +
     `<h1 style="font-size:22px">${heading}</h1><p>${intro}</p>` +
     `<p>Your code is:</p>` +
     `<p style="font-size:36px;font-weight:bold;letter-spacing:6px">${code}</p>` +
-    `<p>The code expires in 15 minutes. If you did not ask for this, ignore this email.</p>` +
+    `<p>The code expires in ${expiry}. If you did not ask for this, ignore this email.</p>` +
     `<p>BCW</p></div>`;
   return { text, html };
+}
+
+export function sendEmailChangeCode(env, to, code) {
+  return sendEmail(env, {
+    to,
+    subject: `BCW Tools Pro Gmail change code: ${code}`,
+    ...codeEmail({
+      heading: "BCW Tools Pro Gmail change code",
+      intro: "The Admin team approved your Gmail change. Open BCW Tools Pro, "
+        + "tap Enter Gmail change code, and enter this code. "
+        + "Admin team ne aap ki Gmail tabdeeli manzoor kar li hai. "
+        + "BCW Tools Pro khol kar Enter Gmail change code par tap karein "
+        + "aur yeh code likhein.",
+      code,
+      expiry: "24 hours",
+    }),
+  });
 }
 
 export function sendVerificationCode(env, to, code) {

@@ -23,12 +23,13 @@ import {
   assertApprovalRequestsAllowed, isAdminTaggedUser,
 } from "./db.js";
 import { requireApprovedUser } from "./auth.js";
-import { requirePermission, maskUserContact } from "./admin.js";
+import { requirePermission, maskUserContact, alertOwnerOfAdminAction } from "./admin.js";
 import { resolveCountry, countryFields } from "./country.js";
 import {
   notifyAdminApproval, notifyUserApproval, schedulePush,
 } from "./push.js";
 import { presenceOut, ensurePresenceColumns } from "./presence.js";
+import { assertExtraControlOpen } from "./extracontrols.js";
 
 export const MAX_PENDING_PER_USER = 3;
 const RECHECK_AFTER_MS = 24 * 60 * 60 * 1000;
@@ -443,6 +444,9 @@ export async function submitCommunity(request, env, ctx) {
   // Approval-request block: plain English + Urdu rejection, before
   // rate limiting so a blocked user hears this message, not 429.
   await assertApprovalRequestsAllowed(env, user);
+  if (!(await isAdminTaggedUser(env, user.id))) {
+    await assertExtraControlOpen(env, "communitySubmissionsOpen");
+  }
   await ensureCommunityTable(env);
   await rateLimit(env, `community-submit:${user.id}`, 10, 3600);
   const body = await readBody(request);
@@ -691,6 +695,8 @@ async function adminDecide(request, env, id, action, ctx) {
   await logSecurityEvent(env, `community_${next}`,
     `${row.type} ${row.link} by ${admin.email}`,
     clientIp(request), row.user_id);
+  await alertOwnerOfAdminAction(env, admin,
+    `${next} a community submission: ${row.verified_name || row.submitted_name || row.link}`);
   if (action === "approve" || action === "reject") {
     const label = row.verified_name || row.submitted_name || row.link;
     await schedulePush(ctx, notifyUserApproval(env, {

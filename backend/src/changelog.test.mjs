@@ -12,7 +12,8 @@
 // exactly, including the per-app seq maps.
 import assert from "node:assert";
 import { readFileSync } from "node:fs";
-import { CHANGELOG, INSTALLED_SEQ, changesSince, installedSeq }
+import { CHANGELOG, INSTALLED_SEQ, changelogFor, changesSince,
+  installedSeq, featureOpeningNote }
   from "./changelog.js";
 
 const versions = (list) => list.map((e) => e.version);
@@ -107,6 +108,130 @@ for (const [app, name] of [["public", "PUBLIC_SEQ"],
   }
   assert.deepEqual(pairs, INSTALLED_SEQ[app], `${name} mirror`);
 }
+
+// --- two audiences: tester notes never reach the public ---
+const TESTING_WORDING = [
+  /while the admin team tests/i, /Coming soon for testing/i,
+  /first tested by the admin team/i, /tester/i,
+  /ایڈمن ٹیم[^۔]*جانچ/, /جانچ کے لیے ابھی Coming soon/,
+  /جانچ کے دوران Coming soon/, /ٹیسٹر/,
+];
+for (const e of changelogFor("public")) {
+  assert.ok(!("testerChanges" in e) && !("testerChangesUr" in e),
+    `public seq ${e.seq} tester fields stripped`);
+  for (const re of TESTING_WORDING) {
+    assert.ok(!re.test(e.changes), `public ${e.version} EN ${re}`);
+    assert.ok(!re.test(e.changesUr), `public ${e.version} UR ${re}`);
+  }
+}
+// Tester audience keeps the staged wording where an entry has it,
+// and falls back to the public text where it does not.
+const testerList = changelogFor("tester");
+for (let i = 0; i < CHANGELOG.length; i++) {
+  assert.equal(testerList[i].changes,
+    CHANGELOG[i].testerChanges || CHANGELOG[i].changes);
+  assert.equal(testerList[i].changesUr,
+    CHANGELOG[i].testerChangesUr || CHANGELOG[i].changesUr);
+  assert.ok(!("testerChanges" in testerList[i]));
+  // Tester fields come as an EN+UR pair or not at all.
+  assert.equal(Boolean(CHANGELOG[i].testerChanges),
+    Boolean(CHANGELOG[i].testerChangesUr),
+    `tester pair seq ${CHANGELOG[i].seq}`);
+}
+assert.ok(testerList.some((e) => /while the admin team tests/i
+  .test(e.changes)), "tester wording retained for testers");
+// Pending list honours audience: staged tester vs made-public.
+const staged = changesSince(47, "public", 53, "tester");
+const madePublic = changesSince(47, "public", 53, "public");
+assert.ok(staged.some((e) => /while the admin team tests/i
+  .test(e.changes)), "staged pending shows tester notes");
+for (const e of madePublic) {
+  for (const re of TESTING_WORDING) {
+    assert.ok(!re.test(e.changes + e.changesUr),
+      `made-public ${e.version} clean`);
+  }
+}
+// Real Admin-team user features stay in the public notes.
+assert.ok(changelogFor("public").some((e) =>
+  /Message Admin team/.test(e.changes)), "Message Admin team stays");
+assert.ok(changelogFor("public").some((e) =>
+  /request password help from the Admin team/.test(e.changes)),
+  "password help stays");
+
+// --- feature parts: closed features stay out of public notes ---
+// Parts join back to the full public/tester text exactly, every
+// tagged feature has an opening-note name, and tester fields pair.
+import { FEATURE_NOTE_NAMES } from "./changelog.js";
+for (const e of CHANGELOG) {
+  if (!e.parts) continue;
+  assert.equal(e.parts.map((p) => p.text).join(" "), e.changes,
+    `parts join EN seq ${e.seq}`);
+  assert.equal(e.parts.map((p) => p.textUr).join(" "), e.changesUr,
+    `parts join UR seq ${e.seq}`);
+  assert.equal(
+    e.parts.map((p) => p.testerText || p.text).join(" "),
+    e.testerChanges || e.changes, `parts join tester EN ${e.seq}`);
+  assert.equal(
+    e.parts.map((p) => p.testerTextUr || p.textUr).join(" "),
+    e.testerChangesUr || e.changesUr, `parts join tester UR ${e.seq}`);
+  for (const p of e.parts) {
+    if (p.feature) assert.ok(FEATURE_NOTE_NAMES[p.feature],
+      `opening name for ${p.feature}`);
+    assert.ok(!("parts" in changelogFor("public")[0]));
+  }
+}
+// Cash + Document Reader closed, Voice Room open: public pending
+// for a 2.8.6 user keeps only the general parts, no Cash/Document
+// Reader mention, and cash-only entries vanish entirely.
+const closed = { "tool:cash-reader": "off",
+  "tool:document-reader": "hidden", "live-voice-room": "on" };
+const pubPending = changesSince(47, "public", 54, "public", closed);
+assert.deepEqual(versions(pubPending),
+  ["2.9.3", "2.9.2", "2.8.9", "2.8.8"]);
+for (const e of pubPending) {
+  assert.ok(!/Cash Reader|Document Reader/.test(e.changes),
+    `closed feature out of public ${e.version}`);
+  assert.ok(!/Cash Reader|Document Reader/.test(e.changesUr),
+    `closed feature out of public UR ${e.version}`);
+}
+assert.ok(/Forgot password/.test(pubPending[0].changes),
+  "general part stays");
+assert.ok(/Registration:/.test(pubPending[1].changes),
+  "general part stays 2.9.2");
+// Tester pending still sees every part, with tester wording.
+const testerPending = changesSince(47, "public", 54, "tester", closed);
+assert.deepEqual(versions(testerPending),
+  ["2.9.3", "2.9.2", "2.9.1", "2.9.0", "2.8.9", "2.8.8", "2.8.7"]);
+assert.ok(/Cash Reader/.test(testerPending[0].changes));
+assert.ok(/while the admin team tests/.test(testerPending[1].changes));
+// Turning a feature On brings its parts back by itself.
+const open = { ...closed, "tool:cash-reader": "on",
+  "tool:document-reader": "on" };
+const openPending = changesSince(47, "public", 54, "public", open);
+assert.deepEqual(versions(openPending),
+  ["2.9.3", "2.9.2", "2.9.1", "2.9.0", "2.8.9", "2.8.8", "2.8.7"]);
+assert.ok(/Document Reader problems fixed/.test(openPending[1].changes));
+for (const e of openPending) {
+  for (const re of TESTING_WORDING) {
+    assert.ok(!re.test(e.changes + e.changesUr),
+      `open public ${e.version} clean`);
+  }
+}
+// No state map = full public text (bundled mirror behaviour).
+assert.equal(changelogFor("public").length, CHANGELOG.length);
+// Opening note: unannounced parts once, then only the short line.
+const cashNote = featureOpeningNote("tool:cash-reader", 0);
+assert.ok(cashNote.text.startsWith(
+  "Cash Reader is now open for everyone."));
+assert.ok(/counting now gives a full summary/.test(cashNote.text));
+assert.ok(/اب سب کے لیے کھل گیا ہے/.test(cashNote.textUr));
+assert.equal(cashNote.seq, 51);
+const cashAgain = featureOpeningNote("tool:cash-reader", cashNote.seq);
+assert.equal(cashAgain.parts, 0);
+assert.equal(cashAgain.text, "Cash Reader is now open for everyone.");
+const docNote = featureOpeningNote("tool:document-reader", 0);
+assert.ok(/Document Reader problems fixed/.test(docNote.text));
+assert.equal(featureOpeningNote("tool:notepad", 0), null);
 
 console.log("changelog.test.mjs: all checks passed ("
   + CHANGELOG.length + " entries)");

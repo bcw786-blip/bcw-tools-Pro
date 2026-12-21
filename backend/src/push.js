@@ -67,6 +67,7 @@ import { ensurePresenceColumns } from "./presence.js";
 export const PUSH_APPS = ["public", "admin"];
 export const PUSH_PREFERENCE_KEYS = [
   "publicChat", "adminThread", "adminAlerts", "approvals", "updates",
+  "polls", "pollCreated", "pollVote", "pollEnded",
 ];
 const PREF_COLUMNS = {
   publicChat: "public_chat",
@@ -74,6 +75,10 @@ const PREF_COLUMNS = {
   adminAlerts: "admin_alerts",
   approvals: "approvals",
   updates: "updates",
+  polls: "polls",
+  pollCreated: "poll_created",
+  pollVote: "poll_vote",
+  pollEnded: "poll_ended",
 };
 export const PUSH_MAX_TOKENS_PER_ACCOUNT = 10;
 export const PUSH_MAX_RECIPIENTS = 5000;
@@ -109,9 +114,30 @@ export async function ensurePushTables(env) {
     admin_alerts INTEGER NOT NULL DEFAULT 1,
     approvals INTEGER NOT NULL DEFAULT 1,
     updates INTEGER NOT NULL DEFAULT 1,
+    polls INTEGER NOT NULL DEFAULT 1,
+    poll_created INTEGER NOT NULL DEFAULT 1,
+    poll_vote INTEGER NOT NULL DEFAULT 1,
+    poll_ended INTEGER NOT NULL DEFAULT 1,
     updated_at TEXT NOT NULL,
     PRIMARY KEY (owner_type, owner_id, app)
   )`);
+  // Additive: live tables made before poll notifications
+  // (owner 2026-12-21) gain the polls preference column.
+  try {
+    await run(env, "ALTER TABLE push_preferences "
+      + "ADD COLUMN polls INTEGER NOT NULL DEFAULT 1");
+  } catch { /* column already there */ }
+  // Per-event poll choices (owner 2026-12-21): created / vote /
+  // ended each On/Off. A member who had the old single polls
+  // choice Off keeps all three Off after the split.
+  for (const col of ["poll_created", "poll_vote", "poll_ended"]) {
+    try {
+      await run(env, "ALTER TABLE push_preferences ADD COLUMN "
+        + col + " INTEGER NOT NULL DEFAULT 1");
+      await run(env, "UPDATE push_preferences SET " + col
+        + " = polls");
+    } catch { /* column already there */ }
+  }
   pushTablesReady = true;
 }
 
@@ -215,6 +241,9 @@ export async function getPushPreferences(env, ownerType, ownerId, app) {
     for (const key of PUSH_PREFERENCE_KEYS) {
       out[key] = Boolean(row[PREF_COLUMNS[key]]);
     }
+    // Legacy single choice for older apps: on only when all
+    // three poll events are on.
+    out.polls = out.pollCreated && out.pollVote && out.pollEnded;
   }
   return out;
 }
@@ -224,6 +253,19 @@ export async function setPushPreferences(env, ownerType, ownerId, app, input) {
   await ensurePushTables(env);
   const current = await getPushPreferences(env, ownerType, ownerId, app);
   if (input && typeof input === "object" && !Array.isArray(input)) {
+    const truthy = (v) => v === true || v === 1
+      || ["true", "1", "yes", "on"].includes(
+        String(v).trim().toLowerCase());
+    if (input.polls !== undefined
+        && input.pollCreated === undefined
+        && input.poll_created === undefined
+        && input.pollVote === undefined
+        && input.poll_vote === undefined
+        && input.pollEnded === undefined
+        && input.poll_ended === undefined) {
+      current.pollCreated = current.pollVote
+        = current.pollEnded = truthy(input.polls);
+    }
     for (const key of PUSH_PREFERENCE_KEYS) {
       const snake = PREF_COLUMNS[key];
       const value = input[key] !== undefined ? input[key] : input[snake];
@@ -237,19 +279,28 @@ export async function setPushPreferences(env, ownerType, ownerId, app, input) {
   await run(env,
     `INSERT INTO push_preferences
        (owner_type, owner_id, app, public_chat, admin_thread,
-        admin_alerts, approvals, updates, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        admin_alerts, approvals, updates, polls, poll_created,
+        poll_vote, poll_ended, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(owner_type, owner_id, app) DO UPDATE SET
        public_chat = excluded.public_chat,
        admin_thread = excluded.admin_thread,
        admin_alerts = excluded.admin_alerts,
        approvals = excluded.approvals,
        updates = excluded.updates,
+       polls = excluded.polls,
+       poll_created = excluded.poll_created,
+       poll_vote = excluded.poll_vote,
+       poll_ended = excluded.poll_ended,
        updated_at = excluded.updated_at`,
     ownerType, ownerId, app,
     current.publicChat ? 1 : 0, current.adminThread ? 1 : 0,
     current.adminAlerts ? 1 : 0, current.approvals ? 1 : 0,
-    current.updates ? 1 : 0, nowIso());
+    current.updates ? 1 : 0,
+    (current.pollCreated && current.pollVote && current.pollEnded)
+      ? 1 : 0,
+    current.pollCreated ? 1 : 0, current.pollVote ? 1 : 0,
+    current.pollEnded ? 1 : 0, nowIso());
   return current;
 }
 
@@ -409,6 +460,7 @@ export function pushDataPayload(input = {}) {
     status: input.status, scoreText: input.scoreText,
     commentary: input.commentary,
     createdAt: input.createdAt, version: input.version,
+    pollId: input.pollId, pollEvent: input.pollEvent,
     app: input.app,
   };
   for (const [key, value] of Object.entries(fields)) {
@@ -588,13 +640,19 @@ export async function userTokenRows(env, userId, prefKey) {
 // owner always passes). Kept small and explicit to avoid an import
 // cycle (admin.js imports this module for triggers).
 const PUSH_PERMISSION_DEFAULTS = {
-  chatModeration: false,
-  approveUsers: true,
-  communityModeration: false,
-  voiceRoomModeration: false,
-  cricketModeration: false,
-  cricketApprove: false,
-  passwordHelp: false,
+  // Owner order 2026-12-21: every right defaults OFF.
+  chatModeration: false, chatReply: false,
+  reportsModeration: false, profileApprovals: false,
+  approveUsers: false, communityModeration: false,
+  voiceRoomModeration: false, cricketModeration: false,
+  cricketApprove: false, passwordHelp: false, emailChange: false,
+};
+// Granular rights derive from their old broad right on rows
+// stored before they existed, exactly as in admin.js.
+const PUSH_PERMISSION_PARENTS = {
+  profileApprovals: ["approveUsers"],
+  chatReply: ["chatModeration"],
+  reportsModeration: ["chatModeration", "voiceRoomModeration"],
 };
 export function adminHasPushPermission(admin, key) {
   if (!admin || admin.status !== "active") return false;
@@ -606,7 +664,11 @@ export function adminHasPushPermission(admin, key) {
       && admin.permissions.trim()) {
     try { stored = JSON.parse(admin.permissions); } catch { stored = null; }
   }
-  if (stored) return Boolean(stored[key]);
+  if (stored) {
+    if (key in stored) return Boolean(stored[key]);
+    return (PUSH_PERMISSION_PARENTS[key] || [])
+      .some((parent) => Boolean(stored[parent]));
+  }
   return Boolean(PUSH_PERMISSION_DEFAULTS[key]);
 }
 
@@ -617,8 +679,10 @@ export function adminHasPushPermission(admin, key) {
 export async function adminTokenRows(env, permissionKey, prefKey,
                                      excludeAdminId = null) {
   await ensurePushTables(env);
+  const prefColumn = PREF_COLUMNS[prefKey];
   const rows = await all(env,
     `SELECT t.id, t.token, a.role, a.status, a.permissions
+       ${prefColumn ? `, COALESCE(p.${prefColumn}, 1) AS pref_on` : ""}
        FROM push_tokens t
        JOIN admins a ON a.id = t.owner_id
        LEFT JOIN push_preferences p
@@ -626,11 +690,15 @@ export async function adminTokenRows(env, permissionKey, prefKey,
          AND p.app = 'admin'
       WHERE t.owner_type = 'admin' AND t.app = 'admin'
         AND a.status = 'active'
-        AND ${prefClause(prefKey)}
         ${excludeAdminId ? "AND t.owner_id != ?" : ""}
       LIMIT ?`,
     ...(excludeAdminId ? [excludeAdminId] : []), PUSH_MAX_RECIPIENTS);
-  return rows.filter((r) => adminHasPushPermission(r, permissionKey));
+  return rows.filter((r) => adminHasPushPermission(r, permissionKey)
+    // The Owner always receives Admin alerts (owner report
+    // 2026-12-21): a notification preference switched off
+    // must not silently hide approval/password-help requests
+    // from the Owner. Team admins keep their own choice.
+    && (r.role === "owner" || !prefColumn || Number(r.pref_on) === 1));
 }
 
 /** Every token for one app (update broadcast), honoring 'updates'. */
@@ -663,14 +731,66 @@ export async function notifyPublicChat(env, { sender, text, messageId }, opts = 
   }, opts);
 }
 
+/** Public-app tokens of approved members who keep poll
+ *  notifications On (View polls toggle, owner 2026-12-21).
+ *  onlyUserIds (feature still Off: Admin-tagged + allowed
+ *  testers) restricts the list; null means everyone approved. */
+export async function pollTokenRows(env, excludeUserId = null,
+                                    onlyUserIds = null,
+                                    eventType = null) {
+  const prefKey = eventType === "vote" ? "pollVote"
+    : eventType === "ended" ? "pollEnded" : "pollCreated";
+  await ensurePushTables(env);
+  const rows = await all(env,
+    `SELECT t.id, t.token, t.owner_id FROM push_tokens t
+      JOIN users u ON u.id = t.owner_id AND u.status = 'approved'
+      LEFT JOIN push_preferences p
+        ON p.owner_type = 'user' AND p.owner_id = t.owner_id
+        AND p.app = 'public'
+      WHERE t.owner_type = 'user' AND t.app = 'public'
+        AND ${prefClause(prefKey)}
+        ${excludeUserId ? "AND t.owner_id != ?" : ""}
+      LIMIT ?`,
+    ...(excludeUserId ? [excludeUserId] : []), PUSH_MAX_RECIPIENTS);
+  if (!onlyUserIds) return rows;
+  const allowed = new Set(onlyUserIds.map(String));
+  return rows.filter((r) => allowed.has(String(r.owner_id)));
+}
+
+/** Poll created / vote / ended (owner 2026-12-21). Each event
+ *  has its own kind so the phone plays its own BCW poll sound
+ *  on its own channel; the vote notice names who voted and
+ *  whose poll it was. onlyUserIds gates recipients while the
+ *  polls feature is still Off for ordinary members. */
+export async function notifyPollEvent(env, event, opts = {}) {
+  const kinds = {
+    created: "poll_created", vote: "poll_vote",
+    ended: "poll_ended",
+  };
+  const rows = await pollTokenRows(env, event.excludeUserId || null,
+    event.onlyUserIds || null, event.type);
+  return sendPushToTokens(env, rows, {
+    kind: kinds[event.type] || "poll_created",
+    group: "polls", target: "polls",
+    name: event.actorName || "Member",
+    message: shortMessage(event.message),
+    title: event.title || "Polls",
+    pollId: event.pollId, pollEvent: event.type,
+    senderId: event.actorId || "",
+    createdAt: nowIso(), app: "public",
+  }, opts);
+}
+
 export async function notifyAdminThreadFromUser(env, { user, text, voice = false, messageId }, opts = {}) {
-  const rows = await adminTokenRows(env, "chatModeration", "adminThread");
+  const rows = await adminTokenRows(env, "chatReply", "adminThread");
   return sendPushToTokens(env, rows, {
     kind: "admin_thread", group: `admin-thread:${user.id}`,
     target: `admin-chat:${user.id}`,
     name: user.name || "Member",
     message: voice ? "Voice note" : shortMessage(text),
-    title: user.name || "Message Admin team",
+    // Title is the place; the sender name travels
+    // once, in name (owner 2026-12-21).
+    title: "Message Admin team",
     messageId, senderId: user.id, createdAt: nowIso(), app: "admin",
   }, opts);
 }
@@ -682,12 +802,13 @@ export async function notifyAdminReplyToUser(env, { userId, adminRole, text, voi
   return sendPushToTokens(env, rows, {
     kind: "admin_reply", group: "admin-team", target: "admin-thread",
     name, message: voice ? "Voice note" : shortMessage(text),
-    title: name, messageId, createdAt: nowIso(), app: "public",
+    title: "Message Admin team", messageId,
+    createdAt: nowIso(), app: "public",
   }, opts);
 }
 
 export async function notifyMessageReport(env, { reporter, authorName, reason, voice = false }, opts = {}) {
-  const rows = await adminTokenRows(env, "chatModeration", "adminAlerts");
+  const rows = await adminTokenRows(env, "reportsModeration", "adminAlerts");
   const message = `Report by ${reporter.name || "Member"} about `
     + `${authorName || "Member"}: `
     + (shortMessage(reason) || (voice ? "Voice note attached" : ""));
@@ -702,7 +823,7 @@ export async function notifyMessageReport(env, { reporter, authorName, reason, v
 
 export async function notifyVoiceRoomReport(env, { reporterName, targetName, reason }, opts = {}) {
   const rows = await adminTokenRows(
-    env, "voiceRoomModeration", "adminAlerts");
+    env, "reportsModeration", "adminAlerts");
   return sendPushToTokens(env, rows, {
     kind: "voice_room_report", group: "admin-alerts",
     target: "voice-room-reports",
@@ -726,6 +847,31 @@ export async function notifyAdminApproval(env, { permissionKey, title, message, 
     target: target || "approvals",
     name: title, message: shortMessage(message), title,
     createdAt: nowIso(), app: "admin",
+  }, opts);
+}
+
+/**
+ * Owner-only security alert (held audit 2026-12-21): a team admin's
+ * sensitive action must reach the Owner at once, not only sit in the
+ * activity log until the Owner happens to open it. Only active
+ * owner-role admins receive it; the acting admin never does.
+ */
+export async function notifyOwnerSecurity(env, { title, message, target }, opts = {}) {
+  await ensurePushTables(env);
+  const rows = await all(env,
+    `SELECT t.id, t.token FROM push_tokens t
+       JOIN admins a ON a.id = t.owner_id
+       LEFT JOIN push_preferences p
+         ON p.owner_type = 'admin' AND p.owner_id = t.owner_id
+         AND p.app = 'admin'
+      WHERE t.owner_type = 'admin' AND t.app = 'admin'
+        AND a.role = 'owner' AND a.status = 'active'
+      LIMIT ?`, PUSH_MAX_RECIPIENTS);
+  return sendPushToTokens(env, rows, {
+    kind: "admin_alert", group: "admin-alerts",
+    target: target || "admin-activity-log",
+    name: title || "Admin security", message: shortMessage(message),
+    title: title || "Admin security", createdAt: nowIso(), app: "admin",
   }, opts);
 }
 

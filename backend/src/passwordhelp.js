@@ -19,8 +19,13 @@ import {
   all, first, run, publicUser, getUserById, createSession,
   deleteUserSessions, rateLimit, logSecurityEvent,
 } from "./db.js";
-import { requirePermission } from "./admin.js";
+import { requirePermission, maskUserContact, alertOwnerOfAdminAction, ensureAdminsTable } from "./admin.js";
 import { notifyAdminApproval, schedulePush } from "./push.js";
+import {
+  createEmailChangeRequest, emailChangeStateForUser,
+  validateGmailAddress,
+} from "./accounts.js";
+import { hasPermission } from "./admin.js";
 
 let tableReady = false;
 export async function ensurePasswordHelpTable(env) {
@@ -37,8 +42,22 @@ export async function ensurePasswordHelpTable(env) {
     created_at TEXT NOT NULL,
     decided_by TEXT,
     decided_at TEXT,
-    used_at TEXT
+    used_at TEXT,
+    new_email TEXT NOT NULL DEFAULT ''
   )`);
+  // Recovery Gmail (owner order 2026-12-21): a logged-out
+  // member who also lost the old Gmail writes the new Gmail
+  // here; it becomes its own Gmail change request when the
+  // Admin team approves the password help.
+  const cols = await all(env, "PRAGMA table_info(password_help_requests)");
+  if (cols.length && !cols.some((c) => c.name === "new_email")) {
+    try {
+      await run(env, "ALTER TABLE password_help_requests "
+        + "ADD COLUMN new_email TEXT NOT NULL DEFAULT ''");
+    } catch (err) {
+      if (!/duplicate column/i.test(String(err?.message || err))) throw err;
+    }
+  }
   tableReady = true;
 }
 
@@ -78,6 +97,14 @@ export async function requestPasswordHelp(request, env, ctx) {
   const body = await readBody(request);
   const identifier = cleanString(
     pick(body, "identifier", "email", "whatsapp", "phone"), 254);
+  // Optional new Gmail for the lost-Gmail recovery path.
+  // Format is checked now (that reveals nothing about any
+  // account); whether it is free is only checked later by
+  // the Admin team, never in this generic answer.
+  const rawNewEmail = cleanString(
+    pick(body, "newEmail", "new_email"), 254);
+  const newEmail = rawNewEmail
+    ? validateGmailAddress(rawNewEmail) : "";
   if (!identifier) {
     throw new ApiError(400, "identifier_required",
       "Write your email or WhatsApp number. "
@@ -96,12 +123,28 @@ export async function requestPasswordHelp(request, env, ctx) {
        WHERE user_id = ? AND status IN ('pending', 'approved')
          AND (temp_expires_at IS NULL OR temp_expires_at > ?)
        ORDER BY created_at DESC LIMIT 1`, user.id, nowIso());
+    if (existing) {
+      // A repeat request while one is already waiting must
+      // still alert the Admin team (owner report 2026-12-21:
+      // a friend's request brought no notification). Silently
+      // swallowing the repeat meant a missed first alert was
+      // never repeated. The hourly rate limit above bounds
+      // how often this reminder can fire.
+      await schedulePush(ctx, notifyAdminApproval(env, {
+        permissionKey: "passwordHelp",
+        title: "Password help request still waiting",
+        message: `${user.name} asked again for password help. `
+          + "The earlier request is still waiting.",
+        target: "approvals",
+      }));
+    }
     if (!existing) {
       await run(env,
         `INSERT INTO password_help_requests
-           (id, user_id, identifier, status, created_at)
-         VALUES (?, ?, ?, 'pending', ?)`,
-        crypto.randomUUID(), user.id, identifier, nowIso());
+           (id, user_id, identifier, status, created_at, new_email)
+         VALUES (?, ?, ?, 'pending', ?, ?)`,
+        crypto.randomUUID(), user.id, identifier, nowIso(),
+        newEmail);
       await logSecurityEvent(env, "password_help_requested",
         `Password help requested for ${user.email}`,
         clientIp(request), user.id);
@@ -118,11 +161,12 @@ export async function requestPasswordHelp(request, env, ctx) {
 
 /** Admin list: pending first, then recent decided. */
 export async function adminPasswordHelpList(request, env) {
-  await requirePermission(request, env, "passwordHelp");
+  const admin = await requirePermission(request, env, "passwordHelp");
   await ensurePasswordHelpTable(env);
   const rows = await all(env,
     `SELECT r.id, r.status, r.identifier, r.created_at,
             r.decided_by, r.decided_at, r.temp_expires_at,
+            r.new_email,
             u.name, u.email, u.whatsapp, u.status AS user_status
        FROM password_help_requests r
        JOIN users u ON u.id = r.user_id
@@ -130,13 +174,29 @@ export async function adminPasswordHelpList(request, env) {
                r.created_at DESC
       LIMIT 50`);
   return ok({
-    requests: rows.map((r) => ({
-      id: r.id, status: r.status, identifier: r.identifier,
-      name: r.name, email: r.email, whatsapp: r.whatsapp,
-      userStatus: r.user_status, createdAt: r.created_at,
-      decidedBy: r.decided_by, decidedAt: r.decided_at,
-      tempExpiresAt: r.temp_expires_at,
-    })),
+    // Contact privacy (held audit 2026-12-21): passwordHelp alone
+    // must not reveal email/WhatsApp; each stays masked without
+    // its own viewEmail / viewPhone right, identifier included.
+    requests: rows.map((r) => {
+      const masked = maskUserContact(
+        { email: r.email, whatsapp: r.whatsapp }, admin);
+      const identifier = String(r.identifier || "").includes("@")
+        ? masked.email : masked.whatsapp;
+      return {
+        id: r.id, status: r.status, identifier,
+        // The requested new Gmail is shown only to an admin
+        // who may see email or decide Gmail changes.
+        newEmail: r.new_email
+          ? (hasPermission(admin, "viewEmail")
+              || hasPermission(admin, "emailChange")
+              ? r.new_email : "Hidden (no permission)")
+          : "",
+        name: r.name, email: masked.email, whatsapp: masked.whatsapp,
+        userStatus: r.user_status, createdAt: r.created_at,
+        decidedBy: r.decided_by, decidedAt: r.decided_at,
+        tempExpiresAt: r.temp_expires_at,
+      };
+    }),
     warning: "Confirm this person's identity yourself before "
       + "giving a temporary password. Never give it to anyone "
       + "else. The temporary password is shown only once.",
@@ -158,8 +218,26 @@ export function normalizeTemp(value) {
   return String(value ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
 }
 
+/**
+ * A request for an admin-linked member account (above all the
+ * Owner's own) may only be decided by the Owner: anyone can create
+ * a request naming that email, so a team admin approving it could
+ * take over the account (held audit 2026-12-21).
+ */
+async function assertNotAdminAccount(env, admin, userId) {
+  if (admin.role === "owner") return;
+  await ensureAdminsTable(env);
+  const linked = await first(env,
+    "SELECT role FROM admins WHERE linked_user_id = ? AND status = 'active'",
+    userId).catch(() => null);
+  if (linked) {
+    throw new ApiError(403, "owner_only",
+      "This account belongs to the admin team. Only the owner can decide its password help request.");
+  }
+}
+
 /** Approve: generate the one-time temporary password. */
-export async function adminPasswordHelpApprove(request, env, id) {
+export async function adminPasswordHelpApprove(request, env, id, ctx) {
   const admin = await requirePermission(request, env, "passwordHelp");
   await ensurePasswordHelpTable(env);
   const row = await first(env,
@@ -170,6 +248,7 @@ export async function adminPasswordHelpApprove(request, env, id) {
     throw new ApiError(409, "already_decided",
       "This request was already decided.");
   }
+  await assertNotAdminAccount(env, admin, row.user_id);
   const temp = generateTempPassword();
   const expires = addMinutesIso(24 * 60);
   await run(env,
@@ -182,7 +261,39 @@ export async function adminPasswordHelpApprove(request, env, id) {
   await logSecurityEvent(env, "password_help_approved",
     `Temporary password given for ${row.email} by ${admin.email}`,
     clientIp(request), row.user_id);
+  await alertOwnerOfAdminAction(env, admin,
+    `gave a temporary password for ${row.name || row.email}`);
+  // Lost-Gmail recovery: the new Gmail becomes its own
+  // Gmail change request, decided under the separate
+  // emailChange right. The code can only be entered inside
+  // the account after the new password is set, so the new
+  // Gmail alone can never take the account.
+  let emailChange = null;
+  if (row.new_email) {
+    try {
+      const member = await getUserById(env, row.user_id);
+      const created = await createEmailChangeRequest(env, member, {
+        newEmail: row.new_email, source: "recovery",
+        request, ctx,
+      });
+      emailChange = {
+        requested: true, created: true,
+        message: "A Gmail change request for the new Gmail "
+          + "is now waiting in Approvals, Gmail change "
+          + "requests. It needs the Gmail change right.",
+      };
+    } catch (err) {
+      emailChange = {
+        requested: true, created: false,
+        message: "The new Gmail could not be put into a "
+          + "Gmail change request: "
+          + (err instanceof ApiError ? err.message
+            : "please check the new Gmail with the member."),
+      };
+    }
+  }
   return ok({
+    emailChange,
     temporaryPassword: temp,
     expiresAt: expires,
     name: row.name,
@@ -204,6 +315,7 @@ export async function adminPasswordHelpReject(request, env, id) {
     throw new ApiError(409, "already_decided",
       "This request was already decided.");
   }
+  await assertNotAdminAccount(env, admin, row.user_id);
   await run(env,
     `UPDATE password_help_requests
         SET status = 'rejected', decided_by = ?, decided_at = ?
@@ -278,9 +390,11 @@ export async function setPasswordAfterTemp(request, env) {
     clientIp(request), user.id);
   const fresh = await getUserById(env, user.id);
   const session = await createSession(env, user.id, "user", request);
+  const emailChange = await emailChangeStateForUser(env, user.id);
   return ok({
     token: session,
-    user: publicUser(fresh),
+    emailChange,
+    user: { ...publicUser(fresh), emailChange },
     status: fresh.status,
     message: "Your new password is set. Welcome to BCW Tools Pro.",
   });

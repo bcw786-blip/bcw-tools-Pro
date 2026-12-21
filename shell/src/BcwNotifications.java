@@ -94,6 +94,39 @@ public final class BcwNotifications {
         "bcw_admin_alerts";
     public static final String CHANNEL_UPDATES = "bcw_updates";
     public static final String CHANNEL_GENERAL = "bcw_general";
+    // Poll events (owner 2026-12-21): each has its own channel
+    // and its own BCW sound, so create / vote / ended are told
+    // apart by ear. New channels, so the sound is fixed at
+    // first creation with the versioned id below.
+    public static final String CHANNEL_POLL_CREATED =
+        "bcw_poll_created";
+    public static final String CHANNEL_POLL_VOTE =
+        "bcw_poll_vote";
+    public static final String CHANNEL_POLL_ENDED =
+        "bcw_poll_ended";
+    private static final String[] POLL_CHANNELS = {
+        CHANNEL_POLL_CREATED, CHANNEL_POLL_VOTE,
+        CHANNEL_POLL_ENDED,
+    };
+    public static final String GROUP_POLLS = "bcw_group_polls";
+    public static final String PREF_POLL_NOTIFICATIONS =
+        "bcw_poll_notifications";
+    // Per-event poll choices (owner 2026-12-21): created,
+    // vote and ended each On/Off on their own. The old single
+    // choice above is the fallback until the member chooses.
+    public static String pollPrefKey(String event) {
+        return "bcw_poll_notif_"
+            + ("vote".equals(event) ? "vote"
+                : "ended".equals(event) ? "ended" : "created");
+    }
+
+    public static boolean pollEventOn(Context ctx, String event) {
+        android.content.SharedPreferences prefs =
+            ApiClient.prefs(ctx);
+        String key = pollPrefKey(event);
+        if (prefs.contains(key)) return prefs.getBoolean(key, true);
+        return prefs.getBoolean(PREF_POLL_NOTIFICATIONS, true);
+    }
 
     private static final String[] LOGICAL_CHANNELS = {
         CHANNEL_PUBLIC_CHAT, CHANNEL_ADMIN_MESSAGES,
@@ -127,13 +160,26 @@ public final class BcwNotifications {
         "bcw_group_admin_messages";
     public static final String GROUP_ADMIN_ALERTS =
         "bcw_group_admin_alerts";
+    // WhatsApp-style message grouping (owner 2026-12-21): all
+    // chat messages, public chat and Message Admin team alike,
+    // sit in ONE group. The summary says the app name and the
+    // total message count; expanding it shows each chat as its
+    // own notification, each sender's name once.
+    public static final String GROUP_MESSAGES =
+        "bcw_group_messages";
 
     /** Recent lines per group, memory only (see class comment). */
     private static final Map<String, List<String>> GROUP_LINES =
         new HashMap<String, List<String>>();
-    /** Recent messages per conversation, for MessagingStyle. */
+    /** Recent messages per conversation, for MessagingStyle.
+     *  Consecutive messages from the same sender are merged
+     *  into one entry, so their name shows once. */
     private static final Map<String, List<String[]>> CONVERSATIONS =
         new HashMap<String, List<String[]>>();
+    /** Per conversation: {groupKey, title, section, chat,
+     *  channelId, latestWho, latestBody, count}. Memory only. */
+    private static final Map<String, String[]> CONV_META =
+        new HashMap<String, String[]>();
     private static final int MAX_LINES = 7;
 
     // ---------- sound choice (pure helpers, unit-tested) ----------
@@ -419,6 +465,53 @@ public final class BcwNotifications {
             channel(ctx, nm, logical, category,
                 chosenByCategory.get(category));
         }
+        for (String logical : POLL_CHANNELS) {
+            pollChannel(ctx, nm, logical);
+        }
+    }
+
+    static String pollSoundRawName(String logical) {
+        if (CHANNEL_POLL_VOTE.equals(logical)) {
+            return "bcw_poll_vote";
+        }
+        if (CHANNEL_POLL_ENDED.equals(logical)) {
+            return "bcw_poll_end";
+        }
+        return "bcw_poll_create";
+    }
+
+    private static void pollChannel(Context ctx,
+            NotificationManager nm, String logical) {
+        String name = CHANNEL_POLL_VOTE.equals(logical)
+            ? "Poll votes"
+            : CHANNEL_POLL_ENDED.equals(logical)
+                ? "Poll ended" : "New polls";
+        String desc = CHANNEL_POLL_VOTE.equals(logical)
+            ? "Someone voted on a poll. The notification says "
+                + "who voted and whose poll it was. Turn poll "
+                + "notifications off in Public chat, More "
+                + "options, View polls."
+            : CHANNEL_POLL_ENDED.equals(logical)
+                ? "A poll has ended. Turn poll notifications "
+                    + "off in Public chat, More options, "
+                    + "View polls."
+                : "A new poll was created in Public chat. Turn "
+                    + "poll notifications off in Public chat, "
+                    + "More options, View polls.";
+        // The poll sounds ship only in the protected pack
+        // (ProtectedSounds), never as plain files, so the
+        // channel itself is silent and the app plays the
+        // sound when the notification arrives. bcw2 retires
+        // the bcw1 channels that pointed at plain files.
+        try {
+            nm.deleteNotificationChannel(logical + "_bcw1");
+        } catch (Exception ignored) {}
+        NotificationChannel channel = new NotificationChannel(
+            logical + "_bcw2", name,
+            NotificationManager.IMPORTANCE_DEFAULT);
+        channel.setDescription(desc);
+        channel.setSound(null, null);
+        nm.createNotificationChannel(channel);
     }
 
     private static String channelName(String logical) {
@@ -528,10 +621,27 @@ public final class BcwNotifications {
                 history = new ArrayList<String[]>();
                 CONVERSATIONS.put(key, history);
             }
-            history.add(new String[]{who, body,
-                String.valueOf(when)});
+            // Same sender again: join onto their last entry
+            // instead of a new one, so the name is not
+            // repeated for every message (owner 2026-12-21).
+            if (!history.isEmpty()
+                    && who.equals(history.get(
+                        history.size() - 1)[0])) {
+                String[] last = history.get(history.size() - 1);
+                last[1] = last[1] + "\n" + body;
+                last[2] = String.valueOf(when);
+            } else {
+                history.add(new String[]{who, body,
+                    String.valueOf(when)});
+            }
             while (history.size() > MAX_LINES) history.remove(0);
             history = new ArrayList<String[]>(history);
+            String[] meta = CONV_META.get(key);
+            int count = meta == null ? 1
+                : Integer.parseInt(meta[7]) + 1;
+            CONV_META.put(key, new String[]{groupKey,
+                conversationTitle, section, chat, channelId,
+                who, body, String.valueOf(count)});
         }
         // MessagingStyle with the plain-name overloads: present
         // since API 24 (our minimum), no AndroidX Person needed.
@@ -545,18 +655,20 @@ public final class BcwNotifications {
         Notification.Builder builder = builder(ctx, channelId)
             .setSmallIcon(android.R.drawable.sym_action_chat)
             .setContentTitle(conversationTitle)
-            .setContentText(who + ": " + body)
+            // Sender name once only (owner 2026-12-21):
+            // MessagingStyle already carries who sent it, so
+            // the text line is the message alone, not
+            // "Name: message" with the name again above it.
+            .setContentText(body)
             .setStyle(style)
-            .setGroup(groupKey)
+            .setGroup(GROUP_MESSAGES)
             .setWhen(when)
             .setShowWhen(true)
             .setContentIntent(tapIntent(ctx, section, chat,
                 notificationId(key)))
             .setAutoCancel(true);
         notify(ctx, notificationId(key), builder.build());
-        rememberLine(groupKey, who + ": " + body);
-        postSummary(ctx, channelId, groupKey,
-            summaryTitle(groupKey), section, chat);
+        postMessageSummary(ctx, channelId, section, chat);
     }
 
     /** Public-chat message (respecting the member's own toggle). */
@@ -571,6 +683,64 @@ public final class BcwNotifications {
         showMessage(ctx, CHANNEL_PUBLIC_CHAT, GROUP_PUBLIC_CHAT,
             "public", "Public chat", sender, text,
             "public-chat", "public", whenMillis);
+    }
+
+    /**
+     * Poll created / vote / ended, each on its own channel with
+     * its own sound. The View polls On/Off choice is checked
+     * here on the phone as well as on the server. Tapping opens
+     * that poll (section "polls", chat = poll id).
+     */
+    public static void showPoll(Context ctx, String event,
+            String title, String text, String pollId) {
+        if (ctx == null || !allowed(ctx)) return;
+        if (!pollEventOn(ctx, event)) return;
+        ensureChannels(ctx);
+        String logical = "vote".equals(event)
+            ? CHANNEL_POLL_VOTE
+            : "ended".equals(event)
+                ? CHANNEL_POLL_ENDED : CHANNEL_POLL_CREATED;
+        int id = notificationId(
+            "poll/" + event + "/" + pollId);
+        Notification.Builder builder =
+            Build.VERSION.SDK_INT >= 26
+                ? new Notification.Builder(ctx, logical + "_bcw2")
+                : new Notification.Builder(ctx)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle(title == null || title.isEmpty()
+                ? "Polls" : title)
+            .setContentText(text)
+            .setStyle(new Notification.BigTextStyle()
+                .bigText(text))
+            .setGroup(GROUP_POLLS)
+            .setContentIntent(tapIntent(ctx, "polls",
+                pollId == null ? "" : pollId, id))
+            .setAutoCancel(true);
+        notify(ctx, id, builder.build());
+        // The channel is silent (protected pack, no plain
+        // file); play this event's own sound ourselves, but
+        // only when the member's channel settings allow a
+        // sound: importance at least default, and no sound
+        // of their own chosen in Settings (then Android
+        // plays theirs and we stay quiet).
+        boolean maySound = true;
+        if (Build.VERSION.SDK_INT >= 26) {
+            try {
+                NotificationManager nm = (NotificationManager)
+                    ctx.getSystemService(
+                        Context.NOTIFICATION_SERVICE);
+                NotificationChannel channel = nm == null ? null
+                    : nm.getNotificationChannel(
+                        logical + "_bcw2");
+                maySound = channel != null
+                    && channel.getImportance()
+                        >= NotificationManager.IMPORTANCE_DEFAULT
+                    && channel.getSound() == null;
+            } catch (Exception ignored) {}
+        }
+        if (maySound) {
+            ProtectedSounds.play(ctx, pollSoundRawName(logical));
+        }
     }
 
     /** Admin-team reply to a member, or member message to admin. */
@@ -626,21 +796,101 @@ public final class BcwNotifications {
         notify(ctx, id, builder.build());
     }
 
-    /** Forget a group's stacked lines (chat opened / cleared). */
+    /**
+     * Forget one place's stacked messages (chat opened /
+     * cleared): its conversations leave the message group,
+     * their notifications are cancelled, and the summary is
+     * reposted with the remaining total, or removed when
+     * nothing is left. Other chats stay grouped.
+     */
     public static void clearGroup(Context ctx, String groupKey) {
-        synchronized (GROUP_LINES) { GROUP_LINES.remove(groupKey); }
+        List<String> drop = new ArrayList<String>();
+        String channelId = null, section = "", chat = "";
         synchronized (CONVERSATIONS) {
-            List<String> drop = new ArrayList<String>();
-            for (String key : CONVERSATIONS.keySet()) {
-                if (key.startsWith(groupKey + "/")) drop.add(key);
+            for (Map.Entry<String, String[]> e
+                    : CONV_META.entrySet()) {
+                if (groupKey.equals(e.getValue()[0])) {
+                    drop.add(e.getKey());
+                } else {
+                    channelId = e.getValue()[4];
+                    section = e.getValue()[2];
+                    chat = e.getValue()[3];
+                }
             }
-            for (String key : drop) CONVERSATIONS.remove(key);
+            for (String key : drop) {
+                CONVERSATIONS.remove(key);
+                CONV_META.remove(key);
+            }
         }
+        synchronized (GROUP_LINES) { GROUP_LINES.remove(groupKey); }
         try {
             NotificationManager nm = (NotificationManager)
                 ctx.getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm != null) nm.cancel(summaryId(groupKey));
+            if (nm != null) {
+                for (String key : drop) {
+                    nm.cancel(notificationId(key));
+                }
+                if (channelId == null) {
+                    nm.cancel(summaryId(GROUP_MESSAGES));
+                    nm.cancel(summaryId(groupKey));
+                }
+            }
         } catch (Exception ignored) {}
+        if (channelId != null) {
+            postMessageSummary(ctx, channelId, section, chat);
+        }
+    }
+
+    /**
+     * The one message-group summary, WhatsApp style: app name
+     * and total messages on the outside; expanding shows one
+     * line per chat (place, count, latest sender and message,
+     * name once), and Android expands the group into each
+     * chat's own notification underneath.
+     */
+    private static void postMessageSummary(Context ctx,
+            String channelId, String section, String chat) {
+        int total = 0;
+        List<String> lines = new ArrayList<String>();
+        synchronized (CONVERSATIONS) {
+            for (String[] meta : CONV_META.values()) {
+                int count = Integer.parseInt(meta[7]);
+                total += count;
+                lines.add(meta[1]
+                    + (count > 1 ? " (" + count + ")" : "")
+                    + ": " + meta[5] + ": " + meta[6]);
+            }
+        }
+        if (total == 0) return;
+        String appName = ApiClient.isAdmin()
+            ? "BCW Admin" : "BCW Tools Pro";
+        String totalWords = total == 1
+            ? "1 new message" : total + " new messages";
+        Notification.InboxStyle inbox =
+            new Notification.InboxStyle();
+        inbox.setBigContentTitle(appName);
+        for (String line : lines) inbox.addLine(line);
+        inbox.setSummaryText(totalWords);
+        Notification.Builder builder = builder(ctx, channelId)
+            .setSmallIcon(android.R.drawable.sym_action_chat)
+            .setContentTitle(appName)
+            .setContentText(totalWords)
+            .setStyle(inbox)
+            .setGroup(GROUP_MESSAGES)
+            .setGroupSummary(true)
+            .setContentIntent(tapIntent(ctx, section, chat,
+                summaryId(GROUP_MESSAGES)))
+            .setAutoCancel(true);
+        // The message itself makes the sound; the summary must
+        // not chime a second time for the same message.
+        builder.setSound(null);
+        if (Build.VERSION.SDK_INT >= 26) {
+            builder.setGroupAlertBehavior(
+                Notification.GROUP_ALERT_CHILDREN);
+        } else {
+            builder.setOnlyAlertOnce(true);
+        }
+        notify(ctx, summaryId(GROUP_MESSAGES), builder.build());
     }
 
     // ---------- internals ----------

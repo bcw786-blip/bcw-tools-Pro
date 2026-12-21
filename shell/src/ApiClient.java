@@ -410,6 +410,78 @@ public final class ApiClient {
             }
         }},"bcw-api-bytes").start();
     }
+    public interface BytesCallback {
+        void onOk(byte[] bytes);
+        void onError(ApiException e);
+    }
+    /** Authenticated raw file download (chat attachments). */
+    public static void getBytes(final MainActivity act,
+            final String path, final BytesCallback cb) {
+        new Thread(new Runnable() { public void run() {
+            HttpURLConnection c = null;
+            try {
+                c = (HttpURLConnection) new URL(BASE + path)
+                    .openConnection();
+                c.setConnectTimeout(10000);
+                c.setReadTimeout(60000);
+                c.setRequestMethod("GET");
+                c.setRequestProperty("X-BCW-Client",
+                    APP_KIND + "/" + VERSION_NAME);
+                String authToken = token(act);
+                if (authToken != null && !authToken.isEmpty()) {
+                    c.setRequestProperty("Authorization",
+                        "Bearer " + authToken);
+                }
+                int status = c.getResponseCode();
+                if (status >= 400) {
+                    InputStream ein = c.getErrorStream();
+                    String text = ein == null ? "" : readAll(ein);
+                    String message = "This file could not be "
+                        + "downloaded. Please try again.";
+                    String code = "";
+                    try {
+                        JSONObject err = new JSONObject(text)
+                            .optJSONObject("error");
+                        if (err != null) {
+                            code = err.optString("code", "");
+                            String m = err.optString("message", "");
+                            if (!m.isEmpty()) message = m;
+                        }
+                    } catch (Exception ignored) {}
+                    throw new ApiException(status, code, message,
+                        null);
+                }
+                InputStream in = c.getInputStream();
+                ByteArrayOutputStream out =
+                    new ByteArrayOutputStream();
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                in.close();
+                final byte[] bytes = out.toByteArray();
+                act.runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (!act.isFinishing()) cb.onOk(bytes);
+                    }
+                });
+            } catch (final ApiException e) {
+                act.runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (!act.isFinishing()) cb.onError(e);
+                    }
+                });
+            } catch (Exception e) {
+                final ApiException err = new ApiException(0,
+                    "network", "Could not reach the server. "
+                    + "Check your internet and try again.", null);
+                act.runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (!act.isFinishing()) cb.onError(err);
+                    }
+                });
+            }
+        } }, "bcw-api-download").start();
+    }
     /** Voice-room signalling: the server may wait up to 15s for
      *  the voice service, so the normal 10s read timeout cut
      *  healthy joins off (owner 2026-12-18). 35s + one retry on

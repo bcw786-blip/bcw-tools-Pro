@@ -17,23 +17,64 @@ import { chatAdminHubScreen } from "./chat-admin.js";
 
 const PAGE_SIZE = 20;
 // Per-admin rights the owner can turn on/off for each team admin.
-// Defaults: everyday rights ON, sensitive rights OFF.
+// Owner order 2026-12-21: every right defaults OFF.
 export const PERMISSION_DEFS = [
-  { key: "viewUsers", label: "View users and statistics", def: true },
+  { key: "viewUsers", label: "View users and statistics", def: false },
+  { key: "memberSurvey", label: "Members by category: survey counts and member lists by country, city, gender, device and more. Also needs View users (only Owner can give or take this right)", def: false },
   { key: "viewPhone", label: "See phone number of users", def: false },
   { key: "viewEmail", label: "See email of users", def: false },
-  { key: "approveUsers", label: "Approve users", def: true },
-  { key: "blockUsers", label: "Block and unblock users", def: true },
-  { key: "copyUsers", label: "Copy user details", def: true },
-  { key: "viewVisits", label: "View visits and analytics", def: true },
+  { key: "approveUsers", label: "Approve users", def: false },
+  { key: "blockUsers", label: "Block and unblock users", def: false },
+  { key: "copyUsers", label: "Copy user details", def: false },
+  { key: "viewVisits", label: "View visits and analytics", def: false },
   { key: "markEmailVerified", label: "Mark email verified without code", def: false },
-  { key: "manageSettings", label: "Announcements and settings", def: false },
+  { key: "profileApprovals", label: "Profile approvals: approve or reject profile and name changes", def: false },
+  { key: "manageAnnouncements", label: "Announcements: write and change the announcement", def: false },
+  { key: "manageFeatureControl", label: "Feature control: turn tools and app features on, off or hidden", def: false },
+  { key: "manageExtraControls", label: "Extra controls: small on, off, limit, text, order and style controls. Turn this on, then choose each control below", def: false },
+  { key: "manageSettings", label: "General settings (old broad right)", def: false },
   { key: "emailSettings", label: "Email settings and test email", def: false },
   { key: "otaPublish", label: "Publish app updates (OTA)", def: false },
   { key: "manageAdmins", label: "Manage admin team and rights", def: false },
-  { key: "chatModeration", label: "Chat: read admin team messages, reply, delete and clear chat messages, mute users", def: false },
+  { key: "chatModeration", label: "Chat moderation: delete and clear chat messages, mute users, block admin team messages", def: false },
+  { key: "chatReply", label: "Chat reply: read Message Admin team threads and reply by text or voice", def: false },
+  { key: "reportsModeration", label: "Reports: see message and Live Voice Room reports, mark seen and resolved", def: false },
+  { key: "communityModeration", label: "Community: approve WhatsApp groups and YouTube channels", def: false },
+  { key: "cricketApprove", label: "Live Blind Cricket Matches: see requests, record call verification, and approve, reject or ask for changes", def: false },
+  { key: "passwordHelp", label: "Password help: see password help requests and give a one-time temporary password after confirming identity", def: false },
+  { key: "unblockUsers", label: "Unblock users (only Owner can give or take this right)", def: false },
+  { key: "deleteUsers", label: "Delete member accounts permanently (only Owner can give or take this right)", def: false },
+  { key: "emailChange", label: "Gmail change requests (only Owner can give or take this right)", def: false },
+  { key: "submitDevelopment", label: "Submit your development: submit feature/code for Owner review only (only Owner can give or take this right)", def: false },
 ];
-function permissionCheckboxes(current) {
+export const EXTRA_CONTROL_DEFS = [
+  { key: "registrationsOpen", label: "Account and approvals: New registrations" },
+  { key: "profileChangeRequestsOpen", label: "Account and approvals: Profile change requests" },
+  { key: "communitySubmissionsOpen", label: "Account and approvals: Community group and channel submissions" },
+  { key: "publicChatPostingOpen", label: "Chat: Public chat posting by members" },
+  { key: "publicChatLinksOpen", label: "Chat: Links in Public chat" },
+  { key: "adminTeamVoiceNotesOpen", label: "Chat: Voice notes to Admin team" },
+  { key: "voiceNotesDailyLimit", label: "Chat: Member voice notes per day" },
+  { key: "voiceNotesDailyMb", label: "Chat: Member voice note size per day" },
+  { key: "cricketMatchRequestsOpen", label: "Live Blind Cricket Matches: New cricket event requests" },
+  { key: "cricketScoringOpen", label: "Live Blind Cricket Matches: Cricket scoring changes" },
+  { key: "announcementVisible", label: "Announcement: Show announcement to members" },
+  { key: "homeSectionOrder", label: "Interface: Home section order" },
+  { key: "announcementPosition", label: "Interface: Announcement position on Home" },
+  { key: "homeWelcomeText", label: "Interface: Home welcome text, English" },
+  { key: "homeWelcomeTextUr", label: "Interface: Home welcome text, Urdu" },
+  { key: "joinHeadingText", label: "Interface: Join section heading text" },
+  { key: "toolsButtonText", label: "Interface: Tools button text" },
+  { key: "communityHeadingText", label: "Interface: Community heading text" },
+  { key: "interfaceAccent", label: "Interface: App accent colour" },
+  { key: "buttonCorners", label: "Interface: Button corners" },
+  { key: "buttonDensity", label: "Interface: Button spacing" },
+  { key: "homeTextSize", label: "Interface: App text size" },
+  { key: "showHomeHints", label: "Interface: Show Home hint lines" },
+  { key: "showVersionOnHome", label: "Interface: Show app version on Home" },
+  { key: "latestVideosCount", label: "Interface: Latest videos shown on Home" },
+];
+function permissionCheckboxes(current, currentExtra) {
   const boxes = {};
   const nodes = [];
   for (const def of PERMISSION_DEFS) {
@@ -44,9 +85,36 @@ function permissionCheckboxes(current) {
     const label = el("label", { for: id });
     label.append(box, document.createTextNode(` ${def.label}`));
     nodes.push(label);
+    if (def.key === "manageExtraControls") {
+      const extraBox = el("div", {});
+      extraBox.append(el("h4", { text: "Extra controls for this admin" }));
+      extraBox.append(el("p", { class: "hint",
+        text: "Turn on only the controls this admin may change. Every control starts off." }));
+      for (const extra of EXTRA_CONTROL_DEFS) {
+        const eid = `extra-${extra.key}-${Math.random().toString(36).slice(2, 8)}`;
+        const ebox = el("input", { type: "checkbox", id: eid });
+        ebox.checked = Boolean(currentExtra && currentExtra[extra.key]);
+        boxes[`extra:${extra.key}`] = ebox;
+        const elabel = el("label", { for: eid });
+        elabel.append(ebox, document.createTextNode(` ${extra.label}`));
+        extraBox.append(elabel);
+      }
+      extraBox.hidden = !box.checked;
+      box.addEventListener("change", () => {
+        extraBox.hidden = !box.checked;
+        announce(box.checked
+          ? "Extra controls list opened below. Choose each control for this admin."
+          : "Extra controls list closed.");
+      });
+      nodes.push(extraBox);
+    }
   }
-  return { nodes, read: () =>
-    Object.fromEntries(PERMISSION_DEFS.map((d) => [d.key, boxes[d.key].checked])) };
+  return { nodes,
+    read: () => Object.fromEntries(
+      PERMISSION_DEFS.map((d) => [d.key, boxes[d.key].checked])),
+    readExtra: () => Object.fromEntries(
+      EXTRA_CONTROL_DEFS.map((d) =>
+        [d.key, boxes[`extra:${d.key}`].checked])) };
 }
 const CATEGORIES = [
   { key: "waiting", label: "Waiting for approval users" },
@@ -161,6 +229,10 @@ export function adminDashboardScreen(ctx) {
           ctx.nav.show((c) => adminUserListScreen(c, cat.key, cat.label))));
       }
     }
+    if (store.can("viewUsers") && store.can("memberSurvey")) {
+      children.push(button("Members by category, survey", () =>
+        ctx.nav.show((c) => adminMemberCategoriesScreen(c))));
+    }
     if (store.can("viewVisits")) {
       // Same pattern as the user categories above: one button, name and
       // count together, with a word before every number so the digits
@@ -181,7 +253,7 @@ export function adminDashboardScreen(ctx) {
         text: `Guest visits, no account: total ${stats.guestVisitsTotal || 0} visits, `
           + `today ${stats.guestVisitsToday || 0} visits` }));
     }
-    if (store.can("chatModeration")) {
+    if ((store.can("chatReply") || store.can("chatModeration") || store.can("reportsModeration"))) {
       children.push(el("h3", { text: t("chat") }));
       const chatBtn = button(t("chat"), () =>
         ctx.nav.show((c) => chatAdminHubScreen(c)), { id: "admin-chat" });
@@ -202,7 +274,7 @@ export function adminDashboardScreen(ctx) {
       children.push(button("Email settings", () =>
         ctx.nav.show((c) => adminEmailSettingsScreen(c))));
     }
-    if (store.can("manageSettings")) {
+    if ((store.can("manageSettings") || store.can("manageAnnouncements") || store.can("manageFeatureControl") || store.can("manageExtraControls"))) {
       children.push(el("h3", { text: "Announcements and settings" }));
       children.push(button("Announcements and settings", () =>
         ctx.nav.show((c) => adminSettingsScreen(c))));
@@ -217,7 +289,7 @@ export function adminDashboardScreen(ctx) {
   return node;
 }
 
-export function adminUserListScreen(ctx, category, label) {
+export function adminUserListScreen(ctx, category, label, group = "", value = "") {
   let page = 1, search = "", totalPages = 1, users = [];
   const listBox = el("div", {}, el("p", { text: t("loading") }));
   const pageInfo = el("p", { class: "detail-field", role: "status" });
@@ -227,7 +299,7 @@ export function adminUserListScreen(ctx, category, label) {
   async function load() {
     listBox.replaceChildren(el("p", { text: t("loading") }));
     try {
-      const data = await api.adminUsers({ category, search, page });
+      const data = await api.adminUsers({ category, search, page, group, value });
       const all = (data && (data.users || data.items)) || [];
       users = all.filter((u) => matchesExact(u, search)).slice(0, PAGE_SIZE);
       totalPages = Math.max(1, Number(data && (data.totalPages || data.pages)) || 1);
@@ -262,7 +334,7 @@ export function adminUserListScreen(ctx, category, label) {
       const collected = [];
       for (let p = 1; p <= totalPages; p += 1) {
         announce(`Copying page ${p} ${t("of")} ${totalPages}`);
-        const data = await api.adminUsers({ category, search, page: p });
+        const data = await api.adminUsers({ category, search, page: p, group, value });
         const rows = ((data && (data.users || data.items)) || [])
           .filter((u) => matchesExact(u, search));
         collected.push(...rows);
@@ -301,6 +373,62 @@ export function adminUserListScreen(ctx, category, label) {
   return node;
 }
 
+
+// Members by category / survey (held): only values members
+// actually have, counts in one swipe, new values appear alone.
+export function adminMemberCategoriesScreen(ctx) {
+  const body = el("div", {}, el("p", { text: t("loading") }));
+  const node = el("section", {}, [
+    heading("Members by category"), body,
+    button(t("back"), () => ctx.nav.back()),
+  ]);
+  (async () => {
+    try {
+      const data = await api.adminMemberCategories();
+      const children = [el("p", { class: "detail-field",
+        text: `Total members, ${data.totalMembers || 0}` })];
+      for (const group of data.groups || []) {
+        children.push(button(
+          `${group.selectLabel}, ${(group.options || []).length} choices, ${group.total || 0} members`,
+          () => ctx.nav.show((c) =>
+            adminMemberCategoryOptionsScreen(c, group))));
+      }
+      body.replaceChildren(...children);
+    } catch (e) { body.replaceChildren(errorBox(ctx, e)); }
+  })();
+  return node;
+}
+export function adminMemberCategoryOptionsScreen(ctx, group) {
+  const searchInput = textInput({ type: "search", autocomplete: "off" });
+  const box = el("div");
+  function paint() {
+    const q = searchInput.value.trim().toLowerCase();
+    const children = [];
+    for (const option of group.options || []) {
+      if (q && !String(option.label).toLowerCase().includes(q)) continue;
+      children.push(button(`${option.label}, ${option.count} members`,
+        () => ctx.nav.show((c) => adminUserListScreen(
+          c, "registered", `${option.label} members`,
+          group.key, option.value))));
+    }
+    if (!children.length) {
+      children.push(el("p", { text: q
+        ? "No choice matches that exact search." : "No members yet." }));
+    }
+    box.replaceChildren(...children);
+  }
+  const node = el("section", {}, [
+    heading(group.selectLabel),
+    field(t("search"), searchInput,
+      "Exact search in this list. For example, Pak finds Pakistan."),
+    button(t("search"), paint, { primary: true }),
+    button("Clear search", () => { searchInput.value = ""; paint(); }),
+    el("h3", { text: group.selectLabel }), box,
+    button(t("back"), () => ctx.nav.back()),
+  ]);
+  paint();
+  return node;
+}
 export function adminUserDetailScreen(ctx, user) {
   const status = el("p", { class: "hint", role: "status" });
   const fieldsBox = el("div");
@@ -332,7 +460,8 @@ export function adminUserDetailScreen(ctx, user) {
     children.push(button(`${t("approve")} ${user.name || ""}`.trim(),
       () => act(() => api.adminApprove(user.id), `${t("approve")}. ${user.name || ""}`), { good: true }));
   }
-  if (store.can("blockUsers")) {
+  if (statusOf(user) === "blocked" ? store.can("unblockUsers")
+      : store.can("blockUsers")) {
     if (statusOf(user) === "blocked") {
       children.push(button(`${t("unblock")} ${user.name || ""}`.trim(),
         () => act(() => api.adminBlock(user.id, false), `${t("unblock")}. ${user.name || ""}`)));
@@ -341,7 +470,7 @@ export function adminUserDetailScreen(ctx, user) {
         () => act(() => api.adminBlock(user.id, true), `${t("block")}. ${user.name || ""}`), { danger: true }));
     }
   }
-  if (store.can("chatModeration")) {
+  if ((store.can("chatReply") || store.can("chatModeration") || store.can("reportsModeration"))) {
     let muted = Boolean(user.chatMuted);
     const muteBtn = button("", async () => {
       muteBtn.disabled = true;
@@ -802,7 +931,7 @@ export function adminTeamScreen(ctx) {
     if (temp.value !== temp2.value) { show(t("passwordMismatch"), true); return; }
     addBtn.disabled = true;
     try {
-      const data = await api.adminAddAdmin(email.value.trim(), temp.value, rights.read());
+      const data = await api.adminAddAdmin(email.value.trim(), temp.value, rights.read(), rights.readExtra());
       email.value = ""; temp.value = ""; temp2.value = "";
       show((data && data.message) || t("addAdmin"));
       await load();
@@ -856,11 +985,11 @@ export function adminTeamDetailScreen(ctx, admin) {
   }
 
   // Rights toggles for this admin (owner / manager; server enforces).
-  const rights = permissionCheckboxes(admin.permissions || null);
+  const rights = permissionCheckboxes(admin.permissions || null, admin.extraControlRights || null);
   const saveRightsBtn = button(`Save rights, ${admin.email}`, async () => {
     saveRightsBtn.disabled = true;
     try {
-      const data = await api.adminSetAdminPermissions(admin.id, rights.read());
+      const data = await api.adminSetAdminPermissions(admin.id, rights.read(), rights.readExtra());
       if (data && data.admin) admin.permissions = data.admin.permissions;
       show((data && data.message) || "Rights saved.");
     } catch (e) { show(e.message || t("errorGeneric"), true); }

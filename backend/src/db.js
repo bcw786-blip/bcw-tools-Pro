@@ -339,7 +339,7 @@ export function userSearchFields(u,
     // stored search_text always keeps both (internal column only).
     includeEmail ? u.email : "",
     includeWhatsapp ? u.whatsapp : "",
-    u.status,
+    u.status, u.blocked_at,
     // Gender in English + Urdu, so admin search finds مرد / عورت / دیگر
     // as well as male / female / other.
     u.gender, GENDER_URDU[u.gender] || "",
@@ -437,6 +437,8 @@ export function publicUser(u) {
       language: u.language || "",
     },
     approvedAt: u.approved_at || null,
+    blockedAt: u.blocked_at || null,
+    statusBeforeBlock: u.status_before_block || null,
     // Presence (presence.js): publicUser is only returned to the
     // member themself or to an admin, so the full shape (including
     // the visibility choice) is correct here. Admin copy actions are
@@ -593,7 +595,7 @@ export const FEATURE_KEYS = [
   "tool:tasbih-counter", "tool:unit-currency-converter",
   "tool:zakat-percent-calculator", "tool:age-calculator",
   "tool:password-generator", "tool:stopwatch", "tool:cash-reader",
-  "public-chat", "public-chat-voice", "message-admin-team", "community-whatsapp-groups",
+  "public-chat", "public-chat-voice", "chat-attachments", "message-admin-team", "community-whatsapp-groups",
   "community-youtube-channels", "join-section", "latest-videos",
   "name-change", "better-document-reading",
   // Live Voice Room (voiceroom.js): starts OFF (coming soon) until
@@ -605,7 +607,7 @@ export const FEATURE_KEYS = [
 ];
 export const FEATURE_DEFAULTS = Object.fromEntries(
   FEATURE_KEYS.map((k) => [k,
-    k.startsWith("community-") || k === "live-voice-room" || k === "live-blind-cricket" || k === "tool:cash-reader" || k === "public-chat-voice"
+    k.startsWith("community-") || k === "live-voice-room" || k === "live-blind-cricket" || k === "tool:cash-reader" || k === "public-chat-voice" || k === "chat-attachments"
       ? "off" : "on"]));
 
 export function normalizeFeatureState(value, fallback = "on") {

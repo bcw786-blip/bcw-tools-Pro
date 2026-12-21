@@ -719,8 +719,36 @@ public class MainActivity extends Activity {
             ViewGroup.LayoutParams.WRAP_CONTENT));
         screen.root.setBackgroundColor(Ui.bgColor(this));
         scrollView.setBackgroundColor(Ui.bgColor(this));
+        if (screen.topBackButton != null) {
+            screen.topBackButton.setVisibility(stack.isEmpty()
+                ? View.GONE : View.VISIBLE);
+        }
         Ui.applyTheme(screen.root);
-        setContentView(scrollView);
+        if (screen.bottomBar != null) {
+            // Fixed bottom bar (Public chat / Voice Room): content
+            // scrolls above, edit box + control line stay at the
+            // bottom just above the phone navigation buttons.
+            if (screen.bottomBar.getParent() != null) {
+                ((ViewGroup) screen.bottomBar.getParent())
+                    .removeView(screen.bottomBar);
+            }
+            android.widget.LinearLayout wrap =
+                new android.widget.LinearLayout(this);
+            wrap.setOrientation(
+                android.widget.LinearLayout.VERTICAL);
+            wrap.setBackgroundColor(Ui.bgColor(this));
+            wrap.addView(scrollView,
+                new android.widget.LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            wrap.addView(screen.bottomBar,
+                new android.widget.LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
+            Ui.applyTheme(screen.bottomBar);
+            setContentView(wrap);
+        } else {
+            setContentView(scrollView);
+        }
         scrollView.scrollTo(0, 0);
         screen.headingView.requestFocus();
         screen.headingView.performAccessibilityAction(
@@ -779,6 +807,21 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             pendingPick = null;
             announceCurrent("No file picker found on this phone.");
+        }
+    }
+    /** Android's own contact picker (Attach > Contact): only the
+     *  one contact the member personally chooses is returned; no
+     *  contacts permission and no address-book reading. */
+    void pickContact(UriCallback cb) {
+        pendingPick = cb;
+        try {
+            Intent intent = new Intent(Intent.ACTION_PICK,
+                android.provider.ContactsContract.CommonDataKinds
+                    .Phone.CONTENT_URI);
+            startActivityForResult(intent, REQ_PICK);
+        } catch (Exception e) {
+            pendingPick = null;
+            announceCurrent("No contacts app found on this phone.");
         }
     }
     /** SAF folder picker for the native File Manager. initialUri

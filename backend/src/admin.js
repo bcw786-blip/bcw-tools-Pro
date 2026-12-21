@@ -10,7 +10,7 @@ import {
   ApiError, ok, readBody, normalizeEmail, isValidEmail, cleanString, pick,
   nowIso, pakistanDate, hashPassword, verifyPassword, validatePassword,
   validateRecoveryKey, clientIp, bearerToken, normalizeSearch, timingSafeEqual, sha256Hex,
-  exactSubstringMatch,
+  exactSubstringMatch, companyFromModel,
 } from "./util.js";
 import {
   all, first, run, publicUser, getUserById, createSession, getSession,
@@ -30,10 +30,17 @@ import {
 import { emailStatus, emailDiagnostics, saveBrevoApiKey, saveSenderEmail, sendTestEmail, sendEmail } from "./email.js";
 import {
   presenceOut, touchAdminPresence, ensurePresenceColumns,
+  PRESENCE_ONLINE_SECONDS,
 } from "./presence.js";
 import {
   notifyUserApproval, notifyAppUpdate, notifyTestUpdateToUser, schedulePush, pushStatus,
+  notifyOwnerSecurity,
 } from "./push.js";
+import { featureOpeningNote, FEATURE_NOTE_NAMES } from "./changelog.js";
+import {
+  EXTRA_CONTROL_DEFS, EXTRA_CONTROL_KEYS, getExtraControls,
+  setExtraControls, extraControlDefinitions, cleanExtraControlValue,
+} from "./extracontrols.js";
 
 function adminEmail(env) {
   return normalizeEmail(env.ADMIN_EMAIL || "");
@@ -47,6 +54,15 @@ export const PERMISSION_KEYS = [
   "copyUsers", "viewVisits",
   "markEmailVerified", "manageSettings", "emailSettings", "otaPublish",
   "manageAdmins", "chatModeration", "communityModeration",
+  // Granular rights split from the broad rights above (owner order
+  // 2026-12-21). Every one defaults OFF for a new team admin; the
+  // Owner turns on only what that admin needs. A stored row from
+  // before these keys existed derives each from its old broad
+  // right (see effectivePermissions), so nobody loses work they
+  // were already trusted with until the Owner edits their rights.
+  "profileApprovals", "chatReply", "reportsModeration",
+  "manageAnnouncements", "manageFeatureControl",
+  "manageExtraControls",
   // Live Voice Room (voiceroom.js): five separate rights so the
   // owner can delegate room moderation, events, recording, host
   // grants and room settings independently.
@@ -66,34 +82,30 @@ export const PERMISSION_KEYS = [
   // password. Default OFF; owner always. Only the Owner may
   // give or take this right (see sanitizePermissions).
   "passwordHelp",
+  // Account safety (owner order 2026-12-21): unblocking,
+  // deleting a member account and approving a Gmail change
+  // are separate dangerous rights. All default OFF, owner
+  // always, and only the Owner may give or take them.
+  "unblockUsers", "deleteUsers", "emailChange",
+  // Submit your development (owner order 2026-12-21): holder may
+  // submit feature/code packages for Owner review in a quarantine.
+  // Default OFF; only the Owner may give or take it. It never runs
+  // code live and approval never publishes anything.
+  "submitDevelopment",
+  // Members by category / survey (owner order 2026-12-21):
+  // counts and member lists by country, city, gender, device
+  // and more. Default OFF, owner always, only the Owner may
+  // give or take it; viewUsers is also required, and phone /
+  // email stay governed by their own rights.
+  "memberSurvey",
 ];
-export const DEFAULT_PERMISSIONS = Object.freeze({
-  viewUsers: true, approveUsers: true, blockUsers: true, copyUsers: true,
-  viewVisits: true, markEmailVerified: false, manageSettings: false,
-  emailSettings: false, otaPublish: false, manageAdmins: false,
-  chatModeration: false,
-  // Community: approve WhatsApp groups and YouTube channels.
-  // Default OFF for team admins; owner always has it. A stored
-  // permissions JSON from before this key existed lacks it, and a
-  // missing key means OFF, so existing team admins stay off.
-  communityModeration: false,
-  // Live Voice Room rights: default OFF for team admins; owner
-  // always has all five. Stored permissions JSON written before
-  // these keys existed lacks them, and a missing key means OFF, so
-  // existing team admins stay off until the owner turns each on.
-  voiceRoomModeration: false, voiceRoomEvent: false,
-  voiceRoomRecording: false, voiceRoomHostGrant: false,
-  voiceRoomSettings: false,
-  cricketModeration: false,
-  cricketApprove: false,
-  passwordHelp: false,
-  // Contact privacy: team admins see NO phone/email unless the owner
-  // turns each right on separately. Owner always has both (see
-  // effectivePermissions). A stored permissions JSON written before
-  // these keys existed lacks them, and a missing key means OFF there
-  // too, so existing team admins default to hidden.
-  viewPhone: false, viewEmail: false,
-});
+export const DEFAULT_PERMISSIONS = Object.freeze(
+  // Owner order 2026-12-21: a new team admin starts with NO rights.
+  // The Owner turns each right on deliberately in Admin team,
+  // Rights. Existing stored rows keep exactly what they stored;
+  // only a legacy row with nothing stored falls back to these
+  // defaults, which now means no rights until the Owner sets them.
+  Object.fromEntries(PERMISSION_KEYS.map((k) => [k, false])));
 export function effectivePermissions(admin) {
   if (!admin) return { ...DEFAULT_PERMISSIONS };
   if (admin.role === "owner") {
@@ -107,13 +119,82 @@ export function effectivePermissions(admin) {
   const out = {};
   for (const k of PERMISSION_KEYS) {
     // Stored rights are complete: a missing key means OFF. Only a
-    // legacy row with nothing stored gets the defaults.
+    // legacy row with nothing stored gets the defaults (all off).
     out[k] = stored ? Boolean(stored[k]) : DEFAULT_PERMISSIONS[k];
+  }
+  if (stored) {
+    // Granular rights added 2026-12-21: a row stored before they
+    // existed has no key for them. Derive each from the broad
+    // right it was split from, so an admin already trusted with
+    // the broad right keeps that part of the work. Once the Owner
+    // saves rights from a current client every key is stored and
+    // this derivation no longer applies.
+    const derive = (key, parents) => {
+      if (!(key in stored)) {
+        out[key] = parents.some((parent) => Boolean(stored[parent]));
+      }
+    };
+    derive("profileApprovals", ["approveUsers"]);
+    derive("chatReply", ["chatModeration"]);
+    derive("reportsModeration",
+      ["chatModeration", "voiceRoomModeration"]);
+    derive("manageAnnouncements", ["manageSettings"]);
+    derive("manageFeatureControl", ["manageSettings"]);
+    derive("manageExtraControls", ["manageSettings"]);
   }
   return out;
 }
 export function hasPermission(admin, key) {
   return Boolean(effectivePermissions(admin)[key]);
+}
+
+// Extra controls are delegated in two steps (owner order
+// 2026-12-21): first the manageExtraControls right, then, under
+// it, each individual control on or off for that admin. The
+// individual choices live inside the permissions JSON as
+// extraControlRights, so no new table is needed. A row stored
+// before individual choices existed, whose admin already held
+// the master right, keeps every control until the Owner saves
+// rights again; a new admin starts with every control off.
+export function effectiveExtraControlRights(admin) {
+  const all = (v) => Object.fromEntries(
+    EXTRA_CONTROL_KEYS.map((k) => [k, v]));
+  if (!admin) return all(false);
+  if (admin.role === "owner") return all(true);
+  if (!hasPermission(admin, "manageExtraControls")) return all(false);
+  let stored = null;
+  if (admin.permissions && typeof admin.permissions === "object") {
+    stored = admin.permissions;
+  } else if (typeof admin.permissions === "string"
+      && admin.permissions.trim()) {
+    try { stored = JSON.parse(admin.permissions); } catch { stored = null; }
+  }
+  const chosen = stored && typeof stored.extraControlRights === "object"
+    && !Array.isArray(stored.extraControlRights)
+    ? stored.extraControlRights : null;
+  if (!chosen) return all(true); // legacy master-right holder
+  return Object.fromEntries(EXTRA_CONTROL_KEYS.map(
+    (k) => [k, Boolean(chosen[k])]));
+}
+export function hasExtraControlRight(admin, key) {
+  return Boolean(effectiveExtraControlRights(admin)[key]);
+}
+export function sanitizeExtraControlRights(input, actor, current) {
+  const out = current
+    ? { ...effectiveExtraControlRights(current) }
+    : Object.fromEntries(EXTRA_CONTROL_KEYS.map((k) => [k, false]));
+  // A legacy holder with no stored choices reads as all-on above;
+  // when the Owner now saves an explicit list, that list wins.
+  if (input && typeof input === "object" && !Array.isArray(input)) {
+    for (const k of EXTRA_CONTROL_KEYS) {
+      if (k in input) out[k] = Boolean(input[k]);
+    }
+  }
+  if (actor && actor.role !== "owner") {
+    const mine = effectiveExtraControlRights(actor);
+    for (const k of EXTRA_CONTROL_KEYS) if (!mine[k]) out[k] = false;
+  }
+  return out;
 }
 
 // ---------- User contact privacy (viewPhone / viewEmail) ----------
@@ -173,6 +254,13 @@ export function sanitizePermissions(input, actor, current) {
     out.passwordHelp = current
       ? Boolean(effectivePermissions(current).passwordHelp)
       : false;
+    // Dangerous account rights are Owner-granted only, even
+    // if the non-owner manager personally holds one.
+    for (const k of ["unblockUsers", "deleteUsers", "emailChange",
+      "submitDevelopment", "memberSurvey"]) {
+      out[k] = current
+        ? Boolean(effectivePermissions(current)[k]) : false;
+    }
   }
   return out;
 }
@@ -266,6 +354,7 @@ export function publicAdmin(a) {
     lastSeenAt: [a.last_seen_at, a.linked_last_seen_at]
       .filter(Boolean).sort().pop() || null,
     permissions: effectivePermissions(a),
+    extraControlRights: effectiveExtraControlRights(a),
     // Identity link state (Admin app only; never sent to members).
     identity: {
       linked: Boolean(a.linked_user_id && a.identity_confirmed_at),
@@ -424,6 +513,22 @@ export async function requirePermission(request, env, ...keys) {
   return admin;
 }
 
+/**
+ * Owner alert for a team admin's sensitive action (held audit
+ * 2026-12-21). Best-effort push; the activity log remains the record.
+ * The Owner's own actions never alert the Owner.
+ */
+export async function alertOwnerOfAdminAction(env, actor, message) {
+  if (!actor || actor.role === "owner") return;
+  try {
+    await notifyOwnerSecurity(env, {
+      title: "Admin security",
+      message: `${actor.email}: ${message}`,
+      target: "admin-activity-log",
+    });
+  } catch { /* log entry already written */ }
+}
+
 /** Who am I (used by BCW Admin to show/hide sections by rights). */
 export async function adminMe(request, env) {
   const admin = await requireAdmin(request, env, { allowMustChange: true });
@@ -435,6 +540,7 @@ export async function adminMe(request, env) {
   } catch { /* null = keep periodic checks */ }
   return ok({ admin: publicAdmin(admin), email: admin.email, role: admin.role,
     permissions: effectivePermissions(admin),
+    extraControlRights: effectiveExtraControlRights(admin),
     presence: presenceOut(admin, "self"),
     push,
     mustChangePassword: Boolean(admin.must_change_password) });
@@ -535,6 +641,7 @@ export async function adminLogin(request, env) {
   const mustChange = Boolean(admin.must_change_password);
   return ok({ token, role: admin.role, email: admin.email,
     permissions: effectivePermissions(admin),
+    extraControlRights: effectiveExtraControlRights(admin),
     mustChangePassword: mustChange,
     message: mustChange
       ? "Welcome. Please set your own new password first."
@@ -634,7 +741,13 @@ export async function adminChangePassword(request, env) {
 // on first login they must set their own password before the dashboard.
 
 export async function adminListAdmins(request, env) {
-  await requirePermission(request, env, "manageAdmins");
+  // Owner-only (held audit 2026-12-21): a delegated manageAdmins
+  // holder could add a sock-puppet admin that survives their own
+  // removal, or reset another admin's password and sign in with
+  // that admin's rights (including owner-granted passwordHelp /
+  // cricketApprove). Team management is therefore the Owner's alone;
+  // the manageAdmins right no longer opens it on the server.
+  await requireOwner(request, env);
   const rows = await all(env,
     `SELECT a.*, u.name AS linked_member_name,
        u.status AS linked_member_status, u.email AS linked_member_email,
@@ -646,10 +759,11 @@ export async function adminListAdmins(request, env) {
 }
 
 export async function adminAddAdmin(request, env) {
-  const owner = await requirePermission(request, env, "manageAdmins");
+  const owner = await requireOwner(request, env);
   await rateLimit(env, `admin-add-admin:${clientIp(request)}`, 20, 3600);
   const body = await readBody(request);
   const email = normalizeEmail(pick(body, "email"));
+  const adminName = cleanString(pick(body, "name"), 120);
   const temporaryPassword =
     pick(body, "temporaryPassword", "temporary_password", "password");
   if (!isValidEmail(email)) {
@@ -661,6 +775,9 @@ export async function adminAddAdmin(request, env) {
       "This email is already an admin. Reset their password or enable them instead.");
   }
   const permissions = sanitizePermissions(pick(body, "permissions"), owner);
+  permissions.extraControlRights = sanitizeExtraControlRights(
+    pick(body, "extraControlRights")
+      ?? pick(body, "permissions")?.extraControlRights, owner);
   const id = crypto.randomUUID();
   await run(env,
     `INSERT INTO admins
@@ -688,7 +805,7 @@ async function loadTeamAdmin(env, id) {
 }
 
 export async function adminResetAdminPassword(request, env, id) {
-  const actor = await requirePermission(request, env, "manageAdmins");
+  const actor = await requireOwner(request, env);
   await rateLimit(env, `admin-reset-admin:${clientIp(request)}`, 20, 3600);
   const target = await loadTeamAdmin(env, id);
   if (actor.id === target.id) {
@@ -709,7 +826,7 @@ export async function adminResetAdminPassword(request, env, id) {
 }
 
 export async function adminSetAdminStatus(request, env, id, status) {
-  const actor = await requirePermission(request, env, "manageAdmins");
+  const actor = await requireOwner(request, env);
   const target = await loadTeamAdmin(env, id);
   if (actor.id === target.id) {
     throw new ApiError(403, "self_protected", "You cannot disable or enable yourself.");
@@ -736,7 +853,7 @@ export function adminEnableAdmin(request, env, id) {
 }
 
 export async function adminRemoveAdmin(request, env, id) {
-  const actor = await requirePermission(request, env, "manageAdmins");
+  const actor = await requireOwner(request, env);
   const target = await loadTeamAdmin(env, id);
   if (actor.id === target.id) {
     throw new ApiError(403, "self_protected", "You cannot remove yourself.");
@@ -748,10 +865,9 @@ export async function adminRemoveAdmin(request, env, id) {
     message: `Admin removed: ${target.email}.` });
 }
 
-/** Edit one team admin's rights (owner, or a manager who cannot grant
- *  rights they do not hold and can never edit their own rights). */
+/** Edit one team admin's rights (Owner only; see adminListAdmins). */
 export async function adminSetAdminPermissions(request, env, id) {
-  const actor = await requirePermission(request, env, "manageAdmins");
+  const actor = await requireOwner(request, env);
   const target = await loadTeamAdmin(env, id); // owner target -> 403
   if (actor.id === target.id) {
     throw new ApiError(403, "self_protected",
@@ -759,11 +875,17 @@ export async function adminSetAdminPermissions(request, env, id) {
   }
   const body = await readBody(request);
   const permissions = sanitizePermissions(pick(body, "permissions") ?? body, actor, target);
+  permissions.extraControlRights = sanitizeExtraControlRights(
+    pick(body, "extraControlRights")
+      ?? pick(body, "permissions")?.extraControlRights
+      ?? body.extraControlRights, actor, target);
   await run(env, "UPDATE admins SET permissions = ? WHERE id = ?",
     JSON.stringify(permissions), target.id);
   const on = PERMISSION_KEYS.filter((k) => permissions[k]).join(", ") || "none";
+  const extraOn = EXTRA_CONTROL_KEYS
+    .filter((k) => permissions.extraControlRights[k]).join(", ") || "none";
   await logSecurityEvent(env, "admin_permissions_changed",
-    `${target.email} rights: ${on} (by ${actor.email})`, clientIp(request));
+    `${target.email} rights: ${on}; extra controls: ${extraOn} (by ${actor.email})`, clientIp(request));
   return ok({ admin: publicAdmin(await getAdminById(env, target.id)),
     message: `Rights saved for ${target.email}.` });
 }
@@ -955,7 +1077,8 @@ export async function adminUnlinkIdentity(request, env, id) {
 // are pruned when the owner opens the log (sensible retention).
 const ACTIVITY_TYPES = [
   "admin_login", "admin_login_failed", "admin_added",
-  "admin_removed", "admin_permissions_changed",
+  "admin_removed", "admin_disabled", "admin_enabled",
+  "admin_permissions_changed",
   "admin_role_changed", "admin_password_reset_by_owner",
   "admin_identity_linked", "admin_tag_shown", "admin_tag_hidden",
   "admin_identity_unlinked", "user_approve", "user_block",
@@ -965,7 +1088,8 @@ const ACTIVITY_TYPES = [
   "community_approved", "community_rejected", "community_removed",
   "community_members_set", "community_mode_changed",
   "feature_states_changed", "allow_vpn_changed",
-  "announcement_settings_changed", "brevo_key_saved",
+  "announcement_settings_changed", "extra_controls_changed",
+  "brevo_key_saved",
   "brevo_sender_saved", "chat_admin_reply", "chat_admin_voice_reply",
   "chat_message_deleted", "chat_public_cleared", "chat_user_muted",
   "chat_user_unmuted", "chat_thread_message_deleted",
@@ -975,6 +1099,23 @@ const ACTIVITY_TYPES = [
   "admin_activity_log_cleared",
   "password_help_requested", "password_help_approved",
   "password_help_rejected", "password_help_used",
+  // Held audit 2026-12-21: these sensitive actions were logged but
+  // never shown in the Owner's log (missing from this list).
+  "update_stage_all", "update_stage_testers",
+  "update_tester_added", "update_tester_removed",
+  "ota_version_published", "admin_password_changed",
+  "admin_password_reset", "admin_recovery_key_changed",
+  "community_rechecked", "tool_visibility_changed",
+  "account_deleted_by_admin", "account_deleted_by_member",
+  "email_change_requested", "email_change_approved",
+  "email_change_rejected", "email_change_completed",
+  "email_change_code_resent", "email_change_cancelled",
+  "development_submission_started", "development_submission_sent",
+  "development_file_downloaded",
+  "development_submission_approved_for_review",
+  "development_submission_rejected",
+  "development_submission_deleted", "development_tool_opened",
+  "development_project_deleted",
 ];
 export async function adminClearActivityLog(request, env) {
   const owner = await requireOwner(request, env);
@@ -1000,6 +1141,8 @@ const ACTIVITY_LABELS = {
   admin_login_failed: "Admin sign-in failed",
   admin_added: "Admin added",
   admin_removed: "Admin removed",
+  admin_disabled: "Admin disabled",
+  admin_enabled: "Admin enabled",
   admin_permissions_changed: "Admin rights changed",
   admin_role_changed: "Admin role changed",
   admin_password_reset_by_owner: "Admin password reset by owner",
@@ -1023,6 +1166,7 @@ const ACTIVITY_LABELS = {
   feature_states_changed: "Feature control changed",
   allow_vpn_changed: "VPN allowance changed",
   announcement_settings_changed: "Announcement settings changed",
+  extra_controls_changed: "Extra controls changed",
   brevo_key_saved: "Email sending key saved",
   brevo_sender_saved: "Email sender saved",
   chat_admin_reply: "Admin replied to a member",
@@ -1044,6 +1188,33 @@ const ACTIVITY_LABELS = {
   password_help_approved: "Temporary password given",
   password_help_rejected: "Password help rejected",
   password_help_used: "New password set after temporary password",
+  update_stage_all: "Update made public",
+  update_stage_testers: "Update kept for testers only",
+  update_tester_added: "Update tester added",
+  update_tester_removed: "Update tester removed",
+  ota_version_published: "App update published",
+  admin_password_changed: "Admin password changed",
+  admin_password_reset: "Admin password reset with recovery key",
+  admin_recovery_key_changed: "Admin recovery key changed",
+  community_rechecked: "Community link rechecked",
+  tool_visibility_changed: "Tool visibility changed",
+  account_deleted_by_admin: "Member account deleted by Admin",
+  account_deleted_by_member: "Member deleted own account",
+  email_change_requested: "Gmail change requested",
+  email_change_approved: "Gmail change approved",
+  email_change_rejected: "Gmail change rejected",
+  email_change_completed: "Gmail changed",
+  email_change_code_resent: "Gmail change code resent",
+  email_change_cancelled: "Gmail change cancelled",
+  development_submission_started: "Development submission started",
+  development_submission_sent: "Development submitted for review",
+  development_file_downloaded: "Development file downloaded by Owner",
+  development_submission_approved_for_review:
+    "Development accepted for review only",
+  development_submission_rejected: "Development submission rejected",
+  development_submission_deleted: "Development submission deleted",
+  development_tool_opened: "Coding tool opened",
+  development_project_deleted: "Coding tool project deleted",
 };
 function humanActivity(type, detail, memberName) {
   let text = String(detail || "");
@@ -1165,11 +1336,20 @@ export async function adminStats(request, env) {
   const [profileCounts, pendingCommunity, unreadMessageReports,
       unreadVoiceRoomReports, pendingEventRequests,
       pendingCricketRequests] = await Promise.all([
-    (await import("./profile.js")).pendingProfileApprovalCounts(env),
-    (await import("./community.js")).pendingCommunityCounts(env),
-    safe(async () => (await import("./chat.js")).unreadReportCount(env)),
-    safe(async () => (await import("./voiceroom.js"))
-      .unreadVoiceRoomReportCount(env)),
+    hasPermission(me, "profileApprovals")
+      ? (await import("./profile.js")).pendingProfileApprovalCounts(env)
+      : Promise.resolve({ total: 0, withNameChange: 0 }),
+    hasPermission(me, "communityModeration")
+      ? (await import("./community.js")).pendingCommunityCounts(env)
+      : Promise.resolve({ whatsapp_group: 0, youtube_channel: 0, total: 0 }),
+    hasPermission(me, "reportsModeration")
+      ? safe(async () => (await import("./chat.js")).unreadReportCount(env))
+      : Promise.resolve(0),
+    hasPermission(me, "reportsModeration")
+      || hasPermission(me, "voiceRoomModeration")
+      ? safe(async () => (await import("./voiceroom.js"))
+          .unreadVoiceRoomReportCount(env))
+      : Promise.resolve(0),
     safe(async () => (await import("./voiceroom.js"))
       .pendingEventRequestCount(env)),
     // No cricketApprove right = requests do not exist for this
@@ -1182,6 +1362,20 @@ export async function adminStats(request, env) {
   const pendingPasswordHelp = hasPermission(me, "passwordHelp")
     ? await safe(async () => (await import("./passwordhelp.js"))
         .pendingPasswordHelpCount(env))
+    : 0;
+  const pendingEmailChange = hasPermission(me, "emailChange")
+    ? await safe(async () => (await import("./accounts.js"))
+        .pendingEmailChangeCount(env))
+    : 0;
+  const pendingDevelopment = hasPermission(me, "submitDevelopment")
+    ? await safe(async () => {
+        const dev = await import("./development.js");
+        await dev.ensureDevelopmentTables(env);
+        const row = me.role === "owner"
+          ? await first(env, "SELECT COUNT(*) AS n FROM dev_submissions WHERE status = 'pending'")
+          : await first(env, "SELECT COUNT(*) AS n FROM dev_submissions WHERE status = 'pending' AND admin_id = ?", me.id);
+        return Number(row?.n || 0);
+      })
     : 0;
   const pendingProfileApprovals = profileCounts.total;
   const pendingNameChanges = profileCounts.withNameChange;
@@ -1219,10 +1413,13 @@ export async function adminStats(request, env) {
     pendingEventRequests,
     pendingCricketRequests,
     pendingPasswordHelp,
+    pendingEmailChange,
+    pendingDevelopment,
     // Hub total excludes waiting new users (own Users section).
     pendingApprovalsTotal: pendingProfileApprovals
       + pendingCommunity.total + pendingEventRequests
-      + pendingCricketRequests + pendingPasswordHelp,
+      + pendingCricketRequests + pendingPasswordHelp
+      + pendingEmailChange,
     approvalsHub: {
       profileApprovals: pendingProfileApprovals,
       whatsappGroups: pendingCommunity.whatsapp_group,
@@ -1230,9 +1427,10 @@ export async function adminStats(request, env) {
       eventRequests: pendingEventRequests,
       cricketRequests: pendingCricketRequests,
       passwordHelp: pendingPasswordHelp,
+      emailChange: pendingEmailChange,
       total: pendingProfileApprovals + pendingCommunity.total
         + pendingEventRequests + pendingCricketRequests
-        + pendingPasswordHelp,
+        + pendingPasswordHelp + pendingEmailChange,
     },
     email: hasPermission(me, "emailSettings") ? await emailStatus(env) : null,
   });
@@ -1311,7 +1509,207 @@ export async function adminUserDetail(request, env, userId) {
   const user = await getUserById(env, userId);
   if (!user) throw new ApiError(404, "user_not_found", "User not found.");
   const [full] = await enrichUsers(env, [user], admin);
-  return ok({ user: full });
+  // Blocked history for this member (owner order 2026-12-21):
+  // latest block/unblock events, newest first. The Blocked
+  // users list itself keeps the same exact search as every
+  // other user list; this gives the history inside the member.
+  let blockHistory = [];
+  try {
+    const events = await all(env,
+      `SELECT type, detail, created_at FROM security_events
+        WHERE user_id = ? AND type IN ('user_block', 'user_unblock')
+        ORDER BY created_at DESC, id DESC LIMIT 20`, userId);
+    blockHistory = events.map((e) => ({
+      action: e.type === "user_block" ? "blocked" : "unblocked",
+      detail: String(e.detail || ""),
+      createdAt: e.created_at,
+    }));
+  } catch { /* history is best-effort; detail still opens */ }
+  return ok({ user: { ...full, blockHistory } });
+}
+
+// ---------- Members by category / survey ----------
+// Owner order 2026-12-21: Admin panel survey. Select country
+// lists only countries members actually come from, with counts;
+// a member from a new country adds that country by itself
+// because the list is built from the members table every time,
+// never from a fixed list. Same for status, gender, city,
+// device company/model, Android version, app version, joined
+// month, online state, language and email verified.
+// Rights: memberSurvey (default off, Owner-granted only) AND
+// viewUsers are both required. Phone/email in the member lists
+// stay masked by viewPhone/viewEmail exactly as elsewhere.
+export const MEMBER_CATEGORY_GROUPS = [
+  { key: "country", label: "Country", selectLabel: "Select country" },
+  { key: "status", label: "Status", selectLabel: "Select status" },
+  { key: "gender", label: "Gender", selectLabel: "Select gender" },
+  { key: "city", label: "City", selectLabel: "Select city" },
+  { key: "deviceCompany", label: "Device company",
+    selectLabel: "Select device company" },
+  { key: "deviceModel", label: "Device model",
+    selectLabel: "Select device model" },
+  { key: "androidVersion", label: "Android version",
+    selectLabel: "Select Android version" },
+  { key: "appVersion", label: "App version",
+    selectLabel: "Select app version" },
+  { key: "joined", label: "Joined month",
+    selectLabel: "Select joined month" },
+  { key: "online", label: "Online now", selectLabel: "Select online state" },
+  { key: "language", label: "App language",
+    selectLabel: "Select app language" },
+  { key: "emailVerified", label: "Email verified",
+    selectLabel: "Select email verified" },
+];
+const MEMBER_CATEGORY_KEYS = new Set(
+  MEMBER_CATEGORY_GROUPS.map((g) => g.key));
+const MONTH_NAMES = ["January", "February", "March", "April", "May",
+  "June", "July", "August", "September", "October", "November",
+  "December"];
+function cleanCatText(value) {
+  return String(value ?? "").replace(/\s+/g, " ").trim();
+}
+/** { value, label } of one member in one category group. */
+export function memberCategoryValue(user, group, admin = null,
+    nowMs = Date.now()) {
+  const unknown = (label) => ({ value: "unknown", label });
+  switch (group) {
+    case "country": {
+      const c = resolveCountry({
+        connectionCode: user.last_country, whatsapp: user.whatsapp,
+      });
+      return c.code ? { value: c.code, label: c.name }
+        : unknown("Country not known yet");
+    }
+    case "status": {
+      const v = cleanCatText(user.status).toLowerCase() || "waiting";
+      const labels = { approved: "Approved",
+        waiting: "Waiting for approval", blocked: "Blocked",
+        unverified: "Email not verified" };
+      return { value: v, label: labels[v] || v };
+    }
+    case "gender": {
+      const v = cleanCatText(user.gender).toLowerCase();
+      const labels = { male: "Male, مرد", female: "Female, عورت",
+        other: "Other, دیگر" };
+      return labels[v] ? { value: v, label: labels[v] }
+        : unknown("Gender not given");
+    }
+    case "city": {
+      const city = cleanCatText(user.user_city)
+        || cleanCatText(user.gps_city) || cleanCatText(user.last_city);
+      return city ? { value: city.toLowerCase(), label: city }
+        : unknown("City not known yet");
+    }
+    case "deviceCompany": {
+      const company = cleanCatText(user.device_company)
+        || cleanCatText(companyFromModel(user.device_name));
+      return company
+        ? { value: company.toLowerCase(), label: company }
+        : unknown("Device company not known yet");
+    }
+    case "deviceModel": {
+      const model = cleanCatText(user.device_name);
+      return model ? { value: model.toLowerCase(), label: model }
+        : unknown("Device model not known yet");
+    }
+    case "androidVersion": {
+      const v = cleanCatText(user.os_version)
+        || ((cleanCatText(user.os).match(/Android\s+([\d.]+)/i) || [])[1] || "");
+      return v ? { value: v, label: `Android ${v}` }
+        : unknown("Android version not known yet");
+    }
+    case "appVersion": {
+      const v = cleanCatText(user.app_version);
+      return v ? { value: v, label: `App version ${v}` }
+        : unknown("App version not known yet");
+    }
+    case "joined": {
+      const t = Date.parse(user.created_at || "");
+      if (!Number.isFinite(t)) return unknown("Joined date not known");
+      // Pakistan date, like Registered today elsewhere.
+      const d = new Date(t + 5 * 3600 * 1000);
+      const value = `${d.getUTCFullYear()}-${
+        String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+      return { value,
+        label: `${MONTH_NAMES[d.getUTCMonth()]} ${d.getUTCFullYear()}` };
+    }
+    case "online": {
+      // A member who hid presence from everyone is not put in
+      // Online/Offline for a team admin; the Owner still sees
+      // the real state (operational need, as in user detail).
+      if (admin && admin.role !== "owner"
+          && cleanCatText(user.presence_visibility).toLowerCase()
+            === "nobody") {
+        return { value: "hidden", label: "Presence hidden" };
+      }
+      const t = Date.parse(user.last_seen_at || "");
+      if (!Number.isFinite(t)) {
+        return unknown("Online state not known yet");
+      }
+      return nowMs - t <= PRESENCE_ONLINE_SECONDS * 1000
+        ? { value: "online", label: "Online now" }
+        : { value: "offline", label: "Offline" };
+    }
+    case "language": {
+      const v = cleanCatText(user.language);
+      return v ? { value: v.toLowerCase(), label: v }
+        : unknown("App language not known yet");
+    }
+    case "emailVerified":
+      return user.email_verified_at
+        ? { value: "yes", label: "Email verified" }
+        : { value: "no", label: "Email not verified" };
+    default:
+      return unknown("Not known");
+  }
+}
+/** Survey groups with counts, built from the members themselves. */
+export function buildMemberCategories(users, admin = null,
+    nowMs = Date.now()) {
+  return MEMBER_CATEGORY_GROUPS.map((group) => {
+    const byValue = new Map();
+    for (const user of users) {
+      const { value, label } = memberCategoryValue(
+        user, group.key, admin, nowMs);
+      const row = byValue.get(value) || { value, label, count: 0 };
+      row.count += 1;
+      byValue.set(value, row);
+    }
+    const options = [...byValue.values()].sort((a, b) => {
+      if (group.key === "joined" && a.value !== "unknown"
+          && b.value !== "unknown") {
+        return b.value.localeCompare(a.value); // newest month first
+      }
+      const rank = (o) => (o.value === "unknown" ? 1 : 0);
+      return rank(a) - rank(b) || b.count - a.count
+        || a.label.localeCompare(b.label);
+    });
+    return { ...group, total: users.length, options };
+  });
+}
+async function requireMemberSurvey(request, env) {
+  const admin = await requirePermission(request, env, "viewUsers");
+  if (admin.role !== "owner" && !hasPermission(admin, "memberSurvey")) {
+    throw new ApiError(403, "permission_denied",
+      "You do not have permission for Members by category. "
+      + "Ask the owner to turn it on in Admin team, Rights.");
+  }
+  return admin;
+}
+async function memberCategoryRows(env) {
+  await ensureUsersGenderColumn(env);
+  await ensureUsersApprovalBlockedColumn(env);
+  await ensureUsersProfileColumns(env);
+  await ensurePresenceColumns(env);
+  return all(env, "SELECT * FROM users ORDER BY created_at DESC");
+}
+export async function adminMemberCategories(request, env) {
+  const admin = await requireMemberSurvey(request, env);
+  const users = await memberCategoryRows(env);
+  return ok({
+    totalMembers: users.length,
+    groups: buildMemberCategories(users, admin),
+  });
 }
 
 export async function adminUsers(request, env, url) {
@@ -1333,6 +1731,40 @@ export async function adminUsers(request, env, url) {
   const search = normalizeSearch(url.searchParams.get("search") || "");
   const page = Math.max(1, Number.parseInt(url.searchParams.get("page") || "1", 10) || 1);
   const pageSize = 20;
+  // Members by category / survey list: ?group=country&value=PK.
+  // Same member rows, masking and exact search as every list;
+  // the extra memberSurvey right is required on top of viewUsers.
+  const group = (url.searchParams.get("group") || "").trim();
+  if (group) {
+    if (!MEMBER_CATEGORY_KEYS.has(group)) {
+      throw new ApiError(400, "group_invalid",
+        "Unknown member category.");
+    }
+    if (admin.role !== "owner" && !perms.memberSurvey) {
+      throw new ApiError(403, "permission_denied",
+        "You do not have permission for Members by category. "
+        + "Ask the owner to turn it on in Admin team, Rights.");
+    }
+    const value = url.searchParams.get("value") || "";
+    const nowMs = Date.now();
+    let matched = (await memberCategoryRows(env)).filter((u) =>
+      memberCategoryValue(u, group, admin, nowMs).value === value);
+    if (search) {
+      matched = matched.filter((u) => exactSubstringMatch(
+        userSearchFields(u, {
+          includeEmail: perms.viewEmail,
+          includeWhatsapp: perms.viewPhone,
+        }), search));
+    }
+    const total = matched.length;
+    const rows = matched.slice((page - 1) * pageSize,
+      page * pageSize);
+    return ok({
+      users: await enrichUsers(env, rows, admin),
+      category, group, value, search, page, pageSize, total,
+      totalPages: Math.max(1, Math.ceil(total / pageSize)),
+    });
+  }
 
   const where = [];
   const params = [];
@@ -1377,7 +1809,7 @@ export async function adminUsers(request, env, url) {
       "id", "name",
       ...(perms.viewEmail ? ["email"] : []),
       ...(perms.viewPhone ? ["whatsapp"] : []),
-      "status", "gender", "qualification", "about_me", "hobbies",
+      "status", "blocked_at", "gender", "qualification", "about_me", "hobbies",
       "user_city", "profile_fields",
       `CASE gender WHEN 'male' THEN 'مرد' WHEN 'female' THEN 'عورت'
          WHEN 'other' THEN 'دیگر' ELSE '' END`,
@@ -1416,9 +1848,22 @@ export async function adminUsers(request, env, url) {
 
 async function setUserStatus(request, env, userId, action, ctx) {
   const actor = await requirePermission(request, env,
-    action === "approve" ? "approveUsers" : "blockUsers");
+    action === "approve" ? "approveUsers"
+      : action === "unblock" ? "unblockUsers" : "blockUsers");
   const user = await getUserById(env, userId);
   if (!user) throw new ApiError(404, "user_not_found", "User not found.");
+  if (action !== "approve" && actor.role !== "owner") {
+    // A team admin must not block/unblock the Owner's or another
+    // admin's linked member account (held audit 2026-12-21).
+    await ensureAdminsTable(env);
+    const linked = await first(env,
+      "SELECT role FROM admins WHERE linked_user_id = ? AND status = 'active'",
+      userId).catch(() => null);
+    if (linked) {
+      throw new ApiError(403, "admin_protected",
+        "This member account belongs to the admin team. Only the owner can block or unblock it.");
+    }
+  }
   const now = nowIso();
   if (action === "approve") {
     // Admin approval also marks the email verified (manual override).
@@ -1445,6 +1890,10 @@ async function setUserStatus(request, env, userId, action, ctx) {
     buildSearchText(userSearchFields(fresh)), userId);
   await logSecurityEvent(env, `user_${action}`,
     `${user.email} by ${actor.email}`, clientIp(request), userId);
+  if (action !== "approve") {
+    await alertOwnerOfAdminAction(env, actor,
+      `${action === "block" ? "blocked" : "unblocked"} member ${user.name || user.email}`);
+  }
   if (action === "approve") {
     await schedulePush(ctx, notifyUserApproval(env, {
       userId,
@@ -1648,11 +2097,14 @@ export async function adminVisits(request, env, url) {
 // ---------- Settings / email / OTA publishing ----------
 
 export async function adminGetSettings(request, env) {
-  const actor = await requirePermission(request, env, "manageSettings", "emailSettings");
+  const actor = await requirePermission(request, env, "manageSettings",
+    "manageAnnouncements", "manageFeatureControl",
+    "manageExtraControls", "emailSettings");
   // One batched settings read + parallel extras. This endpoint
   // used to run ~15-20 sequential database round-trips, which on
   // mobile data felt like the server kept disconnecting.
-  const [map, email, communityModes, featureStates, featureTesterAccess, owner] =
+  const [map, email, communityModes, featureStates, featureTesterAccess,
+      owner, extraControls] =
     await Promise.all([
       getSettingsMap(env, ["announcement", "announcement_title",
         "announcement_body", "email_verification_enabled",
@@ -1662,6 +2114,7 @@ export async function adminGetSettings(request, env) {
       getFeatureStates(env),
       getFeatureTesterAccess(env),
       getOwner(env),
+      getExtraControls(env),
     ]);
   const announcementTitle = map.announcement_title || "";
   const announcementBody = map.announcement_body || "";
@@ -1686,26 +2139,76 @@ export async function adminGetSettings(request, env) {
     toolVisibility: parseJson(map.tool_visibility, {}),
     featureStates,
     featureTesterAccess,
+    extraControls,
+    extraControlDefinitions: extraControlDefinitions(),
+    extraControlRights: effectiveExtraControlRights(actor),
     email: hasPermission(actor, "emailSettings") ? email : null, // status only; key never returned
     recoveryKeySet: Boolean(owner?.recovery_key_hash),
     appVersion: parseJson(map.app_version, null),
   });
 }
 
-export async function adminSetSettings(request, env) {
-  const actor = await requirePermission(request, env, "manageSettings", "emailSettings");
+export async function adminSetSettings(request, env, ctx) {
+  const actor = await requirePermission(request, env, "manageSettings",
+    "manageAnnouncements", "manageFeatureControl",
+    "manageExtraControls", "emailSettings");
   const body = await readBody(request);
+  // Each field group follows its own granular right (owner order
+  // 2026-12-21). All checks run before any write, so a denied
+  // part never leaves a half-saved settings change behind.
+  const deny = (what) => {
+    throw new ApiError(403, "permission_denied",
+      `You do not have permission for ${what}. Ask the owner.`);
+  };
+  if (["announcement", "announcementTitle", "announcementBody"]
+        .some((k) => body[k] !== undefined)
+      && !hasPermission(actor, "manageAnnouncements")) {
+    deny("announcements");
+  }
+  if (["communityWhatsappMode", "community_whatsapp_mode",
+        "communityYoutubeMode", "community_youtube_mode",
+        "toolVisibility", "tool_visibility", "tools",
+        "featureStates", "feature_states", "featureTesterAccess"]
+        .some((k) => body[k] !== undefined)
+      && !hasPermission(actor, "manageFeatureControl")) {
+    deny("feature control");
+  }
+  let extraChanged = {};
+  if (body.extraControls !== undefined) {
+    if (!hasPermission(actor, "manageExtraControls")) {
+      deny("extra controls");
+    }
+    const input = body.extraControls;
+    if (!input || typeof input !== "object" || Array.isArray(input)) {
+      throw new ApiError(400, "extra_controls_invalid",
+        "Extra controls must be sent as named values.");
+    }
+    const current = await getExtraControls(env);
+    for (const [key, value] of Object.entries(input)) {
+      const clean = cleanExtraControlValue(key, value);
+      if (clean === undefined) {
+        const def = EXTRA_CONTROL_DEFS.find((d) => d.key === key);
+        throw new ApiError(400, "extra_controls_invalid",
+          def ? `${def.label} has a value that is not allowed.`
+            : "One extra control name is not known.");
+      }
+      if (current[key] !== clean) {
+        if (!hasExtraControlRight(actor, key)) {
+          const def = EXTRA_CONTROL_DEFS.find((d) => d.key === key);
+          deny(`the extra control: ${def ? def.label : key}`);
+        }
+        extraChanged[key] = clean;
+      }
+    }
+  }
   const wantsSettings = ["announcement", "announcementTitle", "announcementBody",
     "emailVerificationEnabled", "allowVpn", "allow_vpn",
     "communityWhatsappMode", "community_whatsapp_mode",
     "communityYoutubeMode", "community_youtube_mode",
     "toolVisibility", "tool_visibility", "tools",
-    "featureStates", "feature_states", "featureTesterAccess"]
+    "featureStates", "feature_states", "featureTesterAccess",
+    "extraControls"]
     .some((k) => body[k] !== undefined);
-  if (wantsSettings && !hasPermission(actor, "manageSettings")) {
-    throw new ApiError(403, "permission_denied",
-      "You do not have permission for announcements and settings. Ask the owner.");
-  }
   const brevoKeyEarly = pick(body, "brevoApiKey", "brevo_api_key");
   if (typeof brevoKeyEarly === "string" && brevoKeyEarly.trim() &&
       !hasPermission(actor, "emailSettings")) {
@@ -1726,11 +2229,22 @@ export async function adminSetSettings(request, env) {
     const text = cleanString(body.announcementBody ?? await getSetting(env, "announcement_body", ""), 2000);
     await setSetting(env, "announcement", [title, text].filter(Boolean).join("\n"));
   }
+  if (body.emailVerificationEnabled !== undefined
+      && actor.role !== "owner") {
+    // Turning verification off lets anyone register unverified:
+    // Owner only (held audit 2026-12-21).
+    throw new ApiError(403, "owner_only",
+      "Only the owner can change email verification.");
+  }
   if (body.emailVerificationEnabled !== undefined) {
     await setSetting(env, "email_verification_enabled",
       body.emailVerificationEnabled ? "1" : "0");
   }
   const allowVpnInput = body.allowVpn !== undefined ? body.allowVpn : body.allow_vpn;
+  if (allowVpnInput !== undefined && actor.role !== "owner") {
+    throw new ApiError(403, "owner_only",
+      "Only the owner can change the VPN allowance.");
+  }
   if (allowVpnInput !== undefined) {
     const on = allowVpnInput === true || allowVpnInput === 1 ||
       ["1", "true", "yes", "on"].includes(String(allowVpnInput).trim().toLowerCase());
@@ -1776,7 +2290,48 @@ export async function adminSetSettings(request, env) {
           + "tool or feature. Off shows coming soon, hidden removes it.");
       }
     }
+    const beforeStates = await getFeatureStates(env);
     await setFeatureStates(env, featureInput);
+    // Feature opening note (owner 2026-12-21): turning a feature On
+    // announces the improvements made while it was closed, built
+    // from its tagged changelog parts people have not been told yet
+    // (feature_note_announced marks the seq already announced), so
+    // the old update is never sent again. The note is served ahead
+    // of the owner's announcement for 14 days while the feature
+    // stays On (index.js publicSettings), and a push goes out.
+    try {
+      const opened = Object.entries(featureInput)
+        .filter(([key, value]) =>
+          String(value).trim().toLowerCase() === "on"
+          && beforeStates[key] !== "on"
+          && FEATURE_NOTE_NAMES[key])
+        .map(([key]) => key);
+      if (opened.length) {
+        const announced = await getJsonSetting(
+          env, "feature_note_announced", {});
+        const notes = await getJsonSetting(
+          env, "feature_opening_notes", {});
+        const nextAnnounced = { ...(announced || {}) };
+        const nextNotes = { ...(notes || {}) };
+        for (const key of opened) {
+          const note = featureOpeningNote(
+            key, Number(nextAnnounced[key]) || 0);
+          if (!note) continue;
+          nextNotes[key] = { text: note.text, textUr: note.textUr,
+            at: nowIso() };
+          nextAnnounced[key] = note.seq;
+          await schedulePush(ctx, notifyAppUpdate(env, {
+            app: "public",
+            title: `${FEATURE_NOTE_NAMES[key][0]} is now open`,
+            message: note.text,
+          }));
+        }
+        await setSetting(env, "feature_opening_notes",
+          JSON.stringify(nextNotes));
+        await setSetting(env, "feature_note_announced",
+          JSON.stringify(nextAnnounced));
+      }
+    } catch { /* opening note is best-effort; the toggle stands */ }
     await logSecurityEvent(env, "feature_states_changed",
       Object.entries(featureInput).map(([k, v]) => `${k}=${v}`).join(", ")
         .slice(0, 400) + ` by ${actor.email}`, clientIp(request));
@@ -1802,6 +2357,14 @@ export async function adminSetSettings(request, env) {
         .join(", ").slice(0, 400) + ` by ${actor.email}`,
       clientIp(request));
   }
+  if (Object.keys(extraChanged).length) {
+    await setExtraControls(env, extraChanged);
+    await logSecurityEvent(env, "extra_controls_changed",
+      Object.entries(extraChanged).map(([k, v]) =>
+        `${k}=${typeof v === "string" && v.length > 40
+          ? v.slice(0, 40) + "..." : v}`).join(", ").slice(0, 400)
+        + ` by ${actor.email}`, clientIp(request));
+  }
   // A Brevo key typed in settings is stored encrypted (see email.js).
   // An empty field must never erase the saved key.
   const brevoKey = pick(body, "brevoApiKey", "brevo_api_key");
@@ -1826,6 +2389,14 @@ export async function adminSetSettings(request, env) {
       clean[cleanString(k, 80)] = Boolean(v);
     }
     await setSetting(env, "tool_visibility", JSON.stringify(clean));
+    await logSecurityEvent(env, "tool_visibility_changed",
+      `by ${actor.email}`, clientIp(request));
+  }
+  if (wantsSettings) {
+    await alertOwnerOfAdminAction(env, actor,
+      Object.keys(extraChanged).length
+        ? "changed extra controls"
+        : "changed announcements, feature control or settings");
   }
   return adminGetSettings(request, env);
 }
@@ -1836,7 +2407,7 @@ export async function adminSetSettings(request, env) {
 // in D1 (see email.js), never returned, and an empty field never erases it.
 
 export async function adminGetEmailSettings(request, env) {
-  await requirePermission(request, env, "emailSettings");
+  await requireOwner(request, env);
   const email = await emailStatus(env);
   return ok({
     email,
@@ -1847,7 +2418,7 @@ export async function adminGetEmailSettings(request, env) {
 }
 
 export async function adminSaveEmailSettings(request, env) {
-  await requirePermission(request, env, "emailSettings");
+  await requireOwner(request, env);
   await rateLimit(env, `admin-email-settings:${clientIp(request)}`, 20, 3600);
   const body = await readBody(request);
   const brevoKey = pick(body, "brevoApiKey", "brevo_api_key", "apiKey", "key");
@@ -1877,11 +2448,17 @@ export async function adminSaveEmailSettings(request, env) {
 }
 
 export async function adminTestEmail(request, env) {
-  await requirePermission(request, env, "emailSettings");
+  await requireOwner(request, env);
   await rateLimit(env, `admin-test-email:${clientIp(request)}`, 10, 3600);
   const body = await readBody(request).catch(() => ({}));
   const to = normalizeEmail(pick(body, "to", "email") || adminEmail(env));
   if (!isValidEmail(to)) throw new ApiError(400, "email_invalid", "Enter a valid email address.");
+  // Test mail only to the Owner's own admin email, never an
+  // arbitrary address (held audit 2026-12-21).
+  if (adminEmail(env) && to !== adminEmail(env)) {
+    throw new ApiError(403, "test_email_owner_only",
+      "Test email can only be sent to the owner admin email.");
+  }
   const result = await sendTestEmail(env, to);
   // Brevo HTTP 201 = accepted for sending, NOT proof of delivery. Say so,
   // and point at the delivery check instead of claiming success.
@@ -1893,7 +2470,7 @@ export async function adminTestEmail(request, env) {
 
 /** Owner-only: why is email not arriving? (key, sender verification, events) */
 export async function adminEmailDiagnostics(request, env) {
-  await requirePermission(request, env, "emailSettings");
+  await requireOwner(request, env);
   await rateLimit(env, `admin-email-diagnostics:${clientIp(request)}`, 20, 3600);
   const diagnostics = await emailDiagnostics(env);
   // Store ONLY the latest report, overwriting the same settings key every
@@ -1923,7 +2500,11 @@ export async function adminEmailDiagnostics(request, env) {
  * own, e.g. after an APK publish that bypasses this endpoint.
  */
 export async function adminSetAppVersion(request, env, ctx) {
-  await requirePermission(request, env, "otaPublish");
+  // Owner-only (held audit 2026-12-21): this endpoint sets the
+  // bundle URL the apps download and run; its checksum proves the
+  // file matches the publisher's hash, not that the Owner approved
+  // it. Like Make public, publishing is the Owner's alone.
+  const actor = await requireOwner(request, env);
   const body = await readBody(request);
   const version = cleanString(pick(body, "version"), 40);
   if (!version) throw new ApiError(400, "version_required", "Enter the new app version.");
@@ -1944,6 +2525,8 @@ export async function adminSetAppVersion(request, env, ctx) {
     await setSetting(env, app === "admin" ? "ota_manifest_admin" : "ota_manifest",
       JSON.stringify(body.manifest).slice(0, 200_000));
   }
+  await logSecurityEvent(env, "ota_version_published",
+    `${app} version ${version} by ${actor.email}`, clientIp(request));
   let push = null;
   if (body.notify === true || body.broadcastPush === true) {
     push = await notifyAppUpdate(env, {
@@ -2090,7 +2673,9 @@ async function notifyAllTesters(env, info) {
 }
 
 export async function adminListTesters(request, env, url) {
-  await requireAdmin(request, env);
+  // Owner-only: the list and candidate search return member emails,
+  // which a team admin without viewEmail must not receive.
+  await requireOwner(request, env);
   const ids = await testerIds(env);
   let testers = [];
   if (ids.length) {

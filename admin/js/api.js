@@ -14,11 +14,14 @@ export const api = {
   adminRecover: (email, recoveryKey, newPassword) =>
     post("/api/admin/recover", { email, recoveryKey, newPassword }, { auth: false }),
   adminStats: () => request("/api/admin/stats"),
-  adminUsers: ({ category = "waiting", search = "", page = 1 } = {}) => {
+  adminUsers: ({ category = "waiting", search = "", page = 1,
+      group = "", value = "" } = {}) => {
     const q = new URLSearchParams({ category, page: String(page) });
     if (search) q.set("search", search); // exact substring, sent as typed
+    if (group) { q.set("group", group); q.set("value", value); }
     return request(`/api/admin/users?${q}`);
   },
+  adminMemberCategories: () => request("/api/admin/member-categories"),
   adminApprove: (id) => post(`/api/admin/users/${encodeURIComponent(id)}/approve`, {}),
   adminBlock: (id, blocked = true) =>
     post(`/api/admin/users/${encodeURIComponent(id)}/${blocked ? "block" : "unblock"}`, {}),
@@ -44,10 +47,10 @@ export const api = {
   adminChangePassword: (payload) => post("/api/admin/change-password", payload),
   // Admin team management (owner only; backend enforces it too)
   adminListAdmins: () => request("/api/admin/admins"),
-  adminAddAdmin: (email, temporaryPassword, permissions) =>
-    post("/api/admin/admins", { email, temporaryPassword, permissions }),
-  adminSetAdminPermissions: (id, permissions) =>
-    post(`/api/admin/admins/${encodeURIComponent(id)}/permissions`, { permissions }),
+  adminAddAdmin: (email, temporaryPassword, permissions, extraControlRights) =>
+    post("/api/admin/admins", { email, temporaryPassword, permissions, extraControlRights }),
+  adminSetAdminPermissions: (id, permissions, extraControlRights) =>
+    post(`/api/admin/admins/${encodeURIComponent(id)}/permissions`, { permissions, extraControlRights }),
   adminResetAdminPassword: (id, temporaryPassword) =>
     post(`/api/admin/admins/${encodeURIComponent(id)}/reset-password`, { temporaryPassword }),
   adminDisableAdmin: (id) => post(`/api/admin/admins/${encodeURIComponent(id)}/disable`, {}),

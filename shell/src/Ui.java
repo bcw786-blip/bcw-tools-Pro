@@ -62,11 +62,40 @@ public final class Ui {
     private static int mutedColor(Context ctx) {
         return dark(ctx) ? Color.rgb(174, 185, 198) : Color.DKGRAY;
     }
+    /** Safe remote accent colour (Extra controls). */
+    public static int accentColor(Context ctx) {
+        String accent = InterfaceConfig.interfaceAccent(ctx);
+        boolean dark = dark(ctx);
+        if ("green".equals(accent)) {
+            return dark ? Color.rgb(126, 226, 160)
+                : Color.rgb(0, 110, 0);
+        }
+        if ("blue".equals(accent)) {
+            return dark ? Color.rgb(122, 184, 255)
+                : Color.rgb(0, 70, 160);
+        }
+        if ("purple".equals(accent)) {
+            return dark ? Color.rgb(210, 170, 255)
+                : Color.rgb(105, 45, 160);
+        }
+        if ("orange".equals(accent)) {
+            return dark ? Color.rgb(255, 190, 120)
+                : Color.rgb(170, 80, 0);
+        }
+        return dark ? Color.rgb(122, 184, 255)
+            : Color.rgb(0, 110, 0);
+    }
+    private static int cornerDp(Context ctx) {
+        String corners = InterfaceConfig.buttonCorners(ctx);
+        if ("square".equals(corners)) return 2;
+        if ("pill".equals(corners)) return 32;
+        return 14;
+    }
     private static GradientDrawable surface(Context ctx, int fill,
             int stroke) {
         GradientDrawable d = new GradientDrawable();
         d.setColor(fill);
-        d.setCornerRadius(dp((MainActivity) ctx, 14));
+        d.setCornerRadius(dp((MainActivity) ctx, cornerDp(ctx)));
         d.setStroke(dp((MainActivity) ctx, 1), stroke);
         return d;
     }
@@ -80,10 +109,17 @@ public final class Ui {
             Button b = (Button) v;
             if (dark) {
                 b.setBackground(surface(ctx, Color.rgb(23, 29, 38),
-                    Color.rgb(46, 58, 74)));
+                    accentColor(ctx)));
                 b.setTextColor(Color.rgb(245, 247, 250));
-            } else {
+            } else if ("default".equals(
+                    InterfaceConfig.interfaceAccent(ctx))
+                    && "rounded".equals(
+                        InterfaceConfig.buttonCorners(ctx))) {
                 b.setBackgroundResource(android.R.drawable.btn_default);
+                b.setTextColor(Color.BLACK);
+            } else {
+                b.setBackground(surface(ctx, Color.WHITE,
+                    accentColor(ctx)));
                 b.setTextColor(Color.BLACK);
             }
         } else if (v instanceof EditText) {
@@ -102,8 +138,8 @@ public final class Ui {
             CheckBox c = (CheckBox) v;
             c.setTextColor(textColor(ctx));
             if (android.os.Build.VERSION.SDK_INT >= 21) {
-                c.setButtonTintList(ColorStateList.valueOf(dark
-                    ? Color.rgb(122, 184, 255) : Color.rgb(0, 110, 0)));
+                c.setButtonTintList(ColorStateList.valueOf(
+                    accentColor(ctx)));
             }
         } else if (v instanceof TextView) {
             TextView t = (TextView) v;
@@ -115,6 +151,8 @@ public final class Ui {
                     : Color.rgb(180, 0, 0));
             } else if ("bcw_muted".equals(tag)) {
                 t.setTextColor(mutedColor(ctx));
+            } else if ("bcw_heading".equals(tag)) {
+                t.setTextColor(accentColor(ctx));
             } else {
                 t.setTextColor(textColor(ctx));
             }
@@ -279,6 +317,20 @@ public final class Ui {
         /** If set, Back runs this instead of popping (e.g. location ask
          *  Back = "Not now", update screen Back = "Later"). */
         public Runnable onBack;
+        /** Fixed bottom bar (owner 2026-12-21): when set, the
+         *  screen content scrolls above it and this bar stays at
+         *  the bottom, just above the phone navigation buttons,
+         *  like WhatsApp. Used by Public chat and the Voice Room
+         *  (edit box + control line). Null on ordinary screens. */
+        public View bottomBar;
+        /** Top-left Back button (owner 2026-12-21): every
+         *  screen's Back sits at the top left corner like a
+         *  navigate button, never at the bottom. Plain
+         *  screen.button("Back", ...) calls are folded into
+         *  this button instead of adding a bottom button. */
+        public final Button topBackButton;
+        private final LinearLayout headerRow;
+        private Action topBackAction;
         private TextView statusView;
 
         public Screen(MainActivity act, String title) {
@@ -290,7 +342,31 @@ public final class Ui {
             int pad = dp(act, 20);
             root.setPadding(pad, pad, pad, dp(act, 40));
             headingView = headingText(act, title, 26);
-            root.addView(headingView, matchWrap(act, 0));
+            headerRow = new LinearLayout(act);
+            headerRow.setOrientation(LinearLayout.HORIZONTAL);
+            headerRow.setGravity(Gravity.CENTER_VERTICAL);
+            topBackButton = makeButton(act, "\u2039 Back", 0,
+                new Action() {
+                    public void run() {
+                        if (topBackAction != null) {
+                            topBackAction.run();
+                        } else {
+                            act.navBack();
+                        }
+                    }
+                });
+            topBackButton.setContentDescription("Back");
+            topBackButton.setTextSize(17);
+            headerRow.addView(topBackButton,
+                new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
+            LinearLayout.LayoutParams headingParams =
+                new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            headingParams.leftMargin = dp(act, 10);
+            headerRow.addView(headingView, headingParams);
+            root.addView(headerRow, matchWrap(act, 0));
             // Blind Communication World tagline: permanent on every
             // screen, one swipe stop under the heading (heading keeps
             // first focus), small muted centred text.
@@ -302,12 +378,32 @@ public final class Ui {
             root.addView(tagline, matchWrap(act, 2));
         }
 
+        /** Extra view in the header row, between the heading
+         *  and the right side (Public chat online count). */
+        public void setHeaderMiddle(View v) {
+            headerRow.addView(v, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+        /** Right-side header view (Public chat More options). */
+        public void setHeaderRight(View v) {
+            LinearLayout.LayoutParams lp =
+                new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.leftMargin = dp(act, 8);
+            headerRow.addView(v, lp);
+        }
+
         public Screen add(View v) {
             root.addView(v, matchWrap(act, 10));
             return this;
         }
         public Screen add(View v, int topDp) {
-            root.addView(v, matchWrap(act, topDp));
+            int margin = "compact".equals(
+                    InterfaceConfig.buttonDensity(act))
+                ? Math.max(2, topDp * 2 / 3) : topDp;
+            root.addView(v, matchWrap(act, margin));
             return this;
         }
         /** Insert a view at a position (chat older messages, diag lists). */
@@ -371,6 +467,17 @@ public final class Ui {
          * speaks name + count/description together, once.
          */
         public Button button(String label, int iconRes, final Action action) {
+            // Plain Back buttons fold into the top-left Back
+            // button (owner 2026-12-21); their action is kept,
+            // so special Back behaviour still runs. Choice
+            // buttons like "Back, do not delete" stay in place.
+            if ("Back".equals(label)
+                    || (label != null
+                        && label.startsWith("Back. "))) {
+                topBackAction = action;
+                topBackButton.setContentDescription(label);
+                return topBackButton;
+            }
             Button btn = makeButton(act, label, iconRes, action);
             add(btn, 12);
             return btn;
@@ -560,6 +667,59 @@ public final class Ui {
         screen.root.addView(row, Math.max(0, at), rp);
     }
 
+    /** A labelled edit box not added to a screen root (poll
+     *  options are added one by one as the member writes). */
+    public static EditText makeField(MainActivity act, String label,
+            int inputType) {
+        EditText input = new EditText(act);
+        input.setInputType(inputType);
+        input.setTextSize(18);
+        input.setMinHeight(dp(act, 56));
+        input.setContentDescription(label);
+        input.setHint(label);
+        input.setSoundEffectsEnabled(true);
+        input.setSingleLine(inputType != INPUT_MULTILINE);
+        return input;
+    }
+
+    /** Full-width layout params with a top margin, for dynamic
+     *  boxes (poll options). */
+    public static LinearLayout.LayoutParams matchWrapParams(
+            MainActivity act, int topDp) {
+        return matchWrap(act, topDp);
+    }
+
+    /** A button for a fixed bottom-bar row (not added to the
+     *  scrolling root). Same look and label rules as makeButton. */
+    public static Button barButton(final MainActivity act,
+            String label, final Action action) {
+        return makeButton(act, label, 0, action);
+    }
+
+    /** Horizontal row for a fixed bottom bar / control line.
+     *  Children keep their left-to-right order for TalkBack
+     *  swiping; callers add controls in speaking order and the
+     *  last control sits at the far right end. */
+    public static LinearLayout barRow(MainActivity act) {
+        LinearLayout row = new LinearLayout(act);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(act, 8), dp(act, 4), dp(act, 8),
+            dp(act, 4));
+        row.setBackgroundColor(bgColor(act));
+        return row;
+    }
+
+    /** Layout params for a bar-row child: fixed width share. */
+    public static LinearLayout.LayoutParams barParams(
+            MainActivity act, float weight) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, weight);
+        lp.leftMargin = dp(act, 4);
+        lp.rightMargin = dp(act, 4);
+        return lp;
+    }
+
     /** Move TalkBack focus to a view (chat open: first unread). */
     public static void focusView(final View v) {
         if (v == null) return;
@@ -583,9 +743,11 @@ public final class Ui {
         // selected state) are always heard correctly.
         if (iconRes != 0) btn.setContentDescription(label);
         btn.setAllCaps(false);
-        btn.setTextSize(18);
+        btn.setTextSize("large".equals(InterfaceConfig.textSize(act))
+            ? 20 : 18);
         btn.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        btn.setMinHeight(dp(act, 56));
+        btn.setMinHeight(dp(act, "compact".equals(
+            InterfaceConfig.buttonDensity(act)) ? 50 : 56));
         int pad = dp(act, 16);
         btn.setPadding(pad, dp(act, 10), pad, dp(act, 10));
         btn.setSoundEffectsEnabled(true);
@@ -619,7 +781,10 @@ public final class Ui {
 
     static TextView headingText(MainActivity act, String text, int sizeSp) {
         TextView tv = lineText(act, text);
-        tv.setTextSize(sizeSp);
+        tv.setTag("bcw_heading");
+        tv.setTextColor(accentColor(act));
+        tv.setTextSize(sizeSp + ("large".equals(
+            InterfaceConfig.textSize(act)) ? 2 : 0));
         tv.setTypeface(Typeface.DEFAULT_BOLD);
         if (Build.VERSION.SDK_INT >= 28) tv.setAccessibilityHeading(true);
         return tv;
@@ -639,7 +804,8 @@ public final class Ui {
     static TextView lineText(MainActivity act, String text) {
         TextView tv = new TextView(act);
         tv.setText(text == null ? "" : text);
-        tv.setTextSize(17);
+        tv.setTextSize("large".equals(InterfaceConfig.textSize(act))
+            ? 19 : 17);
         tv.setTextColor(textColor(act));
         tv.setFocusable(true);
         tv.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);

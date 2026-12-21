@@ -50,6 +50,13 @@ import { requireAdmin, requirePermission, effectivePermissions,
   from "./admin.js";
 import { notifyVoiceRoomReport, notifyUserApproval,
   schedulePush } from "./push.js";
+import {
+  assertAttachmentsAllowed, assertAttachSize,
+  assertAndCountAttachDaily, validateAttachment, cleanContact,
+  storeAttachment, attachmentDownload, attachmentOut,
+  attachmentSummary, deleteAttachmentObject,
+  ensureAttachColumns, cleanupOldAttachments,
+} from "./attachments.js";
 
 export const VOICE_ROOM_ID = "main";
 export const VOICE_FEATURE_KEY = "live-voice-room";
@@ -62,7 +69,7 @@ export const SPEAKING_FRESH_SECONDS = 15;
 // Heartbeat deltas are capped so a long gap cannot inflate the
 // spoke-seconds report or the usage estimate.
 const MAX_HEARTBEAT_DELTA_SECONDS = 20;
-export const DEFAULT_SEAT_COUNT = 10;
+export const DEFAULT_SEAT_COUNT = 12;
 export const DEFAULT_IDLE_RELEASE_SECONDS = 180;
 export const DEFAULT_IDLE_WARNING_SECONDS = 30;
 export const DEFAULT_AUDIO_BITRATE_KBPS = 32;
@@ -225,6 +232,7 @@ export async function ensureVoiceRoomTables(env) {
   )`);
   await run(env, "CREATE INDEX IF NOT EXISTS idx_voice_msg_room "
     + "ON voice_room_messages (room_id, seq)");
+  await ensureAttachColumns(env, "voice_room_messages");
   await run(env, `CREATE TABLE IF NOT EXISTS voice_room_reports (
     id TEXT PRIMARY KEY,
     room_id TEXT NOT NULL,
@@ -276,9 +284,31 @@ export async function ensureVoiceRoomTables(env) {
     decided_at TEXT,
     created_at TEXT NOT NULL
   )`);
+  // Temporary room moderators (owner order 2026-12-21): granted
+  // by the Owner/Admin team to a member who is in the room now.
+  // The row is presence-bound: leaving the room or going offline
+  // (presence expiry in sweepRoom) deletes it, and the Owner/Admin
+  // team can remove it at any time. That expiry is an internal
+  // rule only; public UI and update notes never describe it.
+  await run(env, `CREATE TABLE IF NOT EXISTS voice_room_moderators (
+    room_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    granted_by TEXT NOT NULL DEFAULT '',
+    granted_at TEXT NOT NULL,
+    PRIMARY KEY (room_id, user_id)
+  )`);
   await run(env,
     `INSERT OR IGNORE INTO voice_room_state (room_id, updated_at)
      VALUES (?, ?)`, VOICE_ROOM_ID, nowIso());
+  // One-time move from 10 to 12 member mics (4 per row x 3 rows).
+  // After this the Owner/Admin seat-count setting is respected
+  // exactly, including choosing fewer seats again later.
+  if ((await getSetting(env, "voice_seats_12_done", "")) !== "1") {
+    await run(env,
+      `UPDATE voice_room_state SET seat_count = 12
+        WHERE room_id = ? AND seat_count <= 10`, VOICE_ROOM_ID);
+    await setSetting(env, "voice_seats_12_done", "1");
+  }
   voiceTablesReady = true;
 }
 
@@ -372,6 +402,18 @@ async function hostRow(env, userId) {
     return null;
   }
   return row;
+}
+
+async function moderatorRow(env, userId) {
+  return first(env,
+    `SELECT * FROM voice_room_moderators
+      WHERE room_id = ? AND user_id = ?`, VOICE_ROOM_ID, userId);
+}
+
+async function clearModerator(env, userId) {
+  await run(env,
+    "DELETE FROM voice_room_moderators WHERE room_id = ? AND user_id = ?",
+    VOICE_ROOM_ID, userId);
 }
 
 /**
@@ -498,6 +540,21 @@ async function sweepRoom(env, room) {
         "DELETE FROM voice_room_presence WHERE room_id = ? AND user_id = ?",
         VOICE_ROOM_ID, p.user_id);
       seatByUser.delete(p.user_id);
+    }
+  }
+  // Moderation is presence-bound: anyone no longer present
+  // (left, kicked, or presence expired above) stops being a
+  // moderator at once.
+  const presentIds = new Set(
+    presences.filter((p) =>
+      secondsSince(p.last_seen_at, nowMs) <= PRESENCE_TTL_SECONDS)
+      .map((p) => p.user_id));
+  const moderators = await all(env,
+    "SELECT user_id FROM voice_room_moderators WHERE room_id = ?",
+    VOICE_ROOM_ID);
+  for (const m of moderators) {
+    if (!presentIds.has(m.user_id)) {
+      await clearModerator(env, m.user_id);
     }
   }
   for (const seat of [...seatByUser.values()]) {
@@ -861,6 +918,10 @@ async function buildState(env, room, actor) {
   const taggedUsers = new Map(taggedRows.map((r) =>
     [r.user_id, r.role === "owner" ? "owner" : "admin"]));
   const hostByUser = new Map(hosts.map((h) => [h.user_id, h]));
+  const moderatorRows = await all(env,
+    "SELECT user_id FROM voice_room_moderators WHERE room_id = ?",
+    VOICE_ROOM_ID);
+  const moderatorIds = new Set(moderatorRows.map((m) => m.user_id));
   const presenceByUser = new Map(presences.map((p) => [p.user_id, p]));
   const seatByUser = new Map(seats.map((s) => [s.user_id, s]));
   const speakingOf = (p) => Boolean(p && p.speaking
@@ -894,6 +955,7 @@ async function buildState(env, room, actor) {
       handRaisedAt: p.hand_raised_at || null,
       speaking: speakingOf(p),
       isHost: Boolean(p.is_admin) || Boolean(host),
+      isModerator: moderatorIds.has(p.user_id),
       musicAllowed: Boolean(host && host.music_allowed),
       musicOn: Boolean(seat && seat.music_on),
       micMuted: Boolean(seat && seat.mic_muted),
@@ -920,6 +982,7 @@ async function buildState(env, room, actor) {
       adminTag: taggedUsers.has(seat.user_id),
       adminRole: taggedUsers.get(seat.user_id) || null,
       adminTagLabel: tagLabelForRole(taggedUsers.get(seat.user_id)),
+      isModerator: moderatorIds.has(seat.user_id),
       claimedAt: seat.claimed_at,
       speaking: speakingOf(p),
       micMuted: Boolean(seat.mic_muted),
@@ -1011,6 +1074,10 @@ async function buildState(env, room, actor) {
       seatNo: mySeat ? mySeat.seat_no : null,
       handRaised: Boolean(myPresence?.hand_raised_at),
       isHost: standing.isHost, musicAllowed: standing.musicAllowed,
+      isModerator: moderatorIds.has(actor.id),
+      canModerateRoom: moderatorIds.has(actor.id)
+        || (actor.kind === "admin"
+          && Boolean(actor.permissions?.voiceRoomModeration)),
       micMuted, chatMuted: Boolean(bans.chat_mute),
       micBanned: Boolean(bans.mic),
       canMic, canMusic: standing.musicAllowed && canMic,
@@ -1030,6 +1097,7 @@ async function buildState(env, room, actor) {
       adminMics: seats.length - memberSeats.length,
       listening: Math.max(0, participants.length - seats.length),
       handsRaised: hands.length,
+      moderators: moderatorIds.size,
     },
     chat: {
       muted: Boolean(bans.chat_mute),
@@ -1182,6 +1250,7 @@ export async function voiceRoomLeave(request, env) {
   const { actor, room } = await roomContext(request, env);
   const seat = await seatOf(env, actor.id);
   if (seat) await releaseSeatRow(env, seat, "left");
+  await clearModerator(env, actor.id);
   await run(env,
     "DELETE FROM voice_room_presence WHERE room_id = ? AND user_id = ?",
     VOICE_ROOM_ID, actor.id);
@@ -1444,15 +1513,21 @@ function roomMessageOut(row, meId) {
     name: row.name || "Member", body: row.body,
     createdAt: row.created_at, mine: row.user_id === meId,
     isAdmin: isAdminActorId(row.user_id),
+    attachment: attachmentOut(row),
   };
 }
 
-const ROOM_CHAT_SELECT = `SELECT seq, id, user_id, name, body, created_at
+const ROOM_CHAT_SELECT = `SELECT seq, id, user_id, name, body, created_at,
+    attach_kind, attach_name, attach_mime, attach_size, attach_key,
+    contact_name, contact_phone, poll_id,
+    (attach_base64 IS NOT NULL AND attach_base64 != '')
+      AS attach_has_bytes
   FROM voice_room_messages
   WHERE room_id = ? AND deleted_at IS NULL`;
 
 export async function voiceRoomChatList(request, env, url) {
   const { actor, room } = await roomContext(request, env);
+  await cleanupOldAttachments(env, "voice_room_messages");
   await assertNotRoomBanned(env, actor);
   const after = Number.parseInt(url.searchParams.get("after") || "", 10);
   const before = Number.parseInt(url.searchParams.get("before") || "", 10);
@@ -1529,6 +1604,115 @@ export async function voiceRoomChatSend(request, env) {
   return ok({ message: roomMessageOut(row, actor.id) }, 201);
 }
 
+
+/** Room chat attachment (owner 2026-12-21): same Attach rules as
+ *  Public chat. Mic seat is NOT needed; joined listeners can send.
+ *  Chat mute and room ban still block it. */
+export async function voiceRoomChatAttachSend(request, env) {
+  const { actor, room } = await roomContext(request, env);
+  await assertNotRoomBanned(env, actor);
+  if (!(await presenceOf(env, actor.id))) {
+    throw new ApiError(409, "not_joined",
+      "Join the Live Voice Room first. "
+      + "پہلے لائیو وائس روم میں شامل ہوں۔");
+  }
+  if (actor.kind !== "admin"
+      && await activeBan(env, actor.id, "chat_mute")) {
+    throw new ApiError(403, "voice_chat_muted",
+      "You are muted in the Live Voice Room chat by the admin "
+      + "team. You can still listen.");
+  }
+  const privileged = actor.kind === "admin";
+  await assertAttachmentsAllowed(env,
+    privileged ? null : actor.id, privileged);
+  await rateLimit(env, `voice-chat-attach:${actor.id}`, 15, 60);
+  const type = (request.headers.get("content-type") || "")
+    .toLowerCase();
+  const id = crypto.randomUUID();
+  let caption = "";
+  let cols;
+  if (type.includes("application/json")) {
+    const body = await readBody(request, 8192);
+    const contact = cleanContact(body);
+    caption = cleanString(pick(body, "caption", "body"),
+      VOICE_CHAT_MAX_LENGTH + 1);
+    if (caption.length > VOICE_CHAT_MAX_LENGTH) {
+      throw new ApiError(400, "message_too_long",
+        "Caption is too long.");
+    }
+    cols = {
+      attach_kind: "contact", attach_name: "", attach_mime: "",
+      attach_size: null, attach_key: null, attach_base64: null,
+      contact_name: contact.name, contact_phone: contact.phone,
+    };
+  } else {
+    const bytes = new Uint8Array(await request.arrayBuffer());
+    assertAttachSize(bytes.length, privileged);
+    let fileName = "";
+    try {
+      fileName = decodeURIComponent(
+        request.headers.get("x-bcw-file-name") || "");
+    } catch { fileName = ""; }
+    try {
+      caption = cleanString(decodeURIComponent(
+        request.headers.get("x-bcw-caption") || ""),
+        VOICE_CHAT_MAX_LENGTH + 1);
+    } catch { caption = ""; }
+    if (caption.length > VOICE_CHAT_MAX_LENGTH) {
+      throw new ApiError(400, "message_too_long",
+        "Caption is too long.");
+    }
+    const valid = validateAttachment(fileName, bytes);
+    await assertAndCountAttachDaily(env, actor.id, bytes.length,
+      privileged);
+    const stored = await storeAttachment(env, id, bytes, valid.mime);
+    cols = {
+      attach_kind: valid.kind, attach_name: valid.name,
+      attach_mime: valid.mime, attach_size: bytes.length,
+      attach_key: stored.key, attach_base64: stored.base64,
+      contact_name: "", contact_phone: "",
+    };
+  }
+  await run(env,
+    `INSERT INTO voice_room_messages
+       (id, room_id, user_id, name, body, created_at, attach_kind,
+        attach_name, attach_mime, attach_size, attach_key,
+        attach_base64, contact_name, contact_phone)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    id, VOICE_ROOM_ID, actor.id, actor.name, caption, nowIso(),
+    cols.attach_kind, cols.attach_name, cols.attach_mime,
+    cols.attach_size, cols.attach_key, cols.attach_base64,
+    cols.contact_name, cols.contact_phone);
+  await addUsage(env, room, { messages: 1 });
+  await touchPresence(env, room, actor);
+  const row = await first(env,
+    `${ROOM_CHAT_SELECT} AND id = ?`, VOICE_ROOM_ID, id);
+  return ok({ message: roomMessageOut(row, actor.id) }, 201);
+}
+
+
+// Polls are Public chat only for now (owner correction
+// 2026-12-21 13:44): no Voice Room poll create/list/vote routes.
+
+/** Download one room-chat attachment (room members/admins). */
+export async function voiceRoomChatAttachDownload(request, env,
+    messageId) {
+  const { actor } = await roomContext(request, env);
+  await assertNotRoomBanned(env, actor);
+  const row = await first(env,
+    `SELECT attach_kind, attach_name, attach_mime, attach_size,
+       attach_key, attach_base64, contact_name, contact_phone
+     FROM voice_room_messages
+     WHERE id = ? AND room_id = ? AND deleted_at IS NULL
+       AND attach_kind != '' AND attach_kind != 'contact'`,
+    messageId, VOICE_ROOM_ID);
+  if (!row) {
+    throw new ApiError(404, "attachment_not_found",
+      "This file was not found.");
+  }
+  return attachmentDownload(env, row);
+}
+
 /** Delete my own room message (admins use the admin endpoint). */
 export async function voiceRoomChatDelete(request, env, messageId) {
   const { actor } = await roomContext(request, env);
@@ -1544,8 +1728,10 @@ export async function voiceRoomChatDelete(request, env, messageId) {
       "You can only delete your own message. "
       + "آپ صرف اپنا پیغام حذف کر سکتے ہیں۔");
   }
+  await deleteAttachmentObject(env, row);
   await run(env,
-    `UPDATE voice_room_messages SET deleted_at = ?, deleted_by = ?
+    `UPDATE voice_room_messages SET deleted_at = ?, deleted_by = ?,
+       attach_base64 = NULL, attach_key = NULL
       WHERE id = ?`, nowIso(), actor.id, messageId);
   return ok({ deleted: true, message: "Message deleted." });
 }
@@ -1590,7 +1776,9 @@ export async function voiceRoomReport(request, env, messageId = null, ctx) {
     }
     targetUserId = target.user_id;
     targetName = target.name || "Member";
-    snapshotBody = String(target.body || "");
+    snapshotBody = String(target.body || "")
+      + (attachmentSummary(target)
+        ? " [" + attachmentSummary(target) + "]" : "");
     kind = "message";
   } else {
     if (!["user", "mic"].includes(kind)) kind = "user";
@@ -2079,6 +2267,14 @@ async function adminStatePayload(env, room, admin) {
       bannedBy: b.banned_by, createdAt: b.created_at,
       expiresAt: b.expires_at || null,
     })),
+    moderators: (await all(env,
+      `SELECT m.*, u.name AS user_name FROM voice_room_moderators m
+         LEFT JOIN users u ON u.id = m.user_id
+        WHERE m.room_id = ? ORDER BY m.granted_at ASC`,
+      VOICE_ROOM_ID)).map((m) => ({
+        userId: m.user_id, name: m.user_name || "Member",
+        grantedBy: m.granted_by, grantedAt: m.granted_at,
+      })),
     usage: await usageSummary(env, room, 7),
     unreadReports: await unreadVoiceRoomReportCount(env),
     // Setup guidance: names of missing Worker secrets only.
@@ -2100,6 +2296,7 @@ export async function adminVoiceRoom(request, env) {
       && admin.role !== "owner") {
     payload.hosts = [];
     payload.bans = [];
+    payload.moderators = [];
     payload.missingSecrets = [];
   }
   return ok(payload);
@@ -2332,16 +2529,13 @@ export async function adminVoiceRoomRecording(request, env, forced) {
  * permanent until removed; reason kept admin-side only),
  * seat-release, hand-clear.
  */
-export async function adminVoiceRoomModerate(request, env, userId, action) {
-  const { admin, room } = await adminRoomContext(
-    request, env, "voiceRoomModeration");
+async function applyModeration(env, room, by, userId, action, body) {
   if (isAdminActorId(userId)) {
     throw new ApiError(403, "admin_protected",
       "Admin team members cannot be muted, kicked or banned here.");
   }
   const target = await getUserById(env, userId);
   if (!target) throw new ApiError(404, "user_not_found", "User not found.");
-  const body = await readBody(request, 8192).catch(() => ({}));
   const reason = cleanString(pick(body, "reason"), 500);
   const minutesRaw = Number(pick(body, "minutes"));
   const expiry = (defaultMinutes) => {
@@ -2360,7 +2554,7 @@ export async function adminVoiceRoomModerate(request, env, userId, action) {
          reason = excluded.reason, banned_by = excluded.banned_by,
          created_at = excluded.created_at,
          expires_at = excluded.expires_at`,
-      VOICE_ROOM_ID, userId, kind, reason, admin.id, nowIso(),
+      VOICE_ROOM_ID, userId, kind, reason, by.id, nowIso(),
       expiresAt);
   };
   const clearBan = async (kind) => {
@@ -2375,6 +2569,7 @@ export async function adminVoiceRoomModerate(request, env, userId, action) {
     await run(env,
       "DELETE FROM voice_room_presence WHERE room_id = ? AND user_id = ?",
       VOICE_ROOM_ID, userId);
+    await clearModerator(env, userId);
     void notice;
   };
   let message = "";
@@ -2469,10 +2664,126 @@ export async function adminVoiceRoomModerate(request, env, userId, action) {
   }
   await logSecurityEvent(env, `voice_room_${action.replace(/-/g, "_")}`,
     `${target.name}${reason ? ` reason=${reason}` : ""} `
-    + `by ${admin.email}`, "", userId);
+    + `by ${by.label}`, "", userId);
+  return { message, target };
+}
+
+export async function adminVoiceRoomModerate(request, env, userId, action) {
+  const { admin, room } = await adminRoomContext(
+    request, env, "voiceRoomModeration");
+  const body = await readBody(request, 8192).catch(() => ({}));
+  const { message } = await applyModeration(env, room,
+    { id: admin.id, label: admin.email }, userId, action, body);
   return ok({
     ...(await adminStatePayload(env, room, admin)),
     action, userId, message,
+  });
+}
+
+/**
+ * Make a present member a temporary room moderator, or remove
+ * that standing (voiceRoomModeration right; Owner always). The
+ * member must be in the room now. Moderation ends by itself
+ * when they leave or go offline; that rule is internal and is
+ * never described in public UI or update notes.
+ */
+export async function adminVoiceRoomModerator(request, env, userId,
+    remove) {
+  const { admin, room } = await adminRoomContext(
+    request, env, "voiceRoomModeration");
+  if (isAdminActorId(userId)) {
+    throw new ApiError(403, "admin_protected",
+      "Admin team members already run the room.");
+  }
+  const target = await getUserById(env, userId);
+  if (!target) throw new ApiError(404, "user_not_found", "User not found.");
+  if (remove) {
+    await clearModerator(env, userId);
+    await logSecurityEvent(env, "voice_room_moderator_removed",
+      `${target.name} by ${admin.email}`, "", userId);
+    return ok({
+      ...(await adminStatePayload(env, room, admin)),
+      message: `${target.name} is no longer a room moderator.`,
+    });
+  }
+  const presence = await presenceOf(env, userId);
+  if (!presence
+      || secondsSince(presence.last_seen_at) > PRESENCE_TTL_SECONDS) {
+    throw new ApiError(409, "not_in_room",
+      `${target.name} is not in the voice room right now. `
+      + "A moderator can be made only while they are in the room.");
+  }
+  await run(env,
+    `INSERT INTO voice_room_moderators
+       (room_id, user_id, granted_by, granted_at) VALUES (?, ?, ?, ?)
+     ON CONFLICT(room_id, user_id) DO UPDATE SET
+       granted_by = excluded.granted_by,
+       granted_at = excluded.granted_at`,
+    VOICE_ROOM_ID, userId, admin.id, nowIso());
+  await run(env,
+    `UPDATE voice_room_presence SET notice = ?
+      WHERE room_id = ? AND user_id = ?`,
+    "You are now a moderator in this voice room. "
+    + "آپ اب اس وائس روم کے ماڈریٹر ہیں۔",
+    VOICE_ROOM_ID, userId);
+  await logSecurityEvent(env, "voice_room_moderator_granted",
+    `${target.name} by ${admin.email}`, "", userId);
+  return ok({
+    ...(await adminStatePayload(env, room, admin)),
+    message: `${target.name} is now a room moderator.`,
+  });
+}
+
+const MODERATOR_ACTIONS = [
+  "mute", "unmute", "chat-mute", "chat-unmute", "kick",
+  "seat-release", "hand-clear",
+];
+
+/**
+ * A temporary moderator moderating from the public app. Subset
+ * only: no bans, no granting moderation, and never against the
+ * Admin team, an Admin-tagged member, another moderator or
+ * themselves. Standing is checked on the server every call and
+ * is already gone if they left or went offline (sweepRoom).
+ */
+export async function voiceRoomModerate(request, env, userId, action) {
+  const { actor, room } = await roomContext(request, env);
+  if (!MODERATOR_ACTIONS.includes(action)) {
+    throw new ApiError(403, "moderator_action_not_allowed",
+      "That action is for the Admin team only.");
+  }
+  const adminActor = actor.kind === "admin"
+    && Boolean(actor.permissions?.voiceRoomModeration);
+  if (!adminActor && !(await moderatorRow(env, actor.id))) {
+    throw new ApiError(403, "not_moderator",
+      "Only a room moderator or the Admin team can do that.");
+  }
+  if (userId === actor.id) {
+    throw new ApiError(403, "moderator_self",
+      "You cannot moderate yourself. Use your own mic controls.");
+  }
+  if (!adminActor) {
+    if (await moderatorRow(env, userId)) {
+      throw new ApiError(403, "moderator_protected",
+        "Another moderator cannot be moderated here. "
+        + "Ask the Admin team.");
+    }
+    const role = await adminRoleForUser(env, userId).catch(() => null);
+    if (role) {
+      throw new ApiError(403, "admin_protected",
+        "Admin team members cannot be muted or removed here.");
+    }
+  }
+  const body = await readBody(request, 8192).catch(() => ({}));
+  const by = adminActor
+    ? { id: actor.admin.id, label: actor.admin.email }
+    : { id: `moderator:${actor.id}`,
+        label: `moderator ${actor.name}` };
+  const { message } = await applyModeration(
+    env, room, by, userId, action, body);
+  return ok({
+    action, userId, message,
+    state: await buildState(env, room, actor),
   });
 }
 
@@ -2655,8 +2966,10 @@ export async function adminVoiceRoomChatDelete(request, env, messageId) {
   if (!row) {
     throw new ApiError(404, "message_not_found", "Message not found.");
   }
+  await deleteAttachmentObject(env, row);
   await run(env,
-    `UPDATE voice_room_messages SET deleted_at = ?, deleted_by = ?
+    `UPDATE voice_room_messages SET deleted_at = ?, deleted_by = ?,
+       attach_base64 = NULL, attach_key = NULL
       WHERE id = ?`, nowIso(), `admin:${admin.id}`, messageId);
   await logSecurityEvent(env, "voice_room_chat_deleted",
     messageId, "", isAdminActorId(row.user_id) ? null : row.user_id);
@@ -2669,8 +2982,14 @@ export async function adminVoiceRoomChatClear(request, env) {
   const count = await first(env,
     `SELECT COUNT(*) AS n FROM voice_room_messages
       WHERE room_id = ? AND deleted_at IS NULL`, VOICE_ROOM_ID);
+  const fileRows = await all(env,
+    `SELECT attach_key FROM voice_room_messages
+      WHERE room_id = ? AND deleted_at IS NULL
+        AND attach_key IS NOT NULL`, VOICE_ROOM_ID);
+  for (const r of fileRows) await deleteAttachmentObject(env, r);
   await run(env,
-    `UPDATE voice_room_messages SET deleted_at = ?, deleted_by = ?
+    `UPDATE voice_room_messages SET deleted_at = ?, deleted_by = ?,
+       attach_base64 = NULL, attach_key = NULL
       WHERE room_id = ? AND deleted_at IS NULL`,
     nowIso(), `admin:${admin.id}`, VOICE_ROOM_ID);
   await logSecurityEvent(env, "voice_room_chat_cleared",

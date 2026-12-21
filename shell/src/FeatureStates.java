@@ -51,6 +51,9 @@ public final class FeatureStates {
         {"public-chat-voice",
             "Voice messages in Public chat for all members",
             "App features"},
+        {"chat-attachments",
+            "Send files in Public chat and Voice Room",
+            "App features"},
         {"live-voice-room", "Live Voice Room", "App features"},
         {"live-blind-cricket", "Live Blind Cricket Matches",
             "App features"},
@@ -73,6 +76,7 @@ public final class FeatureStates {
             || "live-blind-cricket".equals(key)
             || "live-voice-room".equals(key)
             || "public-chat-voice".equals(key)
+            || "chat-attachments".equals(key)
             || "tool:cash-reader".equals(key) ? OFF : ON;
     }
 
@@ -155,8 +159,28 @@ public final class FeatureStates {
         ApiClient.get(act, "/api/settings", false, new ApiClient.Callback() {
             public void onOk(JSONObject data) {
                 JSONObject states = ApiClient.obj(data, "featureStates");
-                if (states.length() == 0) return;
                 boolean changed = false;
+                // Extra controls / interface: cache the new copy
+                // so it replaces the old interface now and stays
+                // offline. Announcement is cached the same way.
+                if (InterfaceConfig.cache(act,
+                        ApiClient.obj(data, "extraControls"))) {
+                    changed = true;
+                }
+                if (data.has("announcement")) {
+                    String announcement =
+                        ApiClient.s(data, "announcement");
+                    if (!announcement.equals(
+                            ApiClient.pref(act, "bcw_announcement"))) {
+                        ApiClient.putPref(act, "bcw_announcement",
+                            announcement);
+                        changed = true;
+                    }
+                }
+                if (states.length() == 0) {
+                    if (changed && onChanged != null) onChanged.run();
+                    return;
+                }
                 for (String[] item : ITEMS) {
                     String key = item[0];
                     String value = ApiClient.s(states, key);

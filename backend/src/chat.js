@@ -31,14 +31,28 @@ import {
 } from "./util.js";
 import { all, first, run, rateLimit, logSecurityEvent, getUserById, assertFeatureOn, getFeatureStates } from "./db.js";
 import { requireApprovedUser } from "./auth.js";
-import { requirePermission, ensureAdminsTable } from "./admin.js";
+import { requirePermission, ensureAdminsTable, alertOwnerOfAdminAction } from "./admin.js";
 import { resolveCountry, countryFields } from "./country.js";
-import { presenceOut, ensurePresenceColumns } from "./presence.js";
+import { presenceOut, ensurePresenceColumns, PRESENCE_ONLINE_SECONDS } from "./presence.js";
 import {
   notifyPublicChat, notifyAdminThreadFromUser,
   notifyAdminReplyToUser, notifyMessageReport, notifyUserApproval,
   schedulePush,
 } from "./push.js";
+import {
+  assertExtraControlOpen, getExtraControls,
+} from "./extracontrols.js";
+import {
+  assertAttachmentsAllowed, assertAttachSize,
+  assertAndCountAttachDaily, validateAttachment, cleanContact,
+  storeAttachment, attachmentDownload, attachmentOut,
+  attachmentSummary, deleteAttachmentObject,
+  ensureAttachColumns, cleanupOldAttachments,
+} from "./attachments.js";
+import {
+  cleanPollInput, createPollRows, linkPollMessage, pollOut,
+  notifyPollCreated, sweepExpiredPolls,
+} from "./polls.js";
 
 export const CHAT_MAX_LENGTH = 1000;
 export const VOICE_MAX_DURATION_MS = 120_000; // 2 minutes
@@ -151,7 +165,25 @@ export async function ensureChatTables(env) {
       }
     }
   }
+  await ensureAttachColumns(env, "chat_messages");
+  // Who has Public chat open right now (owner 2026-12-21):
+  // touched by chat list polls/sends, counted for 30 seconds.
+  await run(env, `CREATE TABLE IF NOT EXISTS public_chat_presence (
+    user_id TEXT PRIMARY KEY,
+    last_seen_at TEXT NOT NULL
+  )`);
   await run(env, "CREATE INDEX IF NOT EXISTS idx_chat_messages_user ON chat_messages (user_id, seq)");
+  // Message info receipts (owner 2026-12-21): seen_at only when
+  // the message itself received focus on the reader's phone,
+  // played_at only when a voice note actually started playing.
+  // No delivered state is stored or shown.
+  await run(env, `CREATE TABLE IF NOT EXISTS public_message_receipts (
+    message_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    seen_at TEXT,
+    played_at TEXT,
+    PRIMARY KEY (message_id, user_id)
+  )`);
   await run(env, `CREATE TABLE IF NOT EXISTS chat_mutes (
     user_id TEXT PRIMARY KEY,
     muted_by TEXT NOT NULL DEFAULT '',
@@ -176,6 +208,7 @@ export async function ensureChatTables(env) {
     report_message_at TEXT NOT NULL DEFAULT ''
   )`);
   await run(env, "CREATE INDEX IF NOT EXISTS idx_admin_thread_user ON admin_thread_messages (user_id, seq)");
+  await ensureAttachColumns(env, "admin_thread_messages");
   // Block from messaging the admin team: separate from the public
   // chat mute and from the account block. The member cannot send
   // text or voice notes; admin replies are still allowed.
@@ -280,6 +313,7 @@ function publicOut(row, meId, viewer = "public") {
     hasAudio: Boolean(row.audio_base64 || row.audio_key),
     audioDurationMs: row.audio_duration_ms || 0,
     durationMs: row.audio_duration_ms || 0,
+    attachment: attachmentOut(row),
     replyTo: replyToId ? {
       id: replyToId,
       name: row.reply_to_name || "",
@@ -294,6 +328,10 @@ function publicOut(row, meId, viewer = "public") {
 const PUBLIC_SELECT = `SELECT m.seq, m.id, m.user_id, m.body, m.created_at,
     m.audio_base64, m.audio_key, m.audio_mime, m.audio_duration_ms,
     m.reply_to_id, m.reply_to_name, m.reply_to_body,
+    m.attach_kind, m.attach_name, m.attach_mime, m.attach_size,
+    m.attach_key, m.contact_name, m.contact_phone, m.poll_id,
+    (m.attach_base64 IS NOT NULL AND m.attach_base64 != '')
+      AS attach_has_bytes,
     u.name AS name, u.last_seen_at AS last_seen_at,
     u.presence_visibility AS presence_visibility,
     (mu.user_id IS NOT NULL) AS muted,
@@ -309,10 +347,39 @@ const PUBLIC_SELECT = `SELECT m.seq, m.id, m.user_id, m.body, m.created_at,
 
 // ---------- Public chat (approved users) ----------
 
+
+/** Touch + count people with Public chat open now. Privacy:
+ *  members who chose presence visibility admins/nobody are not
+ *  counted for ordinary members (their choice is respected);
+ *  they still count for themselves and for Admin-tagged
+ *  members, matching the presence rules. */
+async function publicChatOnlineCount(env, user) {
+  const now = nowIso();
+  try {
+    await run(env,
+      `INSERT INTO public_chat_presence (user_id, last_seen_at)
+       VALUES (?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         last_seen_at = excluded.last_seen_at`, user.id, now);
+  } catch { /* count is best-effort */ }
+  const cutoff = new Date(Date.now() - 30_000).toISOString();
+  const role = await linkedAdminRole(env, user);
+  const row = await first(env,
+    `SELECT COUNT(*) AS n FROM public_chat_presence p
+      JOIN users u ON u.id = p.user_id
+      WHERE p.last_seen_at >= ? AND u.status = 'approved'
+        AND (? = 1 OR p.user_id = ?
+          OR COALESCE(u.presence_visibility, 'everyone')
+             = 'everyone')`,
+    cutoff, role ? 1 : 0, user.id);
+  return Number(row?.n || 0);
+}
+
 export async function publicChatList(request, env, url) {
   const { user } = await requireApprovedUser(request, env);
   await assertFeatureOn(env, "public-chat", "Public chat", user.id);
   await ensureChatTables(env);
+  await cleanupOldAttachments(env, "chat_messages");
   await ensureAdminsTable(env);
   const after = Number.parseInt(url.searchParams.get("after") || "", 10);
   const before = Number.parseInt(url.searchParams.get("before") || "", 10);
@@ -337,6 +404,7 @@ export async function publicChatList(request, env, url) {
     muted: await isMuted(env, user.id),
     hasOlder,
     maxLength: CHAT_MAX_LENGTH,
+    onlineInChat: await publicChatOnlineCount(env, user),
   });
 }
 
@@ -356,6 +424,18 @@ export async function publicChatSend(request, env, ctx) {
   }
   const body = await readBody(request, 8192);
   const text = cleanBody(body);
+  // Extra controls: member posting / links can be paused without
+  // an update. Owner/Admin-tagged members are never trapped.
+  if (!(await linkedAdminRole(env, user))) {
+    const controls = await getExtraControls(env);
+    if (!controls.publicChatPostingOpen) {
+      await assertExtraControlOpen(env, "publicChatPostingOpen");
+    }
+    if (!controls.publicChatLinksOpen
+        && /(?:https?:\/\/|www\.)\S+/i.test(text)) {
+      await assertExtraControlOpen(env, "publicChatLinksOpen");
+    }
+  }
   // Optional reply: the target must be a live public message; its
   // author name and text are snapshotted onto the reply.
   const replyToId = cleanString(
@@ -427,6 +507,7 @@ export async function publicChatVoiceSend(request, env, ctx) {
     throw new ApiError(403, "chat_muted",
       "You are muted in public chat by the admin team.");
   }
+  if (!role) await assertExtraControlOpen(env, "publicChatPostingOpen");
   const id = crypto.randomUUID();
   const now = nowIso();
   const stored = await storeVoiceAudio(env, id, voice);
@@ -464,6 +545,363 @@ export async function publicChatVoiceAudio(request, env, messageId) {
     throw new ApiError(404, "voice_not_found", "Voice note not found.");
   }
   return audioOut(env, row);
+}
+
+
+
+/** Read one Attach upload (file bytes + headers, or contact JSON)
+ *  into attachment columns. The file keeps the exact name it had
+ *  on the sender's phone (path/control characters stripped). */
+async function readAttachCols(request, env, id, privileged,
+    dailyUserId) {
+  const type = (request.headers.get("content-type") || "")
+    .toLowerCase();
+  let caption = "";
+  if (type.includes("application/json")) {
+    const body = await readBody(request, 8192);
+    const contact = cleanContact(body);
+    caption = cleanString(pick(body, "caption", "body"), 1001);
+    if (caption.length > CHAT_MAX_LENGTH) {
+      throw new ApiError(400, "message_too_long",
+        `Caption is too long. Keep it under ${CHAT_MAX_LENGTH} characters.`);
+    }
+    return { caption, cols: {
+      attach_kind: "contact", attach_name: "", attach_mime: "",
+      attach_size: null, attach_key: null, attach_base64: null,
+      contact_name: contact.name, contact_phone: contact.phone,
+    } };
+  }
+  const bytes = new Uint8Array(await request.arrayBuffer());
+  assertAttachSize(bytes.length, privileged);
+  let fileName = "";
+  try {
+    fileName = decodeURIComponent(
+      request.headers.get("x-bcw-file-name") || "");
+  } catch { fileName = ""; }
+  try {
+    caption = cleanString(decodeURIComponent(
+      request.headers.get("x-bcw-caption") || ""), 1001);
+  } catch { caption = ""; }
+  if (caption.length > CHAT_MAX_LENGTH) {
+    throw new ApiError(400, "message_too_long",
+      `Caption is too long. Keep it under ${CHAT_MAX_LENGTH} characters.`);
+  }
+  const valid = validateAttachment(fileName, bytes);
+  if (dailyUserId) {
+    await assertAndCountAttachDaily(env, dailyUserId,
+      bytes.length, privileged);
+  }
+  const stored = await storeAttachment(env, id, bytes, valid.mime);
+  return { caption, cols: {
+    attach_kind: valid.kind, attach_name: valid.name,
+    attach_mime: valid.mime, attach_size: bytes.length,
+    attach_key: stored.key, attach_base64: stored.base64,
+    contact_name: "", contact_phone: "",
+  } };
+}
+
+const ATTACH_INSERT_COLS = "attach_kind, attach_name, attach_mime,"
+  + " attach_size, attach_key, attach_base64, contact_name,"
+  + " contact_phone";
+function attachInsertValues(cols) {
+  return [cols.attach_kind, cols.attach_name, cols.attach_mime,
+    cols.attach_size, cols.attach_key, cols.attach_base64,
+    cols.contact_name, cols.contact_phone];
+}
+
+/** Attach in Message Admin team (member side). Same feature
+ *  control, limits and file-name rule as Public chat. */
+export async function adminThreadAttachSend(request, env, ctx) {
+  const { user } = await requireApprovedUser(request, env);
+  await ensureChatTables(env);
+  const role = await linkedAdminRole(env, user);
+  await Promise.all([
+    assertFeatureOn(env, "message-admin-team",
+      "Message Admin team", user.id),
+    assertAdminThreadNotBlocked(env, user.id),
+    assertAttachmentsAllowed(env, user.id, Boolean(role)),
+    rateLimit(env, `chat-admin-thread-attach:${user.id}`, 15, 60),
+  ]);
+  const id = crypto.randomUUID(); const now = nowIso();
+  const { caption, cols } = await readAttachCols(request, env, id,
+    Boolean(role), user.id);
+  const inserted = await first(env,
+    `INSERT INTO admin_thread_messages
+       (id, user_id, sender_type, sender_name, body, created_at,
+        read_by_user_at, ${ATTACH_INSERT_COLS})
+     VALUES (?, ?, 'user', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     RETURNING seq`,
+    id, user.id, user.name, caption, now, now,
+    ...attachInsertValues(cols));
+  const summary = attachmentSummary(cols);
+  await schedulePush(ctx, notifyAdminThreadFromUser(env,
+    { user, text: summary || "Attachment", messageId: id }));
+  return ok({ message: threadOut({
+    seq: inserted?.seq || 0, id, user_id: user.id,
+    sender_type: "user", sender_name: user.name, body: caption,
+    created_at: now, ...cols,
+    attach_has_bytes: Boolean(cols.attach_base64),
+  }) }, 201);
+}
+
+/** Download an attachment from my own Message Admin team thread. */
+export async function adminThreadAttachDownload(request, env,
+    messageId) {
+  const { user } = await requireApprovedUser(request, env);
+  await ensureChatTables(env);
+  const row = await first(env,
+    `SELECT attach_kind, attach_name, attach_mime, attach_size,
+       attach_key, attach_base64, contact_name, contact_phone
+     FROM admin_thread_messages
+     WHERE id = ? AND user_id = ?
+       AND attach_kind != '' AND attach_kind != 'contact'`,
+    messageId, user.id);
+  if (!row) {
+    throw new ApiError(404, "attachment_not_found",
+      "This file was not found.");
+  }
+  return attachmentDownload(env, row);
+}
+
+/** Attach reply from BCW Admin into a member's thread. */
+export async function adminChatAttachReply(request, env, userId,
+    ctx) {
+  const admin = await requireChatAdmin(request, env, "reply");
+  await ensureChatTables(env);
+  const target = await getUserById(env, userId);
+  if (!target) throw new ApiError(404, "user_not_found", "User not found.");
+  await rateLimit(env, `chat-admin-attach:${admin.id}`, 30, 60);
+  const id = crypto.randomUUID(); const now = nowIso();
+  const { caption, cols } = await readAttachCols(request, env, id,
+    true, null);
+  const inserted = await first(env,
+    `INSERT INTO admin_thread_messages
+       (id, user_id, sender_type, sender_admin_id, sender_name,
+        body, created_at, read_by_admin_at, ${ATTACH_INSERT_COLS})
+     VALUES (?, ?, 'admin', ?, 'Admin team', ?, ?, ?,
+             ?, ?, ?, ?, ?, ?, ?, ?)
+     RETURNING seq`,
+    id, userId, admin.id, caption, now, now,
+    ...attachInsertValues(cols));
+  const summary = attachmentSummary(cols);
+  await schedulePush(ctx, notifyAdminReplyToUser(env, {
+    userId, adminRole: admin.role,
+    text: summary || "Attachment", messageId: id,
+  }));
+  return ok({ message: threadOut({
+    seq: inserted?.seq || 0, id, user_id: userId,
+    sender_type: "admin", sender_admin_role: admin.role,
+    body: caption, created_at: now, ...cols,
+    attach_has_bytes: Boolean(cols.attach_base64),
+  }) }, 201);
+}
+
+/** Download a thread attachment from BCW Admin (reply right). */
+export async function adminChatAttachDownload(request, env,
+    userId, messageId) {
+  await requireChatAdmin(request, env, "reply");
+  await ensureChatTables(env);
+  const row = await first(env,
+    `SELECT attach_kind, attach_name, attach_mime, attach_size,
+       attach_key, attach_base64, contact_name, contact_phone
+     FROM admin_thread_messages
+     WHERE id = ? AND user_id = ?
+       AND attach_kind != '' AND attach_kind != 'contact'`,
+    messageId, userId);
+  if (!row) {
+    throw new ApiError(404, "attachment_not_found",
+      "This file was not found.");
+  }
+  return attachmentDownload(env, row);
+}
+
+/** Public chat Search (More options > Search): a word, sentence
+ *  or name finds messages and attached files by their real file
+ *  name. Exact text anywhere in the message, sender name, file
+ *  name or contact name; newest first, capped. */
+export async function publicChatSearch(request, env, url) {
+  const { user } = await requireApprovedUser(request, env);
+  await ensureChatTables(env);
+  await assertFeatureOn(env, "public-chat", "Public chat", user.id);
+  const q = cleanString(url.searchParams.get("q") || "", 200)
+    .trim();
+  if (q.length < 2) {
+    throw new ApiError(400, "search_too_short",
+      "Write at least two letters to search.");
+  }
+  const like = "%" + q.replace(/[%_\\]/g, "\\$&") + "%";
+  const rows = await all(env,
+    `${PUBLIC_SELECT}
+       AND (m.body LIKE ? ESCAPE '\\'
+         OR u.name LIKE ? ESCAPE '\\'
+         OR m.attach_name LIKE ? ESCAPE '\\'
+         OR m.contact_name LIKE ? ESCAPE '\\')
+     ORDER BY m.seq DESC LIMIT 50`,
+    like, like, like, like);
+  return ok({
+    query: q,
+    messages: rows.map((row) => publicOut(row, user.id)),
+  });
+}
+
+/** Public chat attachment (owner 2026-12-21): document / photo /
+ *  video / audio file as raw bytes with x-bcw-file-name and an
+ *  optional x-bcw-caption header, or a chosen contact as JSON.
+ *  Feature control + tester toggle, mute, type, size and daily
+ *  limits are all enforced in attachments.js / here. */
+export async function publicChatAttachSend(request, env, ctx) {
+  const { user } = await requireApprovedUser(request, env);
+  await ensureChatTables(env);
+  const role = await linkedAdminRole(env, user);
+  const [, muted] = await Promise.all([
+    assertFeatureOn(env, "public-chat", "Public chat", user.id),
+    isMuted(env, user.id),
+    assertAttachmentsAllowed(env, user.id, Boolean(role)),
+    rateLimit(env, `chat-public-attach:${user.id}`, 15, 60),
+  ]);
+  if (muted) {
+    throw new ApiError(403, "chat_muted",
+      "You are muted in public chat by the admin team. You can "
+      + "still message the admin team.");
+  }
+  if (!role) await assertExtraControlOpen(env, "publicChatPostingOpen");
+  const type = (request.headers.get("content-type") || "")
+    .toLowerCase();
+  const id = crypto.randomUUID();
+  const now = nowIso();
+  let caption = "";
+  let cols;
+  if (type.includes("application/json")) {
+    const body = await readBody(request, 8192);
+    const contact = cleanContact(body);
+    caption = cleanString(pick(body, "caption", "body"), 1001);
+    if (caption.length > CHAT_MAX_LENGTH) {
+      throw new ApiError(400, "message_too_long",
+        `Caption is too long. Keep it under ${CHAT_MAX_LENGTH} characters.`);
+    }
+    cols = {
+      attach_kind: "contact", attach_name: "", attach_mime: "",
+      attach_size: null, attach_key: null, attach_base64: null,
+      contact_name: contact.name, contact_phone: contact.phone,
+    };
+  } else {
+    const bytes = new Uint8Array(await request.arrayBuffer());
+    assertAttachSize(bytes.length, Boolean(role));
+    let fileName = "";
+    try {
+      fileName = decodeURIComponent(
+        request.headers.get("x-bcw-file-name") || "");
+    } catch { fileName = ""; }
+    try {
+      caption = cleanString(decodeURIComponent(
+        request.headers.get("x-bcw-caption") || ""), 1001);
+    } catch { caption = ""; }
+    if (caption.length > CHAT_MAX_LENGTH) {
+      throw new ApiError(400, "message_too_long",
+        `Caption is too long. Keep it under ${CHAT_MAX_LENGTH} characters.`);
+    }
+    const valid = validateAttachment(fileName, bytes);
+    await assertAndCountAttachDaily(env, user.id, bytes.length,
+      Boolean(role));
+    const stored = await storeAttachment(env, id, bytes, valid.mime);
+    cols = {
+      attach_kind: valid.kind, attach_name: valid.name,
+      attach_mime: valid.mime, attach_size: bytes.length,
+      attach_key: stored.key, attach_base64: stored.base64,
+      contact_name: "", contact_phone: "",
+    };
+  }
+  const inserted = await first(env,
+    `INSERT INTO chat_messages
+       (id, user_id, body, created_at, attach_kind, attach_name,
+        attach_mime, attach_size, attach_key, attach_base64,
+        contact_name, contact_phone)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING seq`,
+    id, user.id, caption, now, cols.attach_kind, cols.attach_name,
+    cols.attach_mime, cols.attach_size, cols.attach_key,
+    cols.attach_base64, cols.contact_name, cols.contact_phone);
+  const summary = attachmentSummary(cols);
+  await schedulePush(ctx, notifyPublicChat(env,
+    { sender: user, text: summary || "Attachment", messageId: id }));
+  return ok({ message: {
+    id, seq: inserted?.seq || 0, userId: user.id, name: user.name,
+    body: caption, createdAt: now, mine: true, muted: false,
+    attachment: attachmentOut(cols),
+    adminTag: Boolean(role), adminRole: role,
+    adminTagLabel: role === "owner" ? "Owner"
+      : role === "admin" ? "Admin" : "",
+  } }, 201);
+}
+
+
+/** Public chat poll (More options > Create poll): creates the poll and its
+ *  chat message. Same feature/mute gates as attachments. */
+export async function publicChatPollSend(request, env, ctx) {
+  const { user } = await requireApprovedUser(request, env);
+  await ensureChatTables(env);
+  const role = await linkedAdminRole(env, user);
+  const [, muted] = await Promise.all([
+    assertFeatureOn(env, "public-chat", "Public chat", user.id),
+    isMuted(env, user.id),
+    assertAttachmentsAllowed(env, user.id, Boolean(role)),
+    rateLimit(env, `chat-public-poll:${user.id}`, 10, 3600),
+  ]);
+  if (muted) {
+    throw new ApiError(403, "chat_muted",
+      "You are muted in public chat by the admin team.");
+  }
+  if (!role) await assertExtraControlOpen(env, "publicChatPostingOpen");
+  const input = cleanPollInput(await readBody(request, 8192));
+  const poll = await createPollRows(env, "public", user.id,
+    user.name, input);
+  const id = crypto.randomUUID();
+  const now = nowIso();
+  const inserted = await first(env,
+    `INSERT INTO chat_messages
+       (id, user_id, body, created_at, attach_kind, attach_name,
+        poll_id)
+     VALUES (?, ?, ?, ?, 'poll', ?, ?) RETURNING seq`,
+    id, user.id, input.description, now, input.title, poll.id);
+  await linkPollMessage(env, poll.id, id);
+  // Poll creation has its own sound/notification (owner
+  // 2026-12-21), separate from ordinary public-chat messages,
+  // and honours the View polls notification On/Off choice.
+  await sweepExpiredPolls(env, ctx);
+  await notifyPollCreated(env, ctx,
+    { id: poll.id, title: input.title }, user);
+  return ok({
+    message: {
+      id, seq: inserted?.seq || 0, userId: user.id,
+      name: user.name, body: input.description, createdAt: now,
+      mine: true, muted: false,
+      attachment: { kind: "poll", pollId: poll.id,
+        name: input.title },
+      adminTag: Boolean(role), adminRole: role,
+      adminTagLabel: role === "owner" ? "Owner"
+        : role === "admin" ? "Admin" : "",
+    },
+    poll: await pollOut(env,
+      await first(env, "SELECT * FROM polls WHERE id = ?", poll.id),
+      user.id),
+  }, 201);
+}
+
+/** Download one public-chat attachment (approved members). */
+export async function publicChatAttachDownload(request, env, messageId) {
+  await requireApprovedUser(request, env);
+  await ensureChatTables(env);
+  const row = await first(env,
+    `SELECT attach_kind, attach_name, attach_mime, attach_size,
+       attach_key, attach_base64, contact_name, contact_phone
+     FROM chat_messages
+     WHERE id = ? AND deleted_at IS NULL
+       AND attach_kind != '' AND attach_kind != 'contact'`,
+    messageId);
+  if (!row) {
+    throw new ApiError(404, "attachment_not_found",
+      "This file was not found.");
+  }
+  return attachmentDownload(env, row);
 }
 
 // ---------- Report a public message to the admin team ----------
@@ -504,7 +942,11 @@ export async function publicChatReport(request, env, messageId, ctx) {
   const { user } = await requireApprovedUser(request, env);
   await ensureChatTables(env);
   const target = await first(env,
-    `SELECT m.id, m.user_id, m.body, m.created_at, u.name AS name
+    `SELECT m.id, m.user_id, m.body, m.created_at, u.name AS name,
+       m.attach_kind, m.attach_name, m.attach_mime, m.attach_size,
+       m.attach_key, m.contact_name, m.contact_phone, m.poll_id,
+       (m.attach_base64 IS NOT NULL AND m.attach_base64 != '')
+         AS attach_has_bytes
      FROM chat_messages m JOIN users u ON u.id = m.user_id
      WHERE m.id = ?`, messageId);
   if (!target) {
@@ -560,9 +1002,12 @@ export async function publicChatReport(request, env, messageId, ctx) {
   }
   const authorName = target.name || "Member";
   const when = pakistanDateTime(target.created_at);
+  const attachNote = attachmentSummary(target);
   const reportText = "Message report. Reported message by "
     + authorName + (when ? ", " + when : "") + ": \""
-    + String(target.body || "") + "\" Reason: "
+    + String(target.body || "")
+    + (attachNote ? " [" + attachNote + "]" : "")
+    + "\" Reason: "
     + (reason || "given in the attached voice note.")
     + (voice && reason ? " Voice note attached." : "");
   const id = crypto.randomUUID();
@@ -626,6 +1071,10 @@ const THREAD_COLS = "seq, id, user_id, sender_type, sender_admin_id, "
   + "audio_mime, audio_duration_ms, audio_size_bytes, "
   + "kind, report_status, report_message_id, report_author_id, report_author_name, "
   + "report_body, report_message_at, "
+  + "attach_kind, attach_name, attach_mime, attach_size, "
+  + "attach_key, contact_name, contact_phone, "
+  + "(attach_base64 IS NOT NULL AND attach_base64 != '') "
+  + "AS attach_has_bytes, "
   + "((audio_base64 IS NOT NULL AND audio_base64 != '') OR (audio_key IS NOT NULL AND audio_key != '')) AS has_audio";
 
 function threadOut(row) {
@@ -663,6 +1112,7 @@ function threadOut(row) {
     reportStatus: row.kind === "report"
       ? (row.report_status === "resolved" ? "resolved"
         : row.read_by_admin_at ? "seen" : "sent") : "",
+    attachment: attachmentOut(row),
     reportSeenAt: row.kind === "report"
       ? (row.read_by_admin_at || null) : null,
   };
@@ -837,6 +1287,95 @@ export async function adminThreadSend(request, env, ctx) {
 }
 
 /** Unread admin-team replies + mute state, for the Home chat button label. */
+/** Whole-app online total for Home: count only, never a list.
+ *  Privacy: members who chose admins/nobody are not counted for
+ *  ordinary members; they count for themselves and Admin-tagged
+ *  members, matching presence rules. Rides the existing Home
+ *  summary request (open/resume/push refresh), no polling. */
+async function appOnlineCount(env, user) {
+  await ensurePresenceColumns(env);
+  const cutoff = new Date(
+    Date.now() - PRESENCE_ONLINE_SECONDS * 1000).toISOString();
+  const role = await linkedAdminRole(env, user);
+  const row = await first(env,
+    `SELECT COUNT(*) AS n FROM users u
+      WHERE u.status = 'approved' AND u.last_seen_at >= ?
+        AND (? = 1 OR u.id = ?
+          OR COALESCE(u.presence_visibility, 'everyone')
+             = 'everyone')`,
+    cutoff, role ? 1 : 0, user.id);
+  return Number(row?.n || 0);
+}
+
+export async function publicChatReceipt(request, env, messageId) {
+  const { user } = await requireApprovedUser(request, env);
+  await ensureChatTables(env);
+  const body = await readBody(request, 2048);
+  const kind = cleanString(pick(body, "kind"), 20);
+  if (kind !== "seen" && kind !== "played") {
+    throw new ApiError(400, "receipt_kind_invalid",
+      "Receipt kind must be seen or played.");
+  }
+  const msg = await first(env,
+    `SELECT id, user_id, audio_base64, audio_key
+       FROM chat_messages
+      WHERE id = ? AND deleted_at IS NULL`, messageId);
+  if (!msg) throw new ApiError(404, "message_not_found",
+    "Message not found.");
+  if (msg.user_id === user.id) return ok({ recorded: false });
+  const isVoice = Boolean(msg.audio_base64 || msg.audio_key);
+  if (kind === "played" && !isVoice) {
+    throw new ApiError(400, "not_voice",
+      "Only a voice note can be marked played.");
+  }
+  const now = nowIso();
+  await run(env,
+    `INSERT INTO public_message_receipts
+       (message_id, user_id, seen_at, played_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(message_id, user_id) DO UPDATE SET
+       seen_at = COALESCE(public_message_receipts.seen_at,
+         excluded.seen_at),
+       played_at = COALESCE(public_message_receipts.played_at,
+         excluded.played_at)`,
+    messageId, user.id, now, kind === "played" ? now : null);
+  return ok({ recorded: true, kind });
+}
+
+export async function publicChatMessageInfo(request, env, messageId) {
+  const { user } = await requireApprovedUser(request, env);
+  await ensureChatTables(env);
+  const msg = await first(env,
+    `SELECT id, user_id, body, created_at,
+            audio_base64, audio_key
+       FROM chat_messages
+      WHERE id = ? AND deleted_at IS NULL`, messageId);
+  if (!msg) throw new ApiError(404, "message_not_found",
+    "Message not found.");
+  if (msg.user_id !== user.id) {
+    throw new ApiError(403, "not_your_message",
+      "Message info is only for your own message.");
+  }
+  const rows = await all(env,
+    `SELECT u.name AS name, r.seen_at, r.played_at
+       FROM public_message_receipts r
+       JOIN users u ON u.id = r.user_id
+      WHERE r.message_id = ? AND r.user_id != ?
+      ORDER BY COALESCE(r.played_at, r.seen_at) ASC`,
+    messageId, user.id);
+  const isVoice = Boolean(msg.audio_base64 || msg.audio_key);
+  const seen = rows.filter((r) => r.seen_at)
+    .map((r) => ({ name: r.name || "Member", at: r.seen_at }));
+  const played = rows.filter((r) => r.played_at)
+    .map((r) => ({ name: r.name || "Member", at: r.played_at }));
+  return ok({
+    messageId, isVoice, createdAt: msg.created_at,
+    // Text: readBy. Voice: seenBy + playedBy. No delivered list.
+    ...(isVoice ? { seenBy: seen, playedBy: played }
+      : { readBy: seen }),
+  });
+}
+
 export async function chatSummary(request, env) {
   const { user } = await requireApprovedUser(request, env);
   await ensureChatTables(env);
@@ -846,6 +1385,7 @@ export async function chatSummary(request, env) {
   const blocked = await isAdminThreadBlocked(env, user.id);
   return ok({
     unreadAdminReplies: row?.n || 0,
+    membersOnline: await appOnlineCount(env, user),
     muted: await isMuted(env, user.id),
     adminThreadBlocked: blocked,
     ...(blocked ? { notice: ADMIN_THREAD_BLOCKED_MESSAGE } : {}),
@@ -858,14 +1398,22 @@ export async function chatSummary(request, env) {
 // viewPhone rights to mask here. If a contact field is ever added to
 // a chat response, pass it through maskUserContact (admin.js) first.
 
-async function requireChatAdmin(request, env) {
-  const admin = await requirePermission(request, env, "chatModeration");
+async function requireChatAdmin(request, env, mode = "moderation") {
+  // Granular rights: chatReply reads threads and replies;
+  // chatModeration deletes, clears, mutes and blocks. Legacy
+  // chatModeration rows derive chatReply in admin.js.
+  const admin = mode === "reply"
+    ? await requirePermission(request, env, "chatReply")
+    : mode === "read"
+      ? await requirePermission(request, env, "chatReply",
+          "chatModeration", "reportsModeration")
+      : await requirePermission(request, env, "chatModeration");
   await ensureChatTables(env);
   return admin;
 }
 
 export async function adminChatThreads(request, env) {
-  await requireChatAdmin(request, env);
+  await requireChatAdmin(request, env, "reply");
   const rows = await all(env,
     `SELECT u.id AS user_id, u.name AS name, u.status AS status,
        u.last_country AS last_country, u.whatsapp AS whatsapp,
@@ -910,7 +1458,7 @@ export async function adminChatThreads(request, env) {
 }
 
 export async function adminChatThread(request, env, url, userId, ctx) {
-  const admin = await requireChatAdmin(request, env);
+  const admin = await requireChatAdmin(request, env, "reply");
   const target = await getUserById(env, userId);
   if (!target) throw new ApiError(404, "user_not_found", "User not found.");
   const after = Number.parseInt(url.searchParams.get("after") || "", 10);
@@ -986,7 +1534,7 @@ export async function adminChatThread(request, env, url, userId, ctx) {
 }
 
 export async function adminChatReply(request, env, userId, ctx) {
-  const admin = await requireChatAdmin(request, env);
+  const admin = await requireChatAdmin(request, env, "reply");
   const [target, body] = await Promise.all([
     getUserById(env, userId), readBody(request, 8192),
     rateLimit(env, `chat-admin-reply:${admin.id}`, 60, 60),
@@ -1013,7 +1561,7 @@ export async function adminChatReply(request, env, userId, ctx) {
 
 /** Admin view of public chat (same messages, plus author mute state). */
 export async function adminPublicChatList(request, env, url) {
-  await requireChatAdmin(request, env);
+  await requireChatAdmin(request, env, "read");
   const after = Number.parseInt(url.searchParams.get("after") || "", 10);
   const before = Number.parseInt(url.searchParams.get("before") || "", 10);
   let rows;
@@ -1048,8 +1596,10 @@ export async function adminPublicChatList(request, env, url) {
 export async function adminDeletePublicMessage(request, env, messageId) {
   const admin = await requireChatAdmin(request, env);
   const row = await first(env,
-    "SELECT id, user_id FROM chat_messages WHERE id = ?", messageId);
+    "SELECT id, user_id, audio_key, attach_key FROM chat_messages WHERE id = ?", messageId);
   if (!row) throw new ApiError(404, "message_not_found", "Message not found.");
+  await deleteVoiceObjects(env, [row.audio_key]);
+  await deleteAttachmentObject(env, row);
   await run(env, "DELETE FROM chat_messages WHERE id = ?", messageId);
   const author = await getUserById(env, row.user_id).catch(() => null);
   await logSecurityEvent(env, "chat_message_deleted",
@@ -1068,10 +1618,17 @@ export async function adminClearPublicChat(request, env) {
   const admin = await requireChatAdmin(request, env);
   const count = await first(env,
     "SELECT COUNT(*) AS n FROM chat_messages");
+  const fileRows = await all(env,
+    "SELECT audio_key, attach_key FROM chat_messages "
+    + "WHERE audio_key IS NOT NULL OR attach_key IS NOT NULL");
+  await deleteVoiceObjects(env, fileRows.map((r) => r.audio_key));
+  for (const r of fileRows) await deleteAttachmentObject(env, r);
   await run(env, "DELETE FROM chat_messages");
   const deleted = Number(count?.n) || 0;
   await logSecurityEvent(env, "chat_public_cleared",
     `${deleted} messages by ${admin.email}`, "", null);
+  await alertOwnerOfAdminAction(env, admin,
+    `cleared the whole public chat (${deleted} messages deleted)`);
   return ok({
     cleared: true, deletedMessages: deleted,
     message: "Public chat cleared. All messages deleted.",
@@ -1129,6 +1686,10 @@ async function insertVoice(env, userId, senderType, senderAdminId,
  * sent by the member, so one query covers both).
  */
 async function assertVoiceDailyLimit(env, userId, sizeBytes) {
+  const controls = await getExtraControls(env);
+  const maxCount = controls.voiceNotesDailyLimit;
+  const maxBytes = controls.voiceNotesDailyMb * 1024 * 1024;
+  if (maxCount === 0 && maxBytes === 0) return;
   const today = await first(env,
     `SELECT COUNT(*) AS n,
        COALESCE(SUM(audio_size_bytes), 0) AS bytes
@@ -1138,11 +1699,17 @@ async function assertVoiceDailyLimit(env, userId, sizeBytes) {
          OR (audio_key IS NOT NULL AND audio_key != ''))
        AND date(created_at, '+5 hours') = ?`,
     userId, pakistanDate());
-  if ((today?.n || 0) >= VOICE_DAILY_MAX_COUNT
-      || (today?.bytes || 0) + sizeBytes > VOICE_DAILY_MAX_BYTES) {
+  if ((maxCount > 0 && (today?.n || 0) >= maxCount)
+      || (maxBytes > 0
+        && (today?.bytes || 0) + sizeBytes > maxBytes)) {
+    const parts = [];
+    if (maxCount > 0) parts.push(`${maxCount} voice notes`);
+    if (maxBytes > 0) {
+      parts.push(`about ${controls.voiceNotesDailyMb} MB`);
+    }
     throw new ApiError(429, "voice_daily_limit",
       "You have reached today's voice note limit for the admin "
-      + "team (20 voice notes, about 10 MB in one day). "
+      + `team (${parts.join(", ")} in one day). `
       + "Please write a text message, or send a voice note "
       + "tomorrow. آج کی وائس نوٹ حد مکمل ہو گئی ہے۔");
   }
@@ -1160,6 +1727,7 @@ export async function adminThreadVoiceSend(request, env, ctx) {
     readVoiceUpload(request, unlimited),
   ]);
   if (!unlimited) {
+    await assertExtraControlOpen(env, "adminTeamVoiceNotesOpen");
     await assertVoiceDailyLimit(env, user.id, voice.sizeBytes);
   }
   return insertVoice(env, user.id, "user", null, user.name, voice,
@@ -1169,7 +1737,7 @@ export async function adminThreadVoiceSend(request, env, ctx) {
 
 /** Admin replies with a voice note in one member's thread. */
 export async function adminChatVoiceReply(request, env, userId, ctx) {
-  const admin = await requireChatAdmin(request, env);
+  const admin = await requireChatAdmin(request, env, "reply");
   const [target, , voice] = await Promise.all([
     getUserById(env, userId),
     rateLimit(env, `chat-admin-voice-reply:${admin.id}`, 60, 60),
@@ -1223,7 +1791,7 @@ export async function adminThreadVoiceAudio(request, env, messageId) {
 /** Admin downloads voice audio (chatModeration right). */
 export async function adminChatVoiceAudio(request, env, userId,
                                           messageId) {
-  await requireChatAdmin(request, env);
+  await requireChatAdmin(request, env, "reply");
   const row = await first(env,
     `SELECT id, audio_base64, audio_key, audio_mime, audio_duration_ms,
        audio_size_bytes
@@ -1291,6 +1859,8 @@ export async function adminClearThread(request, env, userId) {
   await logSecurityEvent(env, "chat_thread_cleared",
     `${deleted} messages, ${voice} voice notes, thread of `
     + `${target.name} <${target.email}> by ${admin.email}`, "", userId);
+  await alertOwnerOfAdminAction(env, admin,
+    `cleared ${target.name}'s admin thread (${deleted} messages deleted)`);
   return ok({
     cleared: true, deletedMessages: deleted, deletedVoiceNotes: voice,
     message: "Chat cleared. All messages and voice notes deleted.",
@@ -1341,7 +1911,7 @@ export async function adminSetAdminThreadBlock(request, env, userId,
 async function requireReportsAdmin(request, env) {
   const { requirePermission } = await import("./admin.js");
   const admin = await requirePermission(request, env,
-    "chatModeration", "voiceRoomModeration");
+    "reportsModeration");
   await ensureChatTables(env);
   return admin;
 }

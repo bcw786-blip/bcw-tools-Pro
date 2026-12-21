@@ -45,8 +45,10 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * Cash Reader: offline banknote denomination recognition for
- * Pakistani and Indian rupees. Camera frames are analysed on
+ * Cash Reader: offline banknote denomination recognition.
+ * Pakistani and Indian rupees today; every behaviour is
+ * written against CurrencyDef so a future currency inherits
+ * it all from its own definition entry. Camera frames are analysed on
  * this phone only; no image is saved or sent anywhere. The
  * shared recognition model and one small pack per currency
  * download once (hash-checked) and then work fully offline.
@@ -76,13 +78,95 @@ public final class CashReader {
     private static final long ENCODER_BYTES = 16601840L;
     private static final String ENCODER_SHA =
         "de2927311cad753907a4754f5db7565b5085a2a1d2eb8347850064009e7f0c4f";
-    private static final String[][] CURRENCIES = {
-        {"pkr", "Pakistani Rupee", "1139626",
-         "6b1a8bb46b7ebeb963493993bde067e18a87ad23eaf917e82c2c52cb69b8e2fe",
-         "10, 20, 50, 100, 500, 1000 and 5000 rupees"},
-        {"inr", "Indian Rupee", "1139430",
-         "dddded541daa51fa175450c8533a65c5b1557b719d63e46d0b195a2aa9cb5319",
-         "10, 20, 50, 100, 200, 500 and 2000 rupees"},
+    /**
+     * One currency definition. EVERY Cash Reader behaviour --
+     * counting breakdown, total notes/amount, Hear counting
+     * summary, note-presence (no-note) check, announce once,
+     * last result kept about 90 seconds, sound volume with no
+     * Off, screen awake, count once until removal, serial/year
+     * detail and suspicious-sign wording -- is written once
+     * against this definition and never against a named
+     * currency. Adding a future currency means adding ONE
+     * entry here (its denominations, English unit words, its
+     * own language words/digits and its model pack) and
+     * nothing else; all of the above then applies to it
+     * automatically, in its own denominations and language.
+     * digitBase 0 means ordinary Western digits. An empty
+     * localLang (or "en") means English only, spoken once.
+     */
+    static final class CurrencyDef {
+        final String code;          // pack file name stem
+        final String name;          // "Pakistani Rupee"
+        final long packBytes;
+        final String packSha;
+        final int[] denominations;  // this country's values
+        final String unitSingular;  // "rupee" / "dollar"
+        final String unitPlural;    // "rupees" / "dollars"
+        final String localLang;     // "ur" / "hi" / "" = English
+        final int digitBase;        // 0x06F0 Urdu, 0x0966 Hindi, 0 = Western
+        final String localUnit;     // unit word in localLang
+        final String localFront;    // "front side" in localLang
+        final String localBack;     // "back side" in localLang
+        final String localTotal;    // "Total" in localLang
+        final String localSep;      // separator in localLang
+        final String serialPattern; // strict serial shape, or ""
+        CurrencyDef(String code, String name, long packBytes,
+                String packSha, int[] denominations,
+                String unitSingular, String unitPlural,
+                String localLang, int digitBase,
+                String localUnit, String localFront,
+                String localBack, String localTotal,
+                String localSep, String serialPattern) {
+            this.code = code; this.name = name;
+            this.packBytes = packBytes; this.packSha = packSha;
+            this.denominations = denominations;
+            this.unitSingular = unitSingular;
+            this.unitPlural = unitPlural;
+            this.localLang = localLang;
+            this.digitBase = digitBase;
+            this.localUnit = localUnit;
+            this.localFront = localFront;
+            this.localBack = localBack;
+            this.localTotal = localTotal;
+            this.localSep = localSep;
+            this.serialPattern = serialPattern;
+        }
+        boolean hasLocal() {
+            return localLang != null && !localLang.isEmpty()
+                && !"en".equals(localLang);
+        }
+        /** "10, 20, 50 ... and 5000 rupees" from the data. */
+        String valuesLine() {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < denominations.length; i++) {
+                if (i > 0) {
+                    sb.append(i == denominations.length - 1
+                        ? " and " : ", ");
+                }
+                sb.append(denominations[i]);
+            }
+            return sb.append(' ').append(unitPlural).toString();
+        }
+    }
+    private static final CurrencyDef[] CURRENCIES = {
+        new CurrencyDef("pkr", "Pakistani Rupee", 1139626L,
+            "6b1a8bb46b7ebeb963493993bde067e18a87ad23eaf917e82c2c52cb69b8e2fe",
+            new int[]{10, 20, 50, 100, 500, 1000, 5000},
+            "rupee", "rupees", "ur", 0x06F0,
+            "\u0631\u0648\u067e\u06d2",
+            "\u0633\u06cc\u062f\u06be\u06cc \u0633\u0627\u0626\u06cc\u0688",
+            "\u0627\u0644\u0679\u06cc \u0633\u0627\u0626\u06cc\u0688",
+            "\u0645\u062c\u0645\u0648\u0639\u06c1", "\u060c ",
+            "\\b([A-Z]{1,3})\\s?(\\d{6,7})\\b"),
+        new CurrencyDef("inr", "Indian Rupee", 1139430L,
+            "dddded541daa51fa175450c8533a65c5b1557b719d63e46d0b195a2aa9cb5319",
+            new int[]{10, 20, 50, 100, 200, 500, 2000},
+            "rupee", "rupees", "hi", 0x0966,
+            "\u0930\u0941\u092a\u092f\u0947",
+            "\u0938\u093e\u092e\u0928\u0947 \u0935\u093e\u0932\u0940 \u0938\u093e\u0907\u0921",
+            "\u092a\u0940\u091b\u0947 \u0935\u093e\u0932\u0940 \u0938\u093e\u0907\u0921",
+            "\u0915\u0941\u0932", ", ",
+            "\\b([A-Z]{1,3})\\s?(\\d{6,7})\\b"),
     };
 
     private static File dir(Context ctx) {
@@ -104,9 +188,9 @@ public final class CashReader {
         return f.isFile() && f.length() == ENCODER_BYTES;
     }
     static boolean packReady(Context ctx, int i) {
-        File f = packFile(ctx, CURRENCIES[i][0]);
+        File f = packFile(ctx, CURRENCIES[i].code);
         return f.isFile()
-            && f.length() == Long.parseLong(CURRENCIES[i][2]);
+            && f.length() == CURRENCIES[i].packBytes;
     }
 
     // ---------------- entry screen ----------------
@@ -148,8 +232,8 @@ public final class CashReader {
         for (int i = 0; i < CURRENCIES.length; i++) {
             final int idx = i;
             boolean ready = encoderReady(act) && packReady(act, i);
-            screen.button(CURRENCIES[i][1] + ", "
-                + CURRENCIES[i][4] + ". "
+            screen.button(CURRENCIES[i].name + ", "
+                + CURRENCIES[i].valuesLine() + ". "
                 + (ready ? "Ready, works offline."
                          : "Download once, about 17 MB, then offline."),
                 new Ui.Action() {
@@ -191,12 +275,14 @@ public final class CashReader {
     private static final class Session {
         final MainActivity act;
         final int idx;
+        final CurrencyDef def;
         final String code;
         final String currencyName;
         Ui.Screen screen;
         TextView resultLine;
         TextView detailLine;
         TextView countLine;
+        TextView[] breakdownLines;
         Button countBtn;
         Button soundBtn;
         int soundLevel; // 0 low 1 medium 2 high (no Off)
@@ -277,13 +363,22 @@ public final class CashReader {
         boolean counting;
         long total;
         int noteCount;
+        // Per-denomination counts for the summary breakdown
+        // (owner order 2026-12-21): how many notes of each
+        // value, then total notes, then total amount.
+        final int[] denomCounts;
         boolean waitingRemoval;
 
         Session(MainActivity act, int idx) {
             this.act = act;
             this.idx = idx;
-            this.code = CURRENCIES[idx][0];
-            this.currencyName = CURRENCIES[idx][1];
+            this.def = CURRENCIES[idx];
+            this.code = def.code;
+            this.currencyName = def.name;
+            // Sized from this currency's own denominations,
+            // however many values the country has.
+            this.denomCounts =
+                new int[def.denominations.length];
         }
 
         Ui.Screen build() {
@@ -302,6 +397,15 @@ public final class CashReader {
             detailLine = screen.line(
                 "Details will appear here: value, side, serial number and printed year when they can be read clearly. Swipe to hear them.");
             countLine = screen.line("Counting mode is off.");
+            // One swipe stop per denomination, shown only for
+            // values actually counted, so mixed cash can be
+            // checked value by value.
+            breakdownLines =
+                new TextView[def.denominations.length];
+            for (int i = 0; i < breakdownLines.length; i++) {
+                breakdownLines[i] = screen.line("");
+                breakdownLines[i].setVisibility(View.GONE);
+            }
             preview = new TextureView(act);
             preview.setImportantForAccessibility(
                 View.IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -323,10 +427,16 @@ public final class CashReader {
                 new Ui.Action() {
                     public void run() { cycleSound(); }
                 });
+            screen.button("Hear counting summary",
+                new Ui.Action() {
+                    public void run() {
+                        screen.announce(countingSummary());
+                    }
+                });
             screen.button("Reset counting total",
                 new Ui.Action() {
                     public void run() {
-                        total = 0; noteCount = 0;
+                        clearCounting();
                         resetCandidate();
                         paintCount();
                         screen.announce("Counting total reset "
@@ -386,31 +496,96 @@ public final class CashReader {
                 : 1.0f;
         }
 
+        void clearCounting() {
+            total = 0;
+            noteCount = 0;
+            Arrays.fill(denomCounts, 0);
+        }
+
         void paintCount() {
             if (counting) {
                 countLine.setText("Counting mode is on. "
-                    + "Notes counted: " + noteCount
-                    + ". Total: " + total + " rupees.");
+                    + "Total notes: " + noteCount
+                    + ". Total amount: " + total + " "
+                    + def.unitPlural + ". "
+                    + "Swipe for the value-by-value breakdown, "
+                    + "or tap Hear counting summary.");
                 Ui.relabel(countBtn, "Turn counting mode off");
+            } else if (noteCount > 0) {
+                countLine.setText("Counting mode is off. "
+                    + "Total notes: " + noteCount
+                    + ". Total amount: " + total + " "
+                    + def.unitPlural + ". "
+                    + "Swipe for the value-by-value breakdown, "
+                    + "or tap Hear counting summary.");
+                Ui.relabel(countBtn, "Turn counting mode on");
             } else {
                 countLine.setText("Counting mode is off. "
                     + "Turn it on first, then show notes one "
                     + "by one.");
                 Ui.relabel(countBtn, "Turn counting mode on");
             }
+            // Breakdown stays readable after counting is
+            // turned off, until reset or a new count starts.
+            for (int i = 0; i < breakdownLines.length; i++) {
+                int denom = def.denominations[i];
+                if (denomCounts[i] > 0) {
+                    breakdownLines[i].setText(denom
+                        + " " + def.unitSingular + " notes: "
+                        + denomCounts[i] + ". Amount: "
+                        + (denom * (long) denomCounts[i])
+                        + " " + def.unitPlural + ".");
+                    breakdownLines[i].setVisibility(
+                        View.VISIBLE);
+                } else {
+                    breakdownLines[i].setText("");
+                    breakdownLines[i].setVisibility(View.GONE);
+                }
+            }
+        }
+
+        /**
+         * Full counting summary, spoken only when asked
+         * (Hear counting summary, or turning counting off),
+         * never after every note: each value and how many
+         * notes of it, then total notes, then total amount.
+         */
+        String countingSummary() {
+            if (noteCount == 0) {
+                return "No notes counted yet. Turn counting "
+                    + "mode on, then show notes one by one.";
+            }
+            StringBuilder sb = new StringBuilder(
+                "Counting summary. ");
+            for (int i = 0; i < def.denominations.length;
+                    i++) {
+                if (denomCounts[i] > 0) {
+                    sb.append(def.denominations[i])
+                        .append(" ").append(def.unitSingular)
+                        .append(" notes: ")
+                        .append(denomCounts[i]).append(". ");
+                }
+            }
+            sb.append("Total notes: ").append(noteCount)
+                .append(". Total amount: ").append(total)
+                .append(" ").append(def.unitPlural)
+                .append(".");
+            return sb.toString();
         }
 
         void toggleCounting() {
             counting = !counting;
             if (counting) {
-                total = 0; noteCount = 0;
+                clearCounting();
                 resetCandidate();
+                paintCount();
+                screen.announce(
+                    "Counting mode on. Show the first note.");
+            } else {
+                paintCount();
+                screen.announce("Counting mode off. "
+                    + countingSummary());
             }
-            paintCount();
-            screen.announce(counting
-                ? "Counting mode on. Show the first note."
-                : "Counting mode off. Total was " + total
-                    + " rupees from " + noteCount + " notes.");
         }
 
         // ---------- model download / load ----------
@@ -426,7 +601,7 @@ public final class CashReader {
             resultLine.setText("Downloading Cash Reader once, "
                 + "about 17 MB. After this it works offline.");
             final long totalBytes = ENCODER_BYTES
-                + Long.parseLong(CURRENCIES[idx][2]);
+                + CURRENCIES[idx].packBytes;
             new Thread(new Runnable() {
                 public void run() {
                     try {
@@ -435,12 +610,11 @@ public final class CashReader {
                             done = downloadFile(
                                 PACK_BASE + code + "_pack.json",
                                 packFile(act, code),
-                                Long.parseLong(CURRENCIES[idx][2]),
-                                CURRENCIES[idx][3], false,
+                                CURRENCIES[idx].packBytes,
+                                CURRENCIES[idx].packSha, false,
                                 done, totalBytes);
                         } else {
-                            done += Long.parseLong(
-                                CURRENCIES[idx][2]);
+                            done += CURRENCIES[idx].packBytes;
                         }
                         if (!encoderReady(act)) {
                             File tmp = new File(
@@ -579,6 +753,15 @@ public final class CashReader {
                         denominations = new int[den.length()];
                         for (int i = 0; i < den.length(); i++) {
                             denominations[i] = den.getInt(i);
+                        }
+                        // The pack must agree with this
+                        // currency's definition, or counting
+                        // breakdown/summary would silently use
+                        // the wrong values. Refuse instead.
+                        if (!Arrays.equals(denominations,
+                                def.denominations)) {
+                            throw new Exception(
+                                "pack denominations mismatch");
                         }
                         mu = floats(p.getJSONArray("mu"));
                         sd = floats(p.getJSONArray("sd"));
@@ -1386,44 +1569,40 @@ public final class CashReader {
         }
 
         // Announcement language (owner order): the note's own
-        // national language + English. Pakistan: Urdu + English.
-        // India: Hindi + English. If the app language already is
+        // national language + English, taken from the currency
+        // definition (Pakistan Urdu, India Hindi, a future
+        // currency its own). If the app language already is
         // that national language, it is spoken first; otherwise
-        // English first, then the national language. Labels and
-        // the swipe detail follow the same rule. This is text
-        // only; the recognition model is unchanged.
-        boolean pkr() { return "pkr".equals(code); }
+        // English first, then the national language. A currency
+        // with no second language is spoken in English once.
+        // Labels and the swipe detail follow the same rule.
         String localDigits(long n) {
+            if (def.digitBase == 0) return String.valueOf(n);
             String digits = String.valueOf(n);
             StringBuilder sb = new StringBuilder();
-            int base = pkr() ? 0x06F0 : 0x0966; // Urdu / Hindi digits
             for (int i = 0; i < digits.length(); i++) {
-                sb.append((char) (base + digits.charAt(i) - '0'));
+                sb.append((char) (def.digitBase
+                    + digits.charAt(i) - '0'));
             }
             return sb.toString();
         }
         String localSide(int face) {
-            if (pkr()) {
-                return face == 1
-                    ? "\u0633\u06cc\u062f\u06be\u06cc \u0633\u0627\u0626\u06cc\u0688"
-                    : "\u0627\u0644\u0679\u06cc \u0633\u0627\u0626\u06cc\u0688";
-            }
-            return face == 1
-                ? "\u0938\u093e\u092e\u0928\u0947 \u0935\u093e\u0932\u0940 \u0938\u093e\u0907\u0921"
-                : "\u092a\u0940\u091b\u0947 \u0935\u093e\u0932\u0940 \u0938\u093e\u0907\u0921";
+            return face == 1 ? def.localFront : def.localBack;
         }
         String localAmount(long n) {
-            return localDigits(n) + " " + (pkr()
-                ? "\u0631\u0648\u067e\u06d2"
-                : "\u0930\u0941\u092a\u092f\u0947");
+            return localDigits(n) + " " + def.localUnit;
         }
         boolean localFirst() {
-            String lang = Lang.current(act);
-            return pkr() ? "ur".equals(lang) : "hi".equals(lang);
+            return def.hasLocal()
+                && def.localLang.equals(Lang.current(act));
         }
         String bilingual(String english, String local) {
+            if (!def.hasLocal()) return english + ".";
             return localFirst() ? local + ". " + english + "."
                 : english + ". " + local + ".";
+        }
+        String localTotalAmount(long n) {
+            return def.localTotal + " " + localAmount(n);
         }
 
         void speakAfterFound(final String message) {
@@ -1450,35 +1629,40 @@ public final class CashReader {
             presentFace = face;
             String side = face == 1 ? "front side" : "back side";
             detailLine.setText(bilingual(
-                "Value " + denom + " rupees, " + side
+                "Value " + denom + " " + def.unitPlural + ", " + side
                     + " showing. Confidence about "
                     + Math.round(conf * 100) + " percent. "
                     + "This does not confirm the note is genuine",
-                localAmount(denom) + (pkr() ? "\u060c " : ", ") + localSide(face)));
+                localAmount(denom) + def.localSep + localSide(face)));
             if (counting) {
                 waitingRemoval = true;
                 total += denom;
                 noteCount++;
+                for (int i = 0;
+                        i < def.denominations.length; i++) {
+                    if (def.denominations[i] == denom) {
+                        denomCounts[i]++;
+                        break;
+                    }
+                }
                 lastAnnounced = denom;
                 lastFace = face;
                 lastConf = conf;
                 paintCount();
                 resultLine.setText(bilingual(
-                    denom + " rupees, " + side + ". Total "
-                        + total + " rupees",
-                    localAmount(denom) + (pkr() ? "\u060c " : ", ")
-                        + localSide(face) + (pkr() ? "\u060c " : ", ")
-                        + (pkr() ? "\u0645\u062c\u0645\u0648\u0639\u06c1 "
-                            : "\u0915\u0941\u0932 ")
-                        + localAmount(total)));
+                    denom + " " + def.unitPlural + ", " + side
+                        + ". Total " + total + " "
+                        + def.unitPlural,
+                    localAmount(denom) + def.localSep
+                        + localSide(face) + def.localSep
+                        + localTotalAmount(total)));
                 speakAfterFound(bilingual(
-                    denom + " rupees. Total " + total
-                        + " rupees. Remove this note and show "
+                    denom + " " + def.unitPlural + ". Total "
+                        + total + " " + def.unitPlural
+                        + ". Remove this note and show "
                         + "the next one",
-                    localAmount(denom) + (pkr() ? "\u060c " : ", ")
-                        + (pkr() ? "\u0645\u062c\u0645\u0648\u0639\u06c1 "
-                            : "\u0915\u0941\u0932 ")
-                        + localAmount(total)));
+                    localAmount(denom) + def.localSep
+                        + localTotalAmount(total)));
                 readSerialAndYear(denom, face, conf);
                 return;
             }
@@ -1486,11 +1670,13 @@ public final class CashReader {
             lastFace = face;
             lastConf = conf;
             resultLine.setText(bilingual(
-                denom + " rupees, " + side + " showing",
-                localAmount(denom) + (pkr() ? "\u060c " : ", ") + localSide(face)));
+                denom + " " + def.unitPlural + ", " + side
+                    + " showing",
+                localAmount(denom) + def.localSep + localSide(face)));
             speakAfterFound(bilingual(
-                denom + " rupees, " + side + " showing",
-                localAmount(denom) + (pkr() ? "\u060c " : ", ") + localSide(face)));
+                denom + " " + def.unitPlural + ", " + side
+                    + " showing",
+                localAmount(denom) + def.localSep + localSide(face)));
             readSerialAndYear(denom, face, conf);
         }
 
@@ -1566,10 +1752,11 @@ public final class CashReader {
                         } catch (Exception ignored) {}
                         if (ocrConf < 40) continue;
                         java.util.regex.Matcher mm =
-                            java.util.regex.Pattern.compile(
-                                "\\b([A-Z]{1,3})\\s?(\\d{6,7})\\b")
+                            def.serialPattern.isEmpty() ? null
+                            : java.util.regex.Pattern.compile(
+                                def.serialPattern)
                                 .matcher(text);
-                        if (mm.find()) {
+                        if (mm != null && mm.find()) {
                             String cand = mm.group(1) + " "
                                 + mm.group(2);
                             int v = serialVotes.containsKey(cand)
@@ -1600,7 +1787,8 @@ public final class CashReader {
                         if (e.getValue() >= 2) year = e.getKey();
                     }
                     final String detail = "Value " + denom
-                        + " rupees, " + (face == 1 ? "front side"
+                        + " " + def.unitPlural + ", "
+                        + (face == 1 ? "front side"
                             : "back side") + " showing. Confidence "
                         + "about " + Math.round(conf * 100)
                         + " percent. Serial number: "
@@ -1610,8 +1798,12 @@ public final class CashReader {
                         + (year.isEmpty()
                             ? "not read clearly." : year + ".")
                         + " This does not confirm the note is "
-                        + "genuine. " + localAmount(denom)
-                        + "\u060c " + localSide(face) + ".";
+                        + "genuine."
+                        + (def.hasLocal()
+                            ? " " + localAmount(denom)
+                                + def.localSep + localSide(face)
+                                + "."
+                            : "");
                     act.runOnUiThread(new Runnable() {
                         public void run() {
                             if (seq == detailSeq

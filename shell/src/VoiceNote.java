@@ -1012,6 +1012,15 @@ public final class VoiceNote {
     public static void addMessageButtons(final MainActivity act,
             final Ui.Screen screen, LinearLayout block,
             final String label, final String audioPath) {
+        addMessageButtons(act, screen, block, label, audioPath, null);
+    }
+
+    /** onPlayed runs only after playback actually starts
+     *  (Message info Played by, owner 2026-12-21). */
+    public static void addMessageButtons(final MainActivity act,
+            final Ui.Screen screen, LinearLayout block,
+            final String label, final String audioPath,
+            final Runnable onPlayed) {
         final Button[] playBtn = new Button[1];
         playBtn[0] = screen.buttonIn(block, "Play " + label, 0,
                 new Ui.Action() {
@@ -1058,6 +1067,7 @@ public final class VoiceNote {
                                 });
                             player.prepare();
                             player.start();
+                            if (onPlayed != null) onPlayed.run();
                             playingPlayer = player;
                             playingButton = playBtn[0];
                             playingLabel = "Play " + label;

@@ -21,6 +21,7 @@ import {
   autoApproveOwnProfileChanges,
 } from "./profile.js";
 import { recognizedAdminForUser } from "./admin.js";
+import { assertExtraControlOpen } from "./extracontrols.js";
 
 let tableReady = false;
 export async function ensureNameChangeTable(env) {
@@ -103,7 +104,10 @@ export async function requestNameChange(request, env, ctx) {
   await assertFeatureOn(env, "name-change", "Name change", user.id);
   // Recognized admin (Admin tag ON): no approval block, no loop.
   const recognizedAdmin = await recognizedAdminForUser(env, user);
-  if (!recognizedAdmin) await assertApprovalRequestsAllowed(env, user);
+  if (!recognizedAdmin) {
+    await assertExtraControlOpen(env, "profileChangeRequestsOpen");
+    await assertApprovalRequestsAllowed(env, user);
+  }
   const body = await readBody(request);
   const newName = cleanString(pick(body, "newName", "name"), 80);
   if (!newName || newName.length < 2) {

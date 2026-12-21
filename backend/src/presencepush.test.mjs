@@ -203,7 +203,9 @@ assert.equal(r.json.push.periodicChecksCanStop, false,
   "token alone is not enough before Firebase setup");
 assert.deepEqual(r.json.push.preferences, {
   publicChat: true, adminThread: true, adminAlerts: true,
-  approvals: true, updates: true }, "all kinds default on");
+  approvals: true, updates: true, polls: true,
+  pollCreated: true, pollVote: true, pollEnded: true },
+  "all kinds default on");
 r = await call("POST", "/api/push/register", { as: "u2",
   body: { token: "short" } });
 assert.equal(r.status, 400);

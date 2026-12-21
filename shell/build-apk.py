@@ -33,8 +33,8 @@ OUT_DIR = HOME / "workspace/your_files"
 # see no update prompt at all. Version names may drift apart;
 # that is fine and expected.
 VERSIONS = {
-    "public": (53, "2.9.2"),
-    "admin": (53, "2.9.2"),
+    "public": (54, "2.9.3"),
+    "admin": (54, "2.9.3"),
 }
 
 APPS = {
@@ -79,6 +79,25 @@ def assemble_assets(kind, dest):
         for rel in ["styles.css", "config.js", "js/ui.js", "js/i18n.js",
                     "js/http.js", "js/device.js"]:
             shutil.copy2(ROOT / "frontend" / rel, shared / rel)
+    # Protected poll sounds (owner security order 2026-12-21):
+    # only the encrypted pack ships, in both apps; plain poll
+    # audio in res/raw would defeat it, so refuse to build.
+    plain = [n for n in ("bcw_poll_create.ogg", "bcw_poll_vote.ogg",
+                         "bcw_poll_end.ogg")
+             if (SHELL / "res" / "raw" / n).is_file()]
+    if plain:
+        raise SystemExit(
+            "plain poll sounds must not ship: " + ", ".join(plain)
+            + " (run node shell/pack-poll-sounds.mjs, then remove them)")
+    pack = SHELL / "sounds" / "bcw_poll_pack.bin"
+    if pack.is_file():
+        shutil.copy2(pack, dest / "bcw_sounds.pack")
+    else:
+        # Source recovery: the pack is kept in Git as base64 text.
+        b64 = SHELL / "sounds" / "bcw_poll_pack.bin.b64"
+        assert b64.is_file(), "bcw_poll_pack missing"
+        (dest / "bcw_sounds.pack").write_bytes(
+            base64.b64decode(b64.read_text()))
     assert (public / "index.html").is_file(), "index.html missing from bundle"
     if kind == "public":
         ensure_vendor()

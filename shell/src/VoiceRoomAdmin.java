@@ -180,6 +180,15 @@ public final class VoiceRoomAdmin {
                         });
                     }
                 });
+            screen.button("Room moderators", new Ui.Action() {
+                public void run() {
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return moderators(act);
+                        }
+                    });
+                }
+            });
             screen.button("Room reports", new Ui.Action() {
                 public void run() {
                     act.navShow(new Ui.Factory() {
@@ -533,6 +542,70 @@ public final class VoiceRoomAdmin {
     }
 
     // ---------- people / moderation ----------
+    /** Current room moderators, with remove buttons. */
+    private static Ui.Screen moderators(final MainActivity act) {
+        final Ui.Screen screen =
+            new Ui.Screen(act, "Room moderators");
+        screen.hint("A moderator can mute, chat-mute, release "
+            + "a mic seat, clear a raised hand and remove a "
+            + "member while the Admin team is not in the room. "
+            + "Make a moderator from People in the room, or by "
+            + "tapping their mic in the room. You can remove "
+            + "moderator standing at any time.");
+        final android.widget.LinearLayout box =
+            new android.widget.LinearLayout(act);
+        box.setOrientation(
+            android.widget.LinearLayout.VERTICAL);
+        screen.add(box);
+        box.addView(Ui.loadingText(act));
+        screen.placeStatus();
+        screen.button("Back", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        load(act, screen, new DataCallback() {
+            public void onData(JSONObject data,
+                    VoiceRoom.State state) {
+                box.removeAllViews();
+                org.json.JSONArray mods =
+                    ApiClient.arr(data, "moderators");
+                if (mods.length() == 0) {
+                    box.addView(Ui.lineText(act,
+                        "No moderators right now."));
+                    return;
+                }
+                for (int i = 0; i < mods.length(); i++) {
+                    final org.json.JSONObject m =
+                        mods.optJSONObject(i);
+                    if (m == null) continue;
+                    final String userId = ApiClient.s(m, "userId");
+                    String name = ApiClient.s(m, "name");
+                    if (name.isEmpty()) name = "Member";
+                    final String label = name + ", moderator";
+                    screen.buttonIn(box,
+                        label + ". Tap to remove moderator "
+                            + "standing", 0, new Ui.Action() {
+                            public void run() {
+                                post(act, screen,
+                                    "/api/admin/voice-room/"
+                                        + "moderators/"
+                                        + ApiClient.enc(userId)
+                                        + "/remove",
+                                    new JSONObject(),
+                                    "Moderator standing removed.",
+                                    new Ui.Factory() {
+                                        public Ui.Screen create() {
+                                            return moderators(act);
+                                        }
+                                    });
+                            }
+                        });
+                }
+                Ui.applyTheme(box);
+            }
+        });
+        return screen;
+    }
+
     private static Ui.Screen people(final MainActivity act) {
         final Ui.Screen screen =
             new Ui.Screen(act, "People in the room");
@@ -657,6 +730,28 @@ public final class VoiceRoomAdmin {
         }
         if (ApiClient.can(act, "voiceRoomModeration")) {
             screen.subheading("Admin moderation");
+            // Temporary moderator (owner 2026-12-21): helps
+            // mute/remove while the Admin team is away. Owner/
+            // Admin can remove moderator standing at any time.
+            final boolean isModerator =
+                person.optBoolean("isModerator", false);
+            screen.button(isModerator
+                    ? "Remove moderator standing from " + name
+                    : "Make " + name + " a room moderator",
+                new Ui.Action() {
+                    public void run() {
+                        post(act, screen,
+                            "/api/admin/voice-room/moderators/"
+                                + ApiClient.enc(id)
+                                + (isModerator ? "/remove" : ""),
+                            new JSONObject(),
+                            isModerator
+                                ? name + " is no longer a room "
+                                    + "moderator."
+                                : name + " is now a room "
+                                    + "moderator.");
+                    }
+                });
             final boolean micMuted =
                 person.optBoolean("micMuted", false);
             screen.button((micMuted ? "Unmute " : "Mute ") + name
@@ -1236,6 +1331,7 @@ public final class VoiceRoomAdmin {
         final EditText seats = screen.field("Mic seats",
             Ui.INPUT_NUMBER,
             "How many people can hold a mic at one time. "
+            + "The room design is 12 mic seats, 4 in a row. "
             + "Everyone after that listens.");
         final EditText idleMinutes = screen.field(
             "Idle mic minutes before the seat is freed",

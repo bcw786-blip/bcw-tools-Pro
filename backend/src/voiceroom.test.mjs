@@ -124,7 +124,7 @@ check("member state gated while off",
   r.status === 403 && r.json.error.code === "feature_coming_soon");
 r = await call("GET", "/api/admin/voice-room", { as: "__admin__" });
 check("owner admin room view works while off", r.status === 200);
-check("default 10 seats", r.json.settings.seatCount === 10);
+check("default 12 seats", r.json.settings.seatCount === 12);
 check("missing secret names listed (names only)",
   r.json.missingSecrets.length === 4
   && r.json.missingSecrets.includes("REALTIME_SFU_SECRET"));
@@ -545,6 +545,325 @@ try {
 } finally {
   globalThis.fetch = realFetch;
 }
+
+
+// 17. Held redesign: 12 seats, temporary moderator, Attach, Polls.
+await call("POST", "/api/admin/voice-room/settings", {
+  as: "__admin__", body: { seatCount: 12 },
+});
+for (const u of ["u1", "u2", "u3"]) {
+  await call("POST", "/api/voice-room/join", { as: u, body: {} });
+}
+await call("POST", "/api/voice-room/seat/release",
+  { as: "u3", body: {} });
+r = await call("POST", "/api/voice-room/seat/claim",
+  { as: "u3", body: { seatNo: 12 } });
+check("seat 12 claim works", r.status === 201,
+  JSON.stringify(r.json.error || {}));
+await call("POST", "/api/voice-room/seat/release",
+  { as: "u3", body: {} });
+
+// Moderator: grant only while present; subset actions only.
+r = await call("POST", "/api/admin/voice-room/moderators/u1",
+  { as: "mod1", body: {} });
+check("admin makes moderator", r.status === 200,
+  JSON.stringify(r.json.error || {}));
+r = await call("GET", "/api/voice-room/state", { as: "u1" });
+check("state shows moderator + canModerateRoom",
+  r.json.state.me.isModerator === true
+  && r.json.state.me.canModerateRoom === true
+  && r.json.state.counts.moderators >= 1);
+r = await call("POST", "/api/voice-room/moderate/u2/mute",
+  { as: "u1", body: {} });
+check("moderator can mute", r.status === 200,
+  JSON.stringify(r.json.error || {}));
+r = await call("POST", "/api/voice-room/moderate/u1/mute",
+  { as: "u1", body: {} });
+check("moderator cannot moderate self", r.status === 403);
+r = await call("POST", "/api/voice-room/moderate/u2/kick",
+  { as: "u3", body: {} });
+check("non-moderator denied", r.status === 403);
+r = await call("POST", "/api/admin/voice-room/moderators/u5",
+  { as: "mod1", body: {} });
+check("moderator grant needs presence", r.status === 409);
+// Leaving ends moderation (internal rule, never in public text).
+await call("POST", "/api/voice-room/leave", { as: "u1", body: {} });
+await call("POST", "/api/voice-room/join", { as: "u1", body: {} });
+r = await call("GET", "/api/voice-room/state", { as: "u1" });
+check("leaving ends moderation",
+  r.json.state.me.isModerator === false);
+await call("POST", "/api/admin/voice-room/moderators/u1",
+  { as: "mod1", body: {} });
+r = await call("POST", "/api/admin/voice-room/moderators/u1/remove",
+  { as: "__admin__", body: {} });
+check("owner removes moderator", r.status === 200);
+r = await call("GET", "/api/voice-room/state", { as: "u1" });
+check("moderator removed in state",
+  r.json.state.me.isModerator === false);
+
+// Attach: feature starts Off for ordinary members.
+async function callRaw(path, { as, bytes, name, caption } = {}) {
+  const res = await worker.fetch(new Request(
+    `https://api.test${path}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/octet-stream",
+        authorization: `Bearer ${tokens[as]}`,
+        "x-bcw-file-name": encodeURIComponent(name || "file.pdf"),
+        ...(caption
+          ? { "x-bcw-caption": encodeURIComponent(caption) }
+          : {}),
+      },
+      body: bytes,
+    }), env);
+  const json = await res.json().catch(() => ({}));
+  return { status: res.status, json };
+}
+const pdfBytes = new TextEncoder().encode(
+  "%PDF-1.4\n%test\n%%EOF\n");
+r = await callRaw("/api/voice-room/chat/attach",
+  { as: "u1", bytes: pdfBytes, name: "notes.pdf" });
+check("attach denied while feature off", r.status === 403,
+  JSON.stringify(r.json.error || {}));
+r = await call("POST", "/api/admin/settings", {
+  as: "__admin__",
+  body: { featureStates: { "chat-attachments": "on" } },
+});
+check("owner enables attachments",
+  r.json.featureStates?.["chat-attachments"] === "on");
+r = await callRaw("/api/voice-room/chat/attach",
+  { as: "u1", bytes: pdfBytes, name: "notes.pdf",
+    caption: "Class notes" });
+check("room attach pdf sent", r.status === 201
+  && r.json.message.attachment.kind === "document",
+  JSON.stringify(r.json.error || {}));
+const attachMsgId = r.json.message.id;
+r = await callRaw("/api/voice-room/chat/attach",
+  { as: "u1", bytes: pdfBytes, name: "evil.apk" });
+check("fake apk (wrong header) refused", r.status === 400);
+r = await callRaw("/api/voice-room/chat/attach",
+  { as: "u1", bytes: new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1, 2, 3]),
+    name: "My App.apk" });
+check("real apk sent as app file, phone name kept",
+  r.status === 201
+  && r.json.message.attachment.kind === "app"
+  && r.json.message.attachment.name === "My App.apk",
+  JSON.stringify(r.json.error || {}));
+r = await callRaw("/api/voice-room/chat/attach",
+  { as: "u1", bytes: new TextEncoder().encode("MZ program"),
+    name: "fake.pdf" });
+check("renamed program refused", r.status === 400);
+{
+  const res = await worker.fetch(new Request(
+    `https://api.test/api/voice-room/chat/${attachMsgId}/attachment`,
+    { headers: { authorization: `Bearer ${tokens.u2}` } }), env);
+  const text = await res.text();
+  check("room attach download", res.status === 200
+    && text.startsWith("%PDF-")
+    && (res.headers.get("content-disposition") || "")
+      .includes("notes.pdf"));
+}
+r = await call("POST", "/api/voice-room/chat/attach", {
+  as: "u1",
+  body: { contactName: "Bilal", contactPhone: "+923001234567" },
+});
+check("room contact sent", r.status === 201
+  && r.json.message.attachment.kind === "contact"
+  && r.json.message.attachment.phone === "+923001234567",
+  JSON.stringify(r.json.error || {}));
+
+// Polls are Public chat only (owner correction 2026-12-21):
+// Voice Room poll create/list routes do not exist.
+r = await call("POST", "/api/voice-room/chat/poll", {
+  as: "u1",
+  body: { title: "Best day?", options: ["Friday", "Saturday"] },
+});
+check("room poll create refused (public chat only)",
+  r.status === 404, String(r.status));
+r = await call("GET", "/api/voice-room/polls", { as: "u1" });
+check("room polls list refused (public chat only)",
+  r.status === 404, String(r.status));
+
+// Public chat one-vote poll: vote move, voters, 48h auto end.
+r = await call("POST", "/api/chat/public/poll", {
+  as: "u1",
+  body: { title: "Best day?", description: "Choose one",
+    options: ["Friday", "Saturday", "Sunday"],
+    multiple: false },
+});
+check("public one-vote poll created", r.status === 201
+  && r.json.message.attachment.kind === "poll",
+  JSON.stringify(r.json.error || {}));
+const pollId = r.json.poll.id;
+const optIds = r.json.poll.options.map((o) => o.id);
+r = await call("POST", `/api/polls/${pollId}/vote`,
+  { as: "u2", body: { optionId: optIds[0] } });
+check("poll vote saved", r.status === 200
+  && r.json.poll.options[0].votes === 1
+  && r.json.poll.options[0].voters.includes("Bilal"));
+r = await call("POST", `/api/polls/${pollId}/vote`,
+  { as: "u2", body: { optionId: optIds[1] } });
+check("one-vote mode moves the vote", r.status === 200
+  && r.json.poll.options[0].votes === 0
+  && r.json.poll.options[1].votes === 1
+  && r.json.poll.totalVotes === 1);
+r = await call("GET", "/api/chat/public/polls", { as: "u1" });
+check("polls list in progress", r.json.polls.some(
+  (p) => p.id === pollId && p.status === "In progress"));
+sqlite.prepare("UPDATE polls SET created_at = ? WHERE id = ?")
+  .run(new Date(Date.now() - 49 * 3600_000).toISOString(), pollId);
+r = await call("GET", `/api/polls/${pollId}`, { as: "u1" });
+check("poll auto-ends after 48 hours",
+  r.json.poll.status === "Ended" && r.json.poll.ended === true);
+r = await call("POST", `/api/polls/${pollId}/vote`,
+  { as: "u3", body: { optionId: optIds[2] } });
+check("vote after end refused", r.status === 409);
+
+// Public chat attach + poll (multiple votes toggle).
+r = await callRaw("/api/chat/public/attach",
+  { as: "u1", bytes: pdfBytes, name: "public.pdf" });
+check("public attach sent", r.status === 201,
+  JSON.stringify(r.json.error || {}));
+r = await call("POST", "/api/chat/public/poll", {
+  as: "u1",
+  body: { title: "Topics", description: "Pick any",
+    options: ["Cricket", "Music"], multiple: true },
+});
+check("public poll created", r.status === 201,
+  JSON.stringify(r.json.error || {}));
+const pubPoll = r.json.poll;
+await call("POST", `/api/polls/${pubPoll.id}/vote`,
+  { as: "u2", body: { optionId: pubPoll.options[0].id } });
+r = await call("POST", `/api/polls/${pubPoll.id}/vote`,
+  { as: "u2", body: { optionId: pubPoll.options[1].id } });
+check("multiple votes both count", r.json.poll.totalVotes === 2);
+r = await call("POST", `/api/polls/${pubPoll.id}/vote`,
+  { as: "u2", body: { optionId: pubPoll.options[0].id } });
+check("multiple vote toggles off", r.json.poll.totalVotes === 1);
+r = await call("GET", "/api/chat/public/polls", { as: "u1" });
+check("public polls list", r.json.polls.some(
+  (p) => p.id === pubPoll.id && p.status === "In progress"));
+
+// Attach in Message Admin team (member + Admin reply) and Search.
+r = await callRaw("/api/chat/admin-thread/attach",
+  { as: "u1", bytes: pdfBytes, name: "Report Final.pdf",
+    caption: "see this" });
+check("thread attach sent, phone name kept", r.status === 201
+  && r.json.message.attachment.kind === "document"
+  && r.json.message.attachment.name === "Report Final.pdf",
+  JSON.stringify(r.json.error || {}));
+const threadAttachId = r.json.message.id;
+r = await call("GET", "/api/chat/admin-thread", { as: "u1" });
+check("thread list carries attachment", r.json.messages.some(
+  (m) => m.id === threadAttachId
+    && m.attachment?.name === "Report Final.pdf"));
+{
+  const res = await worker.fetch(new Request(
+    `https://api.test/api/chat/admin-thread/messages/${threadAttachId}/attachment`,
+    { headers: { authorization: `Bearer ${tokens.u2}` } }), env);
+  check("other member cannot download my thread file",
+    res.status === 404, String(res.status));
+}
+r = await call("GET",
+  "/api/chat/public/search?q=" + encodeURIComponent("public.pdf"),
+  { as: "u2" });
+check("search finds attached file by real name",
+  r.status === 200 && r.json.messages.some(
+    (m) => m.attachment?.name === "public.pdf"),
+  JSON.stringify(r.json.error || {}));
+r = await call("GET",
+  "/api/chat/public/search?q=" + encodeURIComponent("Topics"),
+  { as: "u2" });
+check("search finds poll by title", r.status === 200
+  && r.json.messages.some(
+    (m) => m.attachment?.kind === "poll"));
+r = await callRaw("/api/admin/chat/threads/u1/attach",
+  { as: "__admin__", bytes: pdfBytes, name: "Admin Note.pdf" });
+check("admin thread attach reply sent", r.status === 201
+  && r.json.message.attachment.name === "Admin Note.pdf",
+  JSON.stringify(r.json.error || {}));
+
+
+// Public chat online count + presence privacy.
+r = await call("GET", "/api/chat/public", { as: "u1" });
+check("online in chat count present",
+  r.json.onlineInChat >= 1, JSON.stringify(r.json.onlineInChat));
+await call("GET", "/api/chat/public", { as: "u2" });
+r = await call("GET", "/api/chat/public", { as: "u1" });
+const countWithBilal = r.json.onlineInChat;
+sqlite.prepare(
+  "UPDATE users SET presence_visibility = 'nobody' WHERE id = 'u2'")
+  .run();
+await call("GET", "/api/chat/public", { as: "u2" });
+r = await call("GET", "/api/chat/public", { as: "u1" });
+check("hidden presence not counted for members",
+  r.json.onlineInChat === countWithBilal - 1,
+  `${countWithBilal} -> ${r.json.onlineInChat}`);
+sqlite.prepare(
+  "UPDATE users SET presence_visibility = 'everyone' WHERE id = 'u2'")
+  .run();
+
+// Home whole-app online total + Message info receipts.
+r = await call("GET", "/api/chat/summary", { as: "u1" });
+check("home membersOnline count present",
+  Number.isInteger(r.json.membersOnline)
+    && r.json.membersOnline >= 1,
+  JSON.stringify(r.json.membersOnline));
+const onlineAll = r.json.membersOnline;
+sqlite.prepare(
+  "UPDATE users SET presence_visibility = 'nobody' WHERE id = 'u2'")
+  .run();
+r = await call("GET", "/api/chat/summary", { as: "u1" });
+check("hidden presence not in home total for members",
+  r.json.membersOnline === onlineAll - 1,
+  `${onlineAll} -> ${r.json.membersOnline}`);
+sqlite.prepare(
+  "UPDATE users SET presence_visibility = 'everyone' WHERE id = 'u2'")
+  .run();
+
+r = await call("POST", "/api/chat/public",
+  { as: "u1", body: { body: "info test message" } });
+const infoMsg = r.json.message;
+r = await call("GET", `/api/chat/public/${infoMsg.id}/info`,
+  { as: "u1" });
+check("own message info empty readBy, no delivered",
+  Array.isArray(r.json.readBy) && r.json.readBy.length === 0
+    && !("delivered" in r.json) && !("deliveredTo" in r.json),
+  JSON.stringify(r.json));
+r = await call("GET", `/api/chat/public/${infoMsg.id}/info`,
+  { as: "u2" });
+check("other member cannot see message info", r.status === 403);
+await call("POST", `/api/chat/public/${infoMsg.id}/receipt`,
+  { as: "u2", body: { kind: "seen" } });
+r = await call("POST", `/api/chat/public/${infoMsg.id}/receipt`,
+  { as: "u2", body: { kind: "played" } });
+check("played rejected for text", r.status === 400);
+r = await call("GET", `/api/chat/public/${infoMsg.id}/info`,
+  { as: "u1" });
+check("readBy has reader after focus receipt",
+  r.json.readBy.length === 1 && Boolean(r.json.readBy[0].name),
+  JSON.stringify(r.json.readBy));
+
+// Voice receipt: insert a voice row directly (send path is
+// covered elsewhere), then seen + played.
+sqlite.prepare(`INSERT INTO chat_messages
+  (id, user_id, body, created_at, audio_base64, audio_mime)
+  VALUES ('info-voice-1', 'u1', '', ?, 'AAAA', 'audio/mp4')`)
+  .run(new Date().toISOString());
+await call("POST", "/api/chat/public/info-voice-1/receipt",
+  { as: "u2", body: { kind: "seen" } });
+r = await call("GET", "/api/chat/public/info-voice-1/info",
+  { as: "u1" });
+check("voice seenBy before play, playedBy empty",
+  r.json.seenBy.length === 1 && r.json.playedBy.length === 0,
+  JSON.stringify(r.json));
+await call("POST", "/api/chat/public/info-voice-1/receipt",
+  { as: "u2", body: { kind: "played" } });
+r = await call("GET", "/api/chat/public/info-voice-1/info",
+  { as: "u1" });
+check("voice playedBy after play receipt",
+  r.json.playedBy.length === 1 && r.json.seenBy.length === 1,
+  JSON.stringify(r.json));
 
 console.log(failures ? `\n${failures} FAILURES` : "\nALL PASS");
 process.exit(failures ? 1 : 0);
