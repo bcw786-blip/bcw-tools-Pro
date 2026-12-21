@@ -20,6 +20,7 @@ import {
   ensureUsersEmailVerifiedColumn,
   getCommunityModes, normalizeCommunityMode, COMMUNITY_MODES,
   getFeatureStates, setFeatureStates, FEATURE_KEYS, FEATURE_STATES,
+  getFeatureTesterAccess, setFeatureTesterAccess,
   ADMIN_USER_ID, ADMIN_SESSION_DAYS, userSearchFields,
 } from "./db.js";
 import { buildSearchText } from "./util.js";
@@ -1629,7 +1630,7 @@ export async function adminGetSettings(request, env) {
   // One batched settings read + parallel extras. This endpoint
   // used to run ~15-20 sequential database round-trips, which on
   // mobile data felt like the server kept disconnecting.
-  const [map, email, communityModes, featureStates, owner] =
+  const [map, email, communityModes, featureStates, featureTesterAccess, owner] =
     await Promise.all([
       getSettingsMap(env, ["announcement", "announcement_title",
         "announcement_body", "email_verification_enabled",
@@ -1637,6 +1638,7 @@ export async function adminGetSettings(request, env) {
       emailStatus(env),
       getCommunityModes(env),
       getFeatureStates(env),
+      getFeatureTesterAccess(env),
       getOwner(env),
     ]);
   const announcementTitle = map.announcement_title || "";
@@ -1661,6 +1663,7 @@ export async function adminGetSettings(request, env) {
       communityWhatsappMode, communityYoutubeMode },
     toolVisibility: parseJson(map.tool_visibility, {}),
     featureStates,
+    featureTesterAccess,
     email: hasPermission(actor, "emailSettings") ? email : null, // status only; key never returned
     recoveryKeySet: Boolean(owner?.recovery_key_hash),
     appVersion: parseJson(map.app_version, null),
@@ -1675,7 +1678,7 @@ export async function adminSetSettings(request, env) {
     "communityWhatsappMode", "community_whatsapp_mode",
     "communityYoutubeMode", "community_youtube_mode",
     "toolVisibility", "tool_visibility", "tools",
-    "featureStates", "feature_states"]
+    "featureStates", "feature_states", "featureTesterAccess"]
     .some((k) => body[k] !== undefined);
   if (wantsSettings && !hasPermission(actor, "manageSettings")) {
     throw new ApiError(403, "permission_denied",
@@ -1755,6 +1758,27 @@ export async function adminSetSettings(request, env) {
     await logSecurityEvent(env, "feature_states_changed",
       Object.entries(featureInput).map(([k, v]) => `${k}=${v}`).join(", ")
         .slice(0, 400) + ` by ${actor.email}`, clientIp(request));
+  }
+  // Per-feature tester access: partial { key: true|false } map.
+  if (body.featureTesterAccess !== undefined) {
+    const input = body.featureTesterAccess;
+    if (!input || typeof input !== "object" || Array.isArray(input)) {
+      throw new ApiError(400, "feature_tester_access_invalid",
+        "Tester access must be an object like "
+        + "{\"tool:cash-reader\": true}.");
+    }
+    for (const [key, value] of Object.entries(input)) {
+      if (!FEATURE_KEYS.includes(key) || typeof value !== "boolean") {
+        throw new ApiError(400, "feature_tester_access_invalid",
+          "Each tester access value must be true or false, for a "
+          + "known tool or feature.");
+      }
+    }
+    await setFeatureTesterAccess(env, input);
+    await logSecurityEvent(env, "feature_states_changed",
+      Object.entries(input).map(([k, v]) => `${k}=testers:${v ? "on" : "off"}`)
+        .join(", ").slice(0, 400) + ` by ${actor.email}`,
+      clientIp(request));
   }
   // A Brevo key typed in settings is stored encrypted (see email.js).
   // An empty field must never erase the saved key.

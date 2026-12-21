@@ -638,6 +638,59 @@ export async function getFeatureStates(env) {
   return states;
 }
 
+/** Feature states for one client. Cash Reader in public builds
+ *  before 2.9.1 cannot read notes properly, so those builds are
+ *  always told it is Off (coming soon) even if the owner turned
+ *  it On for testers on the new build; ordinary members on the
+ *  old public version must never open the broken reader. */
+export async function getFeatureStatesForClient(env, request) {
+  const states = await getFeatureStates(env);
+  const client = String(request?.headers?.get("x-bcw-client") || "");
+  const m = client.match(/^public\/(\d+)\.(\d+)\.(\d+)$/);
+  const okVersion = m && (Number(m[1]) > 2
+    || (Number(m[1]) === 2 && Number(m[2]) > 9)
+    || (Number(m[1]) === 2 && Number(m[2]) === 9
+      && Number(m[3]) >= 1));
+  if (!okVersion && !client.startsWith("admin/")) {
+    states["tool:cash-reader"] = "off";
+  }
+  return states;
+}
+
+/** Per-feature tester access (owner 2026-12-21): separate from
+ *  the On / Off-coming soon / Hidden state for everyone. When a
+ *  feature is Off or Hidden for ordinary members, this decides
+ *  whether owner-made update testers may still open it to test.
+ *  Default: only Cash Reader is On for testers (it is being
+ *  tested while ordinary members see Coming soon); every other
+ *  feature is Off for testers until the owner turns it On in
+ *  Admin Feature control. Owner/Admin-tag access is unchanged. */
+export const FEATURE_TESTER_DEFAULTS = Object.fromEntries(
+  FEATURE_KEYS.map((k) => [k, k === "tool:cash-reader"]));
+export async function getFeatureTesterAccess(env) {
+  const saved = await getJsonSetting(env, "feature_tester_access", {});
+  const out = { ...FEATURE_TESTER_DEFAULTS };
+  if (saved && typeof saved === "object" && !Array.isArray(saved)) {
+    for (const key of FEATURE_KEYS) {
+      if (saved[key] !== undefined) out[key] = saved[key] === true;
+    }
+  }
+  return out;
+}
+export async function setFeatureTesterAccess(env, partial) {
+  const saved = await getJsonSetting(env, "feature_tester_access", {});
+  const next = (saved && typeof saved === "object"
+    && !Array.isArray(saved)) ? { ...saved } : {};
+  for (const key of Object.keys(next)) {
+    if (!FEATURE_KEYS.includes(key)) delete next[key];
+  }
+  for (const [key, value] of Object.entries(partial || {})) {
+    if (FEATURE_KEYS.includes(key)) next[key] = value === true;
+  }
+  await setSetting(env, "feature_tester_access", JSON.stringify(next));
+  return getFeatureTesterAccess(env);
+}
+
 /** Save a partial { key: state } map; returns the full merged map. */
 export async function setFeatureStates(env, partial) {
   const saved = await getJsonSetting(env, "feature_states", {});

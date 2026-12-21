@@ -7,7 +7,7 @@ import {
 } from "./util.js";
 import {
   all, first, run, getSetting, getJsonSetting, getBoolSetting,
-  getCommunityModes, getFeatureStates,
+  getCommunityModes, getFeatureStates, getFeatureStatesForClient,
   rateLimit, logSecurityEvent, adminTaggedRole,
 } from "./db.js";
 import * as auth from "./auth.js";
@@ -46,14 +46,14 @@ function withCors(response, request, env) {
 
 // ---------- Public settings / health ----------
 
-async function publicSettings(env) {
+async function publicSettings(env, request) {
   const [communityModes, announcement, toolVisibility, allowVpn,
       featureStates] = await Promise.all([
     getCommunityModes(env),
     getSetting(env, "announcement", ""),
     getJsonSetting(env, "tool_visibility", {}),
     getBoolSetting(env, "allow_vpn", false),
-    getFeatureStates(env),
+    getFeatureStatesForClient(env, request),
   ]);
   return ok({
     announcement: announcement || "",
@@ -488,7 +488,7 @@ async function appChangelog(request) {
 
 const routes = [
   ["GET", /^\/api\/health$/, () => ok({ service: "bcw-tools-pro-api", time: nowIso() })],
-  ["GET", /^\/api\/settings$/, (req, env) => publicSettings(env)],
+  ["GET", /^\/api\/settings$/, (req, env) => publicSettings(env, req)],
 
   ["POST", /^\/api\/auth\/register$/, auth.register],
   ["POST", /^\/api\/auth\/verify$/, (req, env, url, m, ctx) => auth.verify(req, env, ctx)],

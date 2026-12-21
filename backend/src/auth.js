@@ -532,6 +532,12 @@ export async function me(request, env) {
       .pushStatus(env, "user", user.id, "public");
   } catch { /* status stays null; client keeps periodic checks */ }
   const adminRole = await adminTaggedRole(env, user.id);
+  let isTester = false;
+  try {
+    const ids = await getJsonSetting(env, "update_testers", []);
+    isTester = Array.isArray(ids)
+      && ids.map(String).includes(String(user.id));
+  } catch { isTester = false; }
   const settings = await publicSettings(env);
   // Tester on an old public version: that app's update check
   // cannot identify them, so no test update appears inside it.
@@ -549,11 +555,7 @@ export async function me(request, env) {
       const older = cur[0] !== next[0] ? cur[0] < next[0]
         : cur[1] !== next[1] ? cur[1] < next[1]
         : cur[2] < next[2];
-      const testerIds = await getJsonSetting(env, "update_testers", []);
-      const isTester = Boolean(adminRole)
-        || (Array.isArray(testerIds)
-          && testerIds.map(String).includes(String(user.id)));
-      if (older && isTester) {
+      if (older && (isTester || adminRole)) {
         const notice = "BCW test update " + info.versionName
           + " is ready for you. Your installed app is an older "
           + "version, so this first test update cannot appear "
@@ -575,7 +577,11 @@ export async function me(request, env) {
     user: { ...publicUser(user),
       adminTag: Boolean(adminRole), adminRole,
       adminTagLabel: adminRole === "owner" ? "Owner"
-        : adminRole === "admin" ? "Admin" : "" },
+        : adminRole === "admin" ? "Admin" : "",
+      updateTester: isTester,
+      testerFeatureAccess: isTester
+        ? await (await import("./db.js"))
+            .getFeatureTesterAccess(env) : {} },
     presence: presenceOut(user, "self"),
     push,
     status: user.status, // waiting screen polls this until "approved"

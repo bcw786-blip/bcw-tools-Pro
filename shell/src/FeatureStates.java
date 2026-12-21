@@ -95,12 +95,38 @@ public final class FeatureStates {
             && ApiClient.prefBool(act, "bcw_admin_tag");
     }
 
+    /** Owner-made update tester (server-confirmed in /api/me):
+     *  like Admin-tagged members, testers may open/use Off and
+     *  Hidden features for testing. This gives no Admin label
+     *  or Admin rights; it is feature-testing access only. */
+    public static boolean updateTester(Context act) {
+        return !ApiClient.isAdmin()
+            && ApiClient.prefBool(act, "bcw_update_tester");
+    }
+
+    /** Per-feature tester toggle, set by the owner in Admin
+     *  Feature control ("For testers: On/Off" under the main
+     *  On/Off-coming soon/Hidden choice) and delivered to
+     *  testers in /api/me. Default: Cash Reader On for testers,
+     *  everything else Off, until the owner changes it. */
+    public static boolean testerAccess(Context act, String key) {
+        if (!updateTester(act)) return false;
+        String pref = "bcw_tester_feature_"
+            + key.replace(':', '_').replace('-', '_');
+        if (ApiClient.prefs(act).contains(pref)) {
+            return ApiClient.prefBool(act, pref);
+        }
+        return "tool:cash-reader".equals(key);
+    }
+
     public static boolean isOn(Context act, String key) {
-        return adminTagged(act) || ON.equals(state(act, key));
+        return adminTagged(act) || ON.equals(state(act, key))
+            || testerAccess(act, key);
     }
 
     public static boolean isHidden(Context act, String key) {
-        return !adminTagged(act) && HIDDEN.equals(state(act, key));
+        return !adminTagged(act) && !testerAccess(act, key)
+            && HIDDEN.equals(state(act, key));
     }
 
     /** Raw state ignoring the Admin-tag testing access. */

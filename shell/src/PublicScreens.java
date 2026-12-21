@@ -66,6 +66,22 @@ public final class PublicScreens {
             ApiClient.putPrefBool(act, "bcw_admin_tag",
                 ApiClient.b(user, "adminTag"));
         }
+        if (user.has("updateTester")) {
+            ApiClient.putPrefBool(act, "bcw_update_tester",
+                ApiClient.b(user, "updateTester"));
+        }
+        JSONObject testerAccess = ApiClient.obj(user,
+            "testerFeatureAccess");
+        if (testerAccess.length() > 0) {
+            for (String[] item : FeatureStates.ITEMS) {
+                if (testerAccess.has(item[0])) {
+                    ApiClient.putPrefBool(act,
+                        "bcw_tester_feature_" + item[0]
+                            .replace(':', '_').replace('-', '_'),
+                        testerAccess.optBoolean(item[0], false));
+                }
+            }
+        }
         ApiClient.putPref(act, "bcw_user_name", ApiClient.s(user, "name"));
         ApiClient.putPref(act, "bcw_user_email", email);
         String whatsapp = ApiClient.s(user, "whatsapp");

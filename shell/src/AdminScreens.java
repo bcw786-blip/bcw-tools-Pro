@@ -4688,7 +4688,9 @@ public final class AdminScreens {
         final Ui.Screen screen = new Ui.Screen(act, "Feature control");
         screen.hint("Each item is one swipe, name and state. Double tap "
             + "an item to change it. On is normal. Off shows Coming "
-            + "soon to users. Hidden removes it completely.");
+            + "soon to users. Hidden removes it completely. Inside "
+            + "each item there is also a separate For testers On or "
+            + "Off choice, for when it is Off or Hidden for users.");
         final android.widget.LinearLayout body =
             new android.widget.LinearLayout(act);
         body.setOrientation(android.widget.LinearLayout.VERTICAL);
@@ -4703,7 +4705,8 @@ public final class AdminScreens {
                 StringBuilder sig = new StringBuilder();
                 for (String[] item : FeatureStates.ITEMS) {
                     sig.append(FeatureStates.state(act, item[0]))
-                        .append(';');
+                        .append(testerFeatureOn(act, item[0])
+                            ? "T;" : "t;");
                 }
                 if (sig.toString().equals(painted[0])) return;
                 painted[0] = sig.toString();
@@ -4717,7 +4720,11 @@ public final class AdminScreens {
                     final String current =
                         FeatureStates.state(act, item[0]);
                     addButton(act, body, item[1] + ". Status: "
-                            + FeatureStates.stateWords(current),
+                            + FeatureStates.stateWords(current)
+                            + (FeatureStates.ON.equals(current) ? ""
+                                : ". For testers: "
+                                    + (testerFeatureOn(act, item[0])
+                                        ? "On" : "Off")),
                         new Ui.Action() {
                             public void run() {
                                 act.navShow(new Ui.Factory() {
@@ -4741,6 +4748,18 @@ public final class AdminScreens {
                 public void onOk(JSONObject data) {
                     if (!act.isCurrent(screen)) return;
                     JSONObject states = ApiClient.obj(data, "featureStates");
+                    JSONObject testerAccess = ApiClient.obj(data,
+                        "featureTesterAccess");
+                    for (String[] item : FeatureStates.ITEMS) {
+                        if (testerAccess.has(item[0])) {
+                            ApiClient.putPrefBool(act,
+                                "bcw_admin_tester_feature_"
+                                    + item[0].replace(':', '_')
+                                        .replace('-', '_'),
+                                testerAccess.optBoolean(item[0],
+                                    false));
+                        }
+                    }
                     for (String[] item : FeatureStates.ITEMS) {
                         String state = ApiClient.s(states, item[0]);
                         if (FeatureStates.ON.equals(state)
@@ -4762,6 +4781,18 @@ public final class AdminScreens {
                 }
             });
         return screen;
+    }
+
+    /** Cached per-feature tester toggle; Cash Reader defaults
+     *  On for testers, everything else Off (server default). */
+    private static boolean testerFeatureOn(MainActivity act,
+            String key) {
+        String pref = "bcw_admin_tester_feature_"
+            + key.replace(':', '_').replace('-', '_');
+        if (ApiClient.prefs(act).contains(pref)) {
+            return ApiClient.prefBool(act, pref);
+        }
+        return "tool:cash-reader".equals(key);
     }
 
     private static Ui.Screen featureStatePick(final MainActivity act,
@@ -4791,6 +4822,59 @@ public final class AdminScreens {
                                     act.replaceCurrent(featureControl(act));
                                     act.announceCurrent(label + " is now "
                                         + FeatureStates.stateWords(st[0])
+                                        + ".");
+                                }
+                                public void onError(
+                                        ApiClient.ApiException e) {
+                                    if (!handle401(act, e)) {
+                                        screen.err(e.getMessage());
+                                    }
+                                }
+                            });
+                    }
+                });
+        }
+        // Separate tester toggle, below the main three states:
+        // it only matters while the feature is Off-coming soon
+        // or Hidden for users.
+        final boolean testerOn = testerFeatureOn(act, key);
+        if (FeatureStates.ON.equals(current)) {
+            screen.button("For testers: not needed while " + label
+                    + " is On for everyone",
+                new Ui.Action() {
+                    public void run() {
+                        screen.announce(label + " is On for "
+                            + "everyone, so testers can already "
+                            + "use it. The For testers choice "
+                            + "matters only when it is Off, Coming "
+                            + "soon, or Hidden for users.");
+                    }
+                });
+        } else {
+            screen.button("For testers: " + (testerOn ? "On" : "Off")
+                    + ". Tap to turn " + (testerOn ? "off" : "on")
+                    + " for testers",
+                new Ui.Action() {
+                    public void run() {
+                        JSONObject access = new JSONObject();
+                        try { access.put(key, !testerOn); }
+                        catch (Exception ignored) {}
+                        ApiClient.call(act, "PUT",
+                            "/api/admin/settings",
+                            ApiClient.body("featureTesterAccess",
+                                access),
+                            true, new ApiClient.Callback() {
+                                public void onOk(JSONObject data) {
+                                    ApiClient.putPrefBool(act,
+                                        "bcw_admin_tester_feature_"
+                                            + key.replace(':', '_')
+                                                .replace('-', '_'),
+                                        !testerOn);
+                                    act.replaceCurrent(
+                                        featureControl(act));
+                                    act.announceCurrent(label
+                                        + " for testers is now "
+                                        + (!testerOn ? "On" : "Off")
                                         + ".");
                                 }
                                 public void onError(
