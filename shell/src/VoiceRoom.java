@@ -448,6 +448,7 @@ public final class VoiceRoom {
         LinearLayout adminMicsBox;
         Button musicAddBtn;
         Button listenersBtn;
+        Button viewersBtn;
         LinearLayout chatBox;
         EditText chatField;
         String peopleSignature = "";
@@ -482,6 +483,44 @@ public final class VoiceRoom {
                     public void run() { openMoreOptions(); }
                 });
             moreBtn.setContentDescription("More options");
+            // Viewers count in the middle of the header
+            // (owner 2026-12-21); tapping it opens the list
+            // of people in the room.
+            viewersBtn = Ui.barButton(act, "0 in room",
+                new Ui.Action() {
+                    public void run() {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                Ui.Screen list = new Ui.Screen(
+                                    act, "People in the room");
+                                if (state.participants.length() == 0) {
+                                    list.line(
+                                        "Nobody is in the room yet.");
+                                }
+                                for (int i = 0;
+                                        i < state.participants.length();
+                                        i++) {
+                                    JSONObject person = state
+                                        .participants.optJSONObject(i);
+                                    if (person != null) {
+                                        list.line(personLabel(
+                                            person, state.myId()));
+                                    }
+                                }
+                                list.button("Back",
+                                    new Ui.Action() {
+                                        public void run() {
+                                            act.navBack();
+                                        }
+                                    });
+                                return list;
+                            }
+                        });
+                    }
+                });
+            viewersBtn.setContentDescription(
+                "People in the room. Tap to see the list.");
+            screen.setHeaderMiddle(viewersBtn);
             screen.setHeaderRight(moreBtn);
             statusLine = screen.line("Loading the room.");
             String diag = VoiceEngine.lastDiag(act);
@@ -500,13 +539,28 @@ public final class VoiceRoom {
                     public void run() { join(); }
                 });
 
-            screen.subheading("Mic seats");
+            // Mic seats fixed under the header (owner
+            // 2026-12-21): Back/viewers/More on top, mic lines
+            // fixed below them, messages scroll underneath,
+            // edit box and controls fixed at the bottom.
+            LinearLayout micArea = new LinearLayout(act);
+            micArea.setOrientation(LinearLayout.VERTICAL);
+            micArea.setBackgroundColor(Ui.bgColor(act));
+            int micPad = Ui.dp(act, 20);
+            micArea.setPadding(micPad, Ui.dp(act, 4), micPad, 0);
+            android.widget.TextView micHeading =
+                Ui.headingText(act, "Mic seats", 20);
+            micArea.addView(micHeading,
+                Ui.matchWrapParams(act, 4));
             seatsBox = new LinearLayout(act);
             seatsBox.setOrientation(LinearLayout.VERTICAL);
-            screen.add(seatsBox);
+            micArea.addView(seatsBox,
+                Ui.matchWrapParams(act, 4));
             adminMicsBox = new LinearLayout(act);
             adminMicsBox.setOrientation(LinearLayout.VERTICAL);
-            screen.add(adminMicsBox);
+            micArea.addView(adminMicsBox,
+                Ui.matchWrapParams(act, 4));
+            screen.fixedTop = micArea;
 
             myMicLine = screen.line("You are not in the room yet.");
             idleLine = screen.line("");
@@ -1001,6 +1055,13 @@ public final class VoiceRoom {
                 leaveBtn.setVisibility(joined
                     ? android.view.View.VISIBLE
                     : android.view.View.GONE);
+            }
+            if (viewersBtn != null) {
+                int inRoom = state.participants.length();
+                viewersBtn.setText(inRoom + " in room");
+                viewersBtn.setContentDescription(inRoom
+                    + (inRoom == 1 ? " person" : " people")
+                    + " in the room. Tap to see the list.");
             }
             barRelabel(listenersBtn,
                 "Listeners " + listeners,

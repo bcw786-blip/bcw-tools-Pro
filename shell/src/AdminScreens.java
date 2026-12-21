@@ -4043,8 +4043,7 @@ public final class AdminScreens {
                     label = voiceHolder[0].composeBusy()
                         ? "Send voice note" : VoiceNote.VOICE_LABEL;
                 }
-                sendBtn[0].setText(label);
-                sendBtn[0].setContentDescription(label);
+                Ui.setBarLabel(sendBtn[0], label);
             }
         };
         reply.addTextChangedListener(

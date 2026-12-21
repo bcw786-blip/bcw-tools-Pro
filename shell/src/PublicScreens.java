@@ -3850,8 +3850,7 @@ public final class PublicScreens {
                     label = voiceHolder[0].composeBusy()
                         ? "Send voice note" : VoiceNote.VOICE_LABEL;
                 }
-                sendBtn[0].setText(label);
-                sendBtn[0].setContentDescription(label);
+                Ui.setBarLabel(sendBtn[0], label);
             }
         };
         compose.addTextChangedListener(
@@ -4187,6 +4186,7 @@ public final class PublicScreens {
             ApiClient.putPref(act, key,
                 String.valueOf(state.lastSeq));
         }
+        if (target == null) act.scrollToBottom();
         Ui.focusView(target != null ? target : compose);
     }
 
@@ -4198,6 +4198,7 @@ public final class PublicScreens {
         final android.widget.TextView pending = Ui.lineText(act,
             "You: Sending message: " + text);
         screen.insertAt(screen.root.indexOfChild(notice), pending);
+        act.scrollToBottom();
         ChatState state = screenState.get(screen);
         if (state != null && state.emptyView != null) {
             screen.remove(state.emptyView); state.emptyView = null;

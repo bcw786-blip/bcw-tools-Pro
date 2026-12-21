@@ -708,6 +708,14 @@ public class MainActivity extends Activity {
             try { current.screen.onResume.run(); } catch (Exception ignored) {}
         }
     }
+    /** Chat: show the latest message just above the edit box. */
+    public void scrollToBottom() {
+        scrollView.post(new Runnable() {
+            public void run() {
+                scrollView.fullScroll(View.FOCUS_DOWN);
+            }
+        });
+    }
     private void display(Ui.Screen screen) {
         webOpen = false;
         if (screen.root.getParent() != null) {
@@ -763,6 +771,17 @@ public class MainActivity extends Activity {
             if (scrollView.getParent() != null) {
                 ((ViewGroup) scrollView.getParent())
                     .removeView(scrollView);
+            }
+            if (screen.fixedTop != null) {
+                if (screen.fixedTop.getParent() != null) {
+                    ((ViewGroup) screen.fixedTop.getParent())
+                        .removeView(screen.fixedTop);
+                }
+                wrap.addView(screen.fixedTop,
+                    new android.widget.LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT));
+                Ui.applyTheme(screen.fixedTop);
             }
             wrap.addView(scrollView,
                 new android.widget.LinearLayout.LayoutParams(

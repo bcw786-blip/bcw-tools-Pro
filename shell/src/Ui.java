@@ -295,7 +295,7 @@ public final class Ui {
         InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
             | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES;
 
-    private static int dp(MainActivity act, int value) {
+    public static int dp(MainActivity act, int value) {
         return Math.round(value * act.getResources().getDisplayMetrics().density);
     }
     private static LinearLayout.LayoutParams matchWrap(MainActivity act, int topDp) {
@@ -323,6 +323,8 @@ public final class Ui {
          *  like WhatsApp. Used by Public chat and the Voice Room
          *  (edit box + control line). Null on ordinary screens. */
         public View bottomBar;
+        /** Fixed area under the header (Voice Room mic seats). */
+        public View fixedTop;
         /** Top-left Back button (owner 2026-12-21): every
          *  screen's Back sits at the top left corner like a
          *  navigate button, never at the bottom. Plain
@@ -343,7 +345,9 @@ public final class Ui {
             root.setBackgroundColor(bgColor(act));
             int pad = dp(act, 20);
             root.setPadding(pad, pad, pad, dp(act, 40));
-            headingView = headingText(act, title, 26);
+            headingView = headingText(act, title, 22);
+            headingView.setMaxLines(1);
+            headingView.setSingleLine(true);
             headerRow = new LinearLayout(act);
             headerRow.setOrientation(LinearLayout.HORIZONTAL);
             headerRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -748,7 +752,46 @@ public final class Ui {
      *  scrolling root). Same look and label rules as makeButton. */
     public static Button barButton(final MainActivity act,
             String label, final Action action) {
-        return makeButton(act, label, 0, action);
+        Button b = makeButton(act, label, 0, action);
+        // Short visible text, full spoken label: a long label
+        // (voice instructions) in a narrow bar button wrapped
+        // into a full-height column and pushed the edit box up
+        // (owner screenshot 2026-12-21, v2.9.5).
+        b.setMaxLines(1);
+        b.setSingleLine(true);
+        b.setTextSize(16);
+        if (label != null && label.startsWith("Voice message")) {
+            b.setText("Voice");
+            b.setContentDescription(label);
+        } else if ("Send message".equals(label)
+                || "Send reply".equals(label)
+                || "Send voice note".equals(label)) {
+            b.setText("Send");
+            b.setContentDescription(label);
+        } else if ("More options".equals(label)) {
+            b.setText("More");
+            b.setContentDescription(label);
+        }
+        return b;
+    }
+    /** Keep a bar button's short visible text after a label
+     *  change, with the full label spoken. */
+    public static void setBarLabel(Button b, String label) {
+        if (b == null) return;
+        b.setMaxLines(1);
+        b.setSingleLine(true);
+        if (label != null && label.startsWith("Voice message")) {
+            b.setText("Voice");
+        } else if ("Send message".equals(label)
+                || "Send reply".equals(label)
+                || "Send voice note".equals(label)) {
+            b.setText("Send");
+        } else if ("More options".equals(label)) {
+            b.setText("More");
+        } else {
+            b.setText(label);
+        }
+        b.setContentDescription(label);
     }
 
     /** Horizontal row for a fixed bottom bar / control line.
@@ -769,7 +812,7 @@ public final class Ui {
     public static LinearLayout.LayoutParams barParams(
             MainActivity act, float weight) {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-            0, ViewGroup.LayoutParams.WRAP_CONTENT, weight);
+            0, dp(act, 56), weight);
         lp.leftMargin = dp(act, 4);
         lp.rightMargin = dp(act, 4);
         return lp;
