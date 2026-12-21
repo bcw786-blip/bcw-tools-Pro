@@ -22,6 +22,14 @@
 
 export const CHANGELOG = [
   {
+    version: "2.9.0",
+    versionCode: 51,
+    seq: 48,
+    date: "21 Dec 2026",
+    changes: "Cash Reader improvements while the admin team tests it: the guidance sound is softer now and stops as soon as the note is recognised, and a Cash Reader sound volume option lets you choose Low, Medium or High. The screen stays awake while Cash Reader is open. A note is counted only once, after it is read steadily, and the same note cannot be counted again until it is removed, so one note will not be counted two or three times. The result no longer repeats itself when you swipe. When the value is not certain, Cash Reader guides you instead of guessing. Serial number and printed year are read more carefully and are only shown when read clearly.",
+    changesUr: "Cash Reader میں بہتری، جبکہ ایڈمن ٹیم اسے جانچ رہی ہے: رہنمائی کی آواز اب ہلکی ہے اور نوٹ پہچانتے ہی رک جاتی ہے، اور Cash Reader sound volume آپشن سے Low، Medium یا High منتخب کیا جا سکتا ہے۔ Cash Reader کھلا ہونے کے دوران اسکرین جاگتی رہے گی۔ نوٹ صرف ایک بار گنا جائے گا، جب وہ مستحکم طور پر پڑھ لیا جائے، اور وہی نوٹ ہٹائے بغیر دوبارہ نہیں گنا جائے گا، تاکہ ایک نوٹ دو یا تین بار نہ گنا جائے۔ سوائپ کرنے پر نتیجہ خود کو نہیں دہرائے گا۔ جب قیمت یقینی نہ ہو تو Cash Reader اندازہ لگانے کے بجائے رہنمائی کرے گا۔ سیریل نمبر اور چھپا ہوا سال زیادہ احتیاط سے پڑھا جائے گا اور صرف واضح پڑھنے پر دکھایا جائے گا۔",
+  },
+  {
     version: "2.8.9",
     versionCode: 50,
     seq: 47,
@@ -411,8 +419,8 @@ export const CHANGELOG = [
 // visitors) shipped between shell vc6 and vc7, so a vc6 user updating
 // straight to latest must still see them: vc6 maps to seq 1.
 export const INSTALLED_SEQ = {
-  public: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33, 37: 34, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47 },
-  admin: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 23: 20, 24: 23, 25: 25, 26: 26, 27: 27, 28: 28, 29: 29, 30: 30, 31: 31, 32: 32, 33: 33, 34: 34, 38: 35, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47 },
+  public: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33, 37: 34, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48 },
+  admin: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 23: 20, 24: 23, 25: 25, 26: 26, 27: 27, 28: 28, 29: 29, 30: 30, 31: 31, 32: 32, 33: 33, 34: 34, 38: 35, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48 },
 };
 
 /**

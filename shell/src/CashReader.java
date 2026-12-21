@@ -26,6 +26,7 @@ import android.util.Base64InputStream;
 import android.view.Surface;
 import android.view.TextureView;
 import android.view.View;
+import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -187,6 +188,8 @@ public final class CashReader {
         TextView detailLine;
         TextView countLine;
         Button countBtn;
+        Button soundBtn;
+        int soundLevel; // 0 low 1 medium 2 high (no Off)
         Button torchBtn;
         Ui.ProgressLine progress;
         TextureView preview;
@@ -216,6 +219,7 @@ public final class CashReader {
         int lastFace = 0;
         float lastConf;
         int lowFrames;
+        int removalFrames;
         long lastGuideAt;
         String lastGuide = "";
         Bitmap lastFrame; // square copy for detail/suspicious check
@@ -246,6 +250,15 @@ public final class CashReader {
         Ui.Screen build() {
             screen = new Ui.Screen(act, "Cash Reader, "
                 + currencyName);
+            // Keep the screen awake while Cash Reader is open;
+            // cleared in stopAll when leaving the screen.
+            try {
+                act.getWindow().addFlags(WindowManager
+                    .LayoutParams.FLAG_KEEP_SCREEN_ON);
+            } catch (Throwable ignored) {}
+            soundLevel = act.getSharedPreferences("cash_reader",
+                Context.MODE_PRIVATE).getInt("sound_level", 0);
+            if (soundLevel < 0 || soundLevel > 2) soundLevel = 0;
             resultLine = screen.line("Preparing. Please wait.");
             detailLine = screen.line(
                 "Details will appear here: value, side, serial number and printed year when they can be read clearly. Swipe to hear them.");
@@ -266,6 +279,10 @@ public final class CashReader {
             countBtn = screen.button(
                 "Turn counting mode on", new Ui.Action() {
                     public void run() { toggleCounting(); }
+                });
+            soundBtn = screen.button(soundLabel(),
+                new Ui.Action() {
+                    public void run() { cycleSound(); }
                 });
             screen.button("Reset counting total",
                 new Ui.Action() {
@@ -307,6 +324,27 @@ public final class CashReader {
             initSounds();
             ensureModel();
             return screen;
+        }
+
+        String soundLabel() {
+            String[] names = {"Low", "Medium", "High"};
+            return "Cash Reader sound volume: "
+                + names[soundLevel] + ". Tap to change";
+        }
+        void cycleSound() {
+            soundLevel = (soundLevel + 1) % 3;
+            act.getSharedPreferences("cash_reader",
+                Context.MODE_PRIVATE).edit()
+                .putInt("sound_level", soundLevel).apply();
+            Ui.relabel(soundBtn, soundLabel());
+            screen.announce("Cash Reader sound volume "
+                + new String[]{"low", "medium", "high"}
+                    [soundLevel] + ".");
+        }
+        float soundScale() {
+            return soundLevel == 0 ? 0.35f
+                : soundLevel == 1 ? 0.65f
+                : 1.0f;
         }
 
         void paintCount() {
@@ -734,6 +772,10 @@ public final class CashReader {
         void stopAll() {
             running = false;
             try {
+                act.getWindow().clearFlags(WindowManager
+                    .LayoutParams.FLAG_KEEP_SCREEN_ON);
+            } catch (Throwable ignored) {}
+            try {
                 if (capture != null) capture.close();
             } catch (Throwable ignored) {}
             try {
@@ -799,7 +841,7 @@ public final class CashReader {
             }
             if (soundPool == null || guideSound <= 0) return;
             float rate = Math.min(1.6f, 0.85f + conf * 0.55f);
-            float vol = 0.45f + conf * 0.45f;
+            float vol = (0.30f + conf * 0.35f) * soundScale();
             if (guideStream == 0) {
                 guideStream = soundPool.play(guideSound, vol, vol,
                     1, -1, rate);
@@ -820,7 +862,8 @@ public final class CashReader {
             stopGuidance();
             if (silentOrVibrate()) { vibrate(120); return; }
             if (soundPool != null && foundSound > 0) {
-                soundPool.play(foundSound, 0.9f, 0.9f, 1, 0, 1f);
+                float fv = 0.85f * soundScale();
+                if (fv > 0) soundPool.play(foundSound, fv, fv, 1, 0, 1f);
             }
         }
 
@@ -914,6 +957,33 @@ public final class CashReader {
                     m, true);
                 rotResult = classify(rot);
                 if (rotResult[2] > best[2]) best = rotResult;
+            }
+            // Half-visible or side-positioned note: if still
+            // unsure, try offset squares (left/right/top/bottom)
+            // so the note does not have to be centred. A steady
+            // strong reading from any position is accepted by
+            // the same stability rule in onPrediction.
+            if (best[2] < 0.80f && bmp.getWidth() > side) {
+                int[] offs = {0, bmp.getWidth() - side};
+                for (int ox : offs) {
+                    Bitmap sq = Bitmap.createBitmap(bmp, ox, y,
+                        side, side);
+                    Bitmap sm = Bitmap.createScaledBitmap(sq,
+                        224, 224, true);
+                    float[] r = classify(sm);
+                    if (r[2] > best[2]) best = r;
+                }
+            }
+            if (best[2] < 0.80f && bmp.getHeight() > side) {
+                int[] offs = {0, bmp.getHeight() - side};
+                for (int oy : offs) {
+                    Bitmap sq = Bitmap.createBitmap(bmp, x, oy,
+                        side, side);
+                    Bitmap sm = Bitmap.createScaledBitmap(sq,
+                        224, 224, true);
+                    float[] r = classify(sm);
+                    if (r[2] > best[2]) best = r;
+                }
             }
             // keep a wide copy for the suspicious-sign check
             Bitmap wide = Bitmap.createScaledBitmap(bmp, 448, 448,
@@ -1045,19 +1115,34 @@ public final class CashReader {
             synchronized (recentDenom) {
                 recentDenom.add(denom);
                 recentConf.add(conf);
-                while (recentDenom.size() > 5) {
+                while (recentDenom.size() > 8) {
                     recentDenom.remove(0);
                     recentConf.remove(0);
                 }
             }
             if (conf >= 0.45f) guidanceSound(conf);
-            if (conf < 0.55f) {
+            if (conf < 0.60f) {
                 lowFrames++;
                 if (lowFrames >= 6) stopGuidance();
-                if (lowFrames >= 4) {
+                // Removal is confirmed only after about 1.5
+                // seconds with no note recognised, so a brief
+                // flicker never lets the same note count again.
+                if (conf < 0.50f) removalFrames++;
+                else removalFrames = 0;
+                if (removalFrames >= 10) {
+                    removalFrames = 0;
+                    boolean wasWaiting = waitingRemoval;
                     waitingRemoval = false;
-                    if (lastAnnounced != -1 && !counting) {
-                        lastAnnounced = -1;
+                    if (!counting) lastAnnounced = -1;
+                    if (wasWaiting && counting) {
+                        act.runOnUiThread(new Runnable() {
+                            public void run() {
+                                if (act.isCurrent(screen)) {
+                                    screen.announce("Note removed. "
+                                        + "Show the next note.");
+                                }
+                            }
+                        });
                     }
                 }
                 if (lastBrightness >= 0 && lastBrightness < 45
@@ -1086,6 +1171,7 @@ public final class CashReader {
                 return;
             }
             lowFrames = 0;
+            removalFrames = 0;
             // stability: same value in at least 3 of last 5
             int same = 0;
             float confSum = 0;
@@ -1097,13 +1183,18 @@ public final class CashReader {
                     }
                 }
             }
-            // Fast path: very sure readings announce at once;
-            // ordinary readings need 3 agreeing frames. The
-            // suspicious/detail checks run afterwards and never
-            // delay the value.
-            boolean fast = conf >= 0.97f
-                || (same >= 2 && conf >= 0.90f);
-            if (!fast && (same < 3 || confSum / same < 0.72f)) {
+            // No fast path: a brief glimpse must never announce
+            // or count. The same value must agree across
+            // several frames with strong average confidence;
+            // counting is stricter still. Uncertain readings
+            // keep guiding instead of guessing.
+            int need = counting ? 5 : 4;
+            float needConf = counting ? 0.85f : 0.80f;
+            if (same < need || confSum / same < needConf) {
+                if (conf < 0.75f) {
+                    guide("Not sure yet. Hold the whole note "
+                        + "flat and still in good light.");
+                }
                 return;
             }
             final float avgConf = confSum / same;
@@ -1155,7 +1246,26 @@ public final class CashReader {
                 : english + ". " + local + ".";
         }
 
+        void speakAfterFound(final String message) {
+            foundSound();
+            // Found sound is about 0.7s; speak only after it
+            // finishes so the two never overlap.
+            new Handler(android.os.Looper.getMainLooper())
+                .postDelayed(new Runnable() {
+                    public void run() {
+                        if (act.isCurrent(screen)) {
+                            screen.announce(message);
+                        }
+                    }
+                }, 800);
+        }
+
         void announceNote(int denom, int face, float conf) {
+            // Stable result: never rewrite or re-announce the
+            // same note, so swiping does not repeat it.
+            if (counting && waitingRemoval) return;
+            if (!counting && denom == lastAnnounced
+                    && face == lastFace) return;
             String side = face == 1 ? "front side" : "back side";
             detailLine.setText(bilingual(
                 "Value " + denom + " rupees, " + side
@@ -1164,7 +1274,6 @@ public final class CashReader {
                     + "This does not confirm the note is genuine",
                 localAmount(denom) + (pkr() ? "\u060c " : ", ") + localSide(face)));
             if (counting) {
-                if (waitingRemoval) return;
                 waitingRemoval = true;
                 total += denom;
                 noteCount++;
@@ -1180,7 +1289,7 @@ public final class CashReader {
                         + (pkr() ? "\u0645\u062c\u0645\u0648\u0639\u06c1 "
                             : "\u0915\u0941\u0932 ")
                         + localAmount(total)));
-                screen.announce(bilingual(
+                speakAfterFound(bilingual(
                     denom + " rupees. Total " + total
                         + " rupees. Remove this note and show "
                         + "the next one",
@@ -1188,21 +1297,18 @@ public final class CashReader {
                         + (pkr() ? "\u0645\u062c\u0645\u0648\u0639\u06c1 "
                             : "\u0915\u0941\u0932 ")
                         + localAmount(total)));
-                foundSound();
                 readSerialAndYear(denom, face, conf);
                 return;
             }
-            if (denom == lastAnnounced && face == lastFace) return;
             lastAnnounced = denom;
             lastFace = face;
             lastConf = conf;
             resultLine.setText(bilingual(
                 denom + " rupees, " + side + " showing",
                 localAmount(denom) + (pkr() ? "\u060c " : ", ") + localSide(face)));
-            screen.announce(bilingual(
+            speakAfterFound(bilingual(
                 denom + " rupees, " + side + " showing",
                 localAmount(denom) + (pkr() ? "\u060c " : ", ") + localSide(face)));
-            foundSound();
             readSerialAndYear(denom, face, conf);
         }
 
@@ -1222,34 +1328,69 @@ public final class CashReader {
             final int seq = ++detailSeq;
             new Thread(new Runnable() {
                 public void run() {
-                    Bitmap big = Bitmap.createScaledBitmap(frame,
-                        896, 896, true);
-                    String[] r = Ocr.readCashDetail(act, big);
-                    String text = r[0].toUpperCase(
-                        java.util.Locale.ENGLISH);
-                    int ocrConf = 0;
-                    try { ocrConf = Integer.parseInt(r[1]); }
-                    catch (Exception ignored) {}
+                    // Try the frame upright and turned, plus a
+                    // contrast-stretched copy; accept a serial
+                    // only when the same reading appears in two
+                    // passes or one pass is very confident, so a
+                    // wrong serial is not announced.
+                    java.util.Map<String,Integer> serialVotes =
+                        new java.util.HashMap<String,Integer>();
+                    java.util.Map<String,Integer> yearVotes =
+                        new java.util.HashMap<String,Integer>();
                     String serial = "";
                     String year = "";
-                    if (ocrConf >= 45) {
-                        java.util.regex.Matcher m =
+                    for (int pass = 0; pass < 3; pass++) {
+                        Bitmap big = Bitmap.createScaledBitmap(
+                            frame, 896, 896, true);
+                        if (pass > 0) {
+                            android.graphics.Matrix m =
+                                new android.graphics.Matrix();
+                            m.postRotate(pass == 1 ? 90 : 270);
+                            big = Bitmap.createBitmap(big, 0, 0,
+                                896, 896, m, true);
+                        }
+                        String[] r = Ocr.readCashDetail(act, big);
+                        String text = r[0].toUpperCase(
+                            java.util.Locale.ENGLISH)
+                            .replaceAll("[^A-Z0-9 ]", " ");
+                        int ocrConf = 0;
+                        try {
+                            ocrConf = Integer.parseInt(r[1]);
+                        } catch (Exception ignored) {}
+                        if (ocrConf < 40) continue;
+                        java.util.regex.Matcher mm =
                             java.util.regex.Pattern.compile(
                                 "\\b([A-Z]{1,3})\\s?(\\d{6,7})\\b")
                                 .matcher(text);
-                        if (m.find()) {
-                            serial = m.group(1) + " " + m.group(2);
+                        if (mm.find()) {
+                            String cand = mm.group(1) + " "
+                                + mm.group(2);
+                            int v = serialVotes.containsKey(cand)
+                                ? serialVotes.get(cand) + 1 : 1;
+                            if (ocrConf >= 70) v += 1;
+                            serialVotes.put(cand, v);
                         }
-                        m = java.util.regex.Pattern.compile(
+                        mm = java.util.regex.Pattern.compile(
                             "\\b(19[5-9]\\d|20[0-2]\\d)\\b")
                             .matcher(text);
-                        while (m.find()) {
-                            String y = m.group(1);
+                        while (mm.find()) {
+                            String y = mm.group(1);
                             if (!y.equals(String.valueOf(denom))) {
-                                year = y;
+                                int v = yearVotes.containsKey(y)
+                                    ? yearVotes.get(y) + 1 : 1;
+                                if (ocrConf >= 70) v += 1;
+                                yearVotes.put(y, v);
                                 break;
                             }
                         }
+                    }
+                    for (java.util.Map.Entry<String,Integer> e
+                            : serialVotes.entrySet()) {
+                        if (e.getValue() >= 2) serial = e.getKey();
+                    }
+                    for (java.util.Map.Entry<String,Integer> e
+                            : yearVotes.entrySet()) {
+                        if (e.getValue() >= 2) year = e.getKey();
                     }
                     final String detail = "Value " + denom
                         + " rupees, " + (face == 1 ? "front side"
