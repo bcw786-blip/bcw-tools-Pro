@@ -45,6 +45,8 @@ public final class SelfUpdater {
         void onError(String message);
         /** Every percentage digit change, 0-100. */
         default void onProgress(int percent) {}
+        /** Download finished and verified; install is starting. */
+        default void onReadyToInstall() {}
     }
 
     /**
@@ -148,8 +150,15 @@ public final class SelfUpdater {
                     }
                     status(act, listener,
                         "Download finished. Opening the Android installer. "
-                        + "Please tap Install when Android asks.");
-                    install(act, apk);
+                        + "Please tap Install when Android asks. If the "
+                        + "installer does not appear, tap Install "
+                        + "downloaded update now on this screen.");
+                    act.runOnUiThread(new Runnable() {
+                        public void run() {
+                            if (!act.isFinishing()) listener.onReadyToInstall();
+                        }
+                    });
+                    install(act, apk, ApiClient.s(update, "targetPackage"));
                 } catch (final Exception e) {
                     Log.w(TAG, "update download/install failed", e);
                     error(act, listener,
@@ -214,10 +223,47 @@ public final class SelfUpdater {
     }
 
     private static void install(MainActivity act, File apk) throws Exception {
+        install(act, apk, "");
+    }
+
+    /** Re-open the installer for the already downloaded APK. */
+    public static void installDownloaded(final MainActivity act,
+            final String targetPackage, final Listener listener) {
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    File apk = new File(act.getCacheDir(),
+                        "bcw-update-" + ApiClient.APP_KIND + ".apk");
+                    if (!apk.isFile() || apk.length() == 0) {
+                        error(act, listener, "No downloaded update was "
+                            + "found on this phone. Please tap Install "
+                            + "public app tester update on this phone again.");
+                        return;
+                    }
+                    status(act, listener, "Opening the Android installer. "
+                        + "Please tap Install when Android asks.");
+                    install(act, apk, targetPackage);
+                } catch (Exception e) {
+                    Log.w(TAG, "reinstall failed", e);
+                    error(act, listener, "Android could not open the "
+                        + "installer. Please try again.");
+                }
+            }
+        }, "bcw-apk-reinstall").start();
+    }
+
+    private static void install(MainActivity act, File apk,
+            String targetPackage) throws Exception {
         PackageInstaller installer = act.getPackageManager().getPackageInstaller();
         PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(
             PackageInstaller.SessionParams.MODE_FULL_INSTALL);
-        params.setAppPackageName(act.getPackageName());
+        // The package being installed: when Admin installs the
+        // public app this MUST be the public package, not Admin's
+        // own. Naming Admin here made Android refuse the session,
+        // so the installer confirmation never appeared.
+        params.setAppPackageName(targetPackage != null
+            && !targetPackage.isEmpty() ? targetPackage
+            : act.getPackageName());
         int sessionId = installer.createSession(params);
         PackageInstaller.Session session = installer.openSession(sessionId);
         try {

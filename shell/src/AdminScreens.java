@@ -4505,9 +4505,40 @@ public final class AdminScreens {
         });
         final android.widget.TextView installStatus = screen.line(
             "Install status: not started yet.");
+        final android.widget.Button[] installNowBtn =
+            new android.widget.Button[1];
+        final SelfUpdater.Listener installListener =
+            new SelfUpdater.Listener() {
+            public void onStatus(String m) {
+                installStatus.setText("Install status: " + m);
+                screen.announce(m);
+            }
+            public void onError(String m) {
+                installStatus.setText("Install status: " + m);
+                screen.err(m);
+            }
+            public void onReadyToInstall() {
+                if (installNowBtn[0] != null) {
+                    installNowBtn[0].setEnabled(true);
+                    installNowBtn[0].setContentDescription(
+                        "Install downloaded public app update now. "
+                        + "Download is finished. Tap this if the Android "
+                        + "installer did not appear by itself.");
+                }
+            }
+        };
         screen.button("Install public app tester update on this phone",
             new Ui.Action() {
             public void run() {
+                if (!SelfUpdater.canInstall(act)) {
+                    installStatus.setText("Install status: Android needs "
+                        + "your permission first. Tap Open Settings to "
+                        + "allow installs, turn on Allow from this source, "
+                        + "come back, then tap Install public app tester "
+                        + "update on this phone again.");
+                    screen.err(installStatus.getText().toString());
+                    return;
+                }
                 installStatus.setText("Install status: downloading "
                     + "the public app tester update on this phone. "
                     + "Please wait on this screen.");
@@ -4516,19 +4547,34 @@ public final class AdminScreens {
                 try {
                     info.put("downloadUrl", ApiClient.BASE
                         + "/api/app/apk-file?app=public");
+                    info.put("targetPackage",
+                        "com.blindcommunicationworld.bcwtoolspro");
                 } catch (Exception ignored) {}
-                SelfUpdater.downloadAndInstall(act, info,
-                    new SelfUpdater.Listener() {
-                    public void onStatus(String m) {
-                        installStatus.setText("Install status: " + m);
-                        screen.announce(m);
-                    }
-                    public void onError(String m) {
-                        installStatus.setText("Install status: " + m);
-                        screen.err(m);
-                    }
-                });
+                SelfUpdater.downloadAndInstall(act, info, installListener);
             }
+        });
+        installNowBtn[0] = screen.button(
+            "Install downloaded public app update now", new Ui.Action() {
+            public void run() {
+                if (!SelfUpdater.canInstall(act)) {
+                    screen.err("Android needs your permission first. Tap "
+                        + "Open Settings to allow installs, turn on Allow "
+                        + "from this source, come back, then tap Install "
+                        + "downloaded public app update now again.");
+                    return;
+                }
+                SelfUpdater.installDownloaded(act,
+                    "com.blindcommunicationworld.bcwtoolspro",
+                    installListener);
+            }
+        });
+        installNowBtn[0].setEnabled(false);
+        installNowBtn[0].setContentDescription(
+            "Install downloaded public app update now. Not ready yet. "
+            + "First tap Install public app tester update on this phone "
+            + "and wait for the download to finish.");
+        screen.button("Open Settings to allow installs", new Ui.Action() {
+            public void run() { SelfUpdater.openInstallSettings(act); }
         });
         screen.button("Back", new Ui.Action() {
             public void run() { act.navBack(); }

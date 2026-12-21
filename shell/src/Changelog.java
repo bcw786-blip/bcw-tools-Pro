@@ -81,14 +81,14 @@ public final class Changelog {
         {18, 15}, {19, 16}, {20, 17}, {21, 18}, {22, 19}, {23, 20},
         {24, 21}, {25, 22}, {26, 23}, {27, 24}, {28, 25}, {29, 26},
         {30, 27}, {31, 28}, {32, 29}, {33, 30}, {34, 31}, {35, 32},
-        {36, 33}, {37, 34}, {39, 36}, {40, 37}, {41, 38}, {42, 39}, {43, 40}, {44, 41}, {45, 42}, {46, 43}, {47, 44}, {48, 45}, {49, 46},
+        {36, 33}, {37, 34}, {39, 36}, {40, 37}, {41, 38}, {42, 39}, {43, 40}, {44, 41}, {45, 42}, {46, 43}, {47, 44}, {48, 45}, {49, 46}, {50, 47},
     };
     private static final int[][] ADMIN_SEQ = {
         {5, 1}, {6, 1}, {7, 4}, {8, 5}, {9, 6}, {10, 7}, {11, 8},
         {12, 9}, {13, 10}, {14, 11}, {15, 12}, {16, 13}, {17, 14},
         {18, 15}, {19, 16}, {20, 17}, {21, 18}, {23, 20}, {24, 23},
         {25, 25}, {26, 26}, {27, 27}, {28, 28}, {29, 29}, {30, 30},
-        {31, 31}, {32, 32}, {33, 33}, {34, 34}, {38, 35}, {39, 36}, {40, 37}, {41, 38}, {42, 39}, {43, 40}, {44, 41}, {45, 42}, {46, 43}, {47, 44}, {48, 45}, {49, 46},
+        {31, 31}, {32, 32}, {33, 33}, {34, 34}, {38, 35}, {39, 36}, {40, 37}, {41, 38}, {42, 39}, {43, 40}, {44, 41}, {45, 42}, {46, 43}, {47, 44}, {48, 45}, {49, 46}, {50, 47},
     };
 
     /**
@@ -235,6 +235,9 @@ public final class Changelog {
     static JSONArray bundled() {
         JSONArray a = new JSONArray();
         try {
+            a.put(entry("2.8.9", 47, "21 Dec 2026",
+                "Problem fixed: installing the public app update from the Admin app could finish downloading but the Android installer never appeared, so there was no Install button to tap. The installer now opens after the download, and a clear Install downloaded public app update now button is also on the same screen if it does not appear by itself.",
+                "مسئلہ حل ہو گیا: ایڈمن ایپ سے پبلک ایپ کی اپڈیٹ انسٹال کرتے وقت ڈاؤن لوڈ مکمل ہو جاتا تھا مگر اینڈرائیڈ انسٹالر سامنے نہیں آتا تھا، اس لیے دبانے کے لیے کوئی Install بٹن نہیں ملتا تھا۔ اب ڈاؤن لوڈ کے بعد انسٹالر کھلے گا، اور اگر خود سامنے نہ آئے تو اسی اسکرین پر واضح Install downloaded public app update now بٹن بھی موجود ہوگا۔"));
             a.put(entry("2.8.8", 46, "20 Dec 2026",
                 "Problems fixed: sending a Live Blind Cricket event request could fail with a check-your-internet message even when the internet was fine; the request now goes through properly, and if anything in the request needs fixing, the app says exactly what. Pages also refresh faster now, so counts and lists arrive sooner instead of after a long wait. The app also waits longer and tries again by itself on a weak connection, so it will not wrongly say you are offline when the internet is only slow.",
                 "مسائل حل ہو گئے: Live Blind Cricket کے ایونٹ کی درخواست بھیجنا انٹرنیٹ ٹھیک ہونے کے باوجود انٹرنیٹ چیک کرنے کے پیغام کے ساتھ ناکام ہو سکتا تھا؛ اب درخواست درست طریقے سے جائے گی، اور اگر درخواست میں کچھ درست کرنا ہو تو ایپ بالکل وہی بتائے گی۔ صفحات بھی اب جلد تازہ ہوں گے، تاکہ گنتی اور فہرستیں لمبے انتظار کے بجائے جلد آ جائیں۔ ایپ کمزور کنکشن پر زیادہ انتظار کرے گی اور خود دوبارہ کوشش کرے گی، تاکہ انٹرنیٹ صرف سست ہونے پر غلطی سے آف لائن نہ کہے۔"));
