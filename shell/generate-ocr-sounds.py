@@ -19,11 +19,10 @@ OGG: Vorbis encoder delay/padding can put a small gap or click
 at a loop point, while the app loops the WAV's PCM sample-
 exactly with AudioTrack loop points.
 
-Levels are deliberately subtle so the loop never masks the
-screen reader: start peak about -15 dBFS, loop peak about
--25 dBFS, finish peak about -13 dBFS (media volume still
-applies on the phone, and the reader has an OCR sounds
-on/off choice, on by default).
+Levels (owner order 2026-12-21, sounds were not heard):
+start peak -2 dBFS, loop peak -8 dBFS, finish peak -2 dBFS,
+played through SoundPool with a Low/Medium/High volume
+choice in Document Reader (no Off option).
 
 Usage: python3 shell/generate-ocr-sounds.py
 Writes shell/res/raw/bcw_ocr_start.wav, bcw_ocr_loop.wav and
@@ -47,9 +46,9 @@ LOOP_NAME = "bcw_ocr_loop"
 FINISH_NAME = "bcw_ocr_finish"
 
 # Peak targets (dBFS). The loop sits about 10 dB under the cues.
-START_PEAK_DB = -7.0
-LOOP_PEAK_DB = -15.0
-FINISH_PEAK_DB = -6.0
+START_PEAK_DB = -2.0
+LOOP_PEAK_DB = -8.0
+FINISH_PEAK_DB = -2.0
 
 
 def db_to_amp(db):

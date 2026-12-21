@@ -19,6 +19,7 @@ import * as community from "./community.js";
 import * as voiceroom from "./voiceroom.js";
 import * as cricket from "./cricket.js";
 import * as notifications from "./notifications.js";
+import * as passwordhelp from "./passwordhelp.js";
 import { fcmConfigured } from "./push.js";
 import { CHANGELOG, changesSince } from "./changelog.js";
 
@@ -496,6 +497,11 @@ const routes = [
   ["POST", /^\/api\/auth\/login$/, auth.login],
   ["POST", /^\/api\/auth\/forgot$/, auth.forgot],
   ["POST", /^\/api\/auth\/reset$/, auth.reset],
+  ["POST", /^\/api\/auth\/password-help$/, (req, env, url, m, ctx) => passwordhelp.requestPasswordHelp(req, env, ctx)],
+  ["POST", /^\/api\/auth\/temp-set-password$/, passwordhelp.setPasswordAfterTemp],
+  ["GET", /^\/api\/admin\/password-help$/, passwordhelp.adminPasswordHelpList],
+  ["POST", /^\/api\/admin\/password-help\/([^/]+)\/approve$/, (req, env, url, m) => passwordhelp.adminPasswordHelpApprove(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/admin\/password-help\/([^/]+)\/reject$/, (req, env, url, m) => passwordhelp.adminPasswordHelpReject(req, env, decodeURIComponent(m[1]))],
   ["POST", /^\/api\/auth\/logout$/, auth.logout],
   ["GET", /^\/api\/me$/, auth.me],
   ["POST", /^\/api\/me\/city$/, auth.updateCity],

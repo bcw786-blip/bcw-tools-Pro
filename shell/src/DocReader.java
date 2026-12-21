@@ -121,6 +121,7 @@ public final class DocReader {
             + "ready. Background loading of other pages makes "
             + "no sound.");
         screen.placeStatus();
+        addVolumeButton(act, screen);
         screen.button("Open a document", new Ui.Action() {
             public void run() { act.pickDocument(); }
         });
@@ -131,6 +132,32 @@ public final class DocReader {
             }
         });
         return screen;
+    }
+
+    /** OCR sound volume Low/Medium/High, no Off (owner order
+     *  2026-12-21). Tapping announces the new level, then
+     *  plays the finish cue once at that level as a preview. */
+    private static void addVolumeButton(final MainActivity act,
+            final Ui.Screen screen) {
+        final Button[] holder = new Button[1];
+        holder[0] = screen.button(OcrSounds.volumeLabel(act),
+            new Ui.Action() {
+                public void run() {
+                    int level = OcrSounds.cycleVolume(act);
+                    Ui.relabel(holder[0],
+                        OcrSounds.volumeLabel(act));
+                    screen.announce("Document Reader OCR sound "
+                        + "volume " + new String[]{"low",
+                            "medium", "high"}[level] + ".");
+                    new android.os.Handler(
+                        android.os.Looper.getMainLooper())
+                        .postDelayed(new Runnable() {
+                            public void run() {
+                                OcrSounds.preview(act);
+                            }
+                        }, 900);
+                }
+            });
     }
 
     /** Load + parse off the UI thread, then show page 1 (or remembered). */
@@ -537,14 +564,26 @@ public final class DocReader {
                                         success);
                                     act.replaceCurrent(
                                         readerScreen(act));
-                                    act.announceCurrent(success
+                                    final String readyMsg = success
                                         ? "Page " + (doneIdx + 1)
                                             + " is ready. "
                                             + progressLine()
                                         : "Page " + (doneIdx + 1)
                                             + " could not be read "
                                             + "with OCR. "
-                                            + progressLine());
+                                            + progressLine();
+                                    // Finish cue head start
+                                    // before TalkBack speaks.
+                                    new android.os.Handler(
+                                        android.os.Looper
+                                            .getMainLooper())
+                                        .postDelayed(
+                                            new Runnable() {
+                                        public void run() {
+                                            act.announceCurrent(
+                                                readyMsg);
+                                        }
+                                    }, 600);
                                 }
                             });
                         }
@@ -602,6 +641,7 @@ public final class DocReader {
             + "one page at a time. You can go back and read ready "
             + "pages, or jump to any page and it will be read first.");
         loading.placeStatus();
+        addVolumeButton(act, loading);
         loading.button("Cancel waiting for this page", new Ui.Action() {
             public void run() {
                 waitingPage = -1;
@@ -642,13 +682,21 @@ public final class DocReader {
         };
         waitingScreen = loading;
         waitingSoundKey = key;
-        act.replaceCurrent(loading);
-        act.announceCurrent("Reading page " + pageNo + " with OCR, "
-            + "please wait. " + progressLine());
-        // Start cue + loop before the OCR thread can possibly
-        // finish this page, so start always precedes finish.
-        // Same page re-shown: beginWait is a no-op, no duplicate.
+        // Start cue first, announcement half a second later,
+        // so TalkBack does not speak over the cue (owner
+        // report 2026-12-21: sounds were not heard).
         OcrSounds.beginWait(act, key);
+        act.replaceCurrent(loading);
+        final String waitMsg = "Reading page " + pageNo
+            + " with OCR, please wait. " + progressLine();
+        new android.os.Handler(android.os.Looper.getMainLooper())
+            .postDelayed(new Runnable() {
+                public void run() {
+                    if (act.isCurrent(loading)) {
+                        act.announceCurrent(waitMsg);
+                    }
+                }
+            }, 500);
         startBackground(act);
     }
 

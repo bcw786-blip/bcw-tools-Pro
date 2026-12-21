@@ -4,61 +4,40 @@ import android.app.Activity;
 import android.app.Application;
 import android.content.Context;
 import android.media.AudioAttributes;
-import android.media.AudioFormat;
-import android.media.AudioTrack;
+import android.media.SoundPool;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
-import java.io.ByteArrayOutputStream;
-import java.io.InputStream;
 
 /**
- * Document Reader OCR sounds: a soft start cue, a very quiet
- * seamless loop while the page the member is waiting on is
- * prepared, and a finish cue the moment that page is ready.
+ * Document Reader OCR sounds: a start cue, a seamless loop
+ * while the page the member is waiting on is prepared, and a
+ * finish cue the moment that page is ready.
  *
  * Scope is the waited-on page only. Background OCR of the rest
  * of the book, the better-model download, and pages that are
- * already ready make no sound at all: a loop over a whole
- * 130-page book, or a finish cue for a page nobody is waiting
- * for, would be noise over the screen reader. Every wait is
- * keyed (document generation + page); beginning the same wait
- * twice is a no-op, a new wait supersedes the old one, and
- * finish/cancel only act on their own key, so duplicates and
- * stale completions can neither double the loop nor leave it
- * stuck. Cancel, Stop, Back, opening another document, an OCR
- * error, turning the setting off, backgrounding the app and
- * destroying the activity all stop the loop; only a page that
- * became readable while still being waited on, in the
- * foreground, earns the finish cue.
+ * already ready make no sound at all. Every wait is keyed
+ * (document generation + page); beginning the same wait twice
+ * is a no-op, a new wait supersedes the old one, and
+ * finish/cancel only act on their own key.
  *
- * Playback is AudioTrack in static mode with loop points over
- * the loop WAV's own PCM (shell/generate-ocr-sounds.py): the
- * mixer loops sample-exactly with no app thread, so heavy OCR
- * on the CPU cannot make the loop stutter, and there is no
- * decoder gap or encoder padding at the wrap as there can be
- * with a looping OGG. The loop fades in under the start cue
- * and fades out under the finish cue, so there is never a
- * silent hole or a hard cut between the three sounds. Levels
- * live in the files (start -15, loop -25, finish -13 dBFS
- * peak) on the media stream, well under the screen reader;
- * the member's media volume and the OCR sounds on/off choice
- * (Document Reader, on by default, this phone only) both
- * apply. Sound failure never breaks reading: every entry
- * point swallows its own errors.
+ * Playback is SoundPool, the same proven mechanism Cash Reader
+ * uses (owner report 2026-12-21: the previous hand-parsed
+ * AudioTrack static-mode path was never heard on his phone,
+ * while Cash Reader sounds through SoundPool are heard; every
+ * failure branch of the old path was silent). The loop WAV is
+ * seamless at the wrap (shell/generate-ocr-sounds.py), so
+ * SoundPool looping has no audible cut, restart or silence.
+ * Volume is Low/Medium/High only, no Off (owner order
+ * 2026-12-21), default Medium, stored on this phone.
+ * Sound failure never breaks reading.
  */
 public final class OcrSounds {
     private OcrSounds() {}
 
     private static final String TAG = "BCW-OCR-SOUND";
-    static final String PREF_KEY = "bcw_ocr_sounds";
-    // Loop starts under the start cue's tail; fades are short
-    // enough to feel exact, long enough to never click.
     private static final long LOOP_DELAY_MS = 420;
-    private static final long LOOP_FADE_IN_MS = 700;
-    private static final long LOOP_FADE_OUT_MS = 140;
-    private static final long START_FADE_OUT_MS = 90;
 
     static final int BEGIN_NOOP = 0;
     static final int BEGIN_START = 1;
@@ -81,25 +60,48 @@ public final class OcrSounds {
         return true;
     }
 
-    /**
-     * The member's on/off choice, applied at once: off fades
-     * the loop out now; on during a wait fades the loop in
-     * (no start cue replay) and lets the finish cue play.
-     */
-    public static void setEnabled(Context ctx, boolean on) {
-        try {
-            ApiClient.putPref(ctx, PREF_KEY, on ? "on" : "off");
-        } catch (Throwable ignored) {}
+    // ---------- volume: Low / Medium / High, no Off ----------
+
+    public static int volumeLevel(Context ctx) {
+        int level = ctx.getSharedPreferences("document_reader",
+            Context.MODE_PRIVATE).getInt("ocr_sound_level", 1);
+        return level < 0 || level > 2 ? 1 : level;
+    }
+
+    static float scaleFor(int level) {
+        return level == 0 ? 0.35f : level == 1 ? 0.65f : 1.0f;
+    }
+
+    public static String volumeLabel(Context ctx) {
+        String[] names = {"Low", "Medium", "High"};
+        return "Document Reader OCR sound volume: "
+            + names[volumeLevel(ctx)] + ". Tap to change";
+    }
+
+    /** Cycle Low -> Medium -> High; returns the new level.
+     *  Applies to a live loop at once. */
+    public static int cycleVolume(Context ctx) {
+        int level = (volumeLevel(ctx) + 1) % 3;
+        ctx.getSharedPreferences("document_reader",
+            Context.MODE_PRIVATE).edit()
+            .putInt("ocr_sound_level", level).apply();
         synchronized (OcrSounds.class) {
-            if (!on) {
-                stopLoopLocked(LOOP_FADE_OUT_MS);
-                stopOneShotLocked(startTrack, START_FADE_OUT_MS);
-                startTrack = null;
-            } else if (activeKey != 0 && foreground) {
-                // After any fade-out still running, so two loops
-                // never overlap even on a fast off/on toggle.
-                startLoopLocked(ctx, activeKey, LOOP_FADE_OUT_MS);
+            if (pool != null && loopStream != 0) {
+                float v = scaleFor(level);
+                pool.setVolume(loopStream, v, v);
             }
+        }
+        return level;
+    }
+
+    /** Play the finish cue once at the chosen volume, so the
+     *  member can hear the level (and prove the path works)
+     *  without waiting for a page. */
+    public static void preview(Context ctx) {
+        registerLifecycle(ctx);
+        synchronized (OcrSounds.class) {
+            ensurePoolLocked(ctx);
+            playLocked(ctx, RES_FINISH, false);
         }
     }
 
@@ -107,10 +109,6 @@ public final class OcrSounds {
 
     private static long activeKey = 0;
     private static boolean foreground = true;
-    private static AudioTrack loopTrack;
-    private static float loopVolume = 0f;
-    private static AudioTrack startTrack;
-    private static AudioTrack finishTrack;
     private static Handler handler;
     private static boolean lifecycleRegistered = false;
 
@@ -121,64 +119,37 @@ public final class OcrSounds {
         return handler;
     }
 
-    /** Load the three PCM buffers off the UI thread, once. */
+    /** Load the three sounds once. */
     public static void preload(final Context ctx) {
         registerLifecycle(ctx);
-        if (pcmCache[0] != null && pcmCache[1] != null
-                && pcmCache[2] != null) return;
-        final Context app = ctx.getApplicationContext();
-        new Thread(new Runnable() {
-            public void run() {
-                try {
-                    loadAll(app);
-                } catch (Throwable ignored) {}
-            }
-        }, "bcw-ocr-sounds-load").start();
+        synchronized (OcrSounds.class) {
+            ensurePoolLocked(ctx);
+        }
     }
 
-    /**
-     * OCR preparation for the waited-on page begins: start cue
-     * now, loop fading in under its tail. Registered even when
-     * sounds are off or the app is backgrounded, so turning
-     * sounds on / returning mid-wait joins the loop, and the
-     * finish cue still knows its wait.
-     */
     public static void beginWait(Context ctx, long key) {
         registerLifecycle(ctx);
         synchronized (OcrSounds.class) {
             int decision = decideBegin(activeKey, key);
             if (decision == BEGIN_NOOP) return;
-            if (decision == BEGIN_SUPERSEDE) {
-                stopLoopLocked(START_FADE_OUT_MS);
-                stopOneShotLocked(startTrack, START_FADE_OUT_MS);
-                startTrack = null;
-            }
+            if (decision == BEGIN_SUPERSEDE) stopLoopLocked();
             activeKey = key;
             foreground = true;
-            if (!enabled(ctx)) return;
-            startTrack = playOneShotLocked(ctx, RES_START);
+            ensurePoolLocked(ctx);
+            playLocked(ctx, RES_START, false);
             startLoopLocked(ctx, key, LOOP_DELAY_MS);
         }
     }
 
-    /**
-     * The waited-on page is ready to show (success) or failed
-     * (no finish cue: the announcement says so in words). The
-     * loop fades out under the finish cue, which starts at
-     * once, so the cue lands with the page, not after it.
-     * Suppressed entirely in the background: no surprise sound
-     * over another app, and no stale replay on return.
-     */
     public static void finishWait(Context ctx, long key,
             boolean success) {
         synchronized (OcrSounds.class) {
             if (key == 0 || key != activeKey) return;
             activeKey = 0;
-            stopLoopLocked(LOOP_FADE_OUT_MS);
-            stopOneShotLocked(startTrack, START_FADE_OUT_MS);
-            startTrack = null;
-            if (success && enabled(ctx)) {
-                finishTrack = playOneShotLocked(ctx, RES_FINISH);
+            stopLoopLocked();
+            if (success) {
+                ensurePoolLocked(ctx);
+                playLocked(ctx, RES_FINISH, false);
             }
         }
     }
@@ -188,31 +159,21 @@ public final class OcrSounds {
         synchronized (OcrSounds.class) {
             if (key == 0 || key != activeKey) return;
             activeKey = 0;
-            stopLoopLocked(LOOP_FADE_OUT_MS);
-            stopOneShotLocked(startTrack, START_FADE_OUT_MS);
-            startTrack = null;
+            stopLoopLocked();
         }
     }
 
     /** Any wait abandoned (another document, leaving reader). */
     public static void cancelAny() {
         synchronized (OcrSounds.class) {
-            if (activeKey == 0 && loopTrack == null) return;
+            if (activeKey == 0 && loopStream == 0) return;
             activeKey = 0;
-            stopLoopLocked(LOOP_FADE_OUT_MS);
-            stopOneShotLocked(startTrack, START_FADE_OUT_MS);
-            startTrack = null;
+            stopLoopLocked();
         }
     }
 
     // ---------- app lifecycle ----------
 
-    /**
-     * Backgrounding pauses the loop (OCR itself continues);
-     * returning during the same wait resumes it with a fade,
-     * no start cue replay. Registered once on the Application
-     * so no screen has to remember to forward lifecycle.
-     */
     private static void registerLifecycle(Context ctx) {
         synchronized (OcrSounds.class) {
             if (lifecycleRegistered || ctx == null) return;
@@ -236,11 +197,7 @@ public final class OcrSounds {
                         public void onActivityDestroyed(Activity a) {
                             synchronized (OcrSounds.class) {
                                 activeKey = 0;
-                                stopLoopLocked(0);
-                                stopOneShotLocked(startTrack, 0);
-                                stopOneShotLocked(finishTrack, 0);
-                                startTrack = null;
-                                finishTrack = null;
+                                stopLoopLocked();
                             }
                         }
                     });
@@ -254,61 +211,110 @@ public final class OcrSounds {
     private static void onBackground() {
         synchronized (OcrSounds.class) {
             foreground = false;
-            // Fade rather than hard-pause: no click, and the
-            // track is released so nothing can drone on in the
-            // background if a later callback is missed.
-            stopLoopLocked(LOOP_FADE_OUT_MS);
+            stopLoopLocked();
         }
     }
 
     private static void onForeground(Context ctx) {
         synchronized (OcrSounds.class) {
             foreground = true;
-            if (activeKey != 0 && enabled(ctx)) {
+            if (activeKey != 0) {
+                ensurePoolLocked(ctx);
                 startLoopLocked(ctx, activeKey, 0);
             }
         }
     }
 
-    // ---------- playback internals (lock held) ----------
+    // ---------- SoundPool internals (lock held) ----------
 
     private static final int RES_START = 0;
     private static final int RES_LOOP = 1;
     private static final int RES_FINISH = 2;
-    private static final Wav[] pcmCache = new Wav[3];
+    private static SoundPool pool;
+    private static final int[] soundIds = new int[3];
+    private static final boolean[] loaded = new boolean[3];
+    private static int loopStream = 0;
+    // A cue asked for before its sound finished loading is
+    // played when loading completes, never dropped silently.
+    private static int pendingCue = -1;
+    private static Context appCtx;
+
+    private static int resId(int which) {
+        return which == RES_START ? R.raw.bcw_ocr_start
+            : which == RES_LOOP ? R.raw.bcw_ocr_loop
+            : R.raw.bcw_ocr_finish;
+    }
+
+    private static void ensurePoolLocked(Context ctx) {
+        if (pool != null || ctx == null) return;
+        try {
+            appCtx = ctx.getApplicationContext();
+            AudioAttributes attrs = new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(
+                    AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build();
+            pool = new SoundPool.Builder()
+                .setMaxStreams(3).setAudioAttributes(attrs)
+                .build();
+            pool.setOnLoadCompleteListener(
+                new SoundPool.OnLoadCompleteListener() {
+                    public void onLoadComplete(SoundPool sp,
+                            int sampleId, int status) {
+                        synchronized (OcrSounds.class) {
+                            for (int i = 0; i < 3; i++) {
+                                if (soundIds[i] == sampleId) {
+                                    loaded[i] = status == 0;
+                                }
+                            }
+                            if (pendingCue >= 0
+                                    && loaded[pendingCue]
+                                    && appCtx != null) {
+                                int cue = pendingCue;
+                                pendingCue = -1;
+                                playLocked(appCtx, cue, false);
+                            }
+                            if (activeKey != 0 && foreground
+                                    && loaded[RES_LOOP]
+                                    && loopStream == 0
+                                    && appCtx != null) {
+                                startLoopLocked(appCtx,
+                                    activeKey, 0);
+                            }
+                        }
+                    }
+                });
+            for (int i = 0; i < 3; i++) {
+                soundIds[i] = pool.load(appCtx, resId(i), 1);
+            }
+        } catch (Throwable t) {
+            Log.e(TAG, "sound pool failed", t);
+            pool = null;
+        }
+    }
+
+    private static void playLocked(Context ctx, int which,
+            boolean loop) {
+        if (pool == null) return;
+        if (!loaded[which]) {
+            if (!loop) pendingCue = which;
+            return;
+        }
+        float v = scaleFor(volumeLevel(ctx));
+        int stream = pool.play(soundIds[which], v, v, 1,
+            loop ? -1 : 0, 1f);
+        if (loop) loopStream = stream;
+    }
 
     private static void startLoopLocked(final Context ctx,
             final long key, long delayMs) {
-        if (loopTrack != null) return;
+        if (loopStream != 0) return;
         Runnable start = new Runnable() {
             public void run() {
                 synchronized (OcrSounds.class) {
                     if (key != activeKey || !foreground
-                            || !enabled(ctx)
-                            || loopTrack != null) return;
-                    try {
-                        Wav wav = load(ctx, RES_LOOP);
-                        AudioTrack track = newTrack(wav);
-                        if (track == null) return;
-                        // Sample-exact mixer loop over the whole
-                        // buffer, forever, until stopped. If the
-                        // phone refuses the loop points, stay
-                        // silent rather than play once and die.
-                        if (track.setLoopPoints(0, wav.frames, -1)
-                                != AudioTrack.SUCCESS) {
-                            releaseQuietly(track);
-                            return;
-                        }
-                        track.setVolume(0f);
-                        loopTrack = track;
-                        loopVolume = 0f;
-                        track.play();
-                        fadeLoopLocked(1f, LOOP_FADE_IN_MS);
-                    } catch (Throwable t) {
-                        Log.e(TAG, "loop start failed", t);
-                        releaseQuietly(loopTrack);
-                        loopTrack = null;
-                    }
+                            || loopStream != 0) return;
+                    playLocked(ctx, RES_LOOP, true);
                 }
             }
         };
@@ -316,135 +322,14 @@ public final class OcrSounds {
         else start.run();
     }
 
-    private static void stopLoopLocked(long fadeMs) {
-        final AudioTrack track = loopTrack;
-        if (track == null) return;
-        loopTrack = null;
-        if (fadeMs <= 0) {
-            releaseQuietly(track);
-            loopVolume = 0f;
-            return;
+    private static void stopLoopLocked() {
+        if (pool != null && loopStream != 0) {
+            pool.stop(loopStream);
         }
-        fadeTrack(track, loopVolume, 0f, fadeMs, true);
-        loopVolume = 0f;
+        loopStream = 0;
     }
 
-    private static AudioTrack playOneShotLocked(Context ctx,
-            int which) {
-        try {
-            // Never stack two of the same cue.
-            AudioTrack old = which == RES_START
-                ? startTrack : finishTrack;
-            stopOneShotLocked(old, START_FADE_OUT_MS);
-            Wav wav = load(ctx, which);
-            AudioTrack track = newTrack(wav);
-            if (track == null) return null;
-            track.setVolume(1f);
-            track.play();
-            final AudioTrack done = track;
-            long ms = wav.frames * 1000L
-                / Math.max(1, wav.sampleRate) + 400;
-            handler().postDelayed(new Runnable() {
-                public void run() { releaseQuietly(done); }
-            }, ms);
-            return track;
-        } catch (Throwable t) {
-            Log.e(TAG, "cue start failed", t);
-            return null;
-        }
-    }
-
-    private static void stopOneShotLocked(AudioTrack track,
-            long fadeMs) {
-        if (track == null) return;
-        if (fadeMs <= 0) {
-            releaseQuietly(track);
-            return;
-        }
-        fadeTrack(track, 1f, 0f, fadeMs, true);
-    }
-
-    /** Fade the live loop (volume tracked so stops fade from
-     *  wherever the fade-in had reached). */
-    private static void fadeLoopLocked(final float to,
-            final long durationMs) {
-        final AudioTrack track = loopTrack;
-        if (track == null) return;
-        final float from = loopVolume;
-        final long started = System.currentTimeMillis();
-        handler().post(new Runnable() {
-            public void run() {
-                synchronized (OcrSounds.class) {
-                    if (loopTrack != track) return;
-                    float f = durationMs <= 0 ? 1f
-                        : Math.min(1f, (System.currentTimeMillis()
-                            - started) / (float) durationMs);
-                    loopVolume = from + (to - from) * f;
-                    try { track.setVolume(loopVolume); }
-                    catch (Throwable ignored) {}
-                    if (f < 1f) handler().postDelayed(this, 30);
-                }
-            }
-        });
-    }
-
-    /** Fade a detached track out, then release it. */
-    private static void fadeTrack(final AudioTrack track,
-            final float from, final float to,
-            final long durationMs, final boolean release) {
-        final long started = System.currentTimeMillis();
-        handler().post(new Runnable() {
-            public void run() {
-                float f = durationMs <= 0 ? 1f
-                    : Math.min(1f, (System.currentTimeMillis()
-                        - started) / (float) durationMs);
-                try {
-                    track.setVolume(from + (to - from) * f);
-                } catch (Throwable ignored) {}
-                if (f < 1f) {
-                    handler().postDelayed(this, 25);
-                } else if (release) {
-                    releaseQuietly(track);
-                }
-            }
-        });
-    }
-
-    private static AudioTrack newTrack(Wav wav) {
-        AudioTrack track = new AudioTrack.Builder()
-            .setAudioAttributes(new AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_MEDIA)
-                .setContentType(
-                    AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .build())
-            .setAudioFormat(new AudioFormat.Builder()
-                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                .setSampleRate(wav.sampleRate)
-                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                .build())
-            .setBufferSizeInBytes(wav.pcm.length)
-            .setTransferMode(AudioTrack.MODE_STATIC)
-            .build();
-        if (track.getState() != AudioTrack.STATE_INITIALIZED) {
-            releaseQuietly(track);
-            return null;
-        }
-        int written = track.write(wav.pcm, 0, wav.pcm.length);
-        if (written < wav.pcm.length) {
-            releaseQuietly(track);
-            return null;
-        }
-        return track;
-    }
-
-    private static void releaseQuietly(AudioTrack track) {
-        if (track == null) return;
-        try { track.pause(); } catch (Throwable ignored) {}
-        try { track.flush(); } catch (Throwable ignored) {}
-        try { track.release(); } catch (Throwable ignored) {}
-    }
-
-    // ---------- WAV loading ----------
+    // ---------- WAV parsing (kept for the regression test) --
 
     /** Parsed mono 16-bit WAV: header facts + raw PCM bytes. */
     static final class Wav {
@@ -458,11 +343,6 @@ public final class OcrSounds {
         }
     }
 
-    /**
-     * Pure WAV chunk walk (fmt + data), mono 16-bit PCM only:
-     * exactly what generate-ocr-sounds.py writes. Returns null
-     * on anything else instead of guessing.
-     */
     static Wav parseWav(byte[] bytes) {
         if (bytes == null || bytes.length < 44) return null;
         if (!chunkIs(bytes, 0, "RIFF")
@@ -481,7 +361,7 @@ public final class OcrSounds {
                 channels = u16le(bytes, body + 2);
                 sampleRate = (int) u32le(bytes, body + 4);
                 bits = u16le(bytes, body + 14);
-                if (format != 1) return null;  // PCM only
+                if (format != 1) return null;
             } else if (chunkIs(bytes, pos, "data")) {
                 if (channels != 1 || bits != 16
                         || sampleRate <= 0) return null;
@@ -511,41 +391,5 @@ public final class OcrSounds {
         return (b[pos] & 0xffL) | ((b[pos + 1] & 0xffL) << 8)
             | ((b[pos + 2] & 0xffL) << 16)
             | ((b[pos + 3] & 0xffL) << 24);
-    }
-
-    private static int resId(int which) {
-        return which == RES_START ? R.raw.bcw_ocr_start
-            : which == RES_LOOP ? R.raw.bcw_ocr_loop
-            : R.raw.bcw_ocr_finish;
-    }
-
-    private static Wav load(Context ctx, int which) throws Exception {
-        synchronized (pcmCache) {
-            if (pcmCache[which] != null) return pcmCache[which];
-        }
-        InputStream in = ctx.getResources()
-            .openRawResource(resId(which));
-        try {
-            ByteArrayOutputStream bos = new ByteArrayOutputStream();
-            byte[] buf = new byte[32768];
-            int n;
-            while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
-            Wav wav = parseWav(bos.toByteArray());
-            if (wav == null) {
-                throw new Exception("OCR sound file unreadable");
-            }
-            synchronized (pcmCache) {
-                if (pcmCache[which] == null) pcmCache[which] = wav;
-                return pcmCache[which];
-            }
-        } finally {
-            in.close();
-        }
-    }
-
-    private static void loadAll(Context ctx) throws Exception {
-        load(ctx, RES_START);
-        load(ctx, RES_LOOP);
-        load(ctx, RES_FINISH);
     }
 }

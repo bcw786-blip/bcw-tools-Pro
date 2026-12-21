@@ -19,6 +19,7 @@ import {
 import { sendVerificationCode, sendPasswordResetCode } from "./email.js";
 import { touchUserPresence, presenceOut } from "./presence.js";
 import { fcmConfigured } from "./push.js";
+import { checkTempPassword } from "./passwordhelp.js";
 
 export const GMAIL_ONLY_MESSAGE =
   "Please use a Gmail address ending in @gmail.com. " +
@@ -267,7 +268,7 @@ export async function register(request, env) {
        last_city, last_region, last_country, location_timezone, location_updated_at,
        user_city, gps_city, gps_lat, gps_lng)
      VALUES (?, ?, ?, ?, ?, ?, 'unverified', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    user.id, name, email, whatsapp, gender, await hashPassword(password),
+    user.id, name, email, whatsapp, gender, await hashPassword(String(password).trim()),
     user.device_id, device.deviceName, device.deviceCompany, device.os,
     device.osVersion, device.appVersion, device.language, device.infoJson,
     buildSearchText(userSearchFields(user)), now, now,
@@ -399,10 +400,51 @@ export async function login(request, env) {
   if (identifier.includes("@")) {
     user = await findUserByEmail(env, normalizeEmail(identifier));
   } else {
-    user = await first(env, "SELECT * FROM users WHERE whatsapp = ?", normalizeWhatsapp(identifier));
+    // WhatsApp login must accept the same number written the
+    // ways people actually write it on another phone:
+    // +923001234567, 923001234567, 00923001234567 and the
+    // local 03001234567 form. Registration stores the + form
+    // (the field is prefilled with the country code), so a
+    // local-form login previously found no account and said
+    // "password is wrong" (owner report 2026-12-21).
+    const digits = identifier.replace(/\D/g, "");
+    const forms = new Set([normalizeWhatsapp(identifier),
+      "+" + digits.replace(/^00/, ""), digits]);
+    if (digits.startsWith("0")) forms.add("+92" + digits.slice(1));
+    for (const form of forms) {
+      if (!form) continue;
+      user = await first(env,
+        "SELECT * FROM users WHERE whatsapp = ?", form);
+      if (user) break;
+    }
+  }
+  // Passwords are stored trimmed; also accept a login typed
+  // with a stray leading/trailing space from another phone's
+  // keyboard, which previously failed as "password is wrong"
+  // while the first phone stayed logged in by its session.
+  const passwordOk = user && (await verifyPassword(password,
+      user.password_hash)
+    || await verifyPassword(String(password).trim(),
+      user.password_hash));
+  // Temporary password from the Admin team: the account does
+  // not open; the member must set a new password first.
+  if (user && !passwordOk && user.status !== "blocked"
+      && user.status !== "unverified") {
+    const tempToken = await checkTempPassword(env, user, password)
+      .catch(() => null);
+    if (tempToken) {
+      return ok({
+        mustSetNewPassword: true,
+        tempToken,
+        message: "Temporary password accepted. Type your new "
+          + "password twice. Your account will open after the "
+          + "new password is set. عارضی پاس ورڈ قبول ہو گیا۔ "
+          + "اپنا نیا پاس ورڈ دو بار لکھیں۔",
+      });
+    }
   }
   // Same message whether the account or the password is wrong.
-  if (!user || !(await verifyPassword(password, user.password_hash))) {
+  if (!user || !passwordOk) {
     await logSecurityEvent(env, "login_failed", identifier, clientIp(request), user?.id || null);
     throw new ApiError(401, "login_failed",
       "Email/WhatsApp number or password is wrong. "
@@ -512,7 +554,7 @@ export async function reset(request, env) {
   }
   await verifyCode(env, "password_resets", user, pick(body, "code"));
   await run(env, "UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?",
-    await hashPassword(newPassword), nowIso(), user.id);
+    await hashPassword(String(newPassword).trim()), nowIso(), user.id);
   await deleteUserSessions(env, user.id); // old logins no longer work
   await logSecurityEvent(env, "password_reset", user.email, clientIp(request), user.id);
   return ok({ status: user.status,

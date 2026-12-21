@@ -61,6 +61,11 @@ export const PERMISSION_KEYS = [
   // all (list, count, notification), enforced server-side.
   // Contact phone stays Owner-only regardless.
   "cricketApprove",
+  // Password help (owner-approved 2026-12-21): holder may see
+  // password help requests and generate a one-time temporary
+  // password. Default OFF; owner always. Only the Owner may
+  // give or take this right (see sanitizePermissions).
+  "passwordHelp",
 ];
 export const DEFAULT_PERMISSIONS = Object.freeze({
   viewUsers: true, approveUsers: true, blockUsers: true, copyUsers: true,
@@ -81,6 +86,7 @@ export const DEFAULT_PERMISSIONS = Object.freeze({
   voiceRoomSettings: false,
   cricketModeration: false,
   cricketApprove: false,
+  passwordHelp: false,
   // Contact privacy: team admins see NO phone/email unless the owner
   // turns each right on separately. Owner always has both (see
   // effectivePermissions). A stored permissions JSON written before
@@ -163,6 +169,9 @@ export function sanitizePermissions(input, actor, current) {
     // leaves the target's current value untouched.
     out.cricketApprove = current
       ? Boolean(effectivePermissions(current).cricketApprove)
+      : false;
+    out.passwordHelp = current
+      ? Boolean(effectivePermissions(current).passwordHelp)
       : false;
   }
   return out;
@@ -964,6 +973,8 @@ const ACTIVITY_TYPES = [
   "admin_thread_unblocked", "push_update_broadcast",
   "report_seen", "report_resolved", "message_report_seen",
   "admin_activity_log_cleared",
+  "password_help_requested", "password_help_approved",
+  "password_help_rejected", "password_help_used",
 ];
 export async function adminClearActivityLog(request, env) {
   const owner = await requireOwner(request, env);
@@ -1029,6 +1040,10 @@ const ACTIVITY_LABELS = {
   report_resolved: "Report resolved",
   message_report_seen: "Message report seen",
   admin_activity_log_cleared: "Admin activity log cleared",
+  password_help_requested: "Password help requested",
+  password_help_approved: "Temporary password given",
+  password_help_rejected: "Password help rejected",
+  password_help_used: "New password set after temporary password",
 };
 function humanActivity(type, detail, memberName) {
   let text = String(detail || "");
@@ -1164,6 +1179,10 @@ export async function adminStats(request, env) {
           .pendingCricketRequestCount(env))
       : Promise.resolve(0),
   ]);
+  const pendingPasswordHelp = hasPermission(me, "passwordHelp")
+    ? await safe(async () => (await import("./passwordhelp.js"))
+        .pendingPasswordHelpCount(env))
+    : 0;
   const pendingProfileApprovals = profileCounts.total;
   const pendingNameChanges = profileCounts.withNameChange;
   return ok({
@@ -1199,18 +1218,21 @@ export async function adminStats(request, env) {
     pendingCommunity: pendingCommunity.total,
     pendingEventRequests,
     pendingCricketRequests,
+    pendingPasswordHelp,
     // Hub total excludes waiting new users (own Users section).
     pendingApprovalsTotal: pendingProfileApprovals
       + pendingCommunity.total + pendingEventRequests
-      + pendingCricketRequests,
+      + pendingCricketRequests + pendingPasswordHelp,
     approvalsHub: {
       profileApprovals: pendingProfileApprovals,
       whatsappGroups: pendingCommunity.whatsapp_group,
       youtubeChannels: pendingCommunity.youtube_channel,
       eventRequests: pendingEventRequests,
       cricketRequests: pendingCricketRequests,
+      passwordHelp: pendingPasswordHelp,
       total: pendingProfileApprovals + pendingCommunity.total
-        + pendingEventRequests + pendingCricketRequests,
+        + pendingEventRequests + pendingCricketRequests
+        + pendingPasswordHelp,
     },
     email: hasPermission(me, "emailSettings") ? await emailStatus(env) : null,
   });

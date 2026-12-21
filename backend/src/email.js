@@ -177,7 +177,8 @@ export async function sendEmail(env, { to, subject, text, html }) {
     key, "/smtp/email", {
       method: "POST",
       body: {
-        sender: { name: "BCW", email: status.senderEmail },
+        sender: { name: "BCW Tools Pro", email: status.senderEmail },
+        replyTo: { name: "BCW Tools Pro", email: status.senderEmail },
         to: [{ email: to }],
         subject,
         textContent: text,
@@ -411,10 +412,15 @@ function codeEmail({ heading, intro, code }) {
 export function sendVerificationCode(env, to, code) {
   return sendEmail(env, {
     to,
-    subject: "BCW verification code",
+    // Code in the subject: findable by searching the mailbox
+    // (including Spam/All Mail) and readable from the subject
+    // line alone. Owner report 2026-12-21: delivery records
+    // show delivered but many Gmail users cannot find the mail.
+    subject: `BCW Tools Pro verification code: ${code}`,
     ...codeEmail({
-      heading: "BCW verification code",
-      intro: "Enter this code in BCW Tools Pro to verify your email address.",
+      heading: "BCW Tools Pro verification code",
+      intro: "Enter this code in BCW Tools Pro to verify your email address. "
+        + "BCW Tools Pro mein yeh code likh kar apna email confirm karein.",
       code,
     }),
   });
@@ -423,10 +429,11 @@ export function sendVerificationCode(env, to, code) {
 export function sendPasswordResetCode(env, to, code) {
   return sendEmail(env, {
     to,
-    subject: "BCW password reset code",
+    subject: `BCW Tools Pro password reset code: ${code}`,
     ...codeEmail({
-      heading: "BCW password reset code",
-      intro: "Enter this code in BCW Tools Pro to set a new password.",
+      heading: "BCW Tools Pro password reset code",
+      intro: "Enter this code in BCW Tools Pro to set a new password. "
+        + "BCW Tools Pro mein yeh code likh kar naya password banayein.",
       code,
     }),
   });

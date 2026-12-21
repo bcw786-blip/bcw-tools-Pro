@@ -880,7 +880,10 @@ public final class KrakenOcr {
             throws OrtException {
         int cropW = box[2] - box[0], cropH = box[3] - box[1];
         int wOut = Math.max(32, (int) Math.round(cropW * 96.0 / cropH));
-        wOut = Math.min(wOut, 3200);
+        // Measured 2026-12-21 on the owner's poster page:
+        // capping the recognizer line at 1600 read sampled
+        // lines better and faster than 3200; 1200 was worse.
+        wOut = Math.min(wOut, 1600);
         int W = wOut + 32;
         float[] input = new float[3 * 96 * W];  // 0 = white (inverted)
         double scaleX = (double) cropW / wOut;

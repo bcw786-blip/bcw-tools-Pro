@@ -65,16 +65,23 @@ public final class CashReader {
     private static final String MODEL_BASE =
         "https://raw.githubusercontent.com/bcw786-blip/"
         + "bcw-tools-Pro/main/model-cash-v3/";
+    // v4 packs add a trained note-presence check: the value
+    // model alone must always pick some value, even for a
+    // bed, table or hand, which caused false 10/50 results
+    // with no note in front (owner report 2026-12-21).
+    private static final String PACK_BASE =
+        "https://raw.githubusercontent.com/bcw786-blip/"
+        + "bcw-tools-Pro/main/model-cash-v4/";
     private static final int ENCODER_PARTS = 37;
     private static final long ENCODER_BYTES = 16601840L;
     private static final String ENCODER_SHA =
         "de2927311cad753907a4754f5db7565b5085a2a1d2eb8347850064009e7f0c4f";
     private static final String[][] CURRENCIES = {
-        {"pkr", "Pakistani Rupee", "770754",
-         "9e7556c373659964c0cbeeb17546cdd6a16a580a2b65c74e48fbf5ccfb14ce82",
+        {"pkr", "Pakistani Rupee", "1139626",
+         "6b1a8bb46b7ebeb963493993bde067e18a87ad23eaf917e82c2c52cb69b8e2fe",
          "10, 20, 50, 100, 500, 1000 and 5000 rupees"},
-        {"inr", "Indian Rupee", "770558",
-         "5bd722e4cde6d8f6a67e905a216474e32bc99bc147846fb1f50d928595564bbb",
+        {"inr", "Indian Rupee", "1139430",
+         "dddded541daa51fa175450c8533a65c5b1557b719d63e46d0b195a2aa9cb5319",
          "10, 20, 50, 100, 200, 500 and 2000 rupees"},
     };
 
@@ -87,7 +94,10 @@ public final class CashReader {
         return new File(dir(ctx), "encoder.ort");
     }
     private static File packFile(Context ctx, String code) {
-        return new File(dir(ctx), code + "_pack.json");
+        File d = new File(new File(ctx.getFilesDir(), "cash"),
+            "v4");
+        if (!d.exists()) d.mkdirs();
+        return new File(d, code + "_pack.json");
     }
     static boolean encoderReady(Context ctx) {
         File f = encoderFile(ctx);
@@ -199,6 +209,8 @@ public final class CashReader {
         int[] denominations;
         float[] mu, sd, b1, b2;
         float[][] w1, w2;
+        float[] pMu, pSd, pB1, pB2;
+        float[][] pW1, pW2;
         volatile boolean modelReady;
         volatile boolean downloading;
 
@@ -251,6 +263,15 @@ public final class CashReader {
         int candMisses;
         float candConfSum;
         long candSince;
+        long candLastAt;
+        // Last result display expiry (owner order 2026-12-21):
+        // announce once, keep for swipe about 90 seconds, then
+        // clear silently. Display clearing never clears the
+        // presence latch, so a still-present note cannot
+        // announce again without removal and re-presentation.
+        final Handler displayHandler = new Handler(
+            android.os.Looper.getMainLooper());
+        Runnable displayExpiry;
 
         // counting
         boolean counting;
@@ -306,8 +327,6 @@ public final class CashReader {
                 new Ui.Action() {
                     public void run() {
                         total = 0; noteCount = 0;
-                        waitingRemoval = false;
-                        notePresent = false; presentDenom = -1;
                         resetCandidate();
                         paintCount();
                         screen.announce("Counting total reset "
@@ -384,8 +403,7 @@ public final class CashReader {
         void toggleCounting() {
             counting = !counting;
             if (counting) {
-                total = 0; noteCount = 0; waitingRemoval = false;
-                notePresent = false; presentDenom = -1;
+                total = 0; noteCount = 0;
                 resetCandidate();
             }
             paintCount();
@@ -415,7 +433,7 @@ public final class CashReader {
                         long done = 0;
                         if (!packReady(act, idx)) {
                             done = downloadFile(
-                                MODEL_BASE + code + "_pack.json",
+                                PACK_BASE + code + "_pack.json",
                                 packFile(act, code),
                                 Long.parseLong(CURRENCIES[idx][2]),
                                 CURRENCIES[idx][3], false,
@@ -568,6 +586,14 @@ public final class CashReader {
                         b2 = floats(p.getJSONArray("b2"));
                         w1 = matrix(p.getJSONArray("W1"));
                         w2 = matrix(p.getJSONArray("W2"));
+                        JSONObject pr = p.getJSONObject(
+                            "presence");
+                        pMu = floats(pr.getJSONArray("mu"));
+                        pSd = floats(pr.getJSONArray("sd"));
+                        pB1 = floats(pr.getJSONArray("b1"));
+                        pB2 = floats(pr.getJSONArray("b2"));
+                        pW1 = matrix(pr.getJSONArray("W1"));
+                        pW2 = matrix(pr.getJSONArray("W2"));
                         OrtSession.SessionOptions opts =
                             new OrtSession.SessionOptions();
                         opts.setIntraOpNumThreads(2);
@@ -792,6 +818,10 @@ public final class CashReader {
 
         void stopAll() {
             running = false;
+            if (displayExpiry != null) {
+                displayHandler.removeCallbacks(displayExpiry);
+                displayExpiry = null;
+            }
             try {
                 act.getWindow().clearFlags(WindowManager
                     .LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -971,13 +1001,13 @@ public final class CashReader {
                 Bitmap rot = Bitmap.createBitmap(small, 0, 0,
                     224, 224, m, true);
                 float[] rotResult = classify(rot);
-                if (rotResult[2] > best[2]) best = rotResult;
+                if (better(rotResult, best)) best = rotResult;
                 m = new android.graphics.Matrix();
                 m.postRotate(270);
                 rot = Bitmap.createBitmap(small, 0, 0, 224, 224,
                     m, true);
                 rotResult = classify(rot);
-                if (rotResult[2] > best[2]) best = rotResult;
+                if (better(rotResult, best)) best = rotResult;
             }
             // Half-visible or side-positioned note: if still
             // unsure, try offset squares (left/right/top/bottom)
@@ -992,7 +1022,7 @@ public final class CashReader {
                     Bitmap sm = Bitmap.createScaledBitmap(sq,
                         224, 224, true);
                     float[] r = classify(sm);
-                    if (r[2] > best[2]) best = r;
+                    if (better(r, best)) best = r;
                 }
             }
             if (best[2] < 0.80f && bmp.getHeight() > side) {
@@ -1003,7 +1033,7 @@ public final class CashReader {
                     Bitmap sm = Bitmap.createScaledBitmap(sq,
                         224, 224, true);
                     float[] r = classify(sm);
-                    if (r[2] > best[2]) best = r;
+                    if (better(r, best)) best = r;
                 }
             }
             // keep a wide copy for the suspicious-sign check
@@ -1014,10 +1044,19 @@ public final class CashReader {
             int denom = (int) best[0];
             int face = (int) best[1];
             float conf = best[2];
-            onPrediction(denom, face, conf);
+            onPrediction(denom, face, conf, best[3]);
         }
 
-        /** Returns {denomination, face 1/2, confidence}. */
+        /** A view only wins when a note is likely present in
+         *  it; otherwise background views cannot outvote. */
+        boolean better(float[] a, float[] b) {
+            float sa = a[3] >= 0.85f ? a[2] : a[3] * 0.5f;
+            float sb = b[3] >= 0.85f ? b[2] : b[3] * 0.5f;
+            return sa > sb;
+        }
+
+        /** Returns {denomination, face 1/2, confidence,
+         *  note-presence probability}. */
         float[] classify(Bitmap small) {
             int[] px = new int[224 * 224];
             small.getPixels(px, 0, 224, 0, 0, 224, 224);
@@ -1078,10 +1117,36 @@ public final class CashReader {
                 int face = p[bestIdx * 2] >= p[bestIdx * 2 + 1]
                     ? 1 : 2;
                 return new float[]{denominations[bestIdx], face,
-                    bestConf};
+                    bestConf, presence(emb)};
             } catch (Throwable t) {
-                return new float[]{-1, 0, 0};
+                return new float[]{-1, 0, 0, 0};
             }
+        }
+
+        /** Trained note-presence probability from the same
+         *  embedding. Measured on held-out data 2026-12-21:
+         *  at 0.85, about 99.7% of real notes and 99% of
+         *  partial/dark/blurred notes pass, 0% of held-out
+         *  non-note scenes passed. */
+        float presence(float[] emb) {
+            if (pW1 == null) return 0;
+            float[] hidden = new float[pB1.length];
+            for (int j = 0; j < hidden.length; j++) {
+                float sum = pB1[j];
+                for (int i = 0; i < emb.length; i++) {
+                    sum += ((emb[i] - pMu[i]) / pSd[i])
+                        * pW1[i][j];
+                }
+                hidden[j] = Math.max(0, sum);
+            }
+            float l0 = pB2[0], l1 = pB2[1];
+            for (int i = 0; i < hidden.length; i++) {
+                l0 += hidden[i] * pW2[i][0];
+                l1 += hidden[i] * pW2[i][1];
+            }
+            float m = Math.max(l0, l1);
+            double e0 = Math.exp(l0 - m), e1 = Math.exp(l1 - m);
+            return (float) (e1 / (e0 + e1));
         }
 
         void frameStats(Bitmap small) {
@@ -1205,9 +1270,10 @@ public final class CashReader {
         }
 
         void onPrediction(final int denom, final int face,
-                final float conf) {
+                final float conf, final float presence) {
             if (denom < 0) return;
-            boolean present = noteLikelyPresent();
+            boolean present = presence >= 0.85f
+                && noteLikelyPresent();
             // Guidance only while a printed note is plausibly
             // in front and being recognised; never for a plain
             // surface, and it stops quickly when the note goes.
@@ -1260,12 +1326,9 @@ public final class CashReader {
             // note can never sound again, however the phone is
             // moved. A different value/side must still prove
             // itself below before it replaces the detail.
-            if (notePresent && denom == presentDenom
-                    && face == presentFace) {
-                resetCandidate();
-                return;
-            }
-            if (counting && waitingRemoval) {
+            if (notePresent) {
+                // Latched until removal is confirmed: no value
+                // or side change can announce/count again.
                 resetCandidate();
                 return;
             }
@@ -1275,6 +1338,10 @@ public final class CashReader {
             // staying still. Any change restarts the wait, so
             // shaking or a glimpse can never announce/count.
             long now = System.currentTimeMillis();
+            if (candDenom >= 0 && (now - candSince > 2500
+                    || now - candLastAt > 700)) {
+                resetCandidate();
+            }
             if (denom != candDenom || face != candFace) {
                 if (conf < 0.70f) {
                     resetCandidate();
@@ -1285,8 +1352,10 @@ public final class CashReader {
                 candDenom = denom; candFace = face;
                 candFrames = 1; candMisses = 0;
                 candConfSum = conf; candSince = now;
+                candLastAt = now;
                 return;
             }
+            candLastAt = now;
             if (conf >= 0.70f) {
                 candFrames++;
                 candConfSum += conf;
@@ -1295,7 +1364,7 @@ public final class CashReader {
                 return;
             }
             int need = counting ? 5 : 4;
-            float needConf = counting ? 0.85f : 0.80f;
+            float needConf = counting ? 0.88f : 0.85f;
             long needSpan = counting ? 1100 : 900;
             float avgConf = candFrames == 0 ? 0
                 : candConfSum / candFrames;
@@ -1374,10 +1443,9 @@ public final class CashReader {
         void announceNote(int denom, int face, float conf) {
             // Stable result: never rewrite or re-announce the
             // same note, so swiping does not repeat it.
-            if (counting && waitingRemoval) return;
-            if (notePresent && denom == presentDenom
-                    && face == presentFace) return;
+            if (notePresent) return;
             notePresent = true;
+            scheduleDisplayExpiry();
             presentDenom = denom;
             presentFace = face;
             String side = face == 1 ? "front side" : "back side";
@@ -1426,6 +1494,31 @@ public final class CashReader {
             readSerialAndYear(denom, face, conf);
         }
 
+
+        void scheduleDisplayExpiry() {
+            if (displayExpiry != null) {
+                displayHandler.removeCallbacks(displayExpiry);
+            }
+            displayExpiry = new Runnable() {
+                public void run() {
+                    displayExpiry = null;
+                    lastAnnounced = -1;
+                    lastFace = 0;
+                    detailSeq++;
+                    if (act.isCurrent(screen)) {
+                        resultLine.setText("Ready. Show a "
+                            + currencyName + " note to the "
+                            + "camera.");
+                        detailLine.setText("Details will "
+                            + "appear here: value, side, "
+                            + "serial number and printed year "
+                            + "when they can be read clearly. "
+                            + "Swipe to hear them.");
+                    }
+                }
+            };
+            displayHandler.postDelayed(displayExpiry, 90000);
+        }
 
         int detailSeq;
         /**

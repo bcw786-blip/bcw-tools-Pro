@@ -62,6 +62,8 @@ public final class AdminScreens {
             "Live Voice Room: seats and room settings", "0"},
         {"cricketApprove",
             "Live Blind Cricket Matches: see requests, record call verification, and approve, reject or ask for changes", "0"},
+        {"passwordHelp",
+            "Password help: see password help requests and give a one-time temporary password after confirming identity", "0"},
     };
 
     private static void saveAdmin(MainActivity act, JSONObject data) {
@@ -488,6 +490,7 @@ public final class AdminScreens {
         // submissions only; waiting new users stay in Users below.
         if (ApiClient.can(act, "approveUsers")
                 || ApiClient.can(act, "communityModeration")
+                || ApiClient.can(act, "passwordHelp")
                 || ApiClient.can(act, "cricketApprove")) {
             addButton(act, body,
                 "Approvals, total " + pendingApprovalsTotal(stats) + " waiting",
@@ -862,6 +865,175 @@ public final class AdminScreens {
             });
     }
 
+    // ---------- password help ----------
+    public static Ui.Screen passwordHelp(final MainActivity act) {
+        final Ui.Screen screen =
+            new Ui.Screen(act, "Password help requests");
+        final android.widget.LinearLayout body =
+            new android.widget.LinearLayout(act);
+        body.setOrientation(android.widget.LinearLayout.VERTICAL);
+        screen.add(body);
+        body.addView(Ui.loadingText(act));
+        screen.placeStatus();
+        screen.button("Back", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        ApiClient.get(act, "/api/admin/password-help", true,
+                new ApiClient.Callback() {
+            public void onOk(JSONObject data) {
+                if (!act.isCurrent(screen)) return;
+                body.removeAllViews();
+                addLine(act, body, "Warning: confirm this "
+                    + "person's identity yourself before giving "
+                    + "a temporary password. Never give it to "
+                    + "anyone else.");
+                JSONArray reqs = ApiClient.arr(data, "requests");
+                int pending = 0;
+                for (int i = 0; i < reqs.length(); i++) {
+                    JSONObject r = reqs.optJSONObject(i);
+                    if (r != null && "pending".equals(
+                            ApiClient.s(r, "status"))) pending++;
+                }
+                if (pending == 0) {
+                    addLine(act, body,
+                        "No password help requests waiting.");
+                } else {
+                    addLine(act, body, pending
+                        + " password help requests waiting.");
+                }
+                for (int i = 0; i < reqs.length(); i++) {
+                    final JSONObject r = reqs.optJSONObject(i);
+                    if (r == null) continue;
+                    String label = "Password help, "
+                        + ApiClient.s(r, "name") + ", "
+                        + ApiClient.s(r, "status") + ". Email: "
+                        + ApiClient.s(r, "email")
+                        + ". WhatsApp: "
+                        + ApiClient.s(r, "whatsapp")
+                        + ". Sent: " + ApiClient.fmtDate(
+                            ApiClient.s(r, "createdAt"));
+                    if ("pending".equals(
+                            ApiClient.s(r, "status"))) {
+                        addButton(act, body, label,
+                            new Ui.Action() {
+                                public void run() {
+                                    act.navShow(
+                                        new Ui.Factory() {
+                                    public Ui.Screen create() {
+                                        return passwordHelpDetail(
+                                            act, r);
+                                    }
+                                });
+                                }
+                            });
+                    } else {
+                        addLine(act, body, label);
+                    }
+                }
+            }
+            public void onError(ApiClient.ApiException e) {
+                if (!act.isCurrent(screen)) return;
+                if (handle401(act, e)) return;
+                screen.err(e.getMessage());
+            }
+        });
+        return screen;
+    }
+
+    public static Ui.Screen passwordHelpDetail(
+            final MainActivity act, final JSONObject request) {
+        final String id = ApiClient.s(request, "id");
+        final String name = ApiClient.s(request, "name");
+        final Ui.Screen screen = new Ui.Screen(act,
+            "Password help, " + name);
+        screen.line("Member: " + name);
+        screen.line("Email: " + ApiClient.s(request, "email"));
+        screen.line("WhatsApp: "
+            + ApiClient.s(request, "whatsapp"));
+        screen.line("Account status: "
+            + ApiClient.s(request, "userStatus"));
+        screen.line("Sent: " + ApiClient.fmtDate(
+            ApiClient.s(request, "createdAt")));
+        screen.hint("Warning: confirm this person's identity "
+            + "yourself first, for example by calling their "
+            + "WhatsApp number. Only then give the temporary "
+            + "password, and tell it to the member yourself. "
+            + "It is shown only once, works once, and expires "
+            + "in 24 hours. The member must set a new password "
+            + "when they log in with it.");
+        screen.placeStatus();
+        screen.button("I confirmed identity. Give temporary "
+                + "password to " + name, new Ui.Action() {
+            public void run() {
+                ApiClient.post(act,
+                    "/api/admin/password-help/" + id + "/approve",
+                    new JSONObject(), new ApiClient.Callback() {
+                        public void onOk(JSONObject data) {
+                            final String temp = ApiClient.s(data,
+                                "temporaryPassword");
+                            Ui.Screen shown = new Ui.Screen(act,
+                                "Temporary password");
+                            shown.line("Temporary password for "
+                                + name + ": " + temp);
+                            shown.line(ApiClient.s(data,
+                                "message"));
+                            shown.placeStatus();
+                            shown.button("Copy temporary "
+                                    + "password",
+                                new Ui.Action() {
+                                    public void run() {
+                                        copy(act, shown, temp,
+                                            "Temporary password "
+                                            + "copied.");
+                                    }
+                                });
+                            shown.button("Back",
+                                new Ui.Action() {
+                                    public void run() {
+                                        act.replaceCurrent(
+                                            passwordHelp(act));
+                                    }
+                                });
+                            act.replaceCurrent(shown);
+                            act.announceCurrent("Temporary "
+                                + "password for " + name + ": "
+                                + temp + ". Shown only once.");
+                        }
+                        public void onError(
+                                ApiClient.ApiException e) {
+                            if (act.isCurrent(screen)) {
+                                screen.err(e.getMessage());
+                            }
+                        }
+                    });
+            }
+        });
+        screen.button("Reject password help, " + name,
+                new Ui.Action() {
+            public void run() {
+                ApiClient.post(act,
+                    "/api/admin/password-help/" + id + "/reject",
+                    new JSONObject(), new ApiClient.Callback() {
+                        public void onOk(JSONObject data) {
+                            act.replaceCurrent(passwordHelp(act));
+                            act.announceCurrent(ApiClient.s(
+                                data, "message"));
+                        }
+                        public void onError(
+                                ApiClient.ApiException e) {
+                            if (act.isCurrent(screen)) {
+                                screen.err(e.getMessage());
+                            }
+                        }
+                    });
+            }
+        });
+        screen.button("Back", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        return screen;
+    }
+
     // ---------- approvals hub ----------
     // Profile approvals, WhatsApp groups and YouTube channels only.
     // New users waiting stay in their own Users section on the
@@ -883,6 +1055,7 @@ public final class AdminScreens {
             + Math.max(0, stats.optInt("pendingCommunityWhatsapp", 0))
             + Math.max(0, stats.optInt("pendingCommunityYoutube", 0))
             + Math.max(0, stats.optInt("pendingEventRequests", 0))
+            + Math.max(0, stats.optInt("pendingPasswordHelp", 0))
             + Math.max(0, stats.optInt("pendingCricketRequests", 0));
     }
 
@@ -940,6 +1113,23 @@ public final class AdminScreens {
                                     public Ui.Screen create() {
                                         return communityModeration(act,
                                             "youtube_channel");
+                                    }
+                                });
+                            }
+                        });
+                }
+                if (ApiClient.can(act, "passwordHelp")) {
+                    any = true;
+                    addButton(act, body,
+                        "Password help requests, "
+                        + Math.max(0, stats.optInt(
+                            "pendingPasswordHelp", 0))
+                        + " waiting",
+                        new Ui.Action() {
+                            public void run() {
+                                act.navShow(new Ui.Factory() {
+                                    public Ui.Screen create() {
+                                        return passwordHelp(act);
                                     }
                                 });
                             }

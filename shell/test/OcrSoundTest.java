@@ -65,8 +65,17 @@ public final class OcrSoundTest {
         checkTrue("default on (unset)", OcrSounds.enabledFor(""));
         checkTrue("default on (null)", OcrSounds.enabledFor(null));
         checkTrue("explicit on", OcrSounds.enabledFor("on"));
-        check("explicit off", Boolean.valueOf(
-            OcrSounds.enabledFor("off")), Boolean.FALSE);
+        checkTrue("stored off never silences (no Off option)",
+            OcrSounds.enabledFor("off"));
+        check("volume scale low",
+            Float.valueOf(OcrSounds.scaleFor(0)),
+            Float.valueOf(0.35f));
+        check("volume scale medium",
+            Float.valueOf(OcrSounds.scaleFor(1)),
+            Float.valueOf(0.65f));
+        check("volume scale high",
+            Float.valueOf(OcrSounds.scaleFor(2)),
+            Float.valueOf(1.0f));
 
         // Wait keys: duplicate begin never doubles the loop, a
         // different page/document supersedes, key 0 never plays.
@@ -140,15 +149,15 @@ public final class OcrSoundTest {
                     + " finish " + finishPeak);
                 System.out.println("loop RMS dBFS "
                     + rmsDb(samples(loop)));
-                checkTrue("start peak about -15 dBFS",
-                    startPeak < -13 && startPeak > -17);
-                checkTrue("loop peak about -25 dBFS",
-                    loopPeak < -23 && loopPeak > -27);
-                checkTrue("finish peak about -13 dBFS",
-                    finishPeak < -11 && finishPeak > -15);
-                checkTrue("loop at least 8 dB under cues",
-                    loopPeak < startPeak - 8
-                        && loopPeak < finishPeak - 8);
+                checkTrue("start peak about -2 dBFS",
+                    startPeak < 0 && startPeak > -4);
+                checkTrue("loop peak about -8 dBFS",
+                    loopPeak < -6 && loopPeak > -10);
+                checkTrue("finish peak about -2 dBFS",
+                    finishPeak < 0 && finishPeak > -4);
+                checkTrue("loop under cues",
+                    loopPeak < startPeak - 4
+                        && loopPeak < finishPeak - 4);
 
                 // Seamless wrap on the shipped samples: render
                 // 20 loops (120 s); every wrap step must be an

@@ -298,14 +298,22 @@ public final class Ocr {
      */
     private static Result detectAndRead(Context ctx, Bitmap bmp,
             boolean better) throws Exception {
-        Bitmap small = Bitmap.createScaledBitmap(bmp,
-            Math.min(1400, bmp.getWidth()),
-            Math.max(1, (int) ((long) bmp.getHeight()
-                * Math.min(1400, bmp.getWidth()) / bmp.getWidth())),
-            true);
+        // Speed (measured 2026-12-21 on the owner's one-page
+        // Urdu poster): probing 10 languages over a 1400-wide
+        // full page took about 118 seconds on desktop and
+        // explains 3-4 minutes on the phone. Probe only the
+        // top part of the page at 1000 wide, five script
+        // candidates first; the rest only when those find
+        // almost nothing. Same measured page: a few seconds.
+        int cropH = Math.max(1, bmp.getHeight() * 55 / 100);
+        Bitmap top = Bitmap.createBitmap(bmp, 0, 0,
+            bmp.getWidth(), cropH);
+        int probeW = Math.min(1000, bmp.getWidth());
+        Bitmap small = Bitmap.createScaledBitmap(top, probeW,
+            Math.max(1, (int) ((long) cropH * probeW
+                / bmp.getWidth())), true);
         try {
-            String[] probes = {"urd", "hin", "ben", "pan", "eng",
-                "ara", "fas", "pus", "snd", "tur"};
+            String[] probes = {"urd", "hin", "ben", "pan", "eng"};
             Result best = null;
             for (String probe : probes) {
                 if (!modelPresent(ctx, probe)) continue;
@@ -313,37 +321,55 @@ public final class Ocr {
                 if (r != null && r.score > (best == null ? -1
                         : best.score)) best = r;
             }
+            if (best == null || best.letters < 40) {
+                String[] more = {"ara", "fas", "pus", "snd",
+                    "tur"};
+                for (String probe : more) {
+                    if (!modelPresent(ctx, probe)) continue;
+                    Result r = runOcr(ctx, small, probe);
+                    if (r != null && r.score > (best == null ? -1
+                            : best.score)) best = r;
+                }
+            }
             if (best == null) return null;
-            // Refine inside the winning script family.
-            if (best.lang.startsWith("urd")) {
+            boolean krakenReady = better
+                && KrakenOcr.modelReady(ctx);
+            // Refine inside the winning script family, unless
+            // the better model will read this Arabic-script
+            // page anyway (it reads the script, so telling
+            // Urdu from Arabic/Persian first is wasted time).
+            if (best.lang.startsWith("urd") && !krakenReady) {
                 for (String cand : ARABIC_SCRIPT) {
-                    if ("urd".equals(cand) || !modelPresent(ctx, cand)) {
+                    if ("urd".equals(cand)
+                            || !modelPresent(ctx, cand)) {
                         continue;
                     }
                     Result r = runOcr(ctx, small, cand);
-                    if (r != null && r.score > best.score) best = r;
+                    if (r != null && r.score > best.score) {
+                        best = r;
+                    }
                 }
             } else if ("eng".equals(best.lang)
-                    && modelPresent(ctx, "tur")) {
+                    && modelPresent(ctx, "tur")
+                    && best.letters < 200) {
                 Result r = runOcr(ctx, small, "tur");
                 if (r != null && r.score > best.score) best = r;
             }
             if (best.letters < 3) return best;
-            // Speed: an Arabic-script page with the better model
-            // ready will be read by that model next, so do not
-            // first read the whole page with the standard engine
-            // only to throw it away. The caller falls back to a
-            // full standard read if the better model fails.
             if (better && isArabicScript(best.lang)
-                    && best.letters >= 40
-                    && KrakenOcr.modelReady(ctx)) {
+                    && best.letters >= 20 && krakenReady) {
                 best.probeOnly = true;
+                // Letters were counted on the probe crop only;
+                // the page has more. Keep the caller from
+                // treating this as a near-empty page.
+                best.letters = Math.max(best.letters, 40);
                 return best;
             }
             Result full = readPage(ctx, bmp, best.lang);
             return full == null ? best : full;
         } finally {
-            if (small != bmp) small.recycle();
+            if (small != top) small.recycle();
+            if (top != bmp) top.recycle();
         }
     }
 

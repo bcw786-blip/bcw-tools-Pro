@@ -1,5 +1,7 @@
 package __PACKAGE__;
 
+import android.app.AlertDialog;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.location.Address;
@@ -472,6 +474,41 @@ public final class PublicScreens {
         return screen;
     }
 
+    /** Show/hide password button: on another phone the
+     *  keyboard can change a letter or add a space, and the
+     *  password field only speaks dots, so the member needs a
+     *  way to check exactly what was typed. */
+    private static void addShowPassword(final Ui.Screen screen,
+            final EditText... fields) {
+        final boolean[] shown = {false};
+        final Button[] holder = new Button[1];
+        holder[0] = screen.button("Show password",
+            new Ui.Action() {
+                public void run() {
+                    shown[0] = !shown[0];
+                    for (EditText f : fields) {
+                        int sel = f.getSelectionStart();
+                        f.setInputType(shown[0]
+                            ? android.text.InputType.TYPE_CLASS_TEXT
+                                | android.text.InputType
+                                    .TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                            : Ui.INPUT_PASSWORD);
+                        try {
+                            f.setSelection(Math.max(0,
+                                Math.min(sel,
+                                    f.getText().length())));
+                        } catch (Exception ignored) {}
+                    }
+                    Ui.relabel(holder[0], shown[0]
+                        ? "Hide password" : "Show password");
+                    screen.announce(shown[0]
+                        ? "Password shown. Swipe to the password "
+                            + "box to hear it."
+                        : "Password hidden.");
+                }
+            });
+    }
+
     // ---------- login / register / verify / waiting / forgot ----------
     public static Ui.Screen login(final MainActivity act) {
         final Ui.Screen screen = new Ui.Screen(act, Lang.t(act, "login"));
@@ -487,6 +524,7 @@ public final class PublicScreens {
             Lang.t(act, "emailOrWhatsapp"), Ui.INPUT_EMAIL);
         final EditText password = screen.field(
             Lang.t(act, "password"), Ui.INPUT_PASSWORD);
+        addShowPassword(screen, password);
         screen.placeStatus();
         final Button[] loginBtn = new Button[1];
         loginBtn[0] = screen.button(Lang.t(act, "login"), new Ui.Action() {
@@ -534,7 +572,22 @@ public final class PublicScreens {
         screen.info("Logging in, please wait");
         ApiClient.postNoAuth(act, "/api/auth/login", payload,
             new ApiClient.Callback() {
-                public void onOk(JSONObject data) { routeAfterAuth(act, data); }
+                public void onOk(JSONObject data) {
+                    if (ApiClient.b(data, "mustSetNewPassword")) {
+                        final String tempToken =
+                            ApiClient.s(data, "tempToken");
+                        act.navReset(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return setNewPasswordAfterTemp(
+                                    act, tempToken);
+                            }
+                        });
+                        act.announceCurrent(ApiClient.s(data,
+                            "message"));
+                        return;
+                    }
+                    routeAfterAuth(act, data);
+                }
                 public void onError(ApiClient.ApiException e) {
                     screen.busy(loginBtn, false);
                     if ("unverified".equals(e.extra("status"))) {
@@ -606,6 +659,7 @@ public final class PublicScreens {
             Lang.t(act, "repeatPassword"), Ui.INPUT_PASSWORD,
             "Type the same password again. "
                 + "\u0648\u06c1\u06cc \u067e\u0627\u0633 \u0648\u0631\u0688 \u062f\u0648\u0628\u0627\u0631\u06c1 \u0644\u06a9\u06be\u06cc\u06ba\u06d4");
+        addShowPassword(screen, password, password2);
         screen.placeStatus();
         final Button[] btn = new Button[1];
         btn[0] = screen.button(Lang.t(act, "createAccount"), new Ui.Action() {
@@ -636,12 +690,38 @@ public final class PublicScreens {
                         + "\u0645\u0646\u062a\u062e\u0628 \u06a9\u0631\u06cc\u06ba: "
                         + "\u0645\u0631\u062f\u060c \u0639\u0648\u0631\u062a "
                         + "\u06cc\u0627 \u062f\u06cc\u06af\u0631\u06d4");
-                    // Announce, then land the user on the gender
-                    // heading (keyboard hidden): next swipes are
-                    // the hint, Male, Female, Other. Before this,
-                    // focus stayed on Create account and the
-                    // selector could not be found from there.
-                    Ui.focusForAccessibility(gender.heading, 700);
+                    // Promised popup (owner report 2026-12-21:
+                    // on some phones the gender section is
+                    // still not reached by swiping and no popup
+                    // appeared). A system dialog is in front of
+                    // every screen size/company: TalkBack lands
+                    // on it, Male/Female/Other are plain list
+                    // items, tapping one selects it and returns
+                    // here with the choice announced. The
+                    // in-form buttons stay as the normal path.
+                    final String[] labels = new String[GENDERS.length];
+                    for (int i = 0; i < GENDERS.length; i++) {
+                        labels[i] = GENDERS[i][1];
+                    }
+                    new AlertDialog.Builder(act)
+                        .setTitle("Gender, \u062c\u0646\u0633")
+                        .setItems(labels,
+                            new DialogInterface.OnClickListener() {
+                                public void onClick(
+                                        DialogInterface d, int which) {
+                                    selectedGender[0] =
+                                        GENDERS[which][0];
+                                    paintGenderButtons(
+                                        gender.buttons,
+                                        selectedGender[0]);
+                                    screen.announce(
+                                        GENDERS[which][1]
+                                        + ", selected. Now tap "
+                                        + "Create account.");
+                                }
+                            })
+                        .setNegativeButton("Cancel", null)
+                        .show();
                     return;
                 }
                 if (wa.replaceAll("[^0-9]", "").length() < 8) {
@@ -720,7 +800,10 @@ public final class PublicScreens {
         final Ui.Screen screen = new Ui.Screen(act, Lang.t(act, "verifyTitle"));
         screen.line("We sent a 6-digit code to your email. Enter "
             + "the code, then tap Verify. If you cannot find the "
-            + "email, check your Spam or Junk folder, or tap Send "
+            + "email, check your Spam or Junk folder and All "
+            + "Mail, and search your email for BCW Tools Pro. "
+            + "If you find it in Spam, mark it Not spam so the "
+            + "next code comes to your inbox. Or tap Send "
             + "a new code. "
             + "\u06c1\u0645 \u0646\u06d2 \u0622\u067e \u06a9\u06d2 \u0627\u06cc \u0645\u06cc\u0644 \u067e\u0631 6 \u06c1\u0646\u062f\u0633\u0648\u06ba \u06a9\u0627 \u06a9\u0648\u0688 \u0628\u06be\u06cc\u062c\u0627 \u06c1\u06d2\u06d4 \u06a9\u0648\u0688 \u0644\u06a9\u06be \u06a9\u0631 Verify \u067e\u0631 \u0679\u06cc\u067e \u06a9\u0631\u06cc\u06ba\u06d4 \u0627\u06cc \u0645\u06cc\u0644 \u0646\u06c1 \u0645\u0644\u06d2 \u062a\u0648 Spam \u06cc\u0627 Junk \u0641\u0648\u0644\u0688\u0631 \u0628\u06be\u06cc \u062f\u06cc\u06a9\u06be\u06cc\u06ba\u060c \u06cc\u0627 Send a new code \u067e\u0631 \u0679\u06cc\u067e \u06a9\u0631\u06cc\u06ba\u06d4");
         final EditText code = screen.field(
@@ -873,14 +956,18 @@ public final class PublicScreens {
 
     public static Ui.Screen forgot(final MainActivity act) {
         final Ui.Screen screen = new Ui.Screen(act, Lang.t(act, "forgotPassword"));
-        screen.line("Enter your email. We will send a code to "
-            + "set a new password. "
-            + "\u0627\u067e\u0646\u0627 \u0627\u06cc \u0645\u06cc\u0644 \u0644\u06a9\u06be\u06cc\u06ba\u06d4 \u06c1\u0645 \u0646\u06cc\u0627 \u067e\u0627\u0633 \u0648\u0631\u0688 \u0628\u0646\u0627\u0646\u06d2 \u06a9\u06d2 \u0644\u06cc\u06d2 \u06a9\u0648\u0688 \u0628\u06be\u06cc\u062c\u06cc\u06ba \u06af\u06d2\u06d4");
+        screen.line("Forgot your password? Choose one way. "
+            + "Send code to my Gmail: we send a code to your "
+            + "email. Or Request password help from Admin team: "
+            + "write your email or WhatsApp number, the Admin "
+            + "team will contact you and give you a temporary "
+            + "password. No email is sent for Admin team help. "
+            + "\u067e\u0627\u0633 \u0648\u0631\u0688 \u0628\u06be\u0648\u0644 \u06af\u0626\u06d2\u061f \u0627\u06cc\u06a9 \u0637\u0631\u06cc\u0642\u06c1 \u0645\u0646\u062a\u062e\u0628 \u06a9\u0631\u06cc\u06ba\u06d4 Send code to my Gmail: \u06c1\u0645 \u0622\u067e \u06a9\u06d2 \u0627\u06cc \u0645\u06cc\u0644 \u067e\u0631 \u06a9\u0648\u0688 \u0628\u06be\u06cc\u062c\u06cc\u06ba \u06af\u06d2\u06d4 \u06cc\u0627 Request password help from Admin team: \u0627\u067e\u0646\u0627 \u0627\u06cc \u0645\u06cc\u0644 \u06cc\u0627 WhatsApp \u0646\u0645\u0628\u0631 \u0644\u06a9\u06be\u06cc\u06ba\u060c \u0627\u06cc\u0688\u0645\u0646 \u0679\u06cc\u0645 \u0622\u067e \u0633\u06d2 \u0631\u0627\u0628\u0637\u06c1 \u06a9\u0631\u06d2 \u06af\u06cc \u0627\u0648\u0631 \u0639\u0627\u0631\u0636\u06cc \u067e\u0627\u0633 \u0648\u0631\u0688 \u062f\u06d2 \u06af\u06cc\u06d4");
         final EditText email = screen.field(
-            Lang.t(act, "email"), Ui.INPUT_EMAIL);
+            "Email or WhatsApp number", Ui.INPUT_EMAIL);
         screen.placeStatus();
         final Button[] btn = new Button[1];
-        btn[0] = screen.button(Lang.t(act, "sendResetCode"),
+        btn[0] = screen.button("Send code to my Gmail",
                 new Ui.Action() {
             public void run() {
                 final String em = email.getText().toString().trim();
@@ -902,9 +989,108 @@ public final class PublicScreens {
                     });
             }
         });
+        final Button[] helpBtn = new Button[1];
+        helpBtn[0] = screen.button(
+            "Request password help from Admin team",
+            new Ui.Action() {
+                public void run() {
+                    final String id = email.getText().toString()
+                        .trim();
+                    if (id.isEmpty()) {
+                        screen.err("Write your email or "
+                            + "WhatsApp number first.");
+                        return;
+                    }
+                    screen.busy(helpBtn[0], true);
+                    screen.info("Sending your request to the "
+                        + "Admin team, please wait");
+                    ApiClient.postNoAuth(act,
+                        "/api/auth/password-help",
+                        ApiClient.body("identifier", id),
+                        new ApiClient.Callback() {
+                            public void onOk(JSONObject data) {
+                                screen.busy(helpBtn[0], false);
+                                screen.ok(ApiClient.s(data,
+                                    "message"));
+                                screen.announce(ApiClient.s(
+                                    data, "message"));
+                            }
+                            public void onError(
+                                    ApiClient.ApiException e) {
+                                screen.busy(helpBtn[0], false);
+                                screen.err(e.getMessage());
+                            }
+                        });
+                }
+            });
         screen.button(Lang.t(act, "back"), new Ui.Action() {
             public void run() { act.navBack(); }
         });
+        return screen;
+    }
+
+    /** After temporary-password login: set a new password
+     *  twice; the account opens only after it is set. */
+    public static Ui.Screen setNewPasswordAfterTemp(
+            final MainActivity act, final String tempToken) {
+        final Ui.Screen screen = new Ui.Screen(act,
+            "Type new password");
+        screen.line("Temporary password accepted. Type your "
+            + "new password twice. Your account will open "
+            + "after the new password is set. "
+            + "\u0639\u0627\u0631\u0636\u06cc \u067e\u0627\u0633 \u0648\u0631\u0688 \u0642\u0628\u0648\u0644 \u06c1\u0648 \u06af\u06cc\u0627\u06d4 \u0627\u067e\u0646\u0627 \u0646\u06cc\u0627 \u067e\u0627\u0633 \u0648\u0631\u0688 \u062f\u0648 \u0628\u0627\u0631 \u0644\u06a9\u06be\u06cc\u06ba\u06d4");
+        final EditText password = screen.field(
+            Lang.t(act, "newPassword"), Ui.INPUT_PASSWORD,
+            "Password must be at least 8 characters long.");
+        final EditText password2 = screen.field(
+            Lang.t(act, "repeatNewPassword"), Ui.INPUT_PASSWORD,
+            "Type the same new password again.");
+        addShowPassword(screen, password, password2);
+        screen.placeStatus();
+        final Button[] btn = new Button[1];
+        btn[0] = screen.button(Lang.t(act, "setNewPassword"),
+            new Ui.Action() {
+                public void run() {
+                    String pass = password.getText().toString();
+                    if (pass.length() < 8) {
+                        screen.err("Password must be at least "
+                            + "8 characters long. Please make "
+                            + "it longer.");
+                        return;
+                    }
+                    if (!pass.equals(password2.getText()
+                            .toString())) {
+                        screen.err("The two passwords do not "
+                            + "match. Please type them again.");
+                        return;
+                    }
+                    screen.busy(btn[0], true);
+                    screen.info("Setting new password, "
+                        + "please wait");
+                    ApiClient.postNoAuth(act,
+                        "/api/auth/temp-set-password",
+                        ApiClient.body("tempToken", tempToken,
+                            "newPassword", pass),
+                        new ApiClient.Callback() {
+                            public void onOk(JSONObject data) {
+                                routeAfterAuth(act, data);
+                                act.announceCurrent(
+                                    "Your new password is set.");
+                            }
+                            public void onError(
+                                    ApiClient.ApiException e) {
+                                screen.busy(btn[0], false);
+                                screen.err(e.getMessage());
+                            }
+                        });
+                }
+            });
+        screen.onBack = new Runnable() {
+            public void run() {
+                screen.err("Please set your new password "
+                    + "first.");
+            }
+        };
         return screen;
     }
 
