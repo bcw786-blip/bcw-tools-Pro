@@ -116,7 +116,7 @@ export async function pollNotifyAudience(env) {
   return [...ids];
 }
 
-async function notifyPoll(env, ctx, event) {
+export async function notifyPoll(env, ctx, event) {
   const onlyUserIds = await pollNotifyAudience(env);
   await schedulePush(ctx, notifyPollEvent(env,
     { ...event, onlyUserIds }));
@@ -134,7 +134,7 @@ export async function notifyPollCreated(env, ctx, poll, creator) {
   });
 }
 
-async function notifyPollEnded(env, ctx, poll, actor) {
+export async function notifyPollEnded(env, ctx, poll, actor) {
   await notifyPoll(env, ctx, {
     type: "ended", pollId: poll.id,
     actorId: actor?.id || "", actorName: actor?.name || "",
@@ -298,7 +298,7 @@ export async function pollOut(env, poll, viewerId) {
   };
 }
 
-async function getPoll(env, pollId) {
+export async function getPoll(env, pollId) {
   await ensurePollTables(env);
   const poll = await first(env,
     "SELECT * FROM polls WHERE id = ?", pollId);

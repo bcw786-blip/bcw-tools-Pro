@@ -54,6 +54,16 @@
 
 export const CHANGELOG = [
   {
+    version: "2.9.7",
+    versionCode: 58,
+    seq: 55,
+    date: "22 Dec 2026",
+    changes: "Public chat is easier for the Admin team to look after: the Admin team can clear the whole Public chat for everyone from BCW Admin when needed, while Clear chat for me in the app still clears only your own phone. Messages from the Admin team in Public chat show the person's name with their Owner or Admin label.",
+    changesUr: "Public chat کی دیکھ بھال ایڈمن ٹیم کے لیے آسان ہو گئی ہے: ایڈمن ٹیم اب ضرورت پر BCW Admin سے پوری Public chat سب کے لیے صاف کر سکے گی، جبکہ ایپ میں Clear chat for me اب بھی صرف آپ کا اپنا فون صاف کرے گا۔ Public chat میں ایڈمن ٹیم کے پیغامات پر اس شخص کا نام اس کے Owner یا Admin لیبل کے ساتھ دکھے گا۔",
+    testerChanges: "Tester update: BCW Admin Admin team messages now has More options at the top right with Clear chats (messages deleted, inbox name list stays) and Delete chats (chats deleted permanently with messages, voice notes and files from hosting; new Delete all chats right, default off, only Owner can give it). Public chat in BCW Admin now looks like the public app: Back, online count and More options fixed at the top, messages in the middle, writing box fixed at the bottom, and you can send text, voice notes and attachments into Public chat under your own name with your Owner or Admin label. More options there has Create poll (Owner only from BCW Admin), View polls, Search and Clear chat for everyone. Admin actions stay only in BCW Admin; the public app gives Admin-tagged members feature access and testing only. BCW Admin opening screen shows how many members are online in BCW Tools Pro. Online presence is now one system across both apps through the linked account. Voice room mic layout can now be given to an Admin under Extra controls. The Home online count now reads like 5 online, tap to see list: ordinary members see Coming soon, Owner and Admin team open the online members list and swipe through the names; clickable profiles stay in BCW Admin, where the online count on the opening screen also opens the list.",
+    testerChangesUr: "ٹیسٹر اپڈیٹ: BCW Admin میں Admin team messages کے اوپر دائیں طرف اب More options ہے، جس میں Clear chats (پیغامات حذف، ان باکس ناموں کی فہرست برقرار) اور Delete chats (چیٹس پیغامات، وائس نوٹس اور فائلوں سمیت ہوسٹنگ سے ہمیشہ کے لیے حذف؛ نیا Delete all chats حق، شروع میں بند، صرف مالک دے سکتا ہے) ہیں۔ BCW Admin میں Public chat اب پبلک ایپ جیسی ہے: Back، آن لائن تعداد اور More options اوپر مقرر، پیغامات درمیان میں، لکھنے والا خانہ نیچے مقرر، اور آپ اپنے نام اور Owner یا Admin لیبل کے ساتھ Public chat میں متن، وائس نوٹ اور فائلیں بھیج سکتے ہیں۔ وہاں More options میں Create poll (BCW Admin سے صرف مالک)، View polls، Search اور Clear chat for everyone ہیں۔ ایڈمن کارروائیاں صرف BCW Admin میں رہیں گی؛ پبلک ایپ میں ایڈمن ٹیگ والے ممبران کو صرف فیچر رسائی اور ٹیسٹنگ ملے گی۔ BCW Admin کی پہلی اسکرین بتائے گی کہ BCW Tools Pro میں کتنے ممبران آن لائن ہیں۔ آن لائن موجودگی اب منسلک اکاؤنٹ کے ذریعے دونوں ایپس میں ایک ہی نظام ہے۔ Voice room mic layout اب Extra controls کے تحت کسی ایڈمن کو دیا جا سکتا ہے۔ ہوم پر آن لائن تعداد اب اس طرح ہوگی: 5 online, tap to see list؛ عام ممبران کو Coming soon ملے گا، مالک اور ایڈمن ٹیم آن لائن ممبران کی فہرست کھول کر ناموں پر سوائپ کر سکے گی؛ قابلِ ٹیپ پروفائل صرف BCW Admin میں رہیں گے، جہاں پہلی اسکرین کی آن لائن تعداد بھی فہرست کھولے گی۔",
+  },
+  {
     version: "2.9.6",
     versionCode: 57,
     seq: 54,
@@ -559,8 +569,8 @@ export const CHANGELOG = [
 // visitors) shipped between shell vc6 and vc7, so a vc6 user updating
 // straight to latest must still see them: vc6 maps to seq 1.
 export const INSTALLED_SEQ = {
-  public: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33, 37: 34, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54 },
-  admin: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 23: 20, 24: 23, 25: 25, 26: 26, 27: 27, 28: 28, 29: 29, 30: 30, 31: 31, 32: 32, 33: 33, 34: 34, 38: 35, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54 },
+  public: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33, 37: 34, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55 },
+  admin: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 23: 20, 24: 23, 25: 25, 26: 26, 27: 27, 28: 28, 29: 29, 30: 30, 31: 31, 32: 32, 33: 33, 34: 34, 38: 35, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55 },
 };
 
 /**

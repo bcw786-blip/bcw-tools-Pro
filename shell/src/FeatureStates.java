@@ -58,6 +58,8 @@ public final class FeatureStates {
         {"live-blind-cricket", "Live Blind Cricket Matches",
             "App features"},
         {"message-admin-team", "Message Admin team", "App features"},
+        {"online-members-list", "Online members list",
+            "App features"},
         {"community-whatsapp-groups", "Public WhatsApp Groups", "App features"},
         {"community-youtube-channels", "YouTube Channels", "App features"},
         {"join-section", "Join Blind Communication World section", "App features"},
@@ -77,6 +79,7 @@ public final class FeatureStates {
             || "live-voice-room".equals(key)
             || "public-chat-voice".equals(key)
             || "chat-attachments".equals(key)
+            || "online-members-list".equals(key)
             || "tool:cash-reader".equals(key) ? OFF : ON;
     }
 
@@ -120,7 +123,8 @@ public final class FeatureStates {
         if (ApiClient.prefs(act).contains(pref)) {
             return ApiClient.prefBool(act, pref);
         }
-        return "tool:cash-reader".equals(key);
+        return "tool:cash-reader".equals(key)
+            || "online-members-list".equals(key);
     }
 
     public static boolean isOn(Context act, String key) {

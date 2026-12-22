@@ -127,6 +127,28 @@ async function touch(env, table, row) {
     await run(env,
       `UPDATE ${table} SET last_seen_at = ? WHERE id = ?`, iso, row.id);
     row.last_seen_at = iso;
+    // One unified presence across both apps (owner order
+    // 2026-12-22): activity in the public app also marks the
+    // linked Admin account online, and activity in BCW Admin
+    // also marks the linked member account online, so nobody
+    // shows offline in one app while online in the other.
+    // Visibility choices stay as each person set them; this
+    // only refreshes the time, throttled the same way.
+    const staleBefore = new Date(
+      now - PRESENCE_TOUCH_SECONDS * 1000).toISOString();
+    if (table === "users") {
+      await run(env,
+        `UPDATE admins SET last_seen_at = ?
+          WHERE linked_user_id = ? AND status = 'active'
+            AND (last_seen_at IS NULL OR last_seen_at < ?)`,
+        iso, row.id, staleBefore);
+    } else if (table === "admins" && row.linked_user_id) {
+      await run(env,
+        `UPDATE users SET last_seen_at = ?
+          WHERE id = ?
+            AND (last_seen_at IS NULL OR last_seen_at < ?)`,
+        iso, row.linked_user_id, staleBefore);
+    }
     if (!row.presence_visibility) row.presence_visibility = "everyone";
   } catch {
     // Presence bookkeeping must never break the request it rides on.

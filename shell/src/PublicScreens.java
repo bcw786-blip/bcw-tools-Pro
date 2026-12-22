@@ -68,6 +68,10 @@ public final class PublicScreens {
             ApiClient.putPrefBool(act, "bcw_admin_tag",
                 ApiClient.b(user, "adminTag"));
         }
+        if (user.has("linkedAdmin")) {
+            ApiClient.putPrefBool(act, "bcw_linked_admin",
+                ApiClient.b(user, "linkedAdmin"));
+        }
         if (user.has("updateTester")) {
             ApiClient.putPrefBool(act, "bcw_update_tester",
                 ApiClient.b(user, "updateTester"));
@@ -1541,6 +1545,11 @@ public final class PublicScreens {
         final boolean chatComingSoon = !publicChatHidden && !adminChatHidden
             && !FeatureStates.isOn(act, "public-chat")
             && !FeatureStates.isOn(act, "message-admin-team");
+        // Held BCW logo design (owner 2026-12-21): small full
+        // logo centred at the top of Home, immediately before
+        // My profile. Decorative for TalkBack; heading/tagline
+        // above already speak the identity.
+        screen.brandLogo(168);
         // My profile at the very top of Home, label only
         // (owner 2026-12-18); details are inside.
         screen.button("My profile", new Ui.Action() {
@@ -1565,12 +1574,30 @@ public final class PublicScreens {
                 }
             });
         paintGmailHomeButton(act, gmailBtn[0]);
-        // Whole-app online total (owner 2026-12-21): count only,
-        // no list, not clickable. Filled by the existing Home
-        // summary request on open/resume and refreshed in place
-        // when a push arrives; no polling.
-        final android.widget.TextView onlineTotal =
-            screen.line("");
+        // Whole-app online total (owner 2026-12-21; clickable
+        // list owner order 2026-12-22): tapping opens the online
+        // members list. Feature control starts Off/Coming soon
+        // for ordinary members; Owner/Admin-tagged open it.
+        // Filled by the existing Home summary request.
+        final Button onlineTotal = screen.button("",
+            new Ui.Action() {
+                public void run() {
+                    if (!FeatureStates.isOn(act,
+                                "online-members-list")
+                            && !ApiClient.prefBool(act,
+                                "bcw_linked_admin")) {
+                        screen.info(FeatureStates
+                            .comingSoonNotice(
+                                "Online members list"));
+                        return;
+                    }
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return onlineMembers(act);
+                        }
+                    });
+                }
+            });
         onlineTotal.setVisibility(View.GONE);
         final int profileEnd = screen.childCount();
         ApiClient.get(act, "/api/me/email-change", true,
@@ -1627,10 +1654,7 @@ public final class PublicScreens {
                                 int online = ApiClient.i(data,
                                     "membersOnline");
                                 onlineTotal.setText(online
-                                    + (online == 1
-                                        ? " member online in "
-                                        : " members online in ")
-                                    + "BCW Tools Pro");
+                                    + " online, tap to see list");
                                 onlineTotal.setVisibility(
                                     View.VISIBLE);
                             }
@@ -2912,6 +2936,59 @@ public final class PublicScreens {
      * fields that member marked public and filled in. Email and
      * WhatsApp are never shown.
      */
+    /** Online members list (owner order 2026-12-22): tap a
+     *  name to open that member's profile, like BCW Admin. */
+    public static Ui.Screen onlineMembers(final MainActivity act) {
+        final Ui.Screen screen =
+            new Ui.Screen(act, "Online members");
+        screen.hint("Members online in BCW Tools Pro right now. "
+            + "Swipe through the names.");
+        final android.widget.LinearLayout body =
+            new android.widget.LinearLayout(act);
+        body.setOrientation(android.widget.LinearLayout.VERTICAL);
+        screen.add(body);
+        body.addView(Ui.loadingText(act), bodyLineParams(act));
+        screen.placeStatus();
+        screen.button("Back", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        ApiClient.get(act, "/api/users/online", true,
+                new ApiClient.Callback() {
+            public void onOk(JSONObject data) {
+                if (!act.isCurrent(screen)) return;
+                body.removeAllViews();
+                JSONArray members = ApiClient.arr(data, "members");
+                if (members.length() == 0) {
+                    body.addView(Ui.lineText(act,
+                        "No members online right now."),
+                        bodyLineParams(act));
+                    return;
+                }
+                for (int i = 0; i < members.length(); i++) {
+                    final JSONObject m = members.optJSONObject(i);
+                    if (m == null) continue;
+                    // Names are swipeable only here, never
+                    // clickable (owner correction 2026-12-22);
+                    // clickable profiles stay in BCW Admin.
+                    String label = ApiClient.s(m, "name")
+                        + ApiClient.tagSuffix(m)
+                        + Presence.suffix(m);
+                    body.addView(Ui.lineText(act, label),
+                        bodyLineParams(act));
+                }
+                screen.announce(members.length()
+                    + (members.length() == 1
+                        ? " member online." : " members online."));
+            }
+            public void onError(ApiClient.ApiException e) {
+                if (!act.isCurrent(screen)) return;
+                body.removeAllViews();
+                screen.err(e.getMessage());
+            }
+        });
+        return screen;
+    }
+
     public static Ui.Screen memberProfile(final MainActivity act,
             final String userId, String knownName) {
         final String titleName = knownName == null

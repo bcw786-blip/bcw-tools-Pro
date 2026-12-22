@@ -33,8 +33,8 @@ OUT_DIR = HOME / "workspace/your_files"
 # see no update prompt at all. Version names may drift apart;
 # that is fine and expected.
 VERSIONS = {
-    "public": (57, "2.9.6"),
-    "admin": (57, "2.9.6"),
+    "public": (58, "2.9.7"),
+    "admin": (58, "2.9.7"),
 }
 
 APPS = {
@@ -433,7 +433,26 @@ def ensure_raw_sounds():
         if not target.is_file() or target.read_bytes() != data:
             target.write_bytes(data)
 
+def ensure_brand_assets():
+    """BCW logo assets are kept as base64 text (snapshot pushes are
+    UTF-8 only); materialise the identical image bytes before aapt2
+    compiles resources. Held design prepared 2026-12-21 for the
+    next combined tester update; building does not publish it."""
+    targets = {
+        "bcw_logo_full.webp": SHELL / "res" / "drawable-nodpi" / "bcw_logo_full.webp",
+        "bcw_logo_mark.webp": SHELL / "res" / "drawable-nodpi" / "bcw_logo_mark.webp",
+        "ic_launcher_legacy.png": SHELL / "res" / "mipmap-nodpi" / "ic_launcher.png",
+    }
+    for name, target in targets.items():
+        encoded = SHELL / "brand" / (name + ".b64")
+        assert encoded.is_file(), "BCW logo asset missing: " + name
+        data = base64.b64decode(encoded.read_text())
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.is_file() or target.read_bytes() != data:
+            target.write_bytes(data)
+
 def build(kind):
+    ensure_brand_assets()
     ensure_raw_sounds()
     ensure_sounds()
     ensure_vendor()

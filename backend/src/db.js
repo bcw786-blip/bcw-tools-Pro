@@ -604,10 +604,14 @@ export const FEATURE_KEYS = [
   // Live Blind Cricket Matches: starts OFF (coming soon);
   // Admin-tagged admins test in public app, owner turns On later.
   "live-blind-cricket",
+  // Online members list (owner order 2026-12-22): tapping the
+  // Home online count opens who is online. Starts OFF (coming
+  // soon) for ordinary members; Owner/Admin-tagged open it.
+  "online-members-list",
 ];
 export const FEATURE_DEFAULTS = Object.fromEntries(
   FEATURE_KEYS.map((k) => [k,
-    k.startsWith("community-") || k === "live-voice-room" || k === "live-blind-cricket" || k === "tool:cash-reader" || k === "public-chat-voice" || k === "chat-attachments"
+    k.startsWith("community-") || k === "live-voice-room" || k === "live-blind-cricket" || k === "tool:cash-reader" || k === "public-chat-voice" || k === "chat-attachments" || k === "online-members-list"
       ? "off" : "on"]));
 
 export function normalizeFeatureState(value, fallback = "on") {
@@ -668,7 +672,8 @@ export async function getFeatureStatesForClient(env, request) {
  *  feature is Off for testers until the owner turns it On in
  *  Admin Feature control. Owner/Admin-tag access is unchanged. */
 export const FEATURE_TESTER_DEFAULTS = Object.fromEntries(
-  FEATURE_KEYS.map((k) => [k, k === "tool:cash-reader"]));
+  FEATURE_KEYS.map((k) => [k, k === "tool:cash-reader"
+    || k === "online-members-list"]));
 export async function getFeatureTesterAccess(env) {
   const saved = await getJsonSetting(env, "feature_tester_access", {});
   const out = { ...FEATURE_TESTER_DEFAULTS };
@@ -739,6 +744,23 @@ export async function adminTaggedRole(env, userId) {
         JOIN users u ON u.id = a.linked_user_id
         WHERE a.linked_user_id = ? AND a.status = 'active'
           AND (a.role = 'owner' OR a.show_admin_tag = 1)
+          AND a.identity_confirmed_at IS NOT NULL
+          AND u.email_verified_at IS NOT NULL`, userId);
+    if (!row) return null;
+    return row.role === "owner" ? "owner" : "admin";
+  } catch { return null; }
+}
+
+/** Linked Owner/Admin role whether or not the tag is shown.
+ *  Used where the whole Admin team may open a facility that is
+ *  still Coming soon for ordinary members (online list). */
+export async function linkedAdminRoleForUser(env, userId) {
+  if (!userId) return null;
+  try {
+    const row = await first(env,
+      `SELECT a.role AS role FROM admins a
+        JOIN users u ON u.id = a.linked_user_id
+        WHERE a.linked_user_id = ? AND a.status = 'active'
           AND a.identity_confirmed_at IS NOT NULL
           AND u.email_verified_at IS NOT NULL`, userId);
     if (!row) return null;

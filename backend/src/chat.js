@@ -31,7 +31,7 @@ import {
 } from "./util.js";
 import { all, first, run, rateLimit, logSecurityEvent, getUserById, assertFeatureOn, getFeatureStates } from "./db.js";
 import { requireApprovedUser } from "./auth.js";
-import { requirePermission, ensureAdminsTable, alertOwnerOfAdminAction } from "./admin.js";
+import { requirePermission, ensureAdminsTable, alertOwnerOfAdminAction, effectivePermissions } from "./admin.js";
 import { resolveCountry, countryFields } from "./country.js";
 import { presenceOut, ensurePresenceColumns, PRESENCE_ONLINE_SECONDS } from "./presence.js";
 import {
@@ -155,6 +155,10 @@ export async function ensureChatTables(env) {
     audio_mime: "TEXT NOT NULL DEFAULT ''",
     audio_duration_ms: "INTEGER",
     audio_size_bytes: "INTEGER",
+    // Owner/Admin label forced on messages sent from BCW Admin
+    // into Public chat (owner order 2026-12-22): the label shows
+    // even when that admin's tag is hidden elsewhere.
+    admin_label: "TEXT NOT NULL DEFAULT ''",
   })) {
     if (chatCols.length && !chatCols.some((c) => c.name === name)) {
       try {
@@ -212,6 +216,13 @@ export async function ensureChatTables(env) {
   // Block from messaging the admin team: separate from the public
   // chat mute and from the account block. The member cannot send
   // text or voice notes; admin replies are still allowed.
+  // Inbox names kept after Clear chats (owner order 2026-12-22):
+  // clearing removes every message but the member list stays;
+  // Delete chats removes these rows too, so the list is empty.
+  await run(env, `CREATE TABLE IF NOT EXISTS admin_thread_inboxes (
+    user_id TEXT PRIMARY KEY,
+    cleared_at TEXT NOT NULL
+  )`);
   await run(env, `CREATE TABLE IF NOT EXISTS admin_thread_blocks (
     user_id TEXT PRIMARY KEY,
     blocked_by TEXT NOT NULL DEFAULT '',
@@ -293,11 +304,14 @@ function publicOut(row, meId, viewer = "public") {
   return {
     id: row.id, seq: row.seq, userId: row.user_id,
     name: row.name || "Member", body: row.body,
-    adminTag: Boolean(row.admin_tag),
-    adminRole: row.admin_tag
-      ? (row.admin_role === "owner" ? "owner" : "admin") : null,
-    adminTagLabel: row.admin_tag
-      ? (row.admin_role === "owner" ? "Owner" : "Admin") : "",
+    adminTag: Boolean(row.admin_tag) || Boolean(row.admin_label),
+    adminRole: row.admin_label
+      ? (row.admin_label === "Owner" ? "owner" : "admin")
+      : row.admin_tag
+        ? (row.admin_role === "owner" ? "owner" : "admin") : null,
+    adminTagLabel: row.admin_label
+      || (row.admin_tag
+        ? (row.admin_role === "owner" ? "Owner" : "Admin") : ""),
     // Author presence. Members see the public shape (hidden when
     // the author chose admins/nobody); the BCW Admin public-chat
     // list passes viewer "admin" and always sees it.
@@ -330,6 +344,7 @@ const PUBLIC_SELECT = `SELECT m.seq, m.id, m.user_id, m.body, m.created_at,
     m.reply_to_id, m.reply_to_name, m.reply_to_body,
     m.attach_kind, m.attach_name, m.attach_mime, m.attach_size,
     m.attach_key, m.contact_name, m.contact_phone, m.poll_id,
+    m.admin_label,
     (m.attach_base64 IS NOT NULL AND m.attach_base64 != '')
       AS attach_has_bytes,
     u.name AS name, u.last_seen_at AS last_seen_at,
@@ -1456,10 +1471,13 @@ export async function adminChatThreads(request, env) {
        SUM(CASE WHEN m.kind = 'report' AND m.sender_type = 'user' AND m.read_by_admin_at IS NULL THEN 1 ELSE 0 END) AS unread_reports,
        (mu.user_id IS NOT NULL) AS muted,
        (tb.user_id IS NOT NULL) AS thread_blocked
-     FROM admin_thread_messages m
-     JOIN users u ON u.id = m.user_id
-     LEFT JOIN chat_mutes mu ON mu.user_id = m.user_id
-     LEFT JOIN admin_thread_blocks tb ON tb.user_id = m.user_id
+     FROM users u
+     JOIN (SELECT user_id FROM admin_thread_messages
+           UNION SELECT user_id FROM admin_thread_inboxes) ids
+       ON ids.user_id = u.id
+     LEFT JOIN admin_thread_messages m ON m.user_id = u.id
+     LEFT JOIN chat_mutes mu ON mu.user_id = u.id
+     LEFT JOIN admin_thread_blocks tb ON tb.user_id = u.id
      GROUP BY u.id, u.name, u.status, u.last_country, u.whatsapp,
        u.last_seen_at, u.presence_visibility,
        mu.user_id, tb.user_id
@@ -1593,7 +1611,7 @@ export async function adminChatReply(request, env, userId, ctx) {
 
 /** Admin view of public chat (same messages, plus author mute state). */
 export async function adminPublicChatList(request, env, url) {
-  await requireChatAdmin(request, env, "read");
+  const admin = await requireChatAdmin(request, env, "read");
   const after = Number.parseInt(url.searchParams.get("after") || "", 10);
   const before = Number.parseInt(url.searchParams.get("before") || "", 10);
   let rows;
@@ -1612,10 +1630,123 @@ export async function adminPublicChatList(request, env, url) {
       "SELECT seq FROM chat_messages WHERE deleted_at IS NULL AND seq < ? LIMIT 1", rows[0].seq);
     hasOlder = Boolean(older);
   }
+  // Same header matters as public app (owner order 2026-12-22):
+  // online count of people with Public chat open. The admin
+  // viewing from BCW Admin counts through their linked account.
+  let onlineInChat = 0;
+  try {
+    if (admin.linked_user_id) {
+      await run(env,
+        `INSERT INTO public_chat_presence (user_id, last_seen_at)
+         VALUES (?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           last_seen_at = excluded.last_seen_at`,
+        admin.linked_user_id, nowIso());
+    }
+    const cutoff = new Date(Date.now() - 30_000).toISOString();
+    const row = await first(env,
+      `SELECT COUNT(*) AS n FROM public_chat_presence p
+        JOIN users u ON u.id = p.user_id
+        WHERE p.last_seen_at >= ? AND u.status = 'approved'`,
+      cutoff);
+    onlineInChat = Number(row?.n || 0);
+  } catch { /* count is best-effort */ }
   return ok({
-    messages: rows.map((r) => publicOut(r, "", "admin")),
+    messages: rows.map((r) =>
+      publicOut(r, admin.linked_user_id || "", "admin")),
     hasOlder,
+    onlineInChat,
   });
+}
+
+/** Search Public chat from BCW Admin (More options > Search). */
+export async function adminPublicChatSearch(request, env, url) {
+  const admin = await requireChatAdmin(request, env, "read");
+  const q = cleanString(url.searchParams.get("q") || "", 200);
+  if (q.length < 2) {
+    throw new ApiError(400, "search_too_short",
+      "Write at least two letters to search.");
+  }
+  const like = "%" + q.replace(/[%_\\]/g, "\\$&") + "%";
+  const rows = await all(env,
+    `${PUBLIC_SELECT} AND (m.body LIKE ? ESCAPE '\\'
+       OR u.name LIKE ? ESCAPE '\\'
+       OR m.attach_name LIKE ? ESCAPE '\\')
+     ORDER BY m.seq DESC LIMIT 50`, like, like, like);
+  return ok({
+    messages: rows.map((r) =>
+      publicOut(r, admin.linked_user_id || "", "admin")),
+  });
+}
+
+/** Send an attachment into Public chat from BCW Admin, under the
+ *  admin's linked name with Owner/Admin label. Same type, size
+ *  and daily limits as the public app (admin limits). */
+export async function adminPublicChatAttachSend(request, env, ctx) {
+  const admin = await requireChatAdmin(request, env, "reply");
+  const user = await requireLinkedMember(env, admin);
+  await rateLimit(env, `chat-admin-public-attach:${admin.id}`, 15, 60);
+  const type = (request.headers.get("content-type") || "")
+    .toLowerCase();
+  const id = crypto.randomUUID();
+  const now = nowIso();
+  let caption = "";
+  let cols;
+  if (type.includes("application/json")) {
+    const body = await readBody(request, 8192);
+    const contact = cleanContact(body);
+    caption = cleanString(pick(body, "caption", "body"), 1001);
+    if (caption.length > CHAT_MAX_LENGTH) {
+      throw new ApiError(400, "message_too_long",
+        `Caption is too long. Keep it under ${CHAT_MAX_LENGTH} characters.`);
+    }
+    cols = {
+      attach_kind: "contact", attach_name: "", attach_mime: "",
+      attach_size: null, attach_key: null, attach_base64: null,
+      contact_name: contact.name, contact_phone: contact.phone,
+    };
+  } else {
+    const bytes = new Uint8Array(await request.arrayBuffer());
+    assertAttachSize(bytes.length, true);
+    let fileName = "";
+    try {
+      fileName = decodeURIComponent(
+        request.headers.get("x-bcw-file-name") || "");
+    } catch { fileName = ""; }
+    try {
+      caption = cleanString(decodeURIComponent(
+        request.headers.get("x-bcw-caption") || ""), 1001);
+    } catch { caption = ""; }
+    if (caption.length > CHAT_MAX_LENGTH) {
+      throw new ApiError(400, "message_too_long",
+        `Caption is too long. Keep it under ${CHAT_MAX_LENGTH} characters.`);
+    }
+    const valid = validateAttachment(fileName, bytes);
+    await assertAndCountAttachDaily(env, user.id, bytes.length, true);
+    const stored = await storeAttachment(env, id, bytes, valid.mime);
+    cols = {
+      attach_kind: valid.kind, attach_name: valid.name,
+      attach_mime: valid.mime, attach_size: bytes.length,
+      attach_key: stored.key, attach_base64: stored.base64,
+      contact_name: "", contact_phone: "",
+    };
+  }
+  const inserted = await first(env,
+    `INSERT INTO chat_messages
+       (id, user_id, body, created_at, attach_kind, attach_name,
+        attach_mime, attach_size, attach_key, attach_base64,
+        contact_name, contact_phone, admin_label)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING seq`,
+    id, user.id, caption, now, cols.attach_kind, cols.attach_name,
+    cols.attach_mime, cols.attach_size, cols.attach_key,
+    cols.attach_base64, cols.contact_name, cols.contact_phone,
+    adminLabelOf(admin));
+  const summary = attachmentSummary(cols);
+  await schedulePush(ctx, notifyPublicChat(env,
+    { sender: user, text: summary || "Attachment", messageId: id }));
+  return ok({ message: adminPublicMessageOut(
+    admin, user, id, inserted?.seq, caption,
+    { attachment: attachmentOut({ ...cols, poll_id: null }) }) }, 201);
 }
 
 /**
@@ -1896,6 +2027,364 @@ export async function adminClearThread(request, env, userId) {
   return ok({
     cleared: true, deletedMessages: deleted, deletedVoiceNotes: voice,
     message: "Chat cleared. All messages and voice notes deleted.",
+  });
+}
+
+/** Delete every Admin-team thread message row plus its stored
+ *  voice/file objects. Returns counts. Shared by Clear chats
+ *  (inbox names kept) and Delete chats (names removed too). */
+async function deleteAllThreadMessages(env) {
+  const count = await first(env,
+    `SELECT COUNT(*) AS n, COUNT(DISTINCT user_id) AS inboxes
+     FROM admin_thread_messages`);
+  const fileRows = await all(env,
+    `SELECT audio_key, attach_key FROM admin_thread_messages
+     WHERE (audio_key IS NOT NULL AND audio_key != '')
+        OR (attach_key IS NOT NULL AND attach_key != '')`);
+  await deleteVoiceObjects(env, fileRows.map((r) => r.audio_key));
+  for (const r of fileRows) await deleteAttachmentObject(env, r);
+  await run(env, "DELETE FROM admin_thread_messages");
+  return {
+    deleted: Number(count?.n) || 0,
+    inboxes: Number(count?.inboxes) || 0,
+  };
+}
+
+/**
+ * Clear chats (admin, chatModeration; owner order 2026-12-22):
+ * every message inside every Admin-team inbox is deleted,
+ * including voice/file objects, but the inbox name list stays.
+ */
+export async function adminClearAllThreads(request, env) {
+  const admin = await requireChatAdmin(request, env);
+  const now = nowIso();
+  await run(env,
+    `INSERT OR REPLACE INTO admin_thread_inboxes (user_id, cleared_at)
+     SELECT DISTINCT user_id, ? FROM admin_thread_messages`, now);
+  const { deleted, inboxes } = await deleteAllThreadMessages(env);
+  await logSecurityEvent(env, "chat_threads_cleared",
+    `${deleted} messages in ${inboxes} inboxes by ${admin.email}`,
+    "", null);
+  await alertOwnerOfAdminAction(env, admin,
+    `cleared all Admin team chats (${deleted} messages deleted, `
+    + "inbox list kept)");
+  return ok({
+    cleared: true, deletedMessages: deleted, inboxesKept: inboxes,
+    message: "Chats cleared. All messages deleted; "
+      + "the inbox list stays.",
+  });
+}
+
+/**
+ * Delete chats (admin, chatDeleteAll right, default off, only
+ * Owner may grant it; owner order 2026-12-22): chats are removed
+ * with their messages and stored voice/file objects, so hosting
+ * storage is freed and the inbox list becomes empty. Permanent.
+ */
+export async function adminDeleteAllThreads(request, env) {
+  const admin = await requirePermission(request, env, "chatDeleteAll");
+  await ensureChatTables(env);
+  const { deleted, inboxes } = await deleteAllThreadMessages(env);
+  const kept = await first(env,
+    "SELECT COUNT(*) AS n FROM admin_thread_inboxes");
+  await run(env, "DELETE FROM admin_thread_inboxes");
+  const removed = inboxes + (Number(kept?.n) || 0);
+  await logSecurityEvent(env, "chat_threads_deleted",
+    `${deleted} messages, inboxes removed, by ${admin.email}`,
+    "", null);
+  await alertOwnerOfAdminAction(env, admin,
+    `deleted all Admin team chats permanently `
+    + `(${deleted} messages deleted)`);
+  return ok({
+    deleted: true, deletedMessages: deleted,
+    message: "Chats deleted permanently, with all messages, "
+      + "voice notes and files.",
+  });
+}
+
+/** The admin's linked public-app account, or a plain refusal.
+ *  Messages from BCW Admin into Public chat appear under this
+ *  person's own name with their Owner/Admin label (owner order
+ *  2026-12-22). Identity comes from the server-side link only. */
+async function requireLinkedMember(env, admin) {
+  if (!admin.linked_user_id) {
+    throw new ApiError(403, "admin_not_linked",
+      "Your Admin account is not linked to a member account yet. "
+      + "Ask the Owner to link your account first, then you can "
+      + "write in Public chat from BCW Admin.");
+  }
+  const user = await getUserById(env, admin.linked_user_id);
+  if (!user || user.status !== "approved") {
+    throw new ApiError(403, "admin_not_linked",
+      "Your linked member account is not approved. Ask the Owner "
+      + "to check your account link.");
+  }
+  return user;
+}
+function adminLabelOf(admin) {
+  return admin.role === "owner" ? "Owner" : "Admin";
+}
+function adminPublicMessageOut(admin, user, id, seq, body, extra = {}) {
+  return {
+    id, seq: seq || 0, userId: user.id, name: user.name,
+    body, createdAt: nowIso(), mine: true, muted: false,
+    adminTag: true,
+    adminRole: admin.role === "owner" ? "owner" : "admin",
+    adminTagLabel: adminLabelOf(admin),
+    ...extra,
+  };
+}
+
+/** Send text into Public chat from BCW Admin (chatReply right;
+ *  owner always). Appears under the admin's own linked name with
+ *  the Owner/Admin label always shown. */
+export async function adminPublicChatSend(request, env, ctx) {
+  const admin = await requireChatAdmin(request, env, "reply");
+  const user = await requireLinkedMember(env, admin);
+  const text = cleanBody(await readBody(request, 8192));
+  await rateLimit(env, `chat-admin-public:${admin.id}`, 60, 60);
+  const id = crypto.randomUUID();
+  const inserted = await first(env,
+    `INSERT INTO chat_messages
+       (id, user_id, body, created_at, admin_label)
+     VALUES (?, ?, ?, ?, ?) RETURNING seq`,
+    id, user.id, text, nowIso(), adminLabelOf(admin));
+  await schedulePush(ctx, notifyPublicChat(env,
+    { sender: user, text, messageId: id }));
+  return ok({ message: adminPublicMessageOut(
+    admin, user, id, inserted?.seq, text) }, 201);
+}
+
+/** Send a voice note into Public chat from BCW Admin. */
+export async function adminPublicChatVoiceSend(request, env, ctx) {
+  const admin = await requireChatAdmin(request, env, "reply");
+  const user = await requireLinkedMember(env, admin);
+  const voice = await readVoiceUpload(request, true);
+  await rateLimit(env, `chat-admin-public-voice:${admin.id}`, 30, 60);
+  const id = crypto.randomUUID();
+  const stored = await storeVoiceAudio(env, id, voice);
+  const inserted = await first(env,
+    `INSERT INTO chat_messages
+       (id, user_id, body, created_at, audio_base64, audio_key,
+        audio_mime, audio_duration_ms, audio_size_bytes, admin_label)
+     VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?) RETURNING seq`,
+    id, user.id, nowIso(), stored.base64, stored.key, voice.mime,
+    voice.durationMs, voice.sizeBytes, adminLabelOf(admin));
+  await schedulePush(ctx, notifyPublicChat(env,
+    { sender: user, text: "Voice note", messageId: id }));
+  return ok({ message: adminPublicMessageOut(
+    admin, user, id, inserted?.seq, "",
+    { kind: "voice", type: "voice", hasAudio: true,
+      audioDurationMs: voice.durationMs,
+      durationMs: voice.durationMs }) }, 201);
+}
+
+/** Create a poll in Public chat from BCW Admin: Owner only
+ *  (owner order 2026-12-22), server-enforced. */
+export async function adminPublicChatPollSend(request, env, ctx) {
+  const admin = await requireChatAdmin(request, env, "reply");
+  if (admin.role !== "owner") {
+    throw new ApiError(403, "poll_owner_only",
+      "Creating a poll from BCW Admin is for the Owner only. "
+      + "You can create a poll from the BCW Tools Pro app.");
+  }
+  const user = await requireLinkedMember(env, admin);
+  await rateLimit(env, `chat-admin-public-poll:${admin.id}`, 10, 3600);
+  const input = cleanPollInput(await readBody(request, 8192));
+  const poll = await createPollRows(env, "public", user.id,
+    user.name, input);
+  const id = crypto.randomUUID();
+  const inserted = await first(env,
+    `INSERT INTO chat_messages
+       (id, user_id, body, created_at, attach_kind, attach_name,
+        poll_id, admin_label)
+     VALUES (?, ?, ?, ?, 'poll', ?, ?, ?) RETURNING seq`,
+    id, user.id, input.description, nowIso(), input.title, poll.id,
+    adminLabelOf(admin));
+  await linkPollMessage(env, poll.id, id);
+  await sweepExpiredPolls(env, ctx);
+  await notifyPollCreated(env, ctx,
+    { id: poll.id, title: input.title }, user);
+  return ok({
+    message: adminPublicMessageOut(
+      admin, user, id, inserted?.seq, input.description,
+      { attachment: { kind: "poll", pollId: poll.id,
+          name: input.title } }),
+    poll: await pollOut(env,
+      await first(env, "SELECT * FROM polls WHERE id = ?", poll.id),
+      user.id),
+  }, 201);
+}
+
+/** View polls from BCW Admin (same list as public app). */
+export async function adminPublicPollsList(request, env, url, match, ctx) {
+  const admin = await requireChatAdmin(request, env, "read");
+  const user = await requireLinkedMember(env, admin);
+  await sweepExpiredPolls(env, ctx);
+  const { listPolls } = await import("./polls.js");
+  return ok({ polls: await listPolls(env, "public", user.id) });
+}
+export async function adminPollDetail(request, env, pollId, ctx) {
+  const admin = await requireChatAdmin(request, env, "read");
+  const user = await requireLinkedMember(env, admin);
+  const { getPoll } = await import("./polls.js");
+  const poll = await getPoll(env, pollId);
+  await sweepExpiredPolls(env, ctx);
+  return ok({ poll: await pollOut(env, poll, user.id) });
+}
+export async function adminPollVote(request, env, pollId, ctx) {
+  const admin = await requireChatAdmin(request, env, "reply");
+  const user = await requireLinkedMember(env, admin);
+  const { getPoll, voteOnPoll, notifyPoll } =
+    await import("./polls.js");
+  const poll = await getPoll(env, pollId);
+  if (poll.scope !== "public") {
+    throw new ApiError(403, "poll_room_only",
+      "Vote in this poll from inside the Live Voice Room.");
+  }
+  const body = await readBody(request, 4096);
+  const optionId = cleanString(pick(body, "optionId", "option_id"), 100);
+  const fresh = await voteOnPoll(env, poll, user.id, optionId);
+  if (fresh.voteAnnounce) {
+    await notifyPoll(env, ctx, {
+      type: "vote", pollId: poll.id,
+      actorId: user.id, actorName: user.name || "Member",
+      excludeUserId: user.id,
+      title: "Poll vote",
+      message: `${user.name || "Member"} voted on `
+        + `${poll.creator_name || "Member"}'s poll `
+        + `"${poll.title}"`
+        + (fresh.voteAnnounce.optionText
+          ? `: ${fresh.voteAnnounce.optionText}` : "") + ".",
+    });
+  }
+  delete fresh.voteAnnounce;
+  return ok({ poll: fresh, message: "Vote saved." });
+}
+export async function adminPollClose(request, env, pollId, ctx) {
+  const admin = await requireChatAdmin(request, env, "reply");
+  const user = await requireLinkedMember(env, admin);
+  const { getPoll, notifyPollEnded } = await import("./polls.js");
+  const poll = await getPoll(env, pollId);
+  if (poll.creator_id !== user.id && admin.role !== "owner"
+      && !effectivePermissions(admin).chatModeration) {
+    throw new ApiError(403, "poll_close_not_allowed",
+      "Only the member who made this poll, or the Admin team "
+      + "with chat moderation, can close it.");
+  }
+  if (!poll.closed_at) {
+    await run(env,
+      `UPDATE polls SET closed_at = ?, closed_by = ?,
+         end_notified_at = ? WHERE id = ?`,
+      nowIso(), user.id, nowIso(), pollId);
+    poll.closed_at = nowIso();
+    await notifyPollEnded(env, ctx, poll, user);
+  }
+  return ok({
+    poll: await pollOut(env, poll, user.id),
+    message: "Poll closed. Results stay visible.",
+  });
+}
+
+/**
+ * Online members list from BCW Admin (owner order 2026-12-22):
+ * same unified public-app presence; profiles are clickable in
+ * the Admin app only. viewUsers right; Owner always.
+ */
+export async function adminOnlineMembersList(request, env) {
+  await requirePermission(request, env, "viewUsers");
+  await ensureChatTables(env);
+  const cutoff = new Date(
+    Date.now() - PRESENCE_ONLINE_SECONDS * 1000).toISOString();
+  const rows = await all(env,
+    `SELECT u.id AS user_id, u.name AS name, u.email AS email,
+       u.status AS status,
+       u.last_seen_at AS last_seen_at,
+       u.presence_visibility AS presence_visibility,
+       u.last_country AS last_country, u.whatsapp AS whatsapp,
+       (a.id IS NOT NULL) AS admin_tag, a.role AS admin_role
+     FROM users u
+     LEFT JOIN admins a ON a.linked_user_id = u.id
+       AND a.status = 'active' AND a.show_admin_tag = 1
+       AND a.identity_confirmed_at IS NOT NULL
+       AND u.email_verified_at IS NOT NULL
+     WHERE u.status = 'approved' AND u.last_seen_at >= ?
+     ORDER BY u.name COLLATE NOCASE ASC LIMIT 200`, cutoff);
+  return ok({
+    members: rows.map((r) => ({
+      id: r.user_id, userId: r.user_id, name: r.name,
+      email: r.email, status: r.status,
+      adminTag: Boolean(r.admin_tag),
+      adminTagLabel: r.admin_tag
+        ? (r.admin_role === "owner" ? "Owner" : "Admin") : "",
+      presence: presenceOut(r, "admin"),
+      ...countryFields(resolveCountry({
+        connectionCode: r.last_country, whatsapp: r.whatsapp,
+      })),
+    })),
+  });
+}
+
+/**
+ * Online members list (owner order 2026-12-22): tapping the
+ * Home online count. Feature control "online-members-list"
+ * starts Off/Coming soon for ordinary members; Owner and
+ * Admin-tagged members open it (assertFeatureOn). Presence
+ * privacy: ordinary viewers see only members whose choice is
+ * "everyone" (plus themselves); Owner/Admin-tagged viewers
+ * see everyone, as in BCW Admin. Profiles open from the list;
+ * email/WhatsApp are never in this response.
+ */
+export async function onlineMembersList(request, env) {
+  const { user } = await requireApprovedUser(request, env);
+  await ensureChatTables(env);
+  const role = await linkedAdminRole(env, user);
+  if (!role) {
+    // Owner-made Testers see the list without Coming soon
+    // (owner order 2026-12-22), like Owner/Admin team.
+    let isTester = false;
+    try {
+      const { getJsonSetting } = await import("./db.js");
+      const ids = await getJsonSetting(env, "update_testers", []);
+      isTester = Array.isArray(ids)
+        && ids.map(String).includes(String(user.id));
+    } catch { isTester = false; }
+    if (!isTester) {
+      await assertFeatureOn(env, "online-members-list",
+        "Online members list", user.id);
+    }
+  }
+  const cutoff = new Date(
+    Date.now() - PRESENCE_ONLINE_SECONDS * 1000).toISOString();
+  const rows = await all(env,
+    `SELECT u.id AS user_id, u.name AS name,
+       u.last_seen_at AS last_seen_at,
+       u.presence_visibility AS presence_visibility,
+       u.last_country AS last_country, u.whatsapp AS whatsapp,
+       (a.id IS NOT NULL) AS admin_tag, a.role AS admin_role
+     FROM users u
+     LEFT JOIN admins a ON a.linked_user_id = u.id
+       AND a.status = 'active' AND a.show_admin_tag = 1
+       AND a.identity_confirmed_at IS NOT NULL
+       AND u.email_verified_at IS NOT NULL
+     WHERE u.status = 'approved' AND u.last_seen_at >= ?
+       AND (? = 1 OR u.id = ?
+         OR COALESCE(u.presence_visibility, 'everyone')
+            = 'everyone')
+     ORDER BY u.name COLLATE NOCASE ASC LIMIT 200`,
+    cutoff, role ? 1 : 0, user.id);
+  return ok({
+    members: rows.map((r) => ({
+      userId: r.user_id, name: r.name,
+      adminTag: Boolean(r.admin_tag),
+      adminTagLabel: r.admin_tag
+        ? (r.admin_role === "owner" ? "Owner" : "Admin") : "",
+      presence: presenceOut(r, role ? "admin" : "public"),
+      ...countryFields(resolveCountry({
+        connectionCode: r.last_country, whatsapp: r.whatsapp,
+      })),
+      mine: r.user_id === user.id,
+    })),
   });
 }
 

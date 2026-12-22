@@ -584,6 +584,8 @@ export async function me(request, env) {
       .pushStatus(env, "user", user.id, "public");
   } catch { /* status stays null; client keeps periodic checks */ }
   const adminRole = await adminTaggedRole(env, user.id);
+  const linkedAdminRole = await (await import("./db.js"))
+    .linkedAdminRoleForUser(env, user.id);
   let isTester = false;
   try {
     const ids = await getJsonSetting(env, "update_testers", []);
@@ -630,6 +632,7 @@ export async function me(request, env) {
     emailChange,
     user: { ...publicUser(user), emailChange,
       adminTag: Boolean(adminRole), adminRole,
+      linkedAdmin: Boolean(linkedAdminRole),
       adminTagLabel: adminRole === "owner" ? "Owner"
         : adminRole === "admin" ? "Admin" : "",
       updateTester: isTester,

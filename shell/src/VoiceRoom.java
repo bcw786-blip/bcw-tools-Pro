@@ -1192,6 +1192,24 @@ public final class VoiceRoom {
             Ui.applyTheme(peopleBox);
         }
 
+        /** Occupied mic tap (owner order 2026-12-22): ordinary
+         *  members go straight to that person's profile;
+         *  Owner/Admin keep the person and moderation screen. */
+        void openMicPerson(final JSONObject person) {
+            if (person == null) return;
+            final boolean moderation = ApiClient.isAdmin()
+                || FeatureStates.adminTagged(act);
+            act.navShow(new Ui.Factory() {
+                public Ui.Screen create() {
+                    if (moderation) {
+                        return person(act, person, state);
+                    }
+                    return PublicScreens.memberProfile(act,
+                        personId(person), personName(person));
+                }
+            });
+        }
+
         void paintSeats() {
             // Owner design (2026-12-21): 12 member mics in a
             // grid, 4 in a row x 3 rows (Extra controls can
@@ -1264,16 +1282,7 @@ public final class VoiceRoom {
                     cell = Ui.barButton(act,
                         personName(seatObj), new Ui.Action() {
                             public void run() {
-                                if (person != null) {
-                                    act.navShow(
-                                        new Ui.Factory() {
-                                            public Ui.Screen
-                                                    create() {
-                                                return person(act,
-                                                    person, state);
-                                            }
-                                        });
-                                }
+                                openMicPerson(person);
                             }
                         });
                     cell.setContentDescription(
@@ -1291,12 +1300,7 @@ public final class VoiceRoom {
                         personLabel(p, state.myId()), 0,
                         new Ui.Action() {
                             public void run() {
-                                act.navShow(new Ui.Factory() {
-                                    public Ui.Screen create() {
-                                        return person(act, p,
-                                            state);
-                                    }
-                                });
+                                openMicPerson(p);
                             }
                         });
                 }
@@ -2192,6 +2196,26 @@ public final class VoiceRoom {
         screen.line(personLabel(person, state.myId()));
         boolean isMe = !state.myId().isEmpty()
             && state.myId().equals(personId(person));
+        // Mic holder profile (owner order 2026-12-22): this
+        // screen opens only from an occupied mic, so View
+        // profile here is for mic holders only. Room viewers
+        // stay swipeable names, never clickable. Public fields
+        // only; email and WhatsApp are never shown.
+        if (!ApiClient.isAdmin()) {
+            final String profileId = personId(person);
+            final String profileName = personName(person);
+            screen.button("View profile of " + profileName,
+                new Ui.Action() {
+                    public void run() {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return PublicScreens.memberProfile(
+                                    act, profileId, profileName);
+                            }
+                        });
+                    }
+                });
+        }
         // Owner order: no Report option for Owner/Admin (Admin
         // app or Admin-tagged in public app); they get moderation
         // controls instead. Report is for ordinary members only.

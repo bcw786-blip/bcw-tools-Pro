@@ -98,6 +98,12 @@ export const PERMISSION_KEYS = [
   // give or take it; viewUsers is also required, and phone /
   // email stay governed by their own rights.
   "memberSurvey",
+  // Delete all Admin-team chats (owner order 2026-12-22): bulk
+  // delete of every inbox with its messages and stored voice/file
+  // objects. Default OFF, owner always, only the Owner may give
+  // or take it. Clearing messages while keeping the inbox list
+  // stays under chatModeration.
+  "chatDeleteAll",
 ];
 export const DEFAULT_PERMISSIONS = Object.freeze(
   // Owner order 2026-12-21: a new team admin starts with NO rights.
@@ -257,7 +263,7 @@ export function sanitizePermissions(input, actor, current) {
     // Dangerous account rights are Owner-granted only, even
     // if the non-owner manager personally holds one.
     for (const k of ["unblockUsers", "deleteUsers", "emailChange",
-      "submitDevelopment", "memberSurvey"]) {
+      "submitDevelopment", "memberSurvey", "chatDeleteAll"]) {
       out[k] = current
         ? Boolean(effectivePermissions(current)[k]) : false;
     }
@@ -1377,9 +1383,21 @@ export async function adminStats(request, env) {
         return Number(row?.n || 0);
       })
     : 0;
+  // Members online in the public app right now (owner order
+  // 2026-12-22): shown on the BCW Admin opening screen like
+  // public Home. Public-app presence only, never Admin-app.
+  const membersOnline = await safe(async () => {
+    const cutoff = new Date(
+      Date.now() - PRESENCE_ONLINE_SECONDS * 1000).toISOString();
+    const row = await first(env,
+      `SELECT COUNT(*) AS n FROM users
+        WHERE status = 'approved' AND last_seen_at >= ?`, cutoff);
+    return Number(row?.n || 0);
+  });
   const pendingProfileApprovals = profileCounts.total;
   const pendingNameChanges = profileCounts.withNameChange;
   return ok({
+    membersOnline,
     totalUsers: total,
     registeredUsers: total,
     waitingUsers: waiting,
