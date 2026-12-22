@@ -477,22 +477,48 @@ async function appApkFile(env, request) {
   const info = await getJsonSetting(env,
     app === "admin" ? "apk_info_admin" : "apk_info_public", null);
   if (info && info.partsBase && Number(info.parts) > 0) {
-    let b64 = "";
-    for (let i = 0; i < Number(info.parts); i++) {
-      const name = "part" + String(i).padStart(2, "0") + ".txt";
-      const r = await fetch(info.partsBase + name);
-      if (!r.ok) throw new ApiError(500, "apk_corrupt",
-        "The published APK could not be read. Please try again later.");
-      b64 += (await r.text()).trim();
+    // A 60+ MB APK decoded in one Worker run hits the free CPU
+    // limit (error 1102), so the decoding is split across two
+    // runs of the helper Worker (service binding APK_STREAM) and
+    // this Worker only passes the bytes through.
+    const totalParts = Number(info.parts);
+    const ranges = [];
+    for (let a = 0; a < totalParts; a += 4) {
+      ranges.push([a, Math.min(totalParts, a + 4)]);
     }
-    const bin = atob(b64);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    return new Response(bytes, { headers: {
+    let rangeIndex = 0;
+    let reader = null;
+    const stream = new ReadableStream({
+      async pull(controller) {
+        for (;;) {
+          if (!reader) {
+            if (rangeIndex >= ranges.length) {
+              controller.close(); return;
+            }
+            const [from, to] = ranges[rangeIndex++];
+            const url = "https://bcw-apk-stream.bcw786.workers.dev/?base="
+              + encodeURIComponent(info.partsBase)
+              + "&from=" + from + "&to=" + to;
+            const r = env.APK_STREAM
+              ? await env.APK_STREAM.fetch(url) : await fetch(url);
+            if (!r.ok || !r.body) {
+              controller.error(new Error("apk stream failed")); return;
+            }
+            reader = r.body.getReader();
+          }
+          const { done, value } = await reader.read();
+          if (done) { reader = null; continue; }
+          controller.enqueue(value);
+          return;
+        }
+      },
+    });
+    const headers = {
       "content-type": "application/vnd.android.package-archive",
-      "content-length": String(bytes.length),
       "content-disposition": `attachment; filename="${app === "admin" ? "bcw-admin.apk" : "bcw-tools-pro.apk"}"`,
-    }});
+    };
+    if (Number(info.size) > 0) headers["content-length"] = String(info.size);
+    return new Response(stream, { headers });
   }
   // Large APKs (OCR libraries) are stored in chunks:
   // apk_b64_<app>_0 .. _N with apk_chunks_<app> = N. Older small
