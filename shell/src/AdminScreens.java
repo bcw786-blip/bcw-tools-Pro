@@ -510,57 +510,9 @@ public final class AdminScreens {
                 + "opens that section. 15 minutes is the shortest "
                 + "time Android allows.");
         }
-        if (Build.VERSION.SDK_INT >= 33
-                && !AdminNotify.notificationsAllowed(act)) {
-            addButton(act, body, "Allow notifications", new Ui.Action() {
-                public void run() {
-                    act.requestNativePermission(
-                        "android.permission.POST_NOTIFICATIONS",
-                        new Runnable() {
-                            public void run() {
-                                AdminNotify.schedule(act);
-                                if (AdminNotify.notificationsAllowed(act)) {
-                                    act.announceCurrent(
-                                        "Notifications allowed. BCW Admin "
-                                            + "will alert you separately "
-                                            + "about new users, profile "
-                                            + "approvals, WhatsApp group "
-                                            + "and YouTube channel "
-                                            + "submissions, chat "
-                                            + "messages and message "
-                                            + "reports.");
-                                    refreshDashboard(act, screen, body);
-                                } else {
-                                    act.announceCurrent(
-                                        "Notifications are still not "
-                                            + "allowed. Tap Allow "
-                                            + "notifications and choose Allow.");
-                                }
-                            }
-                        });
-                }
-            });
-        }
-        // Allowed: no status line (owner order). Not allowed: the
-        // Allow button above, and maybeAskNotifications() already
-        // requests the permission normally on open.
-        // BCW Signature Rise notification sound: this phone only,
-        // applies at once (NotificationSounds screen).
-        addLine(act, body, "BCW has its own notification sound, "
-            + "BCW Signature Rise, the same for admin messages "
-            + "and alerts, app updates and announcements. Choose "
-            + "BCW Signature Rise, phone default sound or silent "
-            + "for each kind, and preview the sound.");
-        addButton(act, body, "Notification sounds",
-            new Ui.Action() {
-                public void run() {
-                    act.navShow(new Ui.Factory() {
-                        public Ui.Screen create() {
-                            return NotificationSounds.screen(act);
-                        }
-                    });
-                }
-            });
+        // Allow notifications and Notification sounds moved
+        // to Settings (owner order 2026-12-22 night), same
+        // saved choices there; no duplication here.
         JSONObject cats = ApiClient.obj(stats, "categories");
         // Counts on screen = seen: seed the alert baseline from them.
         AdminNotify.seedBaseline(act,
@@ -808,6 +760,15 @@ public final class AdminScreens {
                     });
                 }
             });
+        addButton(act, body, "Settings", new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return Attachments.settingsScreen(act);
+                    }
+                });
+            }
+        });
         addButton(act, body, Changelog.BUTTON_LABEL, new Ui.Action() {
             public void run() { Changelog.open(act); }
         });
@@ -4137,8 +4098,7 @@ public final class AdminScreens {
             long voiceDurationMs = m.optLong("audioDurationMs",
                 m.optLong("durationMs", 0));
             String attachText = attach.length() > 0
-                ? "Attachment: " + ApiClient.s(attach, "name")
-                    + ". "
+                ? Attachments.label(m) + ". "
                 : VoiceNote.isVoice(m)
                     ? "Voice message, "
                         + VoiceNote.durationText(voiceDurationMs)
@@ -5267,6 +5227,21 @@ public final class AdminScreens {
                     }
                 }
             });
+            if (Attachments.hasOpenButton(m)) {
+                android.widget.LinearLayout mediaBlock =
+                    new android.widget.LinearLayout(act);
+                mediaBlock.setOrientation(
+                    android.widget.LinearLayout.VERTICAL);
+                mediaBlock.addView(line, topParams(act, 10));
+                Attachments.addOpenButton(act, screen,
+                    mediaBlock, m,
+                    "/api/admin/chat/threads/"
+                        + ApiClient.enc(userId) + "/messages/"
+                        + ApiClient.enc(messageId)
+                        + "/attachment");
+                viewHolder[0] = mediaBlock;
+                return mediaBlock;
+            }
             viewHolder[0] = line;
             return line;
         }
@@ -6006,8 +5981,7 @@ public final class AdminScreens {
                 String kind = ApiClient.s(attach, "kind");
                 attachText = "poll".equals(kind)
                     ? "Poll: " + ApiClient.s(attach, "name") + ". "
-                    : "Attachment: " + ApiClient.s(attach, "name")
-                        + ". ";
+                    : Attachments.label(m) + ". ";
             }
             final long voiceDurationMs =
                 m.optLong("audioDurationMs",
@@ -6178,6 +6152,19 @@ public final class AdminScreens {
                         }
                     }
                 });
+                if (Attachments.hasOpenButton(m)) {
+                    android.widget.LinearLayout mediaBlock =
+                        new android.widget.LinearLayout(act);
+                    mediaBlock.setOrientation(
+                        android.widget.LinearLayout.VERTICAL);
+                    mediaBlock.addView(line, topParams(act, 10));
+                    Attachments.addOpenButton(act, screen,
+                        mediaBlock, m,
+                        "/api/admin/chat/public/messages/"
+                            + ApiClient.enc(messageId)
+                            + "/attachment");
+                    blockView = mediaBlock;
+                }
             }
             final View block = blockView;
             state.messageViews.add(block);

@@ -17,6 +17,11 @@ public final class InterfaceConfig {
     private InterfaceConfig() {}
 
     private static final String PREF = "bcw_extra_controls";
+    // Parsed once and reused (owner phone test 2026-12-22: Home
+    // took time to appear; re-parsing this JSON on every getter,
+    // per button, was part of the delay).
+    private static String memoRaw;
+    private static JSONObject memo;
 
     /** Cache a fresh copy; returns true when it changed. */
     public static boolean cache(Context act, JSONObject controls) {
@@ -25,14 +30,22 @@ public final class InterfaceConfig {
         String before = ApiClient.pref(act, PREF);
         if (next.equals(before)) return false;
         ApiClient.putPref(act, PREF, next);
+        memoRaw = null; memo = null;
         return true;
     }
 
     private static JSONObject cached(Context act) {
         String raw = ApiClient.pref(act, PREF);
-        if (raw == null || raw.isEmpty()) return new JSONObject();
-        try { return new JSONObject(raw); }
-        catch (Exception e) { return new JSONObject(); }
+        if (raw == null) raw = "";
+        if (memo != null && raw.equals(memoRaw)) return memo;
+        JSONObject parsed;
+        if (raw.isEmpty()) parsed = new JSONObject();
+        else {
+            try { parsed = new JSONObject(raw); }
+            catch (Exception e) { parsed = new JSONObject(); }
+        }
+        memoRaw = raw; memo = parsed;
+        return parsed;
     }
 
     private static String choice(Context act, String key,

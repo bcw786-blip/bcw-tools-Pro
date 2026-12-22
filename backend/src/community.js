@@ -8,11 +8,13 @@
 // (verified_name); if that fetch fails the name stays empty and the
 // submitter gets a warning flag — a name is never invented. Approved
 // items are rechecked lazily on the public list (older than 24h, max
-// 3 per request) and on demand by an admin; 2 failed checks in a row
-// remove the item, and so does a name change: if the link's og:title
-// no longer matches the approved verified_name (group or channel
-// renamed), the item is removed at once and must be resubmitted for
-// approval. Table: ensureCommunityTable in db.js.
+// 3 per request) and on demand by an admin. A failed check or a name
+// change NEVER removes an item by itself (owner order 2026-12-22:
+// a member's WhatsApp group and YouTube channel both vanished
+// without anyone deleting them). Rechecks only record the result
+// for the Admin team; only an admin removes an item, by its own id,
+// so deleting one item can never delete the member's other item.
+// Table: ensureCommunityTable in db.js.
 import {
   ApiError, ok, readBody, cleanString, pick, nowIso, clientIp,
 } from "./util.js";
@@ -276,55 +278,47 @@ function sameName(a, b) {
 /**
  * Recheck one row's link and persist the result. Success with the
  * same name: verified name refreshed, fail_count reset. Success
- * with a DIFFERENT name on an approved item (group/channel renamed
- * since approval): removed immediately (logged, old verified_name
- * kept on the row) — it must be resubmitted and approved again
- * under the new name. Pending items simply take the new name, since
- * an admin has not approved any name yet. An approved item whose
- * verified_name was empty (fetch failed at submission) just gains
- * the name. Failure: fail_count + 1, and at 2 fails a
- * pending/approved item becomes removed (logged). Returns
- * { row (fresh), checkOk, removed, nameChanged, newName }.
+ * with a DIFFERENT name on an approved item: flagged for the
+ * Admin team (logged, old verified_name kept); the item stays
+ * listed until an admin removes it. Failure: fail_count + 1 and
+ * flagged; never auto-removed. Returns
+ * { row (fresh), checkOk, removed:false, nameChanged, newName }.
  */
 async function recheckRow(env, row, actorEmail = "") {
   const check = await fetchVerifiedName(row.type, row.link);
   const now = nowIso();
   // If the link's own wording identifies it as a Community,
-  // remove it from pending/approved automatically. (Today a
-  // Community page carries the same wording as a group page,
-  // so this only fires if that wording ever distinguishes it;
-  // the admin check remains the real guard.)
+  // flag it for the Admin team only; never remove automatically.
   if (row.type === "whatsapp_group" && check.ok
       && /community/i.test(check.description || "")
       && ["pending", "approved"].includes(row.status)) {
     await run(env,
       `UPDATE community_submissions
-          SET status = 'removed', last_checked_at = ?,
-              last_check_ok = 0
+          SET last_checked_at = ?, last_check_ok = 0
         WHERE id = ?`, now, row.id);
-    await logSecurityEvent(env, "community_link_removed",
+    await logSecurityEvent(env, "community_link_flagged",
       `${row.type} ${row.link} identified as a WhatsApp `
-      + "Community link; removed automatically", "", row.user_id);
+      + "Community link; flagged for Admin team, not removed",
+      "", row.user_id);
     const fresh = await first(env,
       "SELECT * FROM community_submissions WHERE id = ?", row.id);
-    return { row: fresh, checkOk: false, removed: true,
+    return { row: fresh, checkOk: false, removed: false,
       nameChanged: false, newName: "" };
   }
-  let removed = false;
+  const removed = false;
   let nameChanged = false;
   if (check.ok && row.status === "approved" && row.verified_name
       && !sameName(check.name, row.verified_name)) {
     nameChanged = true;
-    removed = true;
     await run(env,
       `UPDATE community_submissions
-          SET status = 'removed', last_checked_at = ?, last_check_ok = 0
+          SET last_checked_at = ?, last_check_ok = 0
         WHERE id = ?`,
       now, row.id);
-    await logSecurityEvent(env, "community_name_changed_removed",
+    await logSecurityEvent(env, "community_name_changed_flagged",
       `${row.type} ${row.link} name changed `
-      + `"${row.verified_name}" -> "${check.name}"; removed, `
-      + "resubmit for approval"
+      + `"${row.verified_name}" -> "${check.name}"; flagged for `
+      + "Admin team, not removed"
       + (actorEmail ? ` (recheck by ${actorEmail})` : " (lazy recheck)"),
       "", row.user_id);
   } else if (check.ok) {
@@ -336,19 +330,16 @@ async function recheckRow(env, row, actorEmail = "") {
       check.name, now, row.id);
   } else {
     const failCount = Number(row.fail_count || 0) + 1;
-    removed = failCount >= 2 && ["pending", "approved"].includes(row.status);
     await run(env,
       `UPDATE community_submissions
          SET fail_count = ?, last_checked_at = ?, last_check_ok = 0
-             ${removed ? ", status = 'removed'" : ""}
        WHERE id = ?`,
       failCount, now, row.id);
-    if (removed) {
-      await logSecurityEvent(env, "community_auto_removed",
-        `${row.type} ${row.link} removed after ${failCount} failed checks`
-        + (actorEmail ? ` (recheck by ${actorEmail})` : " (lazy recheck)"),
-        "", row.user_id);
-    }
+    await logSecurityEvent(env, "community_check_failed_flagged",
+      `${row.type} ${row.link} check failed ${failCount} time(s); `
+      + "flagged for Admin team, not removed"
+      + (actorEmail ? ` (recheck by ${actorEmail})` : " (lazy recheck)"),
+      "", row.user_id);
   }
   const fresh = await first(env,
     "SELECT * FROM community_submissions WHERE id = ?", row.id);
@@ -376,8 +367,8 @@ async function approvedItems(env, type) {
  * type, both sections are returned. mode "hidden" returns no items;
  * mode "off" still returns approved items (submissions closed) with
  * comingSoon true so the client can show the coming-soon section.
- * Lazily rechecks up to 3 approved items older than 24h (awaited, so
- * a dead link removed by the recheck is already gone from this list).
+ * Lazily rechecks up to 3 approved items older than 24h; results
+ * only flag items for the Admin team, never remove them.
  */
 export async function listCommunity(request, env, url) {
   await ensureCommunityTable(env);
@@ -767,10 +758,9 @@ export async function adminSetCommunityMembers(request, env, id) {
 
 /**
  * POST /api/admin/community/:id/recheck — fetch the link again now.
- * Success updates the verified name and resets fail_count, unless an
- * approved item's name has changed, which removes it at once for
- * resubmission; failure increments fail_count, and 2 fails remove
- * the item (logged).
+ * Success updates the verified name and resets fail_count. A name
+ * change or a failed check only flags the item; an admin decides
+ * whether to remove it (by its own id only).
  */
 export async function adminRecheckCommunity(request, env, id) {
   const admin = await requirePermission(request, env, "communityModeration");
@@ -789,14 +779,13 @@ export async function adminRecheckCommunity(request, env, id) {
     newName,
     message: nameChanged
       ? `The name has changed from "${row.verified_name}" to `
-        + `"${newName}", so this item has been removed. It must be `
-        + "submitted again and approved under the new name."
+        + `"${newName}". It has NOT been removed. Delete it `
+        + "yourself if it should no longer be listed."
       : checkOk
         ? `Link checked. Verified name: ${fresh.verified_name}.`
-        : removed
-          ? "The link failed again, so this item has been removed from the list."
-          : "The link could not be checked this time. "
-            + "One more failed check will remove it.",
+        : "The link could not be checked this time. It has NOT "
+          + "been removed. Delete it yourself if it should no "
+          + "longer be listed.",
   });
 }
 

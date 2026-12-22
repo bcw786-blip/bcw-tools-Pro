@@ -361,6 +361,21 @@ public final class FileManager {
                 });
         }
 
+        screen.subheading("Opening files");
+        screen.button("Open files with, "
+                + (openWithChooser(act)
+                    ? "ask with all phone apps"
+                    : "BCW directly"),
+            android.R.drawable.ic_menu_preferences,
+            new Ui.Action() {
+                public void run() {
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return openModeScreen(act);
+                        }
+                    });
+                }
+            });
         screen.subheading("Files in my account");
         screen.hint("Account files need internet. Device files "
             + "above work offline.");
@@ -1363,6 +1378,58 @@ public final class FileManager {
 
     // ================= open / options =================
 
+    private static final String PREF_OPEN_MODE = "bcw_fm_open_mode";
+
+    /** True when the member chose the phone's own chooser
+     *  (all apps that can open the file, e.g. MX Player).
+     *  Default is BCW directly (owner order 2026-12-22). */
+    static boolean openWithChooser(MainActivity act) {
+        return "chooser".equals(
+            ApiClient.pref(act, PREF_OPEN_MODE));
+    }
+
+    public static Ui.Screen openModeScreen(
+            final MainActivity act) {
+        final Ui.Screen screen = new Ui.Screen(act,
+            "Open files with");
+        screen.hint("Choose how tapping a file in BCW File "
+            + "Manager opens it.");
+        screen.placeStatus();
+        final Button[] btns = new Button[2];
+        final String[] modes = {"direct", "chooser"};
+        final String[] labels = {
+            "BCW directly",
+            "Ask with all phone apps"};
+        final String[] hints = {
+            "Audio, video and pictures open in BCW Player. "
+                + "Documents open in the BCW tool for them.",
+            "Android shows every app on this phone that can "
+                + "open the file, and you choose."};
+        for (int i = 0; i < 2; i++) {
+            final int at = i;
+            btns[i] = screen.button(labels[i]
+                    + (modes[i].equals(openWithChooser(act)
+                        ? "chooser" : "direct")
+                        ? ", selected" : ""),
+                android.R.drawable.ic_menu_preferences,
+                new Ui.Action() {
+                    public void run() {
+                        ApiClient.putPref(act, PREF_OPEN_MODE,
+                            modes[at]);
+                        for (int j = 0; j < 2; j++) {
+                            Ui.relabel(btns[j], labels[j]
+                                + (j == at ? ", selected" : ""));
+                        }
+                        screen.announce(labels[at]
+                            + " selected. " + hints[at]);
+                    }
+                });
+            screen.hint(hints[i]);
+        }
+        NativeTools.backButton(screen);
+        return screen;
+    }
+
     /** Open any file in the right place; parent may reuse this. */
     public static void openFile(MainActivity act, Uri uri,
             String name, String mime) {
@@ -1394,10 +1461,16 @@ public final class FileManager {
             }
             return;
         }
+        if (openWithChooser(act)) {
+            openWith(act, screen, item);
+            return;
+        }
         if (MediaPlayer.isAudioName(item.name)
                 || MediaPlayer.isVideoName(item.name)
+                || isImageName(item.name)
                 || item.mime.startsWith("audio/")
-                || item.mime.startsWith("video/")) {
+                || item.mime.startsWith("video/")
+                || item.mime.startsWith("image/")) {
             // Folder / category / search list context: play as
             // a queue so Previous and Next appear. A lone file
             // (no context) plays alone, no Previous/Next.
@@ -1435,11 +1508,16 @@ public final class FileManager {
             return;
         }
         if (isDocument(item.name, item.mime)) {
-            act.navShow(new Ui.Factory() {
-                public Ui.Screen create() {
-                    return documentChooser(act, item);
-                }
-            });
+            if (isTextLike(item)) {
+                // More than one BCW tool can open it: ask.
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return documentChooser(act, item);
+                    }
+                });
+            } else {
+                DocReader.open(act, item.uri);
+            }
             return;
         }
         openWith(act, screen, item);

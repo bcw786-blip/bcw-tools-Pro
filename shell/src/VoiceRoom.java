@@ -2022,7 +2022,8 @@ public final class VoiceRoom {
                         chatField.setText("");
                         // Announce only; no persistent Sent
                         // line above the edit box.
-                        screen.announce(
+                        SentSound.playSentThenAnnounce(act,
+                            screen,
                             "Room chat message sent.");
                         JSONObject message =
                             ApiClient.obj(data, "message");
@@ -2165,6 +2166,12 @@ public final class VoiceRoom {
                                 openChatMessage(m, label);
                             }
                         });
+                    Attachments.addOpenButton(act, screen,
+                        chatBox, m,
+                        "/api/voice-room/chat/"
+                            + ApiClient.enc(
+                                VoiceEngine.firstStr(m, "id"))
+                            + "/attachment");
                 }
                 if (hadMessages && !firstPaint
                         && act.isCurrent(screen)

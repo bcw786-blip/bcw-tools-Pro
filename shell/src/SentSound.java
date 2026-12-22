@@ -138,6 +138,25 @@ public final class SentSound {
         }
     }
 
+    /** Sent sound, then announce only (no status line). */
+    public static void playSentThenAnnounce(
+            final MainActivity act, final Ui.Screen screen,
+            final String message) {
+        if (!act.isCurrent(screen) || !act.isForeground()) {
+            return;
+        }
+        play(act);
+        new Handler(Looper.getMainLooper()).postDelayed(
+            new Runnable() {
+                public void run() {
+                    if (act.isCurrent(screen)
+                            && act.isForeground()) {
+                        screen.announce(message);
+                    }
+                }
+            }, 340);
+    }
+
     public static void playThenAnnounce(final MainActivity act,
             final Ui.Screen screen, final String message) {
         // Left this chat before server acceptance: no sent sound

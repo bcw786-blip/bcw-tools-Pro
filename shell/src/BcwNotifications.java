@@ -489,15 +489,12 @@ public final class BcwNotifications {
         String desc = CHANNEL_POLL_VOTE.equals(logical)
             ? "Someone voted on a poll. The notification says "
                 + "who voted and whose poll it was. Turn poll "
-                + "notifications off in Public chat, More "
-                + "options, View polls."
+                + "notifications off in Settings."
             : CHANNEL_POLL_ENDED.equals(logical)
                 ? "A poll has ended. Turn poll notifications "
-                    + "off in Public chat, More options, "
-                    + "View polls."
+                    + "off in Settings."
                 : "A new poll was created in Public chat. Turn "
-                    + "poll notifications off in Public chat, "
-                    + "More options, View polls.";
+                    + "poll notifications off in Settings.";
         // The poll sounds ship only in the protected pack
         // (ProtectedSounds), never as plain files, so the
         // channel itself is silent and the app plays the
@@ -687,7 +684,7 @@ public final class BcwNotifications {
 
     /**
      * Poll created / vote / ended, each on its own channel with
-     * its own sound. The View polls On/Off choice is checked
+     * its own sound. The Settings On/Off choice is checked
      * here on the phone as well as on the server. Tapping opens
      * that poll (section "polls", chat = poll id).
      */

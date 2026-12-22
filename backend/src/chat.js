@@ -1600,14 +1600,20 @@ export async function publicChatMessageInfo(request, env, messageId) {
 export async function chatSummary(request, env) {
   const { user } = await requireApprovedUser(request, env);
   await ensureChatTables(env);
-  const row = await first(env,
-    `SELECT COUNT(*) AS n FROM admin_thread_messages
-     WHERE user_id = ? AND sender_type = 'admin' AND read_by_user_at IS NULL`, user.id);
-  const blocked = await isAdminThreadBlocked(env, user.id);
+  // Parallel, not one-after-another (owner phone test
+  // 2026-12-22: online count arrived long after Home).
+  const [row, blocked, membersOnline, muted] = await Promise.all([
+    first(env,
+      `SELECT COUNT(*) AS n FROM admin_thread_messages
+       WHERE user_id = ? AND sender_type = 'admin' AND read_by_user_at IS NULL`, user.id),
+    isAdminThreadBlocked(env, user.id),
+    appOnlineCount(env, user),
+    isMuted(env, user.id),
+  ]);
   return ok({
     unreadAdminReplies: row?.n || 0,
-    membersOnline: await appOnlineCount(env, user),
-    muted: await isMuted(env, user.id),
+    membersOnline,
+    muted,
     adminThreadBlocked: blocked,
     ...(blocked ? { notice: ADMIN_THREAD_BLOCKED_MESSAGE } : {}),
   });

@@ -1653,6 +1653,9 @@ public final class PublicScreens {
                                     && act.isCurrent(screen)) {
                                 int online = ApiClient.i(data,
                                     "membersOnline");
+                                ApiClient.putPref(act,
+                                    "bcw_home_online_count",
+                                    String.valueOf(online));
                                 onlineTotal.setText(online
                                     + " online, tap to see list");
                                 onlineTotal.setVisibility(
@@ -1677,6 +1680,15 @@ public final class PublicScreens {
         // count at once, instead of the online button
         // staying hidden until the network answers. The
         // refresh below replaces them with fresh numbers.
+        // Plain last-known online count paints at once even
+        // when the encrypted summary cache is absent.
+        String lastOnline = ApiClient.pref(act,
+            "bcw_home_online_count");
+        if (lastOnline != null && !lastOnline.isEmpty()) {
+            onlineTotal.setText(lastOnline
+                + " online, tap to see list");
+            onlineTotal.setVisibility(View.VISIBLE);
+        }
         JSONObject cachedSummary =
             ApiClient.cached(act, "/api/chat/summary");
         if (cachedSummary != null) {
@@ -1930,6 +1942,15 @@ public final class PublicScreens {
             chatStart, toolsStart, toolsEnd, joinStart, joinEnd,
             communityStart, communityEnd, languageStart, languageEnd,
             videosStart, videosEnd);
+        screen.button("Settings", new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return Attachments.settingsScreen(act);
+                    }
+                });
+            }
+        });
         screen.subheading(Lang.t(act, "account"));
         if (InterfaceConfig.showVersionOnHome(act)) {
             screen.line(Lang.t(act, "version") + " "
@@ -2398,11 +2419,9 @@ public final class PublicScreens {
             + "when you were last seen, like WhatsApp. Everyone "
             + "means all approved members. Admin team only means "
             + "only the admin team. Nobody means no one sees it. "
-            + "Public chat notifications tell you when a new "
-            + "message comes in public chat; turn them off if you "
-            + "do not want them. Tap Send profile for approval to "
+            + "Tap Send profile for approval to "
             + "save these choices. "
-            + "\u0627\u0646\u062a\u062e\u0627\u0628 \u06a9\u0631\u06cc\u06ba \u06a9\u06c1 \u0622\u067e \u06a9\u06cc online \u0627\u0648\u0631 last seen \u06a9\u0648\u0646 \u062f\u06cc\u06a9\u06be \u0633\u06a9\u062a\u0627 \u06c1\u06d2\u060c WhatsApp \u06a9\u06cc \u0637\u0631\u062d\u06d4 Everyone \u06a9\u0627 \u0645\u0637\u0644\u0628 \u062a\u0645\u0627\u0645 \u0645\u0646\u0638\u0648\u0631 \u0634\u062f\u06c1 \u0645\u0645\u0628\u0631\u0632\u060c Admin team only \u06a9\u0627 \u0645\u0637\u0644\u0628 \u0635\u0631\u0641 \u0627\u06cc\u0688\u0645\u0646 \u0679\u06cc\u0645\u060c \u0627\u0648\u0631 Nobody \u06a9\u0627 \u0645\u0637\u0644\u0628 \u06a9\u0648\u0626\u06cc \u0646\u06c1\u06cc\u06ba\u06d4 Public chat notifications \u0622\u067e \u06a9\u0648 public chat \u06a9\u06d2 \u0646\u0626\u06d2 \u067e\u06cc\u063a\u0627\u0645 \u06a9\u06cc \u0627\u0637\u0644\u0627\u0639 \u062f\u06cc\u062a\u06cc \u06c1\u06cc\u06ba\u061b \u0646\u06c1 \u0686\u0627\u06c1\u06cc\u06ba \u062a\u0648 off \u06a9\u0631 \u062f\u06cc\u06ba\u06d4 \u06cc\u06c1 \u0627\u0646\u062a\u062e\u0627\u0628 \u0645\u062d\u0641\u0648\u0638 \u06a9\u0631\u0646\u06d2 \u06a9\u06d2 \u0644\u06cc\u06d2 Send profile for approval \u067e\u0631 \u0679\u06cc\u067e \u06a9\u0631\u06cc\u06ba\u06d4");
+            + "\u0627\u0646\u062a\u062e\u0627\u0628 \u06a9\u0631\u06cc\u06ba \u06a9\u06c1 \u0622\u067e \u06a9\u06cc online \u0627\u0648\u0631 last seen \u06a9\u0648\u0646 \u062f\u06cc\u06a9\u06be \u0633\u06a9\u062a\u0627 \u06c1\u06d2\u060c WhatsApp \u06a9\u06cc \u0637\u0631\u062d\u06d4 Everyone \u06a9\u0627 \u0645\u0637\u0644\u0628 \u062a\u0645\u0627\u0645 \u0645\u0646\u0638\u0648\u0631 \u0634\u062f\u06c1 \u0645\u0645\u0628\u0631\u0632\u060c Admin team only \u06a9\u0627 \u0645\u0637\u0644\u0628 \u0635\u0631\u0641 \u0627\u06cc\u0688\u0645\u0646 \u0679\u06cc\u0645\u060c \u0627\u0648\u0631 Nobody \u06a9\u0627 \u0645\u0637\u0644\u0628 \u06a9\u0648\u0626\u06cc \u0646\u06c1\u06cc\u06ba\u06d4 \u06cc\u06c1 \u0627\u0646\u062a\u062e\u0627\u0628 \u0645\u062d\u0641\u0648\u0638 \u06a9\u0631\u0646\u06d2 \u06a9\u06d2 \u0644\u06cc\u06d2 Send profile for approval \u067e\u0631 \u0679\u06cc\u067e \u06a9\u0631\u06cc\u06ba\u06d4");
         final String[] presenceVisibility = {
             Presence.normalizeVisibility(ApiClient.pref(act,
                 "bcw_presence_visibility"))};
@@ -2429,50 +2448,10 @@ public final class PublicScreens {
             ApiClient.prefs(act).getBoolean(
                 "bcw_public_chat_notifications", true)};
         final Button[] publicChatNotifBtn = new Button[1];
-        publicChatNotifBtn[0] = screen.button(
-            publicChatNotifLabel(publicChatNotifications[0]),
-            new Ui.Action() {
-                public void run() {
-                    publicChatNotifications[0] =
-                        !publicChatNotifications[0];
-                    publicChatNotifBtn[0].setText(publicChatNotifLabel(
-                        publicChatNotifications[0]));
-                    screen.announce("Public chat notifications: "
-                        + (publicChatNotifications[0] ? "On" : "Off")
-                        + ". Tap Send profile for approval to save "
-                        + "this choice.");
-                }
-            });
-        // BCW Signature Rise notification sound: this phone only,
-        // applies at once, never part of the profile approval.
-        screen.button("Notification sounds", new Ui.Action() {
-            public void run() {
-                act.navShow(new Ui.Factory() {
-                    public Ui.Screen create() {
-                        return NotificationSounds.screen(act);
-                    }
-                });
-            }
-        });
-        screen.hint("Choose BCW Signature Rise, phone default "
-            + "sound or "
-            + "silent for public chat, admin team messages, app "
-            + "updates and announcements, and preview each sound. "
-            + "This applies at once on this phone; you do not "
-            + "need to send your profile for it. "
-            + "\u0646\u0648\u0679\u06cc\u0641\u06a9\u06cc\u0634\u0646 "
-            + "\u06a9\u06cc \u0622\u0648\u0627\u0632 "
-            + "\u0645\u0646\u062a\u062e\u0628 "
-            + "\u06a9\u0631\u06cc\u06ba: BCW \u06a9\u06cc "
-            + "\u0627\u067e\u0646\u06cc \u0622\u0648\u0627\u0632\u060c "
-            + "\u0641\u0648\u0646 \u06a9\u06cc default "
-            + "\u0622\u0648\u0627\u0632\u060c \u06cc\u0627 "
-            + "silent\u06d4 \u06cc\u06c1 \u0627\u0633\u06cc "
-            + "\u0641\u0648\u0646 \u067e\u0631 \u0641\u0648\u0631\u0627\u064b "
-            + "\u0644\u0627\u06af\u0648 \u06c1\u0648 "
-            + "\u062c\u0627\u062a\u0627 \u06c1\u06d2\u060c profile "
-            + "\u0628\u06be\u06cc\u062c\u0646\u06d2 \u06a9\u06cc "
-            + "\u0636\u0631\u0648\u0631\u062a \u0646\u06c1\u06cc\u06ba\u06d4");
+        // Public chat notifications and Notification sounds
+        // moved to Settings (owner order 2026-12-22 night);
+        // the same saved choices live there now.
+
 
         final boolean[] visibility = PROFILE_PUBLIC_DEFAULTS.clone();
         final Button[] toggles = new Button[PROFILE_KEYS.length];
@@ -2620,8 +2599,6 @@ public final class PublicScreens {
                     payload.put("visibility", vis);
                     payload.put("presenceVisibility",
                         presenceVisibility[0]);
-                    payload.put("publicChatNotifications",
-                        publicChatNotifications[0]);
                 } catch (Exception e) {
                     screen.err("Profile could not be sent. "
                         + "Please try again.");
@@ -3436,36 +3413,33 @@ public final class PublicScreens {
                 + "name and link, and if it is a Community link "
                 + "the admin will remove it. It will appear in "
                 + "the list only after approval."
-            : "Only your channel link is needed. The app reads "
-                + "the channel name and description from the link "
-                + "itself. An admin will check it, and it will "
+            : "Write your channel name and paste your channel "
+                + "link. An admin will check it, and it will "
                 + "appear in the list only after approval.");
         screen.line(whatsapp
             ? "If you revoke or change the invite link, or change "
-                + "the group name, the app will remove it from the "
-                + "list automatically. You will need to submit "
-                + "again for approval."
-            : "If the channel link changes or the channel is "
-                + "removed, this listing may be removed "
-                + "automatically. You can submit the new link "
-                + "again for approval.");
+                + "the group name, tell the Admin team. If the "
+                + "Admin team finds the group is not by this name, "
+                + "the group can be deleted from the list."
+            : "If the Admin team later finds this channel is "
+                + "not by this name, or the channel does not "
+                + "exist, the channel can be deleted from the "
+                + "list.");
         final android.widget.TextView approvalNotice =
             Ui.lineText(act, APPROVAL_BLOCKED_NOTICE);
         approvalNotice.setVisibility(View.GONE);
         screen.add(approvalNotice);
-        // YouTube: link first and only required field; name and
-        // description are optional fallbacks used only if the
-        // app cannot read them from the link. No member count.
+        // YouTube: member writes the channel name himself; the
+        // app does not claim to fill it from the link.
         final EditText linkField = whatsapp ? null : screen.field(
             "YouTube channel link", Ui.INPUT_TEXT,
             "Paste the full link, for example "
                 + "https://www.youtube.com/@yourchannel");
         final EditText nameField = screen.field(whatsapp
                 ? "WhatsApp group name"
-                : "Channel name, optional",
+                : "Channel name",
             Ui.INPUT_TEXT, whatsapp ? null
-                : "Leave empty. The app reads the name from the "
-                    + "link. Write it only if you want.");
+                : "Write the exact name of your channel.");
         final EditText waLinkField = whatsapp ? screen.field(
             "WhatsApp group invite link", Ui.INPUT_TEXT,
             "Paste the full link, for example "
@@ -3474,9 +3448,7 @@ public final class PublicScreens {
                 ? "Description" : "Description, optional",
             Ui.INPUT_MULTILINE, whatsapp
                 ? "What is this group about? Who can join?"
-                : "Leave empty. The app reads the description "
-                    + "from the link. Write your own only if you "
-                    + "want.");
+                : "Write a short description if you want.");
         final EditText membersField = whatsapp ? screen.field(
             "Approximate members, optional", Ui.INPUT_NUMBER,
             "Only if you know. For example, 250.") : null;
@@ -3505,9 +3477,15 @@ public final class PublicScreens {
                         + "All three are needed.");
                     return;
                 }
+                if (!whatsapp && name.isEmpty()) {
+                    screen.err("Channel name. Write the exact "
+                        + "name of your channel.");
+                    nameField.requestFocus();
+                    return;
+                }
                 if (!whatsapp && link.isEmpty()) {
-                    screen.err("YouTube channel link. "
-                        + "Only the link is needed.");
+                    screen.err("YouTube channel link. Paste the "
+                        + "full link of your channel.");
                     linkBox.requestFocus();
                     return;
                 }
@@ -4975,6 +4953,21 @@ public final class PublicScreens {
                         }
                     }
                 });
+                if (Attachments.hasOpenButton(m)) {
+                    android.widget.LinearLayout mediaBlock =
+                        new android.widget.LinearLayout(act);
+                    mediaBlock.setOrientation(
+                        android.widget.LinearLayout.VERTICAL);
+                    mediaBlock.addView(line,
+                        bodyLineParams(act));
+                    Attachments.addOpenButton(act, screen,
+                        mediaBlock, m,
+                        "/api/chat/admin-thread/messages/"
+                            + ApiClient.enc(messageId)
+                            + "/attachment");
+                    viewHolder[0] = mediaBlock;
+                    return mediaBlock;
+                }
                 viewHolder[0] = line;
                 return line;
             }
@@ -5139,6 +5132,17 @@ public final class PublicScreens {
                         });
                     } else if ("contact".equals(kind)) {
                         Attachments.contactOptions(act, screen, m);
+                    } else if (Attachments.hasOpenButton(m)) {
+                        // Message tap opens sender profile;
+                        // Open image/video button below opens
+                        // the file in BCW Player.
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return mine ? myProfile(act)
+                                    : memberProfile(act, userId,
+                                        name);
+                            }
+                        });
                     } else if (ApiClient.b(a, "expired")) {
                         screen.info("This file has expired. "
                             + "Please ask the sender to send "
@@ -5153,6 +5157,19 @@ public final class PublicScreens {
                     }
                 }
             });
+            if (Attachments.hasOpenButton(m)) {
+                android.widget.LinearLayout mediaBlock =
+                    new android.widget.LinearLayout(act);
+                mediaBlock.setOrientation(
+                    android.widget.LinearLayout.VERTICAL);
+                mediaBlock.addView(line, bodyLineParams(act));
+                Attachments.addOpenButton(act, screen,
+                    mediaBlock, m,
+                    "/api/chat/public/messages/"
+                        + ApiClient.enc(messageId)
+                        + "/attachment");
+                return mediaBlock;
+            }
             return line;
         }
         if (VoiceNote.isVoice(m)) {

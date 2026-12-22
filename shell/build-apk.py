@@ -33,8 +33,8 @@ OUT_DIR = HOME / "workspace/your_files"
 # see no update prompt at all. Version names may drift apart;
 # that is fine and expected.
 VERSIONS = {
-    "public": (62, "2.10.1"),
-    "admin": (62, "2.10.1"),
+    "public": (63, "2.10.2"),
+    "admin": (63, "2.10.2"),
 }
 
 APPS = {
@@ -593,8 +593,13 @@ def build(kind):
     ensure_vendor()
     ensure_webrtc()
     ensure_firebase()
-    ensure_media3()
-    ensure_libvlc()
+    # BCW Admin is light (owner decision 2026-12-22 night):
+    # no BCW Player, no Media3, no libVLC in Admin. Chat
+    # media uses the small check player in
+    # shell/src-admin/MediaPlayer.java.
+    if kind == "public":
+        ensure_media3()
+        ensure_libvlc()
     cfg = APPS[kind]
     VERSION_CODE, VERSION_NAME = VERSIONS[kind]
     work = Path(os.environ.get("BCW_BUILD_WORK",
@@ -604,7 +609,8 @@ def build(kind):
     work.mkdir(parents=True)
 
     firebase = prepare_firebase(work)
-    media3 = prepare_media3(work)
+    media3 = (prepare_media3(work) if kind == "public"
+              else {"jars": [], "res_dirs": [], "rules": []})
     # Guava (Media3) already contains ListenableFuture; the
     # Firebase listenablefuture-only jar would duplicate it.
     firebase["jars"] = [j for j in firebase["jars"]
@@ -643,8 +649,9 @@ def build(kind):
          "--java", gen_dir,
          "--extra-packages",
          "com.google.firebase.messaging:"
-         "com.google.android.gms.common:androidx.core:"
-         "androidx.media3.exoplayer",
+         "com.google.android.gms.common:androidx.core"
+         + (":androidx.media3.exoplayer"
+            if kind == "public" else ""),
          "--auto-add-overlay", "--no-version-vectors",
          "--min-sdk-version", "24", "--target-sdk-version", "35",
          "--version-code", str(VERSION_CODE), "--version-name", VERSION_NAME,
@@ -668,6 +675,10 @@ def build(kind):
     src_dir.mkdir(parents=True)
     java_files = []
     for src in sorted((SHELL / "src").glob("*.java")):
+        if kind == "admin" and src.name == "VlcEngine.java":
+            continue
+        if kind == "admin" and src.name == "MediaPlayer.java":
+            src = SHELL / "src-admin" / "MediaPlayer.java"
         text = src.read_text()
         text = text.replace("__PACKAGE__", cfg["package"])
         text = text.replace("__APP_KIND__", kind)
@@ -682,7 +693,9 @@ def build(kind):
     classes = work / "classes"; classes.mkdir()
     classpath = ":".join(str(j) for j in
                          [TESS_JAR, ORT_JAR, WEBRTC_JAR] + ARCHIVE_JARS
-                         + firebase["jars"] + media3["jars"] + [LIBVLC_JAR])
+                         + firebase["jars"] + media3["jars"]
+                         + ([LIBVLC_JAR] if kind == "public"
+                            else []))
     run([JAVA / "javac", "-source", "8", "-target", "8", "-g:none",
          "-bootclasspath", ANDROID_JAR,
          "-cp", classpath,
@@ -700,6 +713,8 @@ def build(kind):
     # coroutines artifacts (registrar keeps, Parcelable CREATORs,
     # ServiceLoader names, volatile fields, ...).
     consumer_rules = "\n".join(firebase["rules"] + media3["rules"])
+    vlc_keep = ("-keep class org.videolan.** { *; }"
+                if kind == "public" else "")
     rules.write_text(consumer_rules + f"""
 -keep class {pkg}.MainActivity {{ *; }}
 -keep class {pkg}.AdminNotify {{ *; }}
@@ -719,7 +734,7 @@ def build(kind):
 -keep class com.google.android.gms.common.api.GoogleApiActivity {{ *; }}
 -keep class org.webrtc.** {{ *; }}
 -keep class org.jni_zero.** {{ *; }}
--keep class org.videolan.** {{ *; }}
+{vlc_keep}
 -keepattributes *Annotation*
 -dontwarn **
 """)
@@ -727,7 +742,8 @@ def build(kind):
          "--lib", ANDROID_JAR, "--pg-conf", rules,
          "--output", dexdir, *class_files, TESS_JAR, ORT_JAR,
          WEBRTC_JAR, *ARCHIVE_JARS, *firebase["jars"],
-         *media3["jars"], LIBVLC_JAR])
+         *media3["jars"],
+         *([LIBVLC_JAR] if kind == "public" else [])])
 
     # PERMANENT native-name check (voice crash, Dec 2026): the
     # WebRTC native library looks classes up BY NAME at runtime
@@ -735,7 +751,7 @@ def build(kind):
     # joining crashed the whole app. Fail every build whose dex
     # does not contain these exact names.
     dex_bytes = b"".join(d.read_bytes() for d in sorted(dexdir.glob("*.dex")))
-    for required in (b"Lorg/jni_zero/JniZero;",
+    for required in ((b"Lorg/jni_zero/JniZero;",
                      b"Lorg/webrtc/PeerConnectionFactory;",
                      b"Lorg/webrtc/PeerConnection;",
                      b"Lorg/webrtc/JniHelper;",
@@ -764,9 +780,10 @@ def build(kind):
                      b"Lkotlinx/coroutines/android/AndroidDispatcherFactory;",
                      b"Lkotlinx/coroutines/android/AndroidExceptionPreHandler;",
                      b"onRegistered",
-                     b"Lorg/videolan/libvlc/LibVLC;",
-                     b"Lorg/videolan/libvlc/MediaPlayer;",
-                     b"firebase_messaging_installation_id_enabled"):
+                     b"firebase_messaging_installation_id_enabled")
+                    + ((b"Lorg/videolan/libvlc/LibVLC;",
+                        b"Lorg/videolan/libvlc/MediaPlayer;")
+                       if kind == "public" else ())):
         if required not in dex_bytes:
             raise SystemExit(
                 "NATIVE NAME CHECK FAILED: " + required.decode()
@@ -814,12 +831,14 @@ def build(kind):
             so = (VENDOR / "webrtc" / "jni" / abi
                   / "libjingle_peerconnection_so.so")
             z.write(so, f"lib/{abi}/{so.name}")
-        # BCW Player strong engine (libVLC) in BOTH apps.
-        for abi in ("arm64-v8a", "armeabi-v7a"):
-            for name in ("libvlc.so", "libvlcjni.so",
-                         "libc++_shared.so"):
-                so = LIBVLC_DIR / "jni" / abi / name
-                z.write(so, f"lib/{abi}/{name}")
+        # BCW Player strong engine (libVLC), public app
+        # only. Admin is light: no player engines.
+        if kind == "public":
+            for abi in ("arm64-v8a", "armeabi-v7a"):
+                for name in ("libvlc.so", "libvlcjni.so",
+                             "libc++_shared.so"):
+                    so = LIBVLC_DIR / "jni" / abi / name
+                    z.write(so, f"lib/{abi}/{name}")
         if kind == "public":
             for abi in ("arm64-v8a", "armeabi-v7a"):
                 for so in sorted((VENDOR / "tesseract" / "jni" / abi).glob("*.so")):
@@ -830,16 +849,17 @@ def build(kind):
                     z.write(so, f"lib/{abi}/{so.name}")
     with zipfile.ZipFile(final) as z:
         names = set(z.namelist())
-    for required in (
+    for required in ((
             "META-INF/services/"
             "kotlinx.coroutines.internal.MainDispatcherFactory",
             "META-INF/services/"
             "kotlinx.coroutines.CoroutineExceptionHandler",
             "lib/arm64-v8a/libdatastore_shared_counter.so",
             "lib/armeabi-v7a/libdatastore_shared_counter.so",
+            "classes.dex") + ((
             "lib/arm64-v8a/libvlc.so",
-            "lib/armeabi-v7a/libvlc.so",
-            "classes.dex"):
+            "lib/armeabi-v7a/libvlc.so")
+            if kind == "public" else ())):
         if required not in names:
             raise SystemExit(
                 "APK CONTENT CHECK FAILED: " + required

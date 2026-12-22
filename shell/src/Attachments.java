@@ -11,7 +11,10 @@ import android.os.Looper;
 import android.webkit.MimeTypeMap;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
+import android.view.View;
 import android.widget.Button;
+import android.widget.SeekBar;
+import android.widget.TextView;
 import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -114,25 +117,801 @@ public final class Attachments {
             return "Poll: " + ApiClient.s(a, "name")
                 + ". Tap to open the poll and vote";
         }
+        // Document-form files are recognised by their ACTUAL
+        // type (owner order 2026-12-22 night): a video sent
+        // as Document is announced as a video with its file
+        // name, an APK as an app package, a text file as
+        // text, and so on - never generic "Document" for
+        // everything.
+        ShareOpen.Kind actual = actualKind(message);
         String kindWord = "image".equals(kind) ? "Photo"
             : "video".equals(kind) ? "Video"
             : "audio".equals(kind) ? "Audio file"
-            : "app".equals(kind) ? "App file, APK"
-            : "document".equals(kind) ? "Document" : "File";
+            : actual == ShareOpen.Kind.VIDEO ? "Video"
+            : actual == ShareOpen.Kind.AUDIO ? "Audio file"
+            : actual == ShareOpen.Kind.IMAGE ? "Photo"
+            : actual == ShareOpen.Kind.PACKAGE
+                ? "App package"
+            : actual == ShareOpen.Kind.ARCHIVE ? "Archive"
+            : actual == ShareOpen.Kind.TEXT ? "Text file"
+            : actual == ShareOpen.Kind.DOCUMENT ? "Document"
+            : "File";
         long size = a.optLong("sizeBytes", 0);
         String sizeText = size >= 1024 * 1024
             ? String.format(java.util.Locale.ENGLISH, "%.1f MB",
                 size / (1024.0 * 1024.0))
             : Math.max(1, size / 1024) + " KB";
+        // Owner naming rule (2026-12-22 night): media sent
+        // through its category (Gallery/Audio) shows type
+        // and size only, never the phone filename; the
+        // sender's description is the caption after it.
+        // Filename shows only for Document-sent files.
+        boolean categoryMedia = "image".equals(kind)
+            || "video".equals(kind) || "audio".equals(kind);
+        if (categoryMedia) {
+            return kindWord + ", " + sizeText
+                + (ApiClient.b(a, "expired")
+                    ? ". This file has expired" : "");
+        }
         return kindWord + ": " + ApiClient.s(a, "name") + ", "
             + sizeText
             + (ApiClient.b(a, "expired")
                 ? ". This file has expired"
-                : "app".equals(kind)
+                : actual == ShareOpen.Kind.PACKAGE
                     ? ". Warning: an app file can harm your "
                         + "phone. Tap only if you trust the "
                         + "sender; nothing installs by itself"
                     : ". Tap to download");
+    }
+
+    /**
+     * "image" / "video" / "audio" only when sent through its
+     * category. A video sent as Document stays a document
+     * (filename shown), so it is not category media here.
+     */
+    public static String mediaKind(JSONObject message) {
+        JSONObject a = ApiClient.obj(message, "attachment");
+        String kind = ApiClient.s(a, "kind");
+        if ("image".equals(kind) || "video".equals(kind)
+                || "audio".equals(kind)) return kind;
+        return "";
+    }
+
+    /**
+     * The file's actual type, whatever form it was sent in.
+     * Category media keep their category; a Document-form
+     * file is recognised from its name and stored type, so
+     * it gets the right open action (owner order
+     * 2026-12-22 night).
+     */
+    public static ShareOpen.Kind actualKind(JSONObject message) {
+        JSONObject a = ApiClient.obj(message, "attachment");
+        String kind = ApiClient.s(a, "kind");
+        if ("image".equals(kind)) return ShareOpen.Kind.IMAGE;
+        if ("video".equals(kind)) return ShareOpen.Kind.VIDEO;
+        if ("audio".equals(kind)) return ShareOpen.Kind.AUDIO;
+        if ("app".equals(kind)) return ShareOpen.Kind.PACKAGE;
+        return ShareOpen.kindOf(ApiClient.s(a, "name"),
+            ApiClient.s(a, "mime"));
+    }
+
+    /** True when this message gets an open/play button under
+     *  it: every file attachment except contact/poll/expired. */
+    public static boolean hasOpenButton(JSONObject message) {
+        JSONObject a = ApiClient.obj(message, "attachment");
+        String kind = ApiClient.s(a, "kind");
+        return !kind.isEmpty() && !"contact".equals(kind)
+            && !"poll".equals(kind)
+            && !ApiClient.b(a, "expired");
+    }
+
+    /**
+     * Open/play button under a chat message (owner orders
+     * 2026-12-22 night), like Play under a voice message:
+     * image/video open directly in BCW Player; attached
+     * audio plays in place like a voice message, and
+     * holding its Play button shows the position slider
+     * first, with Open in Player as the next swipe;
+     * Document-form files are recognised by actual type -
+     * media to the Player, text/document to a choice of
+     * BCW document tools, packages to the Package
+     * Installer, archives to unzip. Filename is shown in
+     * the message line for Document-form files only.
+     * Returns true when controls were added.
+     */
+    // ---- auto download settings (owner order 2026-12-22
+    // night): separate On/Off per type in Settings > Auto
+    // download. Document-form media follow their recognised
+    // type; text/document/package/archive follow Document.
+    // Voice notes always auto-download, no option.
+    private static String autoKey(ShareOpen.Kind kind) {
+        return kind == ShareOpen.Kind.IMAGE ? "image"
+            : kind == ShareOpen.Kind.VIDEO ? "video"
+            : kind == ShareOpen.Kind.AUDIO ? "audio"
+            : "document";
+    }
+
+    public static boolean autoDownloadOn(MainActivity act,
+            ShareOpen.Kind kind) {
+        String pref = "bcw_autodl_" + autoKey(kind);
+        return !ApiClient.prefs(act).contains(pref)
+            || ApiClient.prefBool(act, pref);
+    }
+
+    /** Settings screen (shared AppSettings). */
+    public static Ui.Screen settingsScreen(
+            final MainActivity act) {
+        return AppSettings.screen(act);
+    }
+
+    /** Auto download On/Off rows for Settings. */
+    public static void addAutoDownloadRows(
+            final MainActivity act, final Ui.Screen screen) {
+        String[][] rows = {
+            {"image", "Images auto download"},
+            {"video", "Videos auto download"},
+            {"audio", "Audio auto download"},
+            {"document", "Documents auto download"},
+        };
+        for (final String[] row : rows) {
+            final String pref = "bcw_autodl_" + row[0];
+            final Button[] btn = new Button[1];
+            btn[0] = screen.button("", new Ui.Action() {
+                public void run() {
+                    boolean on = !ApiClient.prefs(act)
+                            .contains(pref)
+                        || ApiClient.prefBool(act, pref);
+                    ApiClient.prefs(act).edit()
+                        .putBoolean(pref, !on).apply();
+                    paintAutoButton(act, btn[0], row[1], pref);
+                    screen.announce(row[1] + " "
+                        + (!on ? "on." : "off."));
+                }
+            });
+            paintAutoButton(act, btn[0], row[1], pref);
+        }
+    }
+
+    private static void paintAutoButton(MainActivity act,
+            Button btn, String label, String pref) {
+        boolean on = !ApiClient.prefs(act).contains(pref)
+            || ApiClient.prefBool(act, pref);
+        String text = label + ", " + (on ? "On" : "Off");
+        btn.setText(text);
+        btn.setContentDescription(text + ". Tap to turn "
+            + (on ? "off." : "on."));
+    }
+
+    // ---- downloaded attachment cache (internal; voice
+    // notes keep their own cache) ----
+    private static final java.util.Set<String> downloading =
+        new java.util.HashSet<String>();
+    private static final java.util.Set<String> downloadFailed =
+        new java.util.HashSet<String>();
+
+    private static File cacheTarget(MainActivity act,
+            String path, String name) {
+        File dir = new File(act.getFilesDir(), "attach-cache");
+        if (!dir.exists()) dir.mkdirs();
+        String ext = ShareOpen.extensionOf(name);
+        return new File(dir,
+            Integer.toHexString((path + "|" + name).hashCode())
+            + (ext.isEmpty() ? ".file" : "." + ext));
+    }
+
+    private static File cachedFile(MainActivity act,
+            String path, String name) {
+        File f = cacheTarget(act, path, name);
+        if (f.exists() && f.length() > 0) return f;
+        // Earlier attached-audio cache location.
+        File old = new File(new File(act.getFilesDir(),
+            "attach-audio-cache"), f.getName());
+        if (old.exists() && old.length() > 0) return old;
+        return null;
+    }
+
+    private interface CacheCallback {
+        void onOk(File file);
+        void onError(String message);
+    }
+
+    private static void downloadToCache(final MainActivity act,
+            final String path, final String name, long size,
+            ApiClient.ProgressCallback progress,
+            final CacheCallback cb) {
+        File cached = cachedFile(act, path, name);
+        if (cached != null) { cb.onOk(cached); return; }
+        ApiClient.getBytes(act, path, size, progress,
+                new ApiClient.BytesCallback() {
+            public void onOk(final byte[] bytes) {
+                new Thread(new Runnable() {
+                    public void run() {
+                        try {
+                            File f = cacheTarget(act, path, name);
+                            FileOutputStream os =
+                                new FileOutputStream(f);
+                            os.write(bytes);
+                            os.close();
+                            downloadFailed.remove(path);
+                            act.runOnUiThread(new Runnable() {
+                                public void run() { cb.onOk(f); }
+                            });
+                        } catch (Exception e) {
+                            act.runOnUiThread(new Runnable() {
+                                public void run() {
+                                    cb.onError("The file could "
+                                        + "not be saved. Please "
+                                        + "try again.");
+                                }
+                            });
+                        }
+                    }
+                }, "bcw-attach-cache").start();
+            }
+            public void onError(ApiClient.ApiException e) {
+                downloadFailed.add(path);
+                cb.onError(e.getMessage());
+            }
+        });
+    }
+
+    /** Silent background download when auto download is On. */
+    private static void maybeAutoDownload(
+            final MainActivity act, final String path,
+            final String name, long size) {
+        if (cachedFile(act, path, name) != null
+                || downloading.contains(path)
+                || downloadFailed.contains(path)) return;
+        downloading.add(path);
+        downloadToCache(act, path, name, size, null,
+            new CacheCallback() {
+                public void onOk(File file) {
+                    downloading.remove(path);
+                }
+                public void onError(String message) {
+                    downloading.remove(path);
+                }
+            });
+    }
+
+    public static boolean addOpenButton(final MainActivity act,
+            final Ui.Screen screen,
+            final android.widget.LinearLayout block,
+            final JSONObject message, final String path) {
+        if (!hasOpenButton(message)) return false;
+        JSONObject a = ApiClient.obj(message, "attachment");
+        final String name = ApiClient.s(a, "name");
+        final String mime = ApiClient.s(a, "mime");
+        final long size = a.optLong("sizeBytes", 0);
+        final ShareOpen.Kind actual = actualKind(message);
+        if (autoDownloadOn(act, actual)) {
+            maybeAutoDownload(act, path, name, size);
+            addOpenControls(act, screen, block, message, path);
+            return true;
+        }
+        if (cachedFile(act, path, name) != null) {
+            addOpenControls(act, screen, block, message, path);
+            return true;
+        }
+        // Auto download Off for this type: Download button
+        // where Play/Open would be (owner order). Tapping
+        // announces downloading; the next swipe is the live
+        // percent progress, refreshing in place; when done
+        // the correct open/play button appears here.
+        String typeWord = actual == ShareOpen.Kind.IMAGE
+                ? "image"
+            : actual == ShareOpen.Kind.VIDEO ? "video"
+            : actual == ShareOpen.Kind.AUDIO ? "audio"
+            : "file";
+        final Button[] dlBtn = new Button[1];
+        final Ui.ProgressLine[] progress =
+            new Ui.ProgressLine[1];
+        dlBtn[0] = screen.buttonIn(block,
+            "Download " + typeWord, 0, new Ui.Action() {
+            public void run() {
+                dlBtn[0].setEnabled(false);
+                dlBtn[0].setText("Downloading " + typeWord);
+                screen.announce("Downloading " + typeWord
+                    + ". Swipe next for progress.");
+                if (progress[0] == null) {
+                    progress[0] = new Ui.ProgressLine(act,
+                        "Downloading " + typeWord);
+                    int at = block.indexOfChild(dlBtn[0]);
+                    block.addView(progress[0].box,
+                        at + 1, Ui.matchWrapParams(act, 4));
+                }
+                progress[0].setVisible(true);
+                progress[0].setPercent(0);
+                downloadToCache(act, path, name, size,
+                    new ApiClient.ProgressCallback() {
+                        public void onProgress(int percent) {
+                            if (progress[0] != null) {
+                                progress[0].setPercent(percent);
+                            }
+                        }
+                    }, new CacheCallback() {
+                        public void onOk(File file) {
+                            int at = block.indexOfChild(
+                                dlBtn[0]);
+                            block.removeView(dlBtn[0]);
+                            if (progress[0] != null) {
+                                block.removeView(
+                                    progress[0].box);
+                            }
+                            // New controls go where Download
+                            // was: build them in a holder,
+                            // then move into place.
+                            android.widget.LinearLayout holder =
+                                new android.widget.LinearLayout(
+                                    act);
+                            holder.setOrientation(
+                                android.widget.LinearLayout
+                                    .VERTICAL);
+                            addOpenControls(act, screen,
+                                holder, message, path);
+                            java.util.List<View> views =
+                                new java.util.ArrayList<View>();
+                            for (int i = 0;
+                                    i < holder.getChildCount();
+                                    i++) {
+                                views.add(holder.getChildAt(i));
+                            }
+                            holder.removeAllViews();
+                            for (int i = 0;
+                                    i < views.size(); i++) {
+                                block.addView(views.get(i),
+                                    at + i,
+                                    Ui.matchWrapParams(act, 4));
+                            }
+                            screen.announce("Downloaded. "
+                                + "The open button is here.");
+                            if (!views.isEmpty()) {
+                                Ui.focusForAccessibility(
+                                    views.get(0), 300);
+                            }
+                        }
+                        public void onError(String message) {
+                            dlBtn[0].setEnabled(true);
+                            dlBtn[0].setText("Download "
+                                + typeWord + " again");
+                            if (progress[0] != null) {
+                                progress[0].setVisible(false);
+                            }
+                            screen.err(message);
+                        }
+                    });
+            }
+        });
+        return true;
+    }
+
+    private static void addOpenControls(
+            final MainActivity act, final Ui.Screen screen,
+            android.widget.LinearLayout block,
+            JSONObject message, final String path) {
+        JSONObject a = ApiClient.obj(message, "attachment");
+        final String name = ApiClient.s(a, "name");
+        final String mime = ApiClient.s(a, "mime");
+        ShareOpen.Kind actual = actualKind(message);
+        if (actual == ShareOpen.Kind.AUDIO) {
+            addAudioButtons(act, screen, block, path, name,
+                mime);
+            return;
+        }
+        String label =
+            actual == ShareOpen.Kind.IMAGE ? "Open image"
+            : actual == ShareOpen.Kind.VIDEO ? "Play video"
+            : actual == ShareOpen.Kind.PACKAGE
+                ? "Open in Package Installer"
+            : actual == ShareOpen.Kind.ARCHIVE
+                ? "Unzip archive"
+            : actual == ShareOpen.Kind.TEXT
+                ? "Open text file, choose BCW tool"
+            : actual == ShareOpen.Kind.DOCUMENT
+                ? "Open document, choose BCW tool"
+            : "Download file";
+        screen.buttonIn(block, label, 0, new Ui.Action() {
+            public void run() {
+                downloadAndOpen(act, screen, path, name, mime);
+            }
+        });
+    }
+
+    // ---- attached audio: plays in place like a voice
+    // message (pause resumes, hold Play for the slider),
+    // with Open in Player after the slider (owner order
+    // 2026-12-22 night). One inline player at a time;
+    // starting a voice message stops this and the other
+    // way round.
+    private static android.media.MediaPlayer inlinePlayer;
+    private static Button inlineButton;
+    private static TextView inlineProgress;
+    private static SeekBar inlineSeek;
+    private static String inlinePath;
+    private static boolean inlinePaused;
+    private static long inlineDurationMs;
+    private static final java.util.Map<String, Long>
+        inlinePositions = new java.util.HashMap<String, Long>();
+    private static final java.util.Map<String, Long>
+        inlineDurations = new java.util.HashMap<String, Long>();
+    private static final Handler inlineHandler =
+        new Handler(Looper.getMainLooper());
+    private static Runnable inlineTick;
+
+    public static void stopInlineAudio() {
+        stopInlineAudio(false);
+    }
+
+    private static void stopInlineAudio(boolean finished) {
+        if (inlineTick != null) {
+            inlineHandler.removeCallbacks(inlineTick);
+            inlineTick = null;
+        }
+        if (inlinePlayer != null) {
+            if (inlinePath != null) {
+                if (finished) {
+                    inlinePositions.remove(inlinePath);
+                } else {
+                    try {
+                        inlinePositions.put(inlinePath,
+                            (long) inlinePlayer
+                                .getCurrentPosition());
+                    } catch (Exception ignored) {}
+                }
+            }
+            try { inlinePlayer.stop(); }
+            catch (Exception ignored) {}
+            try { inlinePlayer.release(); }
+            catch (Exception ignored) {}
+            inlinePlayer = null;
+        }
+        if (inlineButton != null) {
+            inlineButton.setText("Play audio");
+            inlineButton.setContentDescription(
+                "Play audio. Hold for position slider and "
+                + "Open in Player.");
+        }
+        if (inlineProgress != null && finished
+                && inlineDurationMs > 0) {
+            setInlineProgress(inlineProgress,
+                inlineDurationMs, inlineDurationMs);
+        }
+        inlineButton = null;
+        inlineProgress = null;
+        inlineSeek = null;
+        inlinePath = null;
+        inlinePaused = false;
+        inlineDurationMs = 0;
+    }
+
+    private static void setInlineProgress(TextView view,
+            long elapsedMs, long totalMs) {
+        String text = totalMs > 0
+            ? VoiceNote.clockText(elapsedMs) + " / "
+                + VoiceNote.clockText(totalMs) + ", "
+                + Math.round(elapsedMs * 100.0 / totalMs)
+                + " percent"
+            : "Audio position "
+                + VoiceNote.clockText(elapsedMs);
+        if (text.equals(view.getText().toString())) return;
+        view.setText(text);
+        view.setContentDescription(text);
+    }
+
+    private static File inlineCacheFile(MainActivity act,
+            String path, String name) {
+        File cached = cachedFile(act, path, name);
+        return cached != null ? cached
+            : cacheTarget(act, path, name);
+    }
+
+    private static long probeDuration(File file) {
+        android.media.MediaMetadataRetriever r =
+            new android.media.MediaMetadataRetriever();
+        try {
+            r.setDataSource(file.getAbsolutePath());
+            String d = r.extractMetadata(
+                android.media.MediaMetadataRetriever
+                    .METADATA_KEY_DURATION);
+            return d == null ? 0 : Long.parseLong(d);
+        } catch (Exception e) {
+            return 0;
+        } finally {
+            try { r.release(); } catch (Exception ignored) {}
+        }
+    }
+
+    private static void addAudioButtons(
+            final MainActivity act, final Ui.Screen screen,
+            android.widget.LinearLayout block,
+            final String path, final String name,
+            final String mime) {
+        final Button[] playBtn = new Button[1];
+        final TextView progress = Ui.lineText(act, "");
+        long savedPos = inlinePositions.containsKey(path)
+            ? inlinePositions.get(path) : 0;
+        long knownDur = inlineDurations.containsKey(path)
+            ? inlineDurations.get(path) : 0;
+        if (knownDur <= 0) {
+            File cached = inlineCacheFile(act, path, name);
+            if (cached.exists() && cached.length() > 0) {
+                knownDur = probeDuration(cached);
+                if (knownDur > 0) {
+                    inlineDurations.put(path, knownDur);
+                }
+            }
+        }
+        final long durationMs = knownDur;
+        setInlineProgress(progress, savedPos, durationMs);
+        final SeekBar seek = new SeekBar(act);
+        seek.setMax(1000);
+        seek.setProgress(durationMs > 0
+            ? (int) (savedPos * 1000 / durationMs) : 0);
+        seek.setContentDescription(
+            "Audio position slider. Swipe up or down to "
+            + "move forward or back. Swipe next for "
+            + "Open in Player.");
+        seek.setVisibility(View.GONE);
+        seek.setOnSeekBarChangeListener(
+            new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar bar,
+                    int value, boolean fromUser) {
+                if (!fromUser) return;
+                long total = inlineDurationMs > 0
+                        && path.equals(inlinePath)
+                    ? inlineDurationMs : durationMs;
+                if (total <= 0) return;
+                long target = total * value / 1000;
+                inlinePositions.put(path, target);
+                setInlineProgress(progress, target, total);
+                if (inlinePlayer != null
+                        && path.equals(inlinePath)) {
+                    try { inlinePlayer.seekTo((int) target); }
+                    catch (Exception ignored) {}
+                }
+            }
+            public void onStartTrackingTouch(SeekBar bar) {}
+            public void onStopTrackingTouch(SeekBar bar) {
+                screen.announce(progress.getText().toString());
+            }
+        });
+        final Button[] openBtn = new Button[1];
+        final Runnable showSeek = new Runnable() {
+            public void run() {
+                seek.setVisibility(View.VISIBLE);
+                if (openBtn[0] != null) {
+                    openBtn[0].setVisibility(View.VISIBLE);
+                }
+                long total = inlineDurationMs > 0
+                        && path.equals(inlinePath)
+                    ? inlineDurationMs : durationMs;
+                long pos = inlinePositions.containsKey(path)
+                    ? inlinePositions.get(path) : 0;
+                if (inlinePlayer != null
+                        && path.equals(inlinePath)) {
+                    try {
+                        pos = inlinePlayer.getCurrentPosition();
+                    } catch (Exception ignored) {}
+                }
+                if (total > 0) {
+                    seek.setProgress(
+                        (int) (pos * 1000 / total));
+                    setInlineProgress(progress, pos, total);
+                }
+                screen.announce("Audio slider. "
+                    + progress.getText().toString()
+                    + ". Swipe next for Open in Player.");
+                Ui.focusForAccessibility(seek, 300);
+            }
+        };
+        playBtn[0] = screen.buttonIn(block, "Play audio", 0,
+                new Ui.Action() {
+            public void run() {
+                if (inlineButton == playBtn[0]
+                        && inlinePlayer != null
+                        && !inlinePaused) {
+                    try {
+                        inlinePlayer.pause();
+                        inlinePositions.put(path, (long)
+                            inlinePlayer.getCurrentPosition());
+                    } catch (Exception ignored) {}
+                    inlinePaused = true;
+                    if (inlineTick != null) {
+                        inlineHandler
+                            .removeCallbacks(inlineTick);
+                        inlineTick = null;
+                    }
+                    playBtn[0].setText("Play audio");
+                    playBtn[0].setContentDescription(
+                        "Play audio. Hold for position "
+                        + "slider and Open in Player.");
+                    screen.announce("Audio paused at "
+                        + progress.getText().toString());
+                    return;
+                }
+                if (inlineButton == playBtn[0]
+                        && inlinePlayer != null
+                        && inlinePaused) {
+                    try { inlinePlayer.start(); }
+                    catch (Exception ignored) {}
+                    inlinePaused = false;
+                    playBtn[0].setText("Pause audio");
+                    playBtn[0].setContentDescription(
+                        "Pause audio");
+                    startInlineTick(inlinePlayer, progress,
+                        seek, inlineDurationMs);
+                    screen.announce("Playing audio.");
+                    return;
+                }
+                VoiceNote.stopPlaying();
+                stopInlineAudio();
+                File cached = inlineCacheFile(act, path, name);
+                if (cached.exists() && cached.length() > 0) {
+                    startInline(act, screen, playBtn[0],
+                        progress, seek, path, cached);
+                    return;
+                }
+                playBtn[0].setText("Loading");
+                playBtn[0].setContentDescription(
+                    "Loading audio");
+                screen.announce("Downloading audio.");
+                ApiClient.getBytes(act, path,
+                        new ApiClient.BytesCallback() {
+                    public void onOk(final byte[] bytes) {
+                        new Thread(new Runnable() {
+                            public void run() {
+                                try {
+                                    File f = inlineCacheFile(
+                                        act, path, name);
+                                    FileOutputStream os =
+                                        new FileOutputStream(f);
+                                    os.write(bytes);
+                                    os.close();
+                                } catch (Exception ignored) {}
+                                act.runOnUiThread(
+                                        new Runnable() {
+                                    public void run() {
+                                        File f =
+                                            inlineCacheFile(
+                                                act, path,
+                                                name);
+                                        if (f.exists()
+                                                && f.length()
+                                                    > 0) {
+                                            startInline(act,
+                                                screen,
+                                                playBtn[0],
+                                                progress,
+                                                seek, path, f);
+                                        } else {
+                                            playBtn[0].setText(
+                                                "Play audio");
+                                            screen.err("Audio "
+                                                + "could not "
+                                                + "play. Please "
+                                                + "try again.");
+                                        }
+                                    }
+                                });
+                            }
+                        }, "bcw-attach-audio").start();
+                    }
+                    public void onError(
+                            ApiClient.ApiException e) {
+                        playBtn[0].setText("Play audio");
+                        screen.err(e.getMessage());
+                    }
+                });
+            }
+        });
+        playBtn[0].setContentDescription(
+            "Play audio. Hold for position slider and "
+            + "Open in Player.");
+        View.OnLongClickListener hold =
+            new View.OnLongClickListener() {
+            public boolean onLongClick(View v) {
+                showSeek.run();
+                return true;
+            }
+        };
+        playBtn[0].setOnLongClickListener(hold);
+        progress.setOnLongClickListener(hold);
+        block.addView(progress, Ui.matchWrapParams(act, 4));
+        block.addView(seek, Ui.matchWrapParams(act, 4));
+        // Next swipe after the slider (owner order): opens
+        // this audio in BCW Player, like a video.
+        openBtn[0] = screen.buttonIn(block,
+            ApiClient.isAdmin() ? "Open in small player"
+                : "Open in Player",
+            0, new Ui.Action() {
+            public void run() {
+                stopInlineAudio();
+                downloadAndOpen(act, screen, path, name,
+                    mime);
+            }
+        });
+        openBtn[0].setVisibility(View.GONE);
+    }
+
+    private static void startInlineTick(
+            final android.media.MediaPlayer player,
+            final TextView progress, final SeekBar seek,
+            final long totalMs) {
+        if (inlineTick != null) {
+            inlineHandler.removeCallbacks(inlineTick);
+        }
+        inlineTick = new Runnable() {
+            public void run() {
+                if (inlinePlayer != player || inlinePaused) {
+                    return;
+                }
+                try {
+                    long pos = player.getCurrentPosition();
+                    setInlineProgress(progress, pos, totalMs);
+                    if (seek != null
+                            && seek.getVisibility()
+                                == View.VISIBLE
+                            && totalMs > 0) {
+                        seek.setProgress(
+                            (int) (pos * 1000 / totalMs));
+                    }
+                } catch (Exception ignored) {}
+                inlineHandler.postDelayed(this, 250);
+            }
+        };
+        inlineHandler.postDelayed(inlineTick, 250);
+    }
+
+    private static void startInline(final MainActivity act,
+            final Ui.Screen screen, final Button playBtn,
+            final TextView progress, final SeekBar seek,
+            final String path, File file) {
+        try {
+            final android.media.MediaPlayer player =
+                new android.media.MediaPlayer();
+            player.setDataSource(file.getAbsolutePath());
+            player.setOnCompletionListener(
+                new android.media.MediaPlayer
+                        .OnCompletionListener() {
+                    public void onCompletion(
+                            android.media.MediaPlayer mp) {
+                        if (inlinePlayer == player) {
+                            stopInlineAudio(true);
+                        }
+                        screen.announce("Audio finished.");
+                    }
+                });
+            player.prepare();
+            long total = player.getDuration();
+            if (total > 0) inlineDurations.put(path, total);
+            long resumeAt = inlinePositions.containsKey(path)
+                ? inlinePositions.get(path) : 0;
+            if (resumeAt > 0 && total > 0
+                    && resumeAt < total) {
+                try { player.seekTo((int) resumeAt); }
+                catch (Exception ignored) { resumeAt = 0; }
+            } else {
+                resumeAt = 0;
+            }
+            player.start();
+            inlinePlayer = player;
+            inlineButton = playBtn;
+            inlineProgress = progress;
+            inlineSeek = seek;
+            inlinePath = path;
+            inlinePaused = false;
+            inlineDurationMs = total;
+            playBtn.setText("Pause audio");
+            playBtn.setContentDescription("Pause audio");
+            setInlineProgress(progress, resumeAt, total);
+            screen.announce("Playing audio.");
+            startInlineTick(player, progress, seek, total);
+        } catch (Exception e) {
+            stopInlineAudio();
+            playBtn.setText("Play audio");
+            screen.err("Audio could not play here. Hold "
+                + "Play audio and choose Open in Player.");
+        }
     }
 
     public static boolean hasAttachment(JSONObject message) {
@@ -191,8 +970,8 @@ public final class Attachments {
         });
         btn.setContentDescription("Attach. To add a caption, "
             + "write it in the message box first, then tap "
-            + "Attach and choose the file. With no caption, "
-            + "the file keeps its phone name.");
+            + "Attach and choose the file. The caption is "
+            + "shown with the file.");
         return btn;
     }
 
@@ -269,7 +1048,7 @@ public final class Attachments {
                                 // No persistent Sent line above
                                 // the edit box (owner order
                                 // 2026-12-22); announce only.
-                                screen.announce("File sent.");
+                                SentSound.playSentThenAnnounce(act, screen, "File sent.");
                                 if (sent != null) {
                                     sent.onSent(ApiClient.obj(
                                         data, "message"));
@@ -405,7 +1184,7 @@ public final class Attachments {
                         "caption", cap == null ? "" : cap.trim()),
                     new ApiClient.Callback() {
                         public void onOk(JSONObject data) {
-                            screen.announce("Contact sent.");
+                            SentSound.playSentThenAnnounce(act, screen, "Contact sent.");
                             if (sent != null) {
                                 sent.onSent(ApiClient.obj(data,
                                     "message"));
@@ -477,10 +1256,8 @@ public final class Attachments {
     public static void downloadAndOpen(final MainActivity act,
             final Ui.Screen screen, final String path,
             final String fileName, final String mime) {
-        if ((fileName != null && fileName.toLowerCase(
-                java.util.Locale.US).endsWith(".apk"))
-                || "application/vnd.android.package-archive"
-                    .equals(mime)) {
+        if (ShareOpen.kindOf(fileName, mime)
+                == ShareOpen.Kind.PACKAGE) {
             ChatOptions.confirmDelete(act,
                 "Warning: app file",
                 fileName + " is an Android app file. An app "
@@ -502,72 +1279,118 @@ public final class Attachments {
     }
 
     private static void downloadNow(final MainActivity act,
-            final Ui.Screen screen, String path,
+            final Ui.Screen screen, final String path,
             final String fileName, final String mime) {
-        screen.info("Downloading " + fileName + ". Please wait.");
-        ApiClient.getBytes(act, path,
-            new ApiClient.BytesCallback() {
-                public void onOk(final byte[] bytes) {
+        File cached = cachedFile(act, path, fileName);
+        if (cached != null) {
+            openSaved(act, screen, Uri.fromFile(cached),
+                fileName, mime);
+            return;
+        }
+        screen.announce("Downloading. Please wait.");
+        final Ui.ProgressLine progress =
+            screen.progressLine("Downloading file");
+        downloadToCache(act, path, fileName, 0,
+            new ApiClient.ProgressCallback() {
+                public void onProgress(int percent) {
+                    progress.setPercent(percent);
+                }
+            }, new CacheCallback() {
+                public void onOk(final File file) {
+                    progress.setPercent(100);
+                    // Also keep a copy in Downloads, as
+                    // before, then open it.
                     new Thread(new Runnable() {
                         public void run() {
+                            Uri uri = Uri.fromFile(file);
                             try {
-                                final Uri uri = saveToDownloads(
-                                    act, fileName, mime, bytes);
-                                act.runOnUiThread(new Runnable() {
-                                    public void run() {
-                                        screen.ok("Saved to "
-                                            + "Downloads: "
-                                            + fileName);
-                                        openSaved(act, screen, uri,
-                                            mime);
-                                    }
-                                });
-                            } catch (final Exception e) {
-                                act.runOnUiThread(new Runnable() {
-                                    public void run() {
-                                        screen.err("The file "
-                                            + "could not be saved. "
-                                            + "Please try again.");
-                                    }
-                                });
-                            }
+                                byte[] bytes = java.nio.file.Files
+                                    .readAllBytes(file.toPath());
+                                uri = saveToDownloads(act,
+                                    fileName, mime, bytes);
+                            } catch (Exception ignored) {}
+                            final Uri openUri = uri;
+                            act.runOnUiThread(new Runnable() {
+                                public void run() {
+                                    progress.setVisible(false);
+                                    openSaved(act, screen,
+                                        openUri, fileName,
+                                        mime);
+                                }
+                            });
                         }
                     }, "bcw-attach-save").start();
                 }
-                public void onError(ApiClient.ApiException e) {
-                    screen.err(e.getMessage());
+                public void onError(String message) {
+                    progress.setVisible(false);
+                    screen.err(message);
                 }
             });
     }
 
     private static void openSaved(MainActivity act,
-            Ui.Screen screen, Uri uri, String mime) {
-        // A Document can be any file type: work out the real
-        // type from the name when the stored type is generic,
-        // and when even that fails let the phone ask which app
-        // should open it (chooser over */*).
+            Ui.Screen screen, Uri uri, String fileName,
+            String mime) {
+        // Recognised by actual type, whatever form it was
+        // sent in (owner order 2026-12-22 night): media to
+        // BCW Player, document/text to a choice of the BCW
+        // document tools that are On for this member
+        // (Document Reader stays Off while it is Off),
+        // packages to the Package Installer, archives to
+        // unzip. Anything else, or a type whose BCW tool
+        // is not open for this member, goes to the phone's
+        // own chooser; the file is already in Downloads.
+        ShareOpen.Kind kind = ShareOpen.kindOf(fileName, mime);
+        switch (kind) {
+            case AUDIO:
+            case VIDEO:
+            case IMAGE:
+                MediaPlayer.open(act, uri, fileName);
+                return;
+            case PACKAGE:
+                if (FeatureStates.isOn(act,
+                        FeatureStates.PACKAGE_INSTALLER)) {
+                    PackageInstaller.openDetail(act, uri,
+                        fileName, null);
+                    return;
+                }
+                break;
+            case ARCHIVE:
+                if (FeatureStates.isOn(act,
+                        "tool:file-manager")) {
+                    ArchiveTools.openUnzipScreen(act, uri,
+                        fileName);
+                    return;
+                }
+                break;
+            case DOCUMENT:
+            case TEXT:
+                if (!ShareOpen.applicableActions(act, fileName,
+                        mime, false).isEmpty()) {
+                    ShareOpen.directOpen(act, uri, fileName,
+                        mime);
+                    return;
+                }
+                break;
+            default:
+                break;
+        }
         String type = mime == null ? "" : mime.trim();
         if (type.isEmpty()
                 || "application/octet-stream".equals(type)) {
-            String name = uri.getLastPathSegment();
-            String ext = name == null ? ""
-                : MimeTypeMap.getFileExtensionFromUrl(name);
-            String guessed = ext == null || ext.isEmpty() ? null
+            String ext = ShareOpen.extensionOf(fileName);
+            String guessed = ext.isEmpty() ? null
                 : MimeTypeMap.getSingleton()
-                    .getMimeTypeFromExtension(
-                        ext.toLowerCase(java.util.Locale.US));
+                    .getMimeTypeFromExtension(ext);
             type = guessed == null ? "*/*" : guessed;
         }
         try {
             Intent intent = new Intent(Intent.ACTION_VIEW);
             intent.setDataAndType(uri, type);
-            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            if ("*/*".equals(type)) {
-                act.startActivity(Intent.createChooser(intent,
-                    "Open file with"));
-            } else {
-                act.startActivity(intent);
-            }
+            intent.addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            act.startActivity(Intent.createChooser(intent,
+                "Open file with"));
         } catch (Exception e) {
             screen.info("The file is saved in Downloads. "
                 + "Open it from your Files app.");

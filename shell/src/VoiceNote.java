@@ -15,6 +15,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.SeekBar;
 import android.widget.TextView;
 import java.io.File;
 import java.io.FileInputStream;
@@ -1353,7 +1354,16 @@ public final class VoiceNote {
     private static MediaPlayer playingPlayer;
     private static Button playingButton;
     private static TextView playingProgress;
+    private static SeekBar playingSeek;
+    private static String playingPath;
+    private static boolean playingPaused;
     private static long playingDurationMs;
+    // Paused position per voice message (owner order
+    // 2026-12-22: pause then Play resumes where it paused,
+    // never from the start). Finished messages clear theirs.
+    private static final java.util.Map<String, Long>
+        pausedPositions =
+        new java.util.HashMap<String, Long>();
     private static final Handler playHandler =
         new Handler(Looper.getMainLooper());
     private static Runnable playTick;
@@ -1370,6 +1380,17 @@ public final class VoiceNote {
             playTick = null;
         }
         if (playingPlayer != null) {
+            if (playingPath != null) {
+                if (finished) {
+                    pausedPositions.remove(playingPath);
+                } else {
+                    try {
+                        pausedPositions.put(playingPath,
+                            (long) playingPlayer
+                                .getCurrentPosition());
+                    } catch (Exception ignored) {}
+                }
+            }
             try { playingPlayer.stop(); } catch (Exception ignored) {}
             try { playingPlayer.release(); } catch (Exception ignored) {}
             playingPlayer = null;
@@ -1384,7 +1405,37 @@ public final class VoiceNote {
         }
         playingButton = null;
         playingProgress = null;
+        playingSeek = null;
+        playingPath = null;
+        playingPaused = false;
         playingDurationMs = 0;
+    }
+
+    /** Pause the playing message, keeping its exact position. */
+    private static void pausePlaying() {
+        if (playingPlayer == null || playingPaused) return;
+        try {
+            playingPlayer.pause();
+            if (playingPath != null) {
+                pausedPositions.put(playingPath,
+                    (long) playingPlayer.getCurrentPosition());
+            }
+        } catch (Exception ignored) {}
+        playingPaused = true;
+        if (playTick != null) {
+            playHandler.removeCallbacks(playTick);
+            playTick = null;
+        }
+        if (playingButton != null) {
+            playingButton.setText("Play");
+            playingButton.setContentDescription("Play");
+        }
+        if (playingProgress != null) {
+            long pos = pausedPositions.containsKey(playingPath)
+                ? pausedPositions.get(playingPath) : 0;
+            setProgressText(playingProgress, pos,
+                playingDurationMs);
+        }
     }
 
     /** "0:07" / "1:02:03" clock for the progress line. */
@@ -1412,6 +1463,29 @@ public final class VoiceNote {
         if (text.equals(view.getText().toString())) return;
         view.setText(text);
         view.setContentDescription(text);
+    }
+
+    private static void startTick(final MediaPlayer player,
+            final TextView progress, final SeekBar seek,
+            final long totalMs) {
+        if (playTick != null) playHandler.removeCallbacks(playTick);
+        playTick = new Runnable() {
+            public void run() {
+                if (playingPlayer != player || playingPaused) return;
+                try {
+                    long pos = player.getCurrentPosition();
+                    setProgressText(progress, pos, totalMs);
+                    if (seek != null
+                            && seek.getVisibility() == View.VISIBLE
+                            && totalMs > 0) {
+                        seek.setProgress((int) (pos * 1000
+                            / totalMs));
+                    }
+                } catch (Exception ignored) {}
+                playHandler.postDelayed(this, 250);
+            }
+        };
+        playHandler.postDelayed(playTick, 250);
     }
 
     /**
@@ -1448,21 +1522,91 @@ public final class VoiceNote {
         maybeAskBatteryExemption(act, screen);
         final Button[] playBtn = new Button[1];
         final TextView progress = Ui.lineText(act, "");
-        setProgressText(progress, 0, durationMs);
+        long savedPos = pausedPositions.containsKey(audioPath)
+            ? pausedPositions.get(audioPath) : 0;
+        setProgressText(progress, savedPos, durationMs);
+        // Seek slider, hidden until the member holds Play or
+        // the duration line (owner order 2026-12-22).
+        final SeekBar seek = new SeekBar(act);
+        seek.setMax(1000);
+        seek.setProgress(durationMs > 0
+            ? (int) (savedPos * 1000 / durationMs) : 0);
+        seek.setContentDescription(
+            "Voice message position slider. "
+            + "Swipe up or down to move forward or back.");
+        seek.setVisibility(View.GONE);
+        seek.setOnSeekBarChangeListener(
+            new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar bar,
+                    int value, boolean fromUser) {
+                if (!fromUser) return;
+                long total = playingDurationMs > 0
+                    ? playingDurationMs : durationMs;
+                if (total <= 0) return;
+                long target = total * value / 1000;
+                pausedPositions.put(audioPath, target);
+                setProgressText(progress, target, total);
+                if (playingPlayer != null
+                        && audioPath.equals(playingPath)) {
+                    try { playingPlayer.seekTo((int) target); }
+                    catch (Exception ignored) {}
+                }
+            }
+            public void onStartTrackingTouch(SeekBar bar) {}
+            public void onStopTrackingTouch(SeekBar bar) {
+                screen.announce(progress.getText().toString());
+            }
+        });
+        final Runnable showSeek = new Runnable() {
+            public void run() {
+                seek.setVisibility(View.VISIBLE);
+                long total = playingDurationMs > 0
+                    ? playingDurationMs : durationMs;
+                long pos = pausedPositions.containsKey(audioPath)
+                    ? pausedPositions.get(audioPath) : 0;
+                if (playingPlayer != null
+                        && audioPath.equals(playingPath)) {
+                    try { pos = playingPlayer.getCurrentPosition(); }
+                    catch (Exception ignored) {}
+                }
+                if (total > 0) {
+                    seek.setProgress((int) (pos * 1000 / total));
+                    setProgressText(progress, pos, total);
+                }
+                screen.announce("Voice message slider. "
+                    + progress.getText().toString());
+                Ui.focusForAccessibility(seek, 300);
+            }
+        };
         playBtn[0] = screen.buttonIn(block, "Play", 0,
                 new Ui.Action() {
             public void run() {
-                if (playingButton == playBtn[0]) {
-                    stopPlaying();
-                    screen.announce("Voice message stopped.");
+                if (playingButton == playBtn[0]
+                        && playingPlayer != null && !playingPaused) {
+                    pausePlaying();
+                    screen.announce("Voice message paused at "
+                        + progress.getText().toString());
+                    return;
+                }
+                if (playingButton == playBtn[0]
+                        && playingPlayer != null && playingPaused) {
+                    try { playingPlayer.start(); }
+                    catch (Exception ignored) {}
+                    playingPaused = false;
+                    playBtn[0].setText("Pause");
+                    playBtn[0].setContentDescription("Pause");
+                    startTick(playingPlayer, progress, seek,
+                        playingDurationMs);
+                    screen.announce("Playing " + label + ".");
                     return;
                 }
                 stopPlaying();
+                Attachments.stopInlineAudio();
                 File cached = cacheFile(act, audioPath);
                 if (cached.exists() && cached.length() > 0) {
                     startPlayback(act, screen, playBtn[0],
-                        progress, label, cached, durationMs,
-                        onPlayed);
+                        progress, seek, label, audioPath, cached,
+                        durationMs, onPlayed);
                     return;
                 }
                 // Not downloaded yet (offline earlier, or just
@@ -1499,7 +1643,8 @@ public final class VoiceNote {
                                             startPlayback(act,
                                                 screen,
                                                 playBtn[0],
-                                                progress, label,
+                                                progress, seek,
+                                                label, audioPath,
                                                 file, durationMs,
                                                 onPlayed);
                                         } else {
@@ -1527,7 +1672,22 @@ public final class VoiceNote {
             }
         });
         playBtn[0].setContentDescription("Play");
+        playBtn[0].setOnLongClickListener(
+            new View.OnLongClickListener() {
+            public boolean onLongClick(View v) {
+                showSeek.run();
+                return true;
+            }
+        });
+        progress.setOnLongClickListener(
+            new View.OnLongClickListener() {
+            public boolean onLongClick(View v) {
+                showSeek.run();
+                return true;
+            }
+        });
         block.addView(progress, Ui.matchWrapParams(act, 4));
+        block.addView(seek, Ui.matchWrapParams(act, 4));
     }
 
     private static void resetPlayButton(Button btn) {
@@ -1537,7 +1697,8 @@ public final class VoiceNote {
 
     private static void startPlayback(final MainActivity act,
             final Ui.Screen screen, final Button playBtn,
-            final TextView progress, final String label,
+            final TextView progress, final SeekBar seek,
+            final String label, final String audioPath,
             File file, final long knownDurationMs,
             final Runnable onPlayed) {
         try {
@@ -1557,27 +1718,29 @@ public final class VoiceNote {
             long total = player.getDuration();
             if (total <= 0) total = knownDurationMs;
             final long totalMs = total;
+            long resumeAt = pausedPositions.containsKey(audioPath)
+                ? pausedPositions.get(audioPath) : 0;
+            if (resumeAt > 0 && totalMs > 0
+                    && resumeAt < totalMs) {
+                try { player.seekTo((int) resumeAt); }
+                catch (Exception ignored) { resumeAt = 0; }
+            } else {
+                resumeAt = 0;
+            }
             player.start();
             playingPlayer = player;
             playingButton = playBtn;
             playingProgress = progress;
+            playingSeek = seek;
+            playingPath = audioPath;
+            playingPaused = false;
             playingDurationMs = totalMs;
-            playBtn.setText("Stop");
-            playBtn.setContentDescription("Stop");
-            setProgressText(progress, 0, totalMs);
+            playBtn.setText("Pause");
+            playBtn.setContentDescription("Pause");
+            setProgressText(progress, resumeAt, totalMs);
             if (onPlayed != null) onPlayed.run();
             screen.announce("Playing " + label + ".");
-            playTick = new Runnable() {
-                public void run() {
-                    if (playingPlayer != player) return;
-                    try {
-                        setProgressText(progress,
-                            player.getCurrentPosition(), totalMs);
-                    } catch (Exception ignored) {}
-                    playHandler.postDelayed(this, 250);
-                }
-            };
-            playHandler.postDelayed(playTick, 250);
+            startTick(player, progress, seek, totalMs);
         } catch (Exception e) {
             stopPlaying();
             resetPlayButton(playBtn);

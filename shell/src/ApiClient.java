@@ -390,6 +390,14 @@ public final class ApiClient {
      * A refresh error after a cached copy is silent, except 401
      * (session gone/blocked), which always reaches the screen.
      */
+    // In-flight GETs by path: at app open the same request
+    // (e.g. /api/settings) was sent twice at once, slowing
+    // Home. Identical concurrent GETs now share one request;
+    // every caller still gets its own callback.
+    private static final java.util.Map<String,
+        java.util.List<Callback>> inFlightGets =
+        new ConcurrentHashMap<String, java.util.List<Callback>>();
+
     public static void get(final MainActivity act, final String path,
                            boolean auth, final Callback cb) {
         final JSONObject hit = (diskCacheable(path)
@@ -410,15 +418,52 @@ public final class ApiClient {
                 }
             });
         }
+        final String flightKey = path + "|" + auth;
+        synchronized (inFlightGets) {
+            java.util.List<Callback> waiting =
+                inFlightGets.get(flightKey);
+            if (waiting != null) {
+                waiting.add(new Callback() {
+                    public void onOk(JSONObject data) {
+                        if (hitRaw == null
+                                || !hitRaw.equals(data.toString())) {
+                            cb.onOk(data);
+                        }
+                    }
+                    public void onError(ApiException e) {
+                        if (hit == null || e.status == 401) {
+                            cb.onError(e);
+                        }
+                    }
+                });
+                return;
+            }
+            inFlightGets.put(flightKey,
+                new java.util.ArrayList<Callback>());
+        }
         call(act, "GET", path, null, auth, new Callback() {
             public void onOk(JSONObject data) {
                 storeCache(act, path, data);
+                java.util.List<Callback> waiting;
+                synchronized (inFlightGets) {
+                    waiting = inFlightGets.remove(flightKey);
+                }
                 if (hitRaw == null || !hitRaw.equals(data.toString())) {
                     cb.onOk(data);
                 }
+                if (waiting != null) {
+                    for (Callback w : waiting) w.onOk(data);
+                }
             }
             public void onError(ApiException e) {
+                java.util.List<Callback> waiting;
+                synchronized (inFlightGets) {
+                    waiting = inFlightGets.remove(flightKey);
+                }
                 if (hit == null || e.status == 401) cb.onError(e);
+                if (waiting != null) {
+                    for (Callback w : waiting) w.onError(e);
+                }
             }
         });
     }
@@ -441,9 +486,20 @@ public final class ApiClient {
         void onOk(byte[] bytes);
         void onError(ApiException e);
     }
+    public interface ProgressCallback {
+        void onProgress(int percent);
+    }
     /** Authenticated raw file download (chat attachments). */
     public static void getBytes(final MainActivity act,
             final String path, final BytesCallback cb) {
+        getBytes(act, path, 0, null, cb);
+    }
+    /** Same, reporting live percent (content length when the
+     *  server sends it, else the caller's known size). */
+    public static void getBytes(final MainActivity act,
+            final String path, final long knownSize,
+            final ProgressCallback progress,
+            final BytesCallback cb) {
         new Thread(new Runnable() { public void run() {
             HttpURLConnection c = null;
             try {
@@ -479,11 +535,32 @@ public final class ApiClient {
                         null);
                 }
                 InputStream in = c.getInputStream();
+                final long total = c.getContentLengthLong() > 0
+                    ? c.getContentLengthLong() : knownSize;
                 ByteArrayOutputStream out =
                     new ByteArrayOutputStream();
                 byte[] buf = new byte[16384];
                 int n;
-                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                long read = 0;
+                int lastPct = -1;
+                while ((n = in.read(buf)) > 0) {
+                    out.write(buf, 0, n);
+                    read += n;
+                    if (progress != null && total > 0) {
+                        final int pct = (int) Math.min(100,
+                            read * 100 / total);
+                        if (pct != lastPct) {
+                            lastPct = pct;
+                            act.runOnUiThread(new Runnable() {
+                                public void run() {
+                                    if (!act.isFinishing()) {
+                                        progress.onProgress(pct);
+                                    }
+                                }
+                            });
+                        }
+                    }
+                }
                 in.close();
                 final byte[] bytes = out.toByteArray();
                 act.runOnUiThread(new Runnable() {

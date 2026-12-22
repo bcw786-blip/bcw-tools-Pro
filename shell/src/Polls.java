@@ -196,85 +196,9 @@ public final class Polls {
         screen.hint("All polls here, newest first, so a poll "
             + "is not lost when the chat fills up. Tap a poll "
             + "to open it, vote and hear the results.");
-        // Poll notifications, each event its own On/Off
-        // (owner 2026-12-21): new poll, someone voted (who
-        // voted, whose poll, in the notification shade only -
-        // the name is never announced aloud in the app), and
-        // poll ended. Each plays its own final BCW sound like
-        // a notification bell.
-        screen.subheading("Poll notifications");
-        final String[][] pollEvents = {
-            {"created", "pollCreated",
-                "New poll notifications"},
-            {"vote", "pollVote",
-                "Vote notifications, who voted on whose poll"},
-            {"ended", "pollEnded", "Poll ended notifications"},
-        };
-        final boolean[][] pollNotif = new boolean[3][1];
-        final Button[][] notifBtn = new Button[3][1];
-        for (int i = 0; i < pollEvents.length; i++) {
-            final int idx = i;
-            final String event = pollEvents[i][0];
-            final String serverKey = pollEvents[i][1];
-            final String label = pollEvents[i][2];
-            pollNotif[idx][0] =
-                BcwNotifications.pollEventOn(act, event);
-            notifBtn[idx][0] = screen.button(
-                pollNotifLabel(label, pollNotif[idx][0]),
-                new Ui.Action() {
-                    public void run() {
-                        pollNotif[idx][0] = !pollNotif[idx][0];
-                        ApiClient.prefs(act).edit().putBoolean(
-                            BcwNotifications.pollPrefKey(event),
-                            pollNotif[idx][0]).apply();
-                        Ui.relabel(notifBtn[idx][0],
-                            pollNotifLabel(label,
-                                pollNotif[idx][0]));
-                        JSONObject body = new JSONObject();
-                        try {
-                            body.put(serverKey, pollNotif[idx][0]);
-                        } catch (Exception ignored) {}
-                        ApiClient.post(act,
-                            "/api/push/preferences", body,
-                            new ApiClient.Callback() {
-                                public void onOk(JSONObject data) {
-                                    screen.announce(label
-                                        + (pollNotif[idx][0]
-                                            ? " on." : " off."));
-                                }
-                                public void onError(
-                                        ApiClient.ApiException e) {
-                                    screen.err("Choice saved on "
-                                        + "this phone. It could "
-                                        + "not be saved on the "
-                                        + "server: "
-                                        + e.getMessage());
-                                }
-                            });
-                    }
-                });
-        }
-        ApiClient.get(act, "/api/push/preferences", true,
-            new ApiClient.Callback() {
-                public void onOk(JSONObject data) {
-                    JSONObject prefs =
-                        ApiClient.obj(data, "preferences");
-                    for (int i = 0; i < pollEvents.length; i++) {
-                        String serverKey = pollEvents[i][1];
-                        if (!prefs.has(serverKey)) continue;
-                        pollNotif[i][0] = prefs.optBoolean(
-                            serverKey, true);
-                        ApiClient.prefs(act).edit().putBoolean(
-                            BcwNotifications.pollPrefKey(
-                                pollEvents[i][0]),
-                            pollNotif[i][0]).apply();
-                        Ui.relabel(notifBtn[i][0],
-                            pollNotifLabel(pollEvents[i][2],
-                                pollNotif[i][0]));
-                    }
-                }
-                public void onError(ApiClient.ApiException e) {}
-            });
+        // Poll notification choices moved to Settings
+        // (owner order 2026-12-22 night), same saved
+        // choices there; no duplication here.
         final LinearLayout box = new LinearLayout(act);
         box.setOrientation(LinearLayout.VERTICAL);
         screen.add(box);

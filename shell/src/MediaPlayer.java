@@ -123,7 +123,10 @@ public final class MediaPlayer {
         return prefBool(ctx, "bcw_player_shuffle", false);
     }
     static boolean backgroundOn(Context ctx) {
-        return prefBool(ctx, "bcw_player_background", true);
+        // Default OFF (owner order 2026-12-22 night): Back
+        // stops audio and video unless the member turned
+        // Background playback On in Player Settings.
+        return prefBool(ctx, "bcw_player_background", false);
     }
     static String repeatMode(Context ctx) {
         String r = ApiClient.pref(ctx, "bcw_player_repeat");
@@ -247,6 +250,7 @@ public final class MediaPlayer {
         Button goToBtn;
         Button speedBtn;
         boolean optionsOpen;
+        View optionsReturnFocus;
         SeekBar brightnessBar;
         float brightness = -1f;
         Button hideBtn;
@@ -476,8 +480,7 @@ public final class MediaPlayer {
         }
         st.timeLine = screen.line(timeText(st));
         screen.hint("Long press Rewind or Forward to select jump "
-            + "time. Playback continues in the background if you "
-            + "leave this screen.");
+            + "time.");
         screen.placeStatus();
         screen.button("Stop and close player",
             android.R.drawable.ic_media_pause, new Ui.Action() {
@@ -486,6 +489,10 @@ public final class MediaPlayer {
                     act.navBack();
                     act.announceCurrent("Player stopped.");
                 }
+            });
+        screen.button("More player options",
+            android.R.drawable.ic_menu_more, new Ui.Action() {
+                public void run() { openMoreOptions(act, st); }
             });
         screen.button("Playlists",
             android.R.drawable.ic_menu_agenda, new Ui.Action() {
@@ -504,7 +511,7 @@ public final class MediaPlayer {
             new Ui.Action() {
                 public void run() { openGoToTime(act, st); }
             });
-        st.goToBtn.setText("Go");
+        st.goToBtn.setText("Go to time");
         st.rewindBtn = Ui.barButton(act,
             "Rewind " + jumpWords(jumpSeconds(act)),
             new Ui.Action() {
@@ -557,10 +564,6 @@ public final class MediaPlayer {
         bar.addView(transport, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT));
-        bar.addView(makeQueueRow(act, st, false),
-            new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
         screen.bottomBar = bar;
         screen.root.setOnTouchListener(new View.OnTouchListener() {
             public boolean onTouch(View v, MotionEvent event) {
@@ -954,6 +957,37 @@ public final class MediaPlayer {
                     + ". Length " + fmtClock(st.durationMs)
                     + ", position "
                     + fmtClock(positionMs(st)) + ".");
+                screen.button("Add to playlist, " + st.name,
+                    android.R.drawable.ic_menu_add,
+                    new Ui.Action() {
+                        public void run() {
+                            java.util.List<Playlists.Entry> one =
+                                new java.util.ArrayList<
+                                    Playlists.Entry>();
+                            one.add(new Playlists.Entry(
+                                st.uri, st.name));
+                            Playlists.openAdd(act, one, st.name);
+                        }
+                    });
+                if (hasQueue(st)) {
+                    screen.button("Save playlist",
+                        android.R.drawable.ic_menu_save,
+                        new Ui.Action() {
+                            public void run() {
+                                Playlists.openAdd(act, st.queue,
+                                    st.queueLabel.isEmpty()
+                                        ? "this playlist"
+                                        : st.queueLabel);
+                            }
+                        });
+                }
+                screen.button("Audio and subtitle tracks",
+                    android.R.drawable.ic_menu_agenda,
+                    new Ui.Action() {
+                        public void run() {
+                            openTracks(act, st);
+                        }
+                    });
                 screen.subheading("A-B repeat");
                 screen.button(st.abStart < 0
                         ? "Set A point here"
@@ -1198,7 +1232,11 @@ public final class MediaPlayer {
         addToggle(act, screen, "Shuffle",
             "bcw_player_shuffle", false);
         addToggle(act, screen, "Background playback",
-            "bcw_player_background", true);
+            "bcw_player_background", false);
+        screen.hint("Background playback is Off by default. "
+            + "With it Off, Back stops the audio or video. "
+            + "Turn it On only if you want playback to "
+            + "continue after leaving the player.");
         screen.subheading("Repeat");
         String[][] repeats = {{"off", "Repeat off"},
             {"one", "Repeat one file"},
@@ -2324,7 +2362,7 @@ public final class MediaPlayer {
                 final EditText millis = numberField(screen,
                     "Milliseconds", position % 1000);
                 screen.placeStatus();
-                screen.button("Go", new Ui.Action() {
+                screen.button("Go to this time", new Ui.Action() {
                     public void run() {
                         long total = fieldValue(hours) * 3600000L
                             + fieldValue(minutes) * 60000L
@@ -2829,11 +2867,67 @@ public final class MediaPlayer {
      *  stays visible around the panel; never a full opaque
      *  screen, never pause/hide leaving only audio. Audio
      *  mode keeps ordinary screens. */
+    /** Focus the first real control of an options screen:
+     *  the selected/current option when there is one (swipe
+     *  both ways from it), else the first field, else the
+     *  first button. Owner order 2026-12-22 night: focus
+     *  must land inside the opened controls, never hunt. */
+    private static void focusFirstOption(Ui.Screen screen) {
+        java.util.List<View> controls =
+            new java.util.ArrayList<View>();
+        collectControls(screen.root, screen, controls);
+        View target = null;
+        for (View v : controls) {
+            String label = v instanceof Button
+                ? String.valueOf(((Button) v).getText()) : "";
+            if (label.contains(", selected")
+                    || label.contains(", current")) {
+                target = v;
+                break;
+            }
+        }
+        if (target == null) {
+            for (View v : controls) {
+                if (v instanceof EditText) { target = v; break; }
+            }
+        }
+        if (target == null && !controls.isEmpty()) {
+            target = controls.get(0);
+        }
+        if (target != null) {
+            Ui.focusForAccessibility(target, 400);
+        }
+    }
+
+    private static void collectControls(View view,
+            Ui.Screen screen, java.util.List<View> out) {
+        if (view == null || view == screen.topBackButton) return;
+        if (view instanceof Button || view instanceof EditText) {
+            String label = view instanceof Button
+                ? String.valueOf(((Button) view).getText())
+                    .trim() : "";
+            if (!label.equals("Back")) out.add(view);
+            return;
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                collectControls(group.getChildAt(i), screen, out);
+            }
+        }
+    }
+
     private static void showOptions(final MainActivity act,
             final State st, Ui.Factory factory) {
+        View focused = findAccessibilityFocused(
+            st.video ? st.controlsOverlay
+                : (st.screen == null ? null : st.screen.root));
+        if (focused != null) st.optionsReturnFocus = focused;
         if (!st.video || st.videoFrame == null) {
             optionsOpened(st);
-            act.navShow(factory);
+            Ui.Screen screen = factory.create();
+            act.navShowScreen(screen);
+            focusFirstOption(screen);
             return;
         }
         closeOptionsOverlay(st, false);
@@ -2871,6 +2965,7 @@ public final class MediaPlayer {
             st.controlsOverlay.setVisibility(View.VISIBLE);
         }
         setImmersive(act, false);
+        focusFirstOption(screen);
     }
 
     /** Back/select while a video options panel is open closes
@@ -2897,8 +2992,10 @@ public final class MediaPlayer {
         st.optionsOpen = false;
         if (restartTimer && st.video) {
             showVideoControls(st);
-            if (st.playBtn != null) {
-                Ui.focusForAccessibility(st.playBtn, 350);
+            View back = st.optionsReturnFocus != null
+                ? st.optionsReturnFocus : st.playBtn;
+            if (back != null) {
+                Ui.focusForAccessibility(back, 350);
             }
         }
     }
@@ -3233,6 +3330,15 @@ public final class MediaPlayer {
         rotateBtn.setText("Set to landscape");
         st.rotateBtn = rotateBtn;
         topRow.addView(rotateBtn, Ui.barParams(act, 1f));
+        Button moreBtn = Ui.barButton(act,
+            "More player options", new Ui.Action() {
+                public void run() {
+                    controlInteraction(st);
+                    openMoreOptions(act, st);
+                }
+            });
+        moreBtn.setText("More options");
+        topRow.addView(moreBtn, Ui.barParams(act, 1f));
         topRow.addView(stopBtn, Ui.barParams(act, 1f));
         // File name at the top in one small line while controls
         // show; it must not fill the screen.
@@ -3314,7 +3420,7 @@ public final class MediaPlayer {
                     openGoToTime(act, st);
                 }
             });
-        st.goToBtn.setText("Go");
+        st.goToBtn.setText("Go to time");
         st.rewindBtn = Ui.barButton(act,
             "Rewind " + jumpWords(jumpSeconds(act)),
             new Ui.Action() {
@@ -3377,10 +3483,6 @@ public final class MediaPlayer {
         bottom.addView(transport, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT));
-        bottom.addView(makeQueueRow(act, st, true),
-            new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
         android.widget.FrameLayout.LayoutParams bottomParams =
             new android.widget.FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,

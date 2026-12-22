@@ -214,6 +214,14 @@ public final class ShareOpen {
             act.navShowScreen(soon);
             return true;
         }
+        if (Intent.ACTION_VIEW.equals(intent.getAction())) {
+            // Open with (owner order 2026-12-22 night): open
+            // directly in the BCW facility for this file.
+            // No send actions here; those belong to Share.
+            java.util.List<Uri> uris = intentUris(intent);
+            if (!uris.isEmpty()) directOpen(act, uris.get(0));
+            return true;
+        }
         open(act, intentUris(intent), intentText(intent));
         return true;
     }
@@ -338,38 +346,105 @@ public final class ShareOpen {
      * to facilities that are On for this member. The chooser
      * builds its buttons from exactly this list.
      */
+    /** Open-with entry: straight into the right BCW facility. */
+    public static void directOpen(final MainActivity act,
+            final Uri uri) {
+        directOpen(act, uri, displayName(act, uri),
+            mimeOf(act, uri));
+    }
+
+    /** Same, with the name/type already known (chat
+     *  attachment downloaded to Downloads). */
+    public static void directOpen(final MainActivity act,
+            final Uri uri, final String name,
+            final String mime) {
+        Kind kind = kindOf(name, mime);
+        switch (kind) {
+            case AUDIO:
+            case VIDEO:
+            case IMAGE:
+                MediaPlayer.open(act, uri, name);
+                return;
+            case PACKAGE:
+                PackageInstaller.openDetail(act, uri, name, null);
+                return;
+            case ARCHIVE:
+                ArchiveTools.openUnzipScreen(act, uri, name);
+                return;
+            case DOCUMENT:
+            case TEXT: {
+                List<String> ids =
+                    applicableActions(act, name, mime, false);
+                if (ids.size() == 1
+                        && "document-reader".equals(ids.get(0))) {
+                    DocReader.open(act, uri);
+                } else if (ids.isEmpty()) {
+                    // No BCW document tool is open for this
+                    // member (e.g. Document Reader Off):
+                    // never bypass feature control; show
+                    // the plain screen instead.
+                    act.navShowScreen(
+                        singleScreen(act, uri, "", false));
+                } else {
+                    // Several BCW tools can open it: ask which,
+                    // with no send/share actions mixed in.
+                    act.navShowScreen(
+                        singleScreen(act, uri, "", false));
+                }
+                return;
+            }
+            default:
+                act.navShowScreen(singleScreen(act, uri, "", false));
+        }
+    }
+
     public static List<String> applicableActions(MainActivity act,
             String name, String mime) {
+        return applicableActions(act, name, mime, true);
+    }
+
+    /**
+     * share=true is the Share sheet inside BCW: only actions
+     * this member actually has (feature On for them, counting
+     * Owner/Admin-tag/tester access) are listed; an Off
+     * send-files feature shows no send option at all.
+     * share=false is Open-with: no send, no editor, no
+     * share-with-another-app.
+     */
+    public static List<String> applicableActions(MainActivity act,
+            String name, String mime, boolean share) {
         Kind kind = kindOf(name, mime);
         List<String> ids = new ArrayList<String>();
-        if (on(act, "public-chat")
+        if (share && on(act, "public-chat")
                 && on(act, FeatureStates.CHAT_FILES_PUBLIC)) {
             ids.add("send-public");
         }
-        if (on(act, "message-admin-team")
+        if (share && on(act, "message-admin-team")
                 && on(act, FeatureStates.CHAT_FILES_ADMINTEAM)) {
             ids.add("send-admin");
         }
         switch (kind) {
             case AUDIO:
                 if (on(act, KEY_MEDIA_PLAYER)) ids.add("play");
-                if (on(act, "tool:audio-editor")) {
+                if (share && on(act, "tool:audio-editor")) {
                     ids.add("audio-editor");
                 }
                 break;
             case VIDEO:
                 if (on(act, KEY_MEDIA_PLAYER)) ids.add("play");
-                if (on(act, "tool:video-editor")) {
+                if (share && on(act, "tool:video-editor")) {
                     ids.add("video-editor");
                 }
-                if (on(act, "tool:audio-editor")) {
+                if (share && on(act, "tool:audio-editor")) {
                     ids.add("audio-editor");
                 }
                 break;
             case IMAGE:
-                // BCW Player plays audio/video only; the image
-                // view lives in this file (imageScreen).
-                ids.add("image-details");
+                if (share) {
+                    ids.add("image-details");
+                } else if (on(act, KEY_MEDIA_PLAYER)) {
+                    ids.add("play");
+                }
                 break;
             case DOCUMENT:
             case TEXT:
@@ -396,7 +471,7 @@ public final class ShareOpen {
             default:
                 break;
         }
-        ids.add("share-other");
+        if (share) ids.add("share-other");
         return ids;
     }
 
@@ -429,6 +504,11 @@ public final class ShareOpen {
 
     private static Ui.Screen singleScreen(final MainActivity act,
             final Uri uri, String sharedText) {
+        return singleScreen(act, uri, sharedText, true);
+    }
+
+    private static Ui.Screen singleScreen(final MainActivity act,
+            final Uri uri, String sharedText, boolean share) {
         final String name = displayName(act, uri);
         final String mime = mimeOf(act, uri);
         final Kind kind = kindOf(name, mime);
@@ -449,9 +529,15 @@ public final class ShareOpen {
                 + "You can still send it or share it with "
                 + "another app.");
         }
+        if (!share && applicableActions(act, name, mime, false)
+                .isEmpty()) {
+            screen.hint("No BCW tool for this file is open "
+                + "for you yet. It is coming soon.");
+        }
         screen.placeStatus();
         screen.subheading("What do you want to do?");
-        for (final String id : applicableActions(act, name, mime)) {
+        for (final String id : applicableActions(act, name, mime,
+                share)) {
             screen.button(actionLabel(id, kind, name, mime), new Ui.Action() {
                 public void run() {
                     runAction(act, screen, id, uri, name, mime, kind);
