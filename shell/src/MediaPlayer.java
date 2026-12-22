@@ -214,6 +214,10 @@ public final class MediaPlayer {
     private static final class State {
         MainActivity act;
         androidx.media3.exoplayer.ExoPlayer exo;
+        VlcEngine vlc;
+        boolean vlcTried;
+        long abStart = -1, abEnd = -1;
+        int volumeBoost = 100;
         TextView cueLine;
         Uri uri;
         String name = "";
@@ -281,6 +285,11 @@ public final class MediaPlayer {
         public void run() {
             State st = state;
             if (st == null) return;
+            if (st.abStart >= 0 && st.abEnd > st.abStart
+                    && st.playing && st.prepared
+                    && positionMs(st) >= st.abEnd) {
+                seekTo(st, (int) st.abStart, false);
+            }
             refreshUi(st);
             saveResume(st, false);
             handler.postDelayed(this, 500);
@@ -705,6 +714,15 @@ public final class MediaPlayer {
             });
         tracksBtn.setText("Tracks");
         row.addView(tracksBtn, Ui.barParams(act, 0.8f));
+        Button moreBtn = Ui.barButton(act,
+            "More player options", new Ui.Action() {
+                public void run() {
+                    if (video) controlInteraction(st);
+                    openMoreOptions(act, st);
+                }
+            });
+        moreBtn.setText("More");
+        row.addView(moreBtn, Ui.barParams(act, 0.7f));
         return row;
     }
 
@@ -713,6 +731,10 @@ public final class MediaPlayer {
      *  Honest message when only one audio and no subtitles. */
     private static void openTracks(final MainActivity act,
             final State st) {
+        if (st.vlc != null && st.prepared) {
+            openVlcTracks(act, st);
+            return;
+        }
         if (st.exo == null || !st.prepared) {
             announceOnScreen(st, "Opening, please wait");
             return;
@@ -833,6 +855,318 @@ public final class MediaPlayer {
                                 act.navBack();
                             }
                         });
+                }
+                NativeTools.backButton(screen);
+                return screen;
+            }
+        });
+    }
+
+    private static void openVlcTracks(final MainActivity act,
+            final State st) {
+        final org.videolan.libvlc.MediaPlayer.TrackDescription[]
+            audio = st.vlc.audioTracks();
+        final org.videolan.libvlc.MediaPlayer.TrackDescription[]
+            subs = st.vlc.spuTracks();
+        int audioCount = audio == null ? 0 : audio.length;
+        int subCount = subs == null ? 0 : subs.length;
+        if (audioCount <= 1 && subCount <= 1) {
+            announceOnScreen(st, "This file has one audio "
+                + "track and no subtitle track.");
+            return;
+        }
+        showOptions(act, st, new Ui.Factory() {
+            public Ui.Screen create() {
+                Ui.Screen screen = new Ui.Screen(act, "Tracks");
+                NativeTools.backButton(screen);
+                if (audio != null) {
+                    for (final org.videolan.libvlc.MediaPlayer
+                            .TrackDescription t : audio) {
+                        if (t.id < 0) continue;
+                        final String label = "Audio track, "
+                            + t.name + (t.id == st.vlc
+                                .audioTrack() ? ", selected"
+                                : "");
+                        screen.button(label,
+                            android.R.drawable.ic_media_play,
+                            new Ui.Action() {
+                                public void run() {
+                                    st.vlc.setAudioTrack(t.id);
+                                    act.announceCurrent(label
+                                        + " selected.");
+                                    act.navBack();
+                                }
+                            });
+                    }
+                }
+                if (subs != null) {
+                    for (final org.videolan.libvlc.MediaPlayer
+                            .TrackDescription t : subs) {
+                        if (t.id < 0) continue;
+                        final String label = "Subtitle track, "
+                            + t.name + (t.id == st.vlc
+                                .spuTrack() ? ", selected"
+                                : "");
+                        screen.button(label,
+                            android.R.drawable.ic_media_play,
+                            new Ui.Action() {
+                                public void run() {
+                                    st.vlc.setSpuTrack(t.id);
+                                    act.announceCurrent(label
+                                        + " selected.");
+                                    act.navBack();
+                                }
+                            });
+                    }
+                    screen.button("Subtitles off",
+                        android.R.drawable
+                            .ic_menu_close_clear_cancel,
+                        new Ui.Action() {
+                            public void run() {
+                                st.vlc.setSpuTrack(-1);
+                                act.announceCurrent(
+                                    "Subtitles off.");
+                                act.navBack();
+                            }
+                        });
+                }
+                NativeTools.backButton(screen);
+                return screen;
+            }
+        });
+    }
+
+    /** Best facilities of VLC and MX Player, in BCW's own
+     *  labelled form (owner 2026-12-22): equalizer presets,
+     *  volume boost, A-B repeat, chapters, aspect ratio,
+     *  audio/subtitle delay, media information. */
+    private static void openMoreOptions(
+            final MainActivity act, final State st) {
+        showOptions(act, st, new Ui.Factory() {
+            public Ui.Screen create() {
+                Ui.Screen screen = new Ui.Screen(act,
+                    "More player options");
+                NativeTools.backButton(screen);
+                screen.placeStatus();
+                screen.line(st.name);
+                screen.line("Engine, " + (st.vlc != null
+                    ? "BCW strong engine" : "BCW engine")
+                    + ". Length " + fmtClock(st.durationMs)
+                    + ", position "
+                    + fmtClock(positionMs(st)) + ".");
+                screen.subheading("A-B repeat");
+                screen.button(st.abStart < 0
+                        ? "Set A point here"
+                        : "A point " + fmtClock(st.abStart)
+                            + ". Set A point here again",
+                    android.R.drawable.ic_media_play,
+                    new Ui.Action() {
+                        public void run() {
+                            st.abStart = positionMs(st);
+                            if (st.abEnd <= st.abStart) {
+                                st.abEnd = -1;
+                            }
+                            act.announceCurrent("A point set "
+                                + "at " + fmtClock(st.abStart)
+                                + ".");
+                            act.replaceCurrent(create());
+                        }
+                    });
+                screen.button(st.abEnd < 0
+                        ? "Set B point here and repeat A to B"
+                        : "B point " + fmtClock(st.abEnd)
+                            + ", repeating A to B. Set B "
+                            + "point here again",
+                    android.R.drawable.ic_media_ff,
+                    new Ui.Action() {
+                        public void run() {
+                            if (st.abStart < 0) {
+                                act.announceCurrent("Set the "
+                                    + "A point first.");
+                                return;
+                            }
+                            st.abEnd = positionMs(st);
+                            if (st.abEnd <= st.abStart) {
+                                st.abEnd = -1;
+                                act.announceCurrent("B point "
+                                    + "must be after A point.");
+                                return;
+                            }
+                            seekTo(st, (int) st.abStart,
+                                false);
+                            act.announceCurrent("Repeating "
+                                + fmtClock(st.abStart)
+                                + " to " + fmtClock(st.abEnd)
+                                + ".");
+                            act.replaceCurrent(create());
+                        }
+                    });
+                if (st.abStart >= 0) {
+                    screen.button("Clear A-B repeat",
+                        android.R.drawable
+                            .ic_menu_close_clear_cancel,
+                        new Ui.Action() {
+                            public void run() {
+                                st.abStart = -1;
+                                st.abEnd = -1;
+                                act.announceCurrent(
+                                    "A-B repeat cleared.");
+                                act.replaceCurrent(create());
+                            }
+                        });
+                }
+                if (st.vlc != null) {
+                    screen.subheading("Equalizer");
+                    screen.button("Equalizer off",
+                        android.R.drawable
+                            .ic_menu_preferences,
+                        new Ui.Action() {
+                            public void run() {
+                                st.vlc.setEqualizerPreset(-1);
+                                act.announceCurrent(
+                                    "Equalizer off.");
+                            }
+                        });
+                    int presets = VlcEngine
+                        .equalizerPresetCount();
+                    for (int i = 0; i < presets; i++) {
+                        final int preset = i;
+                        final String name = VlcEngine
+                            .equalizerPresetName(i);
+                        screen.button("Equalizer, " + name,
+                            android.R.drawable
+                                .ic_menu_preferences,
+                            new Ui.Action() {
+                                public void run() {
+                                    st.vlc.setEqualizerPreset(
+                                        preset);
+                                    act.announceCurrent(
+                                        "Equalizer " + name
+                                        + ".");
+                                }
+                            });
+                    }
+                    screen.subheading("Volume boost");
+                    int[] boosts = {100, 125, 150, 175, 200};
+                    for (final int boost : boosts) {
+                        screen.button("Volume " + boost
+                                + " percent"
+                                + (st.volumeBoost == boost
+                                    ? ", selected" : ""),
+                            android.R.drawable
+                                .ic_lock_silent_mode_off,
+                            new Ui.Action() {
+                                public void run() {
+                                    st.volumeBoost = boost;
+                                    st.vlc.setVolumePercent(
+                                        boost);
+                                    act.announceCurrent(
+                                        "Volume " + boost
+                                        + " percent.");
+                                    act.replaceCurrent(
+                                        create());
+                                }
+                            });
+                    }
+                    screen.subheading("Audio and subtitle "
+                        + "delay");
+                    screen.button("Audio earlier by half "
+                            + "second, now "
+                            + (st.vlc.audioDelay() / 1000.0)
+                            + " seconds",
+                        android.R.drawable.ic_media_rew,
+                        new Ui.Action() {
+                            public void run() {
+                                st.vlc.setAudioDelay(
+                                    st.vlc.audioDelay()
+                                    - 500);
+                                act.replaceCurrent(create());
+                            }
+                        });
+                    screen.button("Audio later by half "
+                            + "second",
+                        android.R.drawable.ic_media_ff,
+                        new Ui.Action() {
+                            public void run() {
+                                st.vlc.setAudioDelay(
+                                    st.vlc.audioDelay()
+                                    + 500);
+                                act.replaceCurrent(create());
+                            }
+                        });
+                    screen.button("Subtitles earlier by half "
+                            + "second, now "
+                            + (st.vlc.spuDelay() / 1000.0)
+                            + " seconds",
+                        android.R.drawable.ic_media_rew,
+                        new Ui.Action() {
+                            public void run() {
+                                st.vlc.setSpuDelay(
+                                    st.vlc.spuDelay() - 500);
+                                act.replaceCurrent(create());
+                            }
+                        });
+                    screen.button("Subtitles later by half "
+                            + "second",
+                        android.R.drawable.ic_media_ff,
+                        new Ui.Action() {
+                            public void run() {
+                                st.vlc.setSpuDelay(
+                                    st.vlc.spuDelay() + 500);
+                                act.replaceCurrent(create());
+                            }
+                        });
+                    int chapters = st.vlc.chapterCount();
+                    if (chapters > 1) {
+                        screen.subheading("Chapters");
+                        for (int i = 0; i < chapters; i++) {
+                            final int chapter = i;
+                            screen.button("Chapter "
+                                    + (i + 1) + " of "
+                                    + chapters,
+                                android.R.drawable
+                                    .ic_menu_agenda,
+                                new Ui.Action() {
+                                    public void run() {
+                                        st.vlc.setChapter(
+                                            chapter);
+                                        act.announceCurrent(
+                                            "Chapter "
+                                            + (chapter + 1)
+                                            + ".");
+                                        act.navBack();
+                                    }
+                                });
+                        }
+                    }
+                    if (st.video) {
+                        screen.subheading("Picture shape");
+                        String[][] shapes = {
+                            {null, "Picture shape, original"},
+                            {"16:9", "Picture shape, 16 by 9"},
+                            {"4:3", "Picture shape, 4 by 3"},
+                            {"1:1", "Picture shape, square"},
+                            {"2.35:1",
+                                "Picture shape, cinema wide"}};
+                        for (final String[] shape : shapes) {
+                            screen.button(shape[1],
+                                android.R.drawable
+                                    .ic_menu_view,
+                                new Ui.Action() {
+                                    public void run() {
+                                        st.vlc.setAspectRatio(
+                                            shape[0]);
+                                        act.announceCurrent(
+                                            shape[1] + ".");
+                                    }
+                                });
+                        }
+                    }
+                } else {
+                    screen.line("Equalizer, volume boost, "
+                        + "chapters and delay controls appear "
+                        + "when this file plays on the strong "
+                        + "engine.");
                 }
                 NativeTools.backButton(screen);
                 return screen;
@@ -1237,9 +1571,26 @@ public final class MediaPlayer {
      *  library and would need an LGPL FFmpeg build, so a rare
      *  codec the phone cannot decode fails with a clear
      *  message instead of pretending. */
+    private static boolean vlcFirstType(String name) {
+        String ext = ArchiveTools.extensionOf(name);
+        return ext.equals("avi") || ext.equals("wmv")
+            || ext.equals("asf") || ext.equals("rm")
+            || ext.equals("rmvb") || ext.equals("divx")
+            || ext.equals("vob") || ext.equals("ogv")
+            || ext.equals("wma") || ext.equals("ape")
+            || ext.equals("mpc") || ext.equals("tta")
+            || ext.equals("aif") || ext.equals("aiff")
+            || ext.equals("ra") || ext.equals("m2v")
+            || ext.equals("f4v") || ext.equals("swf");
+    }
+
     private static void prepare(final State st) {
         if (st.image) {
             st.prepared = true;
+            return;
+        }
+        if (vlcFirstType(st.name)) {
+            prepareVlc(st);
             return;
         }
         final MainActivity act = st.act;
@@ -1344,11 +1695,26 @@ public final class MediaPlayer {
                 }
                 public void onPlayerError(
                         androidx.media3.common.PlaybackException e) {
+                    // First engine could not decode it: hand
+                    // the file to the second (VLC) engine
+                    // before giving up (owner 2026-12-22).
+                    if (!st.vlcTried && state == st) {
+                        if (st.screen != null) {
+                            st.screen.statusQuiet("Trying the "
+                                + "stronger BCW engine, please "
+                                + "wait");
+                        }
+                        try { exo.stop(); } catch (Exception x) {}
+                        try { exo.release(); } catch (Exception x) {}
+                        if (st.exo == exo) st.exo = null;
+                        st.prepared = false;
+                        prepareVlc(st);
+                        return;
+                    }
                     fail(st, "This file format cannot be "
                         + "played by BCW Player. " + st.name
-                        + " may use a rare audio or video codec "
-                        + "this phone cannot decode. Try another "
-                        + "player app for this file.");
+                        + " may be damaged or in a format no "
+                        + "player can play.");
                 }
                 public void onCues(
                         androidx.media3.common.text.CueGroup cues) {
@@ -1385,6 +1751,118 @@ public final class MediaPlayer {
         }
     }
 
+    /** Second engine (libVLC): own software decoding, so
+     *  AVI/WMV/RM/WMA/AC3/DTS and other types the phone
+     *  cannot decode still play (owner 2026-12-22). */
+    private static void prepareVlc(final State st) {
+        st.vlcTried = true;
+        final MainActivity act = st.act;
+        try {
+            st.vlc = new VlcEngine(act, st.uri,
+                new VlcEngine.Listener() {
+                    public void onReady(long durationMs) {
+                        if (state != st || st.prepared) return;
+                        st.prepared = true;
+                        st.durationMs = (int) Math.min(
+                            durationMs, Integer.MAX_VALUE);
+                        applySpeed(st);
+                        attachSurface(st);
+                        refreshUi(st);
+                        long resume = resumeMemory(act)
+                            ? ApiClient.prefs(act)
+                                .getLong(st.resumeKey, 0) : 0;
+                        boolean canResume = resume > 5000
+                            && st.durationMs > 0
+                            && resume < st.durationMs - 10000;
+                        if (canResume && askResume(act)
+                                && st.screen != null
+                                && act.isCurrent(st.screen)) {
+                            final long at = resume;
+                            act.navShow(new Ui.Factory() {
+                                public Ui.Screen create() {
+                                    Ui.Screen ask =
+                                        new Ui.Screen(act,
+                                            "Resume?");
+                                    ask.line(st.name
+                                        + " was played before. "
+                                        + "Resume from "
+                                        + fmtClock(at)
+                                        + ", or start from the "
+                                        + "beginning?");
+                                    ask.placeStatus();
+                                    ask.button("Resume from "
+                                            + fmtClock(at),
+                                        android.R.drawable
+                                            .ic_media_play,
+                                        new Ui.Action() {
+                                            public void run() {
+                                                seekTo(st,
+                                                    (int) at,
+                                                    false);
+                                                act.navBack();
+                                                startPlaying(st);
+                                                act.announceCurrent(
+                                                    "Resumed from "
+                                                    + fmtClock(at)
+                                                    + ".");
+                                            }
+                                        });
+                                    ask.button("Start from "
+                                            + "beginning",
+                                        android.R.drawable
+                                            .ic_media_rew,
+                                        new Ui.Action() {
+                                            public void run() {
+                                                act.navBack();
+                                                startPlaying(st);
+                                            }
+                                        });
+                                    return ask;
+                                }
+                            });
+                            return;
+                        }
+                        if (canResume) {
+                            seekTo(st, (int) resume, false);
+                        }
+                        startPlaying(st);
+                        if (canResume && st.screen != null
+                                && act.isCurrent(st.screen)) {
+                            st.screen.announce("Resumed from "
+                                + fmtClock(resume) + ".");
+                        }
+                    }
+                    public void onEnded() {
+                        if (state == st) onPlaybackEnded(st);
+                    }
+                    public void onError() {
+                        if (state == st) {
+                            fail(st, "This file format cannot "
+                                + "be played by BCW Player. "
+                                + st.name + " may be damaged "
+                                + "or in a format no player "
+                                + "can play.");
+                        }
+                    }
+                });
+            setupSession(st);
+            registerReceiver(st);
+            if (st.screen != null) {
+                st.screen.statusQuiet("Opening " + st.name
+                    + ", please wait");
+            }
+            attachSurface(st);
+            st.vlc.play();
+            handler.removeCallbacks(ticker);
+            handler.postDelayed(ticker, 500);
+        } catch (Exception e) {
+            fail(st, "This file could not be opened for "
+                + "playing. " + st.name + " may be damaged, "
+                + "moved, or in a format BCW Player cannot "
+                + "play.");
+        }
+    }
+
     private static void onPlaybackEnded(final State st) {
         MainActivity act = st.act;
         st.playing = false;
@@ -1392,7 +1870,7 @@ public final class MediaPlayer {
         ApiClient.prefs(act).edit().remove(st.resumeKey).apply();
         if (repeatMode(act).equals("one")) {
             st.completed = false;
-            if (st.exo != null) st.exo.seekTo(0);
+            seekTo(st, 0, false);
             startPlaying(st);
             return;
         }
@@ -1439,7 +1917,7 @@ public final class MediaPlayer {
     }
 
     private static void togglePlay(State st) {
-        if (st.failed || st.exo == null) {
+        if (st.failed || (st.exo == null && st.vlc == null)) {
             if (st.screen != null) {
                 st.screen.err("This file cannot be played. "
                     + "Go Back and choose another file.");
@@ -1467,10 +1945,12 @@ public final class MediaPlayer {
     }
 
     private static void startPlaying(State st) {
-        if (st.exo == null || !st.prepared) return;
+        if ((st.exo == null && st.vlc == null)
+                || !st.prepared) return;
         requestAudioFocus(st);
         try {
-            st.exo.play();
+            if (st.vlc != null) st.vlc.play();
+            else st.exo.play();
             st.playing = true;
             st.completed = false;
         } catch (Exception e) {
@@ -1491,9 +1971,10 @@ public final class MediaPlayer {
     }
 
     private static void pausePlaying(State st) {
-        if (st.exo == null) return;
+        if (st.exo == null && st.vlc == null) return;
         try {
-            if (st.playing) st.exo.pause();
+            if (st.playing && st.vlc != null) st.vlc.pause();
+            else if (st.playing) st.exo.pause();
         } catch (Exception ignored) {}
         st.playing = false;
         try {
@@ -1509,7 +1990,8 @@ public final class MediaPlayer {
     }
 
     private static void jump(State st, int direction) {
-        if (!st.prepared || st.exo == null) {
+        if (!st.prepared
+                || (st.exo == null && st.vlc == null)) {
             announceOnScreen(st, "Opening, please wait");
             return;
         }
@@ -1527,7 +2009,8 @@ public final class MediaPlayer {
 
     private static void seekTo(State st, int targetMs,
             boolean announce) {
-        if (st.exo == null || !st.prepared) return;
+        if ((st.exo == null && st.vlc == null)
+                || !st.prepared) return;
         if (st.durationMs > 0) {
             targetMs = Math.max(0,
                 Math.min(st.durationMs, targetMs));
@@ -1535,7 +2018,8 @@ public final class MediaPlayer {
             targetMs = Math.max(0, targetMs);
         }
         try {
-            st.exo.seekTo(targetMs);
+            if (st.vlc != null) st.vlc.seekTo(targetMs);
+            else st.exo.seekTo(targetMs);
             if (targetMs < st.durationMs) st.completed = false;
         } catch (Exception ignored) {}
         refreshUi(st);
@@ -1548,8 +2032,13 @@ public final class MediaPlayer {
     }
 
     private static int positionMs(State st) {
-        if (st.exo == null || !st.prepared) return 0;
+        if ((st.exo == null && st.vlc == null)
+                || !st.prepared) return 0;
         try {
+            if (st.vlc != null) {
+                return (int) Math.min(st.vlc.positionMs(),
+                    Integer.MAX_VALUE);
+            }
             return (int) Math.max(0, st.exo.getCurrentPosition());
         } catch (Exception e) {
             return 0;
@@ -1557,9 +2046,11 @@ public final class MediaPlayer {
     }
 
     private static void applySpeed(State st) {
-        if (st.exo == null || !st.prepared) return;
+        if ((st.exo == null && st.vlc == null)
+                || !st.prepared) return;
         try {
-            st.exo.setPlaybackSpeed(st.speed);
+            if (st.vlc != null) st.vlc.setRate(st.speed);
+            else st.exo.setPlaybackSpeed(st.speed);
         } catch (Exception ignored) {}
     }
 
@@ -1591,13 +2082,21 @@ public final class MediaPlayer {
             try { st.exo.release(); } catch (Exception ignored) {}
             st.exo = null;
         }
+        if (st.vlc != null) {
+            try { st.vlc.release(); } catch (Exception ignored) {}
+            st.vlc = null;
+        }
         st.playing = false;
         st.prepared = false;
     }
 
     private static void attachSurface(State st) {
-        if (!st.video || st.exo == null
-                || st.surfaceView == null) return;
+        if (!st.video || st.surfaceView == null) return;
+        if (st.vlc != null) {
+            st.vlc.attach(st.surfaceView);
+            return;
+        }
+        if (st.exo == null) return;
         try {
             if (st.surfaceView.getHolder().getSurface() != null
                     && st.surfaceView.getHolder().getSurface()
@@ -1609,7 +2108,9 @@ public final class MediaPlayer {
     }
 
     private static void detachSurface(State st) {
-        if (!st.video || st.exo == null) return;
+        if (!st.video) return;
+        if (st.vlc != null) { st.vlc.detach(); return; }
+        if (st.exo == null) return;
         try { st.exo.clearVideoSurface(); }
         catch (Exception ignored) {}
     }
@@ -1628,14 +2129,19 @@ public final class MediaPlayer {
                         if (change == AudioManager
                                 .AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
                             try {
-                                if (st.exo != null) {
+                                if (st.vlc != null) {
+                                    st.vlc.setVolumePercent(20);
+                                } else if (st.exo != null) {
                                     st.exo.setVolume(0.2f);
                                 }
                             } catch (Exception ignored) {}
                         } else if (change
                                 == AudioManager.AUDIOFOCUS_GAIN) {
                             try {
-                                if (st.exo != null) {
+                                if (st.vlc != null) {
+                                    st.vlc.setVolumePercent(
+                                        st.volumeBoost);
+                                } else if (st.exo != null) {
                                     st.exo.setVolume(1.0f);
                                 }
                             } catch (Exception ignored) {}

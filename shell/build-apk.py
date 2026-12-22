@@ -33,8 +33,8 @@ OUT_DIR = HOME / "workspace/your_files"
 # see no update prompt at all. Version names may drift apart;
 # that is fine and expected.
 VERSIONS = {
-    "public": (61, "2.10.0"),
-    "admin": (61, "2.10.0"),
+    "public": (62, "2.10.1"),
+    "admin": (62, "2.10.1"),
 }
 
 APPS = {
@@ -350,6 +350,49 @@ def prepare_media3(work):
             rules.append(proguard.read_text())
     return dict(jars=jars, res_dirs=res_dirs, rules=rules)
 
+# BCW Player strong engine: libVLC 3.6.4 (VideoLAN, LGPL),
+# official Maven Central AAR, pinned + SHA-256 verified.
+# Only arm64-v8a + armeabi-v7a native libraries ship; x86,
+# lua scripts and HRTF assets stay out (clean, no bloat).
+LIBVLC_VERSION = "3.6.4"
+LIBVLC_AAR_SHA256 = (
+    "98ff4a69f2e022fbeed020d1b1a5ae12789132678bdb837ec3d9da29dda2f7c5")
+LIBVLC_FILES = (
+    "classes.jar",
+    "jni/arm64-v8a/libvlc.so",
+    "jni/arm64-v8a/libvlcjni.so",
+    "jni/arm64-v8a/libc++_shared.so",
+    "jni/armeabi-v7a/libvlc.so",
+    "jni/armeabi-v7a/libvlcjni.so",
+    "jni/armeabi-v7a/libc++_shared.so",
+)
+LIBVLC_DIR = VENDOR / "libvlc"
+LIBVLC_JAR = LIBVLC_DIR / "classes.jar"
+
+def ensure_libvlc():
+    if all((LIBVLC_DIR / name).is_file()
+            for name in LIBVLC_FILES):
+        return
+    print("Downloading libVLC vendor files (one time)...")
+    LIBVLC_DIR.mkdir(parents=True, exist_ok=True)
+    aar = LIBVLC_DIR / f"libvlc-all-{LIBVLC_VERSION}.aar"
+    urllib.request.urlretrieve(
+        "https://repo1.maven.org/maven2/org/videolan/android/"
+        f"libvlc-all/{LIBVLC_VERSION}/"
+        f"libvlc-all-{LIBVLC_VERSION}.aar", aar)
+    got = _sha256(aar)
+    if got != LIBVLC_AAR_SHA256:
+        aar.unlink()
+        raise SystemExit(
+            "libVLC AAR checksum mismatch:\n"
+            f"  expected {LIBVLC_AAR_SHA256}\n  got      {got}")
+    with zipfile.ZipFile(aar) as z:
+        for name in LIBVLC_FILES:
+            dest = LIBVLC_DIR / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(z.read(name))
+    aar.unlink()
+
 def _sha256(path):
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -551,9 +594,12 @@ def build(kind):
     ensure_webrtc()
     ensure_firebase()
     ensure_media3()
+    ensure_libvlc()
     cfg = APPS[kind]
     VERSION_CODE, VERSION_NAME = VERSIONS[kind]
-    work = Path("/tmp/bcw-shell-build") / kind
+    work = Path(os.environ.get("BCW_BUILD_WORK",
+        HOME / "workspace/goals/bcw-tools-pro-app"
+        / "hidden_files/build-work")) / kind
     if work.exists(): shutil.rmtree(work)
     work.mkdir(parents=True)
 
@@ -636,7 +682,7 @@ def build(kind):
     classes = work / "classes"; classes.mkdir()
     classpath = ":".join(str(j) for j in
                          [TESS_JAR, ORT_JAR, WEBRTC_JAR] + ARCHIVE_JARS
-                         + firebase["jars"] + media3["jars"])
+                         + firebase["jars"] + media3["jars"] + [LIBVLC_JAR])
     run([JAVA / "javac", "-source", "8", "-target", "8", "-g:none",
          "-bootclasspath", ANDROID_JAR,
          "-cp", classpath,
@@ -673,6 +719,7 @@ def build(kind):
 -keep class com.google.android.gms.common.api.GoogleApiActivity {{ *; }}
 -keep class org.webrtc.** {{ *; }}
 -keep class org.jni_zero.** {{ *; }}
+-keep class org.videolan.** {{ *; }}
 -keepattributes *Annotation*
 -dontwarn **
 """)
@@ -680,7 +727,7 @@ def build(kind):
          "--lib", ANDROID_JAR, "--pg-conf", rules,
          "--output", dexdir, *class_files, TESS_JAR, ORT_JAR,
          WEBRTC_JAR, *ARCHIVE_JARS, *firebase["jars"],
-         *media3["jars"]])
+         *media3["jars"], LIBVLC_JAR])
 
     # PERMANENT native-name check (voice crash, Dec 2026): the
     # WebRTC native library looks classes up BY NAME at runtime
@@ -717,6 +764,8 @@ def build(kind):
                      b"Lkotlinx/coroutines/android/AndroidDispatcherFactory;",
                      b"Lkotlinx/coroutines/android/AndroidExceptionPreHandler;",
                      b"onRegistered",
+                     b"Lorg/videolan/libvlc/LibVLC;",
+                     b"Lorg/videolan/libvlc/MediaPlayer;",
                      b"firebase_messaging_installation_id_enabled"):
         if required not in dex_bytes:
             raise SystemExit(
@@ -765,6 +814,12 @@ def build(kind):
             so = (VENDOR / "webrtc" / "jni" / abi
                   / "libjingle_peerconnection_so.so")
             z.write(so, f"lib/{abi}/{so.name}")
+        # BCW Player strong engine (libVLC) in BOTH apps.
+        for abi in ("arm64-v8a", "armeabi-v7a"):
+            for name in ("libvlc.so", "libvlcjni.so",
+                         "libc++_shared.so"):
+                so = LIBVLC_DIR / "jni" / abi / name
+                z.write(so, f"lib/{abi}/{name}")
         if kind == "public":
             for abi in ("arm64-v8a", "armeabi-v7a"):
                 for so in sorted((VENDOR / "tesseract" / "jni" / abi).glob("*.so")):
@@ -782,6 +837,8 @@ def build(kind):
             "kotlinx.coroutines.CoroutineExceptionHandler",
             "lib/arm64-v8a/libdatastore_shared_counter.so",
             "lib/armeabi-v7a/libdatastore_shared_counter.so",
+            "lib/arm64-v8a/libvlc.so",
+            "lib/armeabi-v7a/libvlc.so",
             "classes.dex"):
         if required not in names:
             raise SystemExit(
