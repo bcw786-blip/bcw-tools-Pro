@@ -310,7 +310,9 @@ public final class Polls {
     static String pollLabel(JSONObject poll) {
         // List line (owner 2026-12-21): name, short
         // description, status In progress / Ended.
-        StringBuilder sb = new StringBuilder("Poll: ");
+        StringBuilder sb = new StringBuilder(
+            ApiClient.b(poll, "official")
+                ? "Official poll: " : "Poll: ");
         sb.append(ApiClient.s(poll, "title"));
         String description = ApiClient.s(poll, "description")
             .trim();
@@ -323,6 +325,10 @@ public final class Polls {
             ApiClient.b(poll, "ended")
                 || ApiClient.b(poll, "closed")
                 ? "Ended" : "In progress");
+        if (ApiClient.b(poll, "official")
+                && ApiClient.b(poll, "pinned")) {
+            sb.append(", pinned at the top");
+        }
         sb.append(", by ").append(
             ApiClient.s(poll, "creatorName"));
         sb.append(", total ").append(poll.optInt("totalVoters", 0))
@@ -380,8 +386,11 @@ public final class Polls {
             || ApiClient.b(poll, "closed");
         boolean multiple = ApiClient.b(poll, "multiple");
         // Full name and description first.
+        boolean official = ApiClient.b(poll, "official");
+        boolean pinned = ApiClient.b(poll, "pinned");
         box.addView(Ui.lineText(act,
-            "Poll: " + ApiClient.s(poll, "title")));
+            (official ? "Official poll: " : "Poll: ")
+                + ApiClient.s(poll, "title")));
         String description = ApiClient.s(poll, "description");
         if (!description.isEmpty()) {
             box.addView(Ui.lineText(act, description));
@@ -394,7 +403,13 @@ public final class Polls {
             + (multiple
                 ? ", multiple votes allowed"
                 : ", one vote only")
-            + (ended || ends.isEmpty() ? ""
+            + (official
+                ? ". Official poll from BCW"
+                    + (pinned ? ", pinned at the top" : "")
+                    + (ended ? ""
+                        : ". It stays open until the Owner "
+                            + "ends it")
+                : ended || ends.isEmpty() ? ""
                 : ". This poll ends by itself on " + ends)
             + ", total " + poll.optInt("totalVoters", 0)
             + (poll.optInt("totalVoters", 0) == 1
@@ -506,10 +521,15 @@ public final class Polls {
                 }
             });
         }
-        boolean canClose = !ended
-            && (ApiClient.b(poll, "mine")
+        boolean ownerHere = ApiClient.isAdmin()
+            && "owner".equals(
+                ApiClient.pref(act, "bcw_admin_role"));
+        // Official poll: only the Owner ends it (2026-12-22).
+        boolean canClose = !ended && (official
+            ? (ownerHere || ApiClient.b(poll, "mine"))
+            : (ApiClient.b(poll, "mine")
                 || ApiClient.isAdmin()
-                || FeatureStates.adminTagged(act));
+                || FeatureStates.adminTagged(act)));
         if (canClose) {
             screen.buttonIn(box, "End this poll now", 0,
                 new Ui.Action() {
@@ -544,6 +564,91 @@ public final class Polls {
                                                         .ApiException e) {
                                                 screen.err(
                                                     e.getMessage());
+                                            }
+                                        });
+                                }
+                            });
+                    }
+                });
+        }
+        // Pin / unpin: Owner only, in BCW Admin, official poll.
+        if (official && ownerHere) {
+            screen.buttonIn(box,
+                pinned ? "Unpin official poll from the top"
+                    : "Pin official poll at the top", 0,
+                new Ui.Action() {
+                    public void run() {
+                        ApiClient.post(act,
+                            pollBasePath
+                                + ApiClient.enc(pollId)
+                                + (pinned ? "/unpin" : "/pin"),
+                            new JSONObject(),
+                            new ApiClient.Callback() {
+                                public void onOk(
+                                        JSONObject data) {
+                                    screen.ok(pinned
+                                        ? "Official poll "
+                                            + "unpinned."
+                                        : "Official poll "
+                                            + "pinned at "
+                                            + "the top.");
+                                    paintPoll(act, screen,
+                                        box, ApiClient.obj(
+                                            data, "poll"),
+                                        pollBasePath);
+                                }
+                                public void onError(
+                                        ApiClient
+                                            .ApiException e) {
+                                    screen.err(
+                                        e.getMessage());
+                                }
+                            });
+                    }
+                });
+        }
+        // Delete poll (owner order 2026-12-22): creator deletes
+        // their own ordinary poll; in BCW Admin the Owner, or a
+        // team admin with the Delete polls right, deletes
+        // ordinary polls. The official poll is Owner-only.
+        boolean canDelete = official ? ownerHere
+            : ApiClient.isAdmin()
+                ? ApiClient.can(act, "pollDelete")
+                : ApiClient.b(poll, "mine");
+        if (canDelete) {
+            screen.buttonIn(box, "Delete this poll", 0,
+                new Ui.Action() {
+                    public void run() {
+                        ChatOptions.confirmDelete(act,
+                            "Delete this poll?",
+                            "The poll, its options and "
+                                + "all votes will be "
+                                + "deleted permanently. "
+                                + "This cannot be undone.",
+                            "Delete poll", new Ui.Action() {
+                                public void run() {
+                                    ApiClient.post(act,
+                                        pollBasePath
+                                            + ApiClient.enc(
+                                                pollId)
+                                            + "/delete",
+                                        new JSONObject(),
+                                        new ApiClient
+                                                .Callback() {
+                                            public void onOk(
+                                                    JSONObject
+                                                        data) {
+                                                screen.ok(
+                                                    "Poll "
+                                                    + "deleted.");
+                                                act.navBack();
+                                            }
+                                            public void onError(
+                                                    ApiClient
+                                                        .ApiException
+                                                        e) {
+                                                screen.err(e
+                                                    .getMessage());
                                             }
                                         });
                                 }

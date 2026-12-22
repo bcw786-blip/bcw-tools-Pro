@@ -2318,8 +2318,11 @@ export async function adminPublicChatPollSend(request, env, ctx) {
   const user = await requireLinkedMember(env, admin);
   await rateLimit(env, `chat-admin-public-poll:${admin.id}`, 10, 3600);
   const input = cleanPollInput(await readBody(request, 8192));
+  // Owner order 2026-12-22: a poll created by the Owner from
+  // BCW Admin is the official poll - pinned at the top, no
+  // 48-hour auto-end, only the Owner ends or deletes it.
   const poll = await createPollRows(env, "public", user.id,
-    user.name, input);
+    user.name, input, true);
   const id = crypto.randomUUID();
   const inserted = await first(env,
     `INSERT INTO chat_messages
@@ -2393,6 +2396,10 @@ export async function adminPollClose(request, env, pollId, ctx) {
   const user = await requireLinkedMember(env, admin);
   const { getPoll, notifyPollEnded } = await import("./polls.js");
   const poll = await getPoll(env, pollId);
+  if (poll.official && admin.role !== "owner") {
+    throw new ApiError(403, "poll_official_owner_only",
+      "This is an official poll. Only the Owner can end it.");
+  }
   if (poll.creator_id !== user.id && admin.role !== "owner"
       && !effectivePermissions(admin).chatModeration) {
     throw new ApiError(403, "poll_close_not_allowed",
@@ -2410,6 +2417,58 @@ export async function adminPollClose(request, env, pollId, ctx) {
   return ok({
     poll: await pollOut(env, poll, user.id),
     message: "Poll closed. Results stay visible.",
+  });
+}
+
+/** Delete a poll from BCW Admin (owner order 2026-12-22):
+ *  Owner always; a team admin needs the pollDelete right
+ *  (default off, only Owner grants it). An official Owner poll
+ *  can never be deleted by a team admin. */
+export async function adminPollDelete(request, env, pollId) {
+  const admin = await requirePermission(request, env,
+    "pollDelete", "chatReply");
+  await ensureChatTables(env);
+  const { getPoll, deletePollRows } = await import("./polls.js");
+  const poll = await getPoll(env, pollId);
+  if (poll.official && admin.role !== "owner") {
+    throw new ApiError(403, "poll_official_owner_only",
+      "This is an official poll. Only the Owner can delete it.");
+  }
+  if (admin.role !== "owner"
+      && !effectivePermissions(admin).pollDelete) {
+    throw new ApiError(403, "poll_delete_not_allowed",
+      "Deleting polls needs the Delete polls right, "
+      + "which the Owner gives.");
+  }
+  await deletePollRows(env, poll);
+  return ok({ deleted: true, message: "Poll deleted." });
+}
+
+/** Pin / unpin the official poll (Owner only, 2026-12-22).
+ *  Unpinning an ended official poll drops it to its end-time
+ *  place in the list; pinning puts it back on top. */
+export async function adminPollPin(request, env, pollId, pinned) {
+  const admin = await requireChatAdmin(request, env, "reply");
+  if (admin.role !== "owner") {
+    throw new ApiError(403, "poll_official_owner_only",
+      "Only the Owner can pin or unpin the official poll.");
+  }
+  const user = await requireLinkedMember(env, admin);
+  const { getPoll, pollOut } = await import("./polls.js");
+  const poll = await getPoll(env, pollId);
+  if (!poll.official) {
+    throw new ApiError(400, "poll_not_official",
+      "Only an official poll can be pinned at the top.");
+  }
+  await run(env, "UPDATE polls SET pinned = ? WHERE id = ?",
+    pinned ? 1 : 0, pollId);
+  poll.pinned = pinned ? 1 : 0;
+  return ok({
+    poll: await pollOut(env, poll, user.id),
+    message: pinned
+      ? "Official poll pinned at the top."
+      : "Official poll unpinned. It now sits in the list "
+        + "by the time it ended.",
   });
 }
 

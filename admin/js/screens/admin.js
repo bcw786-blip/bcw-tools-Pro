@@ -45,6 +45,7 @@ export const PERMISSION_DEFS = [
   { key: "unblockUsers", label: "Unblock users (only Owner can give or take this right)", def: false },
   { key: "deleteUsers", label: "Delete member accounts permanently (only Owner can give or take this right)", def: false },
   { key: "emailChange", label: "Gmail change requests (only Owner can give or take this right)", def: false },
+  { key: "pollDelete", label: "Delete polls: delete ordinary polls. The official Owner poll can never be deleted by an Admin (only Owner can give or take this right)", def: false },
   { key: "submitDevelopment", label: "Submit your development: submit feature/code for Owner review only (only Owner can give or take this right)", def: false },
 ];
 export const EXTRA_CONTROL_DEFS = [

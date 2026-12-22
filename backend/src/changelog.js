@@ -54,6 +54,19 @@
 
 export const CHANGELOG = [
   {
+    version: "2.9.8",
+    versionCode: 59,
+    seq: 56,
+    date: "22 Dec 2026",
+    changes: "Polls are clearer now: an official poll from BCW stays at the top of View polls and stays open until it is ended, and you can delete your own poll from inside it.",
+    changesUr: "پول اب واضح ہیں: BCW کا سرکاری پول View polls میں سب سے اوپر رہے گا اور ختم کیے جانے تک کھلا رہے گا، اور آپ اپنا پول اس کے اندر سے ڈیلیٹ کر سکتے ہیں۔",
+    testerChanges: "Tester update: a poll created by the Owner from BCW Admin is now the official poll. It is labelled Official poll, pinned at the top of View polls above later polls, and does not end by itself after 48 hours; only the Owner ends it. After ending it stays pinned until the Owner unpins it from inside the poll, then it sits in the list by the time it ended. Delete this poll is now inside a poll: the creator can delete their own ordinary poll, and in BCW Admin the Owner or a team admin with the new Delete polls right (default off, only Owner can give it) can delete ordinary polls. No Admin can delete the official poll; only the Owner can. Ordinary polls still end by themselves after 48 hours.",
+    testerChangesUr: "ٹیسٹر اپڈیٹ: BCW Admin سے Owner کا بنایا پول اب سرکاری پول ہے۔ اس پر Official poll کا لیبل ہوگا، وہ View polls میں بعد کے پولوں سے اوپر چپکا رہے گا، اور 48 گھنٹے بعد خود ختم نہیں ہوگا؛ صرف Owner اسے ختم کرے گا۔ ختم ہونے کے بعد بھی وہ اوپر چپکا رہے گا جب تک Owner پول کے اندر سے اسے نہ ہٹائے، پھر وہ فہرست میں ختم ہونے کے وقت کی جگہ پر چلا جائے گا۔ پول کے اندر اب Delete this poll ہے: بنانے والا اپنا عام پول ڈیلیٹ کر سکتا ہے، اور BCW Admin میں Owner یا نیا Delete polls حق رکھنے والا ایڈمن (شروع میں بند، صرف Owner دے سکتا ہے) عام پول ڈیلیٹ کر سکتا ہے۔ کوئی ایڈمن سرکاری پول ڈیلیٹ نہیں کر سکتا؛ صرف Owner کر سکتا ہے۔ عام پول اب بھی 48 گھنٹے بعد خود ختم ہوں گے۔",
+    parts: [
+      { feature: "chat-attachments", text: "Polls are clearer now: an official poll from BCW stays at the top of View polls and stays open until it is ended, and you can delete your own poll from inside it.", textUr: "پول اب واضح ہیں: BCW کا سرکاری پول View polls میں سب سے اوپر رہے گا اور ختم کیے جانے تک کھلا رہے گا، اور آپ اپنا پول اس کے اندر سے ڈیلیٹ کر سکتے ہیں۔", testerText: "Tester update: a poll created by the Owner from BCW Admin is now the official poll. It is labelled Official poll, pinned at the top of View polls above later polls, and does not end by itself after 48 hours; only the Owner ends it. After ending it stays pinned until the Owner unpins it from inside the poll, then it sits in the list by the time it ended. Delete this poll is now inside a poll: the creator can delete their own ordinary poll, and in BCW Admin the Owner or a team admin with the new Delete polls right (default off, only Owner can give it) can delete ordinary polls. No Admin can delete the official poll; only the Owner can. Ordinary polls still end by themselves after 48 hours.", testerTextUr: "ٹیسٹر اپڈیٹ: BCW Admin سے Owner کا بنایا پول اب سرکاری پول ہے۔ اس پر Official poll کا لیبل ہوگا، وہ View polls میں بعد کے پولوں سے اوپر چپکا رہے گا، اور 48 گھنٹے بعد خود ختم نہیں ہوگا؛ صرف Owner اسے ختم کرے گا۔ ختم ہونے کے بعد بھی وہ اوپر چپکا رہے گا جب تک Owner پول کے اندر سے اسے نہ ہٹائے، پھر وہ فہرست میں ختم ہونے کے وقت کی جگہ پر چلا جائے گا۔ پول کے اندر اب Delete this poll ہے: بنانے والا اپنا عام پول ڈیلیٹ کر سکتا ہے، اور BCW Admin میں Owner یا نیا Delete polls حق رکھنے والا ایڈمن (شروع میں بند، صرف Owner دے سکتا ہے) عام پول ڈیلیٹ کر سکتا ہے۔ کوئی ایڈمن سرکاری پول ڈیلیٹ نہیں کر سکتا؛ صرف Owner کر سکتا ہے۔ عام پول اب بھی 48 گھنٹے بعد خود ختم ہوں گے۔" },
+    ],
+  },
+  {
     version: "2.9.7",
     versionCode: 58,
     seq: 55,
@@ -569,8 +582,8 @@ export const CHANGELOG = [
 // visitors) shipped between shell vc6 and vc7, so a vc6 user updating
 // straight to latest must still see them: vc6 maps to seq 1.
 export const INSTALLED_SEQ = {
-  public: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33, 37: 34, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55 },
-  admin: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 23: 20, 24: 23, 25: 25, 26: 26, 27: 27, 28: 28, 29: 29, 30: 30, 31: 31, 32: 32, 33: 33, 34: 34, 38: 35, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55 },
+  public: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33, 37: 34, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56 },
+  admin: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 23: 20, 24: 23, 25: 25, 26: 26, 27: 27, 28: 28, 29: 29, 30: 30, 31: 31, 32: 32, 33: 33, 34: 34, 38: 35, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56 },
 };
 
 /**

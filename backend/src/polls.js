@@ -35,13 +35,23 @@ export const POLL_OPTION_MAX = 100;
 // after it was created. Results stay visible after that.
 export const POLL_LIFETIME_MS = 48 * 3600_000;
 
+// Official Owner poll (owner order 2026-12-22): created only by
+// the Owner from BCW Admin. It is pinned at the top of the polls
+// list, never ends by itself after 48 hours (only the Owner ends
+// it), stays pinned after ending until the Owner unpins it, and
+// then takes its place by end time. No Admin can delete it.
+export function pollIsOfficial(poll) {
+  return Boolean(poll && poll.official);
+}
 export function pollEndsAt(poll) {
+  if (pollIsOfficial(poll)) return "";
   const created = Date.parse(poll.created_at || "");
   return Number.isFinite(created)
     ? new Date(created + POLL_LIFETIME_MS).toISOString() : "";
 }
 export function pollIsEnded(poll, nowMs = Date.now()) {
   if (poll.closed_at) return true;
+  if (pollIsOfficial(poll)) return false;
   const created = Date.parse(poll.created_at || "");
   return Number.isFinite(created)
     && nowMs >= created + POLL_LIFETIME_MS;
@@ -62,7 +72,9 @@ export async function ensurePollTables(env) {
     created_at TEXT NOT NULL,
     closed_at TEXT,
     closed_by TEXT,
-    end_notified_at TEXT
+    end_notified_at TEXT,
+    official INTEGER NOT NULL DEFAULT 0,
+    pinned INTEGER NOT NULL DEFAULT 0
   )`);
   await run(env, `CREATE TABLE IF NOT EXISTS poll_options (
     id TEXT PRIMARY KEY,
@@ -79,10 +91,13 @@ export async function ensurePollTables(env) {
   )`);
   await run(env, "CREATE INDEX IF NOT EXISTS idx_polls_scope "
     + "ON polls (scope, created_at)");
-  try {
-    await run(env, "ALTER TABLE polls "
-      + "ADD COLUMN end_notified_at TEXT");
-  } catch { /* column already there */ }
+  for (const col of ["end_notified_at TEXT",
+      "official INTEGER NOT NULL DEFAULT 0",
+      "pinned INTEGER NOT NULL DEFAULT 0"]) {
+    try {
+      await run(env, "ALTER TABLE polls ADD COLUMN " + col);
+    } catch { /* column already there */ }
+  }
   pollsReady = true;
 }
 
@@ -156,6 +171,7 @@ export async function sweepExpiredPolls(env, ctx) {
     Date.now() - POLL_LIFETIME_MS).toISOString();
   const rows = await all(env,
     `SELECT * FROM polls WHERE scope = 'public'
+      AND COALESCE(official, 0) = 0
       AND closed_at IS NULL AND end_notified_at IS NULL
       AND created_at <= ? LIMIT 20`, cutoff);
   for (const poll of rows) {
@@ -218,17 +234,18 @@ export function cleanPollInput(body) {
 /** Create poll + options rows. The caller inserts the chat
  *  message carrying attach_kind='poll' and this poll id. */
 export async function createPollRows(env, scope, creatorId,
-    creatorName, input) {
+    creatorName, input, official = false) {
   await ensurePollTables(env);
   const id = crypto.randomUUID();
   const now = nowIso();
   await run(env,
     `INSERT INTO polls
        (id, scope, creator_id, creator_name, title, description,
-        multiple, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        multiple, created_at, official, pinned)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     id, scope, creatorId, creatorName, input.title,
-    input.description, input.multiple ? 1 : 0, now);
+    input.description, input.multiple ? 1 : 0, now,
+    official ? 1 : 0, official ? 1 : 0);
   for (let i = 0; i < input.options.length; i++) {
     await run(env,
       `INSERT INTO poll_options (id, poll_id, position, text)
@@ -280,6 +297,8 @@ export async function pollOut(env, poll, viewerId) {
     mine: poll.creator_id === viewerId,
     title: poll.title, description: poll.description || "",
     multiple: Boolean(poll.multiple),
+    official: pollIsOfficial(poll),
+    pinned: Boolean(poll.pinned),
     closed: pollIsEnded(poll),
     ended: pollIsEnded(poll),
     status: pollIsEnded(poll) ? "Ended" : "In progress",
@@ -309,12 +328,20 @@ export async function getPoll(env, pollId) {
   return poll;
 }
 
-/** List polls of one scope, newest first (More options > Polls). */
+/** List polls of one scope (More options > Polls): a pinned
+ *  official Owner poll stays first; every other poll keeps
+ *  creation-time order, except an unpinned official poll, which
+ *  takes its place by the time it ended (owner 2026-12-22). */
 export async function listPolls(env, scope, viewerId) {
   await ensurePollTables(env);
   const rows = await all(env,
     `SELECT * FROM polls WHERE scope = ?
-      ORDER BY created_at DESC LIMIT 50`, scope);
+      ORDER BY COALESCE(pinned, 0) DESC,
+        CASE WHEN COALESCE(official, 0) = 1
+               AND COALESCE(pinned, 0) = 0
+               AND closed_at IS NOT NULL
+             THEN closed_at ELSE created_at END DESC
+      LIMIT 50`, scope);
   const polls = [];
   for (const row of rows) polls.push(await pollOut(env, row, viewerId));
   return polls;
@@ -444,6 +471,12 @@ export async function pollClose(request, env, pollId, ctx) {
   const poll = await getPoll(env, pollId);
   const { adminTaggedRole } = await import("./db.js");
   const role = await adminTaggedRole(env, user.id);
+  // Official Owner poll: only its creator (the Owner's linked
+  // account) ends it; an Admin tag never ends it (2026-12-22).
+  if (pollIsOfficial(poll) && poll.creator_id !== user.id) {
+    throw new ApiError(403, "poll_official_owner_only",
+      "This is an official poll. Only the Owner can end it.");
+  }
   if (poll.creator_id !== user.id && !role) {
     throw new ApiError(403, "poll_close_not_allowed",
       "Only the member who made this poll, or the Admin team, "
@@ -461,4 +494,36 @@ export async function pollClose(request, env, pollId, ctx) {
     poll: await pollOut(env, poll, user.id),
     message: "Poll closed. Results stay visible.",
   });
+}
+
+/** Delete one poll with its options, votes and chat message. */
+export async function deletePollRows(env, poll) {
+  await ensurePollTables(env);
+  await run(env, "DELETE FROM poll_votes WHERE poll_id = ?",
+    poll.id);
+  await run(env, "DELETE FROM poll_options WHERE poll_id = ?",
+    poll.id);
+  try {
+    await run(env,
+      "DELETE FROM chat_messages WHERE poll_id = ?", poll.id);
+  } catch { /* chat table shape differs in some tests */ }
+  await run(env, "DELETE FROM polls WHERE id = ?", poll.id);
+}
+
+/** Member-side delete (owner order 2026-12-22): the creator may
+ *  delete their own ordinary poll, matching the end-early rule.
+ *  An official Owner poll can never be deleted from here. */
+export async function pollDelete(request, env, pollId) {
+  const { user } = await requireApprovedUser(request, env);
+  const poll = await getPoll(env, pollId);
+  if (pollIsOfficial(poll)) {
+    throw new ApiError(403, "poll_official_owner_only",
+      "This is an official poll. Only the Owner can delete it.");
+  }
+  if (poll.creator_id !== user.id) {
+    throw new ApiError(403, "poll_delete_not_allowed",
+      "Only the member who made this poll can delete it here.");
+  }
+  await deletePollRows(env, poll);
+  return ok({ deleted: true, message: "Poll deleted." });
 }

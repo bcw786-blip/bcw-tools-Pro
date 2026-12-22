@@ -65,6 +65,8 @@ public final class AdminScreens {
             "Chat moderation: delete and clear chat messages, mute users, block admin team messages", "0"},
         {"chatReply",
             "Chat reply: read Message Admin team threads and reply by text or voice", "0"},
+        {"pollDelete",
+            "Delete polls: delete ordinary polls from BCW Admin. The official Owner poll can never be deleted by an Admin (only Owner can give or take this right)", "0"},
         {"chatDeleteAll",
             "Delete all chats: permanently delete every Admin team chat with its messages, voice notes and files (only Owner can give or take this right)", "0"},
         {"reportsModeration",

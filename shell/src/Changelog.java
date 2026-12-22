@@ -84,14 +84,14 @@ public final class Changelog {
         {18, 15}, {19, 16}, {20, 17}, {21, 18}, {22, 19}, {23, 20},
         {24, 21}, {25, 22}, {26, 23}, {27, 24}, {28, 25}, {29, 26},
         {30, 27}, {31, 28}, {32, 29}, {33, 30}, {34, 31}, {35, 32},
-        {36, 33}, {37, 34}, {39, 36}, {40, 37}, {41, 38}, {42, 39}, {43, 40}, {44, 41}, {45, 42}, {46, 43}, {47, 44}, {48, 45}, {49, 46}, {50, 47}, {51, 48}, {52, 49}, {53, 50}, {54, 51}, {55, 52}, {56, 53}, {57, 54}, {58, 55},
+        {36, 33}, {37, 34}, {39, 36}, {40, 37}, {41, 38}, {42, 39}, {43, 40}, {44, 41}, {45, 42}, {46, 43}, {47, 44}, {48, 45}, {49, 46}, {50, 47}, {51, 48}, {52, 49}, {53, 50}, {54, 51}, {55, 52}, {56, 53}, {57, 54}, {58, 55}, {59, 56},
     };
     private static final int[][] ADMIN_SEQ = {
         {5, 1}, {6, 1}, {7, 4}, {8, 5}, {9, 6}, {10, 7}, {11, 8},
         {12, 9}, {13, 10}, {14, 11}, {15, 12}, {16, 13}, {17, 14},
         {18, 15}, {19, 16}, {20, 17}, {21, 18}, {23, 20}, {24, 23},
         {25, 25}, {26, 26}, {27, 27}, {28, 28}, {29, 29}, {30, 30},
-        {31, 31}, {32, 32}, {33, 33}, {34, 34}, {38, 35}, {39, 36}, {40, 37}, {41, 38}, {42, 39}, {43, 40}, {44, 41}, {45, 42}, {46, 43}, {47, 44}, {48, 45}, {49, 46}, {50, 47}, {51, 48}, {52, 49}, {53, 50}, {54, 51}, {55, 52}, {56, 53}, {57, 54}, {58, 55},
+        {31, 31}, {32, 32}, {33, 33}, {34, 34}, {38, 35}, {39, 36}, {40, 37}, {41, 38}, {42, 39}, {43, 40}, {44, 41}, {45, 42}, {46, 43}, {47, 44}, {48, 45}, {49, 46}, {50, 47}, {51, 48}, {52, 49}, {53, 50}, {54, 51}, {55, 52}, {56, 53}, {57, 54}, {58, 55}, {59, 56},
     };
 
     /**
@@ -257,6 +257,9 @@ public final class Changelog {
     static JSONArray bundled(MainActivity act) {
         JSONArray a = new JSONArray();
         try {
+            a.put(entry("2.9.8", 56, "22 Dec 2026",
+                "Polls are clearer now: an official poll from BCW stays at the top of View polls and stays open until it is ended, and you can delete your own poll from inside it.",
+                "پول اب واضح ہیں: BCW کا سرکاری پول View polls میں سب سے اوپر رہے گا اور ختم کیے جانے تک کھلا رہے گا، اور آپ اپنا پول اس کے اندر سے ڈیلیٹ کر سکتے ہیں۔"));
             a.put(entry("2.9.7", 55, "22 Dec 2026",
                 "Public chat is easier for the Admin team to look after: the Admin team can clear the whole Public chat for everyone from BCW Admin when needed, while Clear chat for me in the app still clears only your own phone. Messages from the Admin team in Public chat show the person's name with their Owner or Admin label. The Home online count can be tapped: the online members list is coming soon. In the Live Voice Room, tapping a mic with someone on it opens that person's profile.",
                 "Public chat کی دیکھ بھال ایڈمن ٹیم کے لیے آسان ہو گئی ہے: ایڈمن ٹیم اب ضرورت پر BCW Admin سے پوری Public chat سب کے لیے صاف کر سکے گی، جبکہ ایپ میں Clear chat for me اب بھی صرف آپ کا اپنا فون صاف کرے گا۔ Public chat میں ایڈمن ٹیم کے پیغامات پر اس شخص کا نام اس کے Owner یا Admin لیبل کے ساتھ دکھے گا۔ ہوم پر آن لائن تعداد پر ٹیپ کیا جا سکے گا: آن لائن ممبران کی فہرست جلد آ رہی ہے۔ Live Voice Room میں جس مائیک پر کوئی ہو اس پر ٹیپ کرنے سے اس شخص کی پروفائل کھلے گی۔"));

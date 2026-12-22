@@ -33,8 +33,8 @@ OUT_DIR = HOME / "workspace/your_files"
 # see no update prompt at all. Version names may drift apart;
 # that is fine and expected.
 VERSIONS = {
-    "public": (58, "2.9.7"),
-    "admin": (58, "2.9.7"),
+    "public": (59, "2.9.8"),
+    "admin": (59, "2.9.8"),
 }
 
 APPS = {

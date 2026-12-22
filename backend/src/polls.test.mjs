@@ -7,7 +7,8 @@ import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert";
 import {
   ensurePollTables, createPollRows, voteOnPoll,
-  pollNotifyAudience, sweepExpiredPolls,
+  pollNotifyAudience, sweepExpiredPolls, pollIsEnded,
+  listPolls, deletePollRows,
 } from "./polls.js";
 import {
   ensurePushTables, pollTokenRows, pushDataPayload,
@@ -118,5 +119,57 @@ assert.equal(await sweepExpiredPolls(env, null), 0);
 const marked = sqlite.prepare(
   "SELECT end_notified_at FROM polls WHERE id = ?").get(poll.id);
 assert.ok(marked.end_notified_at);
+
+// Official Owner poll (owner order 2026-12-22): pinned first,
+// no 48-hour auto-end, sweep leaves it, unpin drops it to its
+// end-time place, delete removes rows.
+const official = await createPollRows(env, "public", "u4",
+  "OwnerMember",
+  { title: "Official?", description: "",
+    options: ["Yes", "No"], multiple: false }, true);
+const later = await createPollRows(env, "public", "u1",
+  "Creator",
+  { title: "Later poll", description: "",
+    options: ["A", "B"], multiple: false });
+sqlite.prepare("UPDATE polls SET created_at = ? WHERE id = ?")
+  .run(new Date(Date.now() - 100 * 3600_000).toISOString(),
+    official.id);
+let officialRow = sqlite.prepare(
+  "SELECT * FROM polls WHERE id = ?").get(official.id);
+assert.equal(officialRow.official, 1);
+assert.equal(officialRow.pinned, 1);
+assert.equal(pollIsEnded(officialRow), false,
+  "official poll never ends by itself");
+assert.equal(await sweepExpiredPolls(env, null), 0,
+  "sweep leaves official poll alone");
+let listed = await listPolls(env, "public", "u2");
+assert.equal(listed[0].id, official.id,
+  "pinned official poll first");
+assert.equal(listed[0].official, true);
+// End it (closed yesterday), keep pinned: still first.
+const endedAt = new Date(
+  Date.now() - 24 * 3600_000).toISOString();
+sqlite.prepare(
+  "UPDATE polls SET closed_at = ? WHERE id = ?")
+  .run(endedAt, official.id);
+listed = await listPolls(env, "public", "u2");
+assert.equal(listed[0].id, official.id,
+  "ended official poll stays pinned on top");
+// Unpin: drops below the newer ordinary poll (end-time place).
+sqlite.prepare("UPDATE polls SET pinned = 0 WHERE id = ?")
+  .run(official.id);
+listed = await listPolls(env, "public", "u2");
+assert.equal(listed[0].id, later.id);
+assert.ok(listed.findIndex((x) => x.id === official.id) > 0,
+  "unpinned official poll sits by end time");
+officialRow = sqlite.prepare(
+  "SELECT * FROM polls WHERE id = ?").get(official.id);
+await deletePollRows(env, officialRow);
+assert.equal(sqlite.prepare(
+  "SELECT COUNT(*) AS n FROM polls WHERE id = ?")
+  .get(official.id).n, 0);
+assert.equal(sqlite.prepare(
+  "SELECT COUNT(*) AS n FROM poll_options WHERE poll_id = ?")
+  .get(official.id).n, 0);
 
 console.log("polls.test.mjs ALL PASS");

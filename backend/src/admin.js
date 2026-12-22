@@ -104,6 +104,11 @@ export const PERMISSION_KEYS = [
   // or take it. Clearing messages while keeping the inbox list
   // stays under chatModeration.
   "chatDeleteAll",
+  // Delete polls (owner order 2026-12-22): holder may delete
+  // ordinary polls from BCW Admin. Default OFF, owner always,
+  // only the Owner may give or take it. An official Owner poll
+  // can never be deleted by a team admin, right or no right.
+  "pollDelete",
 ];
 export const DEFAULT_PERMISSIONS = Object.freeze(
   // Owner order 2026-12-21: a new team admin starts with NO rights.
@@ -263,7 +268,8 @@ export function sanitizePermissions(input, actor, current) {
     // Dangerous account rights are Owner-granted only, even
     // if the non-owner manager personally holds one.
     for (const k of ["unblockUsers", "deleteUsers", "emailChange",
-      "submitDevelopment", "memberSurvey", "chatDeleteAll"]) {
+      "submitDevelopment", "memberSurvey", "chatDeleteAll",
+      "pollDelete"]) {
       out[k] = current
         ? Boolean(effectivePermissions(current)[k]) : false;
     }
