@@ -649,11 +649,13 @@ public final class VoiceRoom {
             bar.setBackgroundColor(Ui.bgColor(act));
 
             LinearLayout composeRow = Ui.barRow(act);
-            if (Attachments.visible(act)) {
+            if (Attachments.visible(act,
+                    FeatureStates.CHAT_FILES_VOICEROOM)) {
                 // Attach here too; Send only, no voice-message
                 // button in the room. Polls are Public chat only.
                 Button attachBtn = Attachments.button(act, screen,
                     "/api/voice-room/chat/attach",
+                    FeatureStates.CHAT_FILES_VOICEROOM,
                     new Attachments.CaptionSource() {
                         public String caption() {
                             String text = chatField.getText()

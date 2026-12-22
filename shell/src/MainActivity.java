@@ -321,6 +321,20 @@ public class MainActivity extends Activity {
         continueBootAfterVpn();
     }
 
+    /** Presence follows the app being in front or left
+     *  (WhatsApp-style, owner order 2026-12-22): onStart /
+     *  onStop only, so a dialog over the app does not
+     *  flicker the person offline. */
+    @Override
+    protected void onStart() {
+        super.onStart();
+        Presence.onAppForeground(this);
+    }
+    @Override
+    protected void onStop() {
+        Presence.onAppBackground(this);
+        super.onStop();
+    }
     @Override
     protected void onResume() {
         super.onResume();

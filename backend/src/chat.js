@@ -33,7 +33,7 @@ import { all, first, run, rateLimit, logSecurityEvent, getUserById, assertFeatur
 import { requireApprovedUser } from "./auth.js";
 import { requirePermission, ensureAdminsTable, alertOwnerOfAdminAction, effectivePermissions } from "./admin.js";
 import { resolveCountry, countryFields } from "./country.js";
-import { presenceOut, ensurePresenceColumns, PRESENCE_ONLINE_SECONDS } from "./presence.js";
+import { presenceOut, ensurePresenceColumns, onlineWhere, onlineCutoffs } from "./presence.js";
 import {
   notifyPublicChat, notifyAdminThreadFromUser,
   notifyAdminReplyToUser, notifyMessageReport, notifyUserApproval,
@@ -43,7 +43,7 @@ import {
   assertExtraControlOpen, getExtraControls,
 } from "./extracontrols.js";
 import {
-  assertAttachmentsAllowed, assertAttachSize,
+  assertAttachmentsAllowed, assertPollsAllowed, assertAttachSize,
   assertAndCountAttachDaily, validateAttachment, cleanContact,
   storeAttachment, attachmentDownload, attachmentOut,
   attachmentSummary, deleteAttachmentObject,
@@ -191,6 +191,27 @@ export async function ensureChatTables(env) {
     played_at TEXT,
     PRIMARY KEY (message_id, user_id)
   )`);
+  // Read/unread position on the server, per linked account
+  // (owner order 2026-12-22): reading Public chat in BCW Admin
+  // clears unread in the public app and the other way round,
+  // because both apps read and move this one mark. Rooms:
+  // 'public' and 'adminthread' (the member's own thread).
+  await run(env, `CREATE TABLE IF NOT EXISTS chat_seen (
+    user_id TEXT NOT NULL,
+    room TEXT NOT NULL,
+    seen_seq INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, room)
+  )`);
+  // The Admin team's own read position in one member thread,
+  // per admin account, so it follows the admin across phones.
+  await run(env, `CREATE TABLE IF NOT EXISTS chat_seen_admin (
+    admin_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    seen_seq INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (admin_id, user_id)
+  )`);
   await run(env, `CREATE TABLE IF NOT EXISTS chat_mutes (
     user_id TEXT PRIMARY KEY,
     muted_by TEXT NOT NULL DEFAULT '',
@@ -277,6 +298,99 @@ export async function ensureChatTables(env) {
   chatTablesReady = true;
 }
 
+/** Server read position for one member + room (0 = none yet). */
+export async function getSeenSeq(env, userId, room) {
+  if (!userId) return 0;
+  try {
+    const row = await first(env,
+      "SELECT seen_seq FROM chat_seen WHERE user_id = ? AND room = ?",
+      userId, room);
+    return Number(row?.seen_seq || 0);
+  } catch { return 0; }
+}
+
+/** Move the read mark forward only; never backwards. */
+export async function setSeenSeq(env, userId, room, seq) {
+  const value = Math.max(0, Math.floor(Number(seq) || 0));
+  if (!userId || !value) return getSeenSeq(env, userId, room);
+  await run(env,
+    `INSERT INTO chat_seen (user_id, room, seen_seq, updated_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(user_id, room) DO UPDATE SET
+       seen_seq = MAX(seen_seq, excluded.seen_seq),
+       updated_at = excluded.updated_at`,
+    userId, room, value, nowIso());
+  return getSeenSeq(env, userId, room);
+}
+
+export async function getAdminSeenSeq(env, adminId, userId) {
+  if (!adminId || !userId) return 0;
+  try {
+    const row = await first(env,
+      `SELECT seen_seq FROM chat_seen_admin
+        WHERE admin_id = ? AND user_id = ?`, adminId, userId);
+    return Number(row?.seen_seq || 0);
+  } catch { return 0; }
+}
+
+export async function setAdminSeenSeq(env, adminId, userId, seq) {
+  const value = Math.max(0, Math.floor(Number(seq) || 0));
+  if (!adminId || !userId || !value) {
+    return getAdminSeenSeq(env, adminId, userId);
+  }
+  await run(env,
+    `INSERT INTO chat_seen_admin
+       (admin_id, user_id, seen_seq, updated_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(admin_id, user_id) DO UPDATE SET
+       seen_seq = MAX(seen_seq, excluded.seen_seq),
+       updated_at = excluded.updated_at`,
+    adminId, userId, value, nowIso());
+  return getAdminSeenSeq(env, adminId, userId);
+}
+
+/** Member moves their read mark (public app). */
+export async function chatSeen(request, env) {
+  const { user } = await requireApprovedUser(request, env);
+  await ensureChatTables(env);
+  const body = await readBody(request, 4096);
+  const room = cleanString(pick(body, "room"), 20);
+  if (room !== "public" && room !== "adminthread") {
+    throw new ApiError(400, "seen_room_invalid",
+      "Unknown chat room.");
+  }
+  await rateLimit(env, `chat-seen:${user.id}`, 240, 3600);
+  const seenSeq = await setSeenSeq(env, user.id, room, body.seq);
+  return ok({ room, seenSeq });
+}
+
+/** Admin moves the read mark: Public chat moves the linked
+ *  member account's mark (same person, both apps agree); a
+ *  member thread moves this admin's own mark for that thread. */
+export async function adminChatSeen(request, env) {
+  const admin = await requireChatAdmin(request, env, "read");
+  const body = await readBody(request, 4096);
+  const room = cleanString(pick(body, "room"), 20);
+  await rateLimit(env, `chat-seen-admin:${admin.id}`, 240, 3600);
+  if (room === "public") {
+    if (!admin.linked_user_id) return ok({ room, seenSeq: 0 });
+    const seenSeq = await setSeenSeq(
+      env, admin.linked_user_id, "public", body.seq);
+    return ok({ room, seenSeq });
+  }
+  if (room === "thread") {
+    const userId = cleanString(pick(body, "userId", "user_id"), 80);
+    if (!userId) {
+      throw new ApiError(400, "seen_user_required",
+        "Which member thread?");
+    }
+    const seenSeq = await setAdminSeenSeq(
+      env, admin.id, userId, body.seq);
+    return ok({ room, seenSeq });
+  }
+  throw new ApiError(400, "seen_room_invalid", "Unknown chat room.");
+}
+
 async function isAdminThreadBlocked(env, userId) {
   const row = await first(env,
     "SELECT user_id FROM admin_thread_blocks WHERE user_id = ?", userId);
@@ -356,6 +470,7 @@ const PUBLIC_SELECT = `SELECT m.seq, m.id, m.user_id, m.body, m.created_at,
       AS attach_has_bytes,
     u.name AS name, u.last_seen_at AS last_seen_at,
     u.presence_visibility AS presence_visibility,
+    u.presence_state AS presence_state,
     (mu.user_id IS NOT NULL) AS muted,
     (a.id IS NOT NULL) AS admin_tag, a.role AS admin_role
   FROM chat_messages m
@@ -426,6 +541,7 @@ export async function publicChatList(request, env, url) {
     muted: await isMuted(env, user.id),
     hasOlder,
     maxLength: CHAT_MAX_LENGTH,
+    seenSeq: await getSeenSeq(env, user.id, "public"),
     onlineInChat: await publicChatOnlineCount(env, user),
   });
 }
@@ -641,7 +757,8 @@ export async function adminThreadAttachSend(request, env, ctx) {
     assertFeatureOn(env, "message-admin-team",
       "Message Admin team", user.id),
     assertAdminThreadNotBlocked(env, user.id),
-    assertAttachmentsAllowed(env, user.id, Boolean(role)),
+    assertAttachmentsAllowed(env, user.id, Boolean(role),
+      "chat-files-adminteam", role || ""),
     rateLimit(env, `chat-admin-thread-attach:${user.id}`, 15, 60),
   ]);
   const id = crypto.randomUUID(); const now = nowIso();
@@ -692,6 +809,10 @@ export async function adminChatAttachReply(request, env, userId,
   await ensureChatTables(env);
   const target = await getUserById(env, userId);
   if (!target) throw new ApiError(404, "user_not_found", "User not found.");
+  // Message Admin team files govern the Admin team too (owner
+  // order 2026-12-22); only the Owner passes while Off/Hidden.
+  await assertAttachmentsAllowed(env, admin.linked_user_id || null,
+    true, "chat-files-adminteam", admin.role || "");
   await rateLimit(env, `chat-admin-attach:${admin.id}`, 30, 60);
   const id = crypto.randomUUID(); const now = nowIso();
   const { caption, cols } = await readAttachCols(request, env, id,
@@ -779,7 +900,8 @@ export async function publicChatAttachSend(request, env, ctx) {
   const [, muted] = await Promise.all([
     assertFeatureOn(env, "public-chat", "Public chat", user.id),
     isMuted(env, user.id),
-    assertAttachmentsAllowed(env, user.id, Boolean(role)),
+    assertAttachmentsAllowed(env, user.id, Boolean(role),
+      "chat-files-public", role || ""),
     rateLimit(env, `chat-public-attach:${user.id}`, 15, 60),
   ]);
   if (muted) {
@@ -866,7 +988,7 @@ export async function publicChatPollSend(request, env, ctx) {
   const [, muted] = await Promise.all([
     assertFeatureOn(env, "public-chat", "Public chat", user.id),
     isMuted(env, user.id),
-    assertAttachmentsAllowed(env, user.id, Boolean(role)),
+    assertPollsAllowed(env, user.id, Boolean(role)),
     rateLimit(env, `chat-public-poll:${user.id}`, 10, 3600),
   ]);
   if (muted) {
@@ -1288,6 +1410,7 @@ export async function adminThreadList(request, env, url) {
   return ok({
     messages: rows.map(threadOut), hasOlder,
     maxLength: CHAT_MAX_LENGTH,
+    seenSeq: await getSeenSeq(env, user.id, "adminthread"),
     adminThreadBlocked: blocked,
     ...(blocked ? { notice: ADMIN_THREAD_BLOCKED_MESSAGE } : {}),
   });
@@ -1353,16 +1476,14 @@ export async function adminThreadSend(request, env, ctx) {
  *  summary request (open/resume/push refresh), no polling. */
 async function appOnlineCount(env, user) {
   await ensurePresenceColumns(env);
-  const cutoff = new Date(
-    Date.now() - PRESENCE_ONLINE_SECONDS * 1000).toISOString();
   const role = await linkedAdminRole(env, user);
   const row = await first(env,
     `SELECT COUNT(*) AS n FROM users u
-      WHERE u.status = 'approved' AND u.last_seen_at >= ?
+      WHERE u.status = 'approved' AND ${onlineWhere("u")}
         AND (? = 1 OR u.id = ?
           OR COALESCE(u.presence_visibility, 'everyone')
              = 'everyone')`,
-    cutoff, role ? 1 : 0, user.id);
+    ...onlineCutoffs(), role ? 1 : 0, user.id);
   return Number(row?.n || 0);
 }
 
@@ -1478,6 +1599,7 @@ export async function adminChatThreads(request, env) {
        u.last_country AS last_country, u.whatsapp AS whatsapp,
        u.last_seen_at AS last_seen_at,
        u.presence_visibility AS presence_visibility,
+       u.presence_state AS presence_state,
        MAX(m.seq) AS last_seq, MAX(m.created_at) AS last_at,
        SUM(CASE WHEN m.sender_type = 'user' AND m.read_by_admin_at IS NULL THEN 1 ELSE 0 END) AS unread,
        SUM(CASE WHEN m.kind = 'report' AND m.sender_type = 'user' AND m.read_by_admin_at IS NULL THEN 1 ELSE 0 END) AS unread_reports,
@@ -1491,7 +1613,7 @@ export async function adminChatThreads(request, env) {
      LEFT JOIN chat_mutes mu ON mu.user_id = u.id
      LEFT JOIN admin_thread_blocks tb ON tb.user_id = u.id
      GROUP BY u.id, u.name, u.status, u.last_country, u.whatsapp,
-       u.last_seen_at, u.presence_visibility,
+       u.last_seen_at, u.presence_visibility, u.presence_state,
        mu.user_id, tb.user_id
      ORDER BY last_seq DESC LIMIT 200`);
   const unreadTotal = rows.reduce((a, r) => a + (Number(r.unread) || 0), 0);
@@ -1592,6 +1714,7 @@ export async function adminChatThread(request, env, url, userId, ctx) {
     muted: await isMuted(env, userId),
     adminThreadBlocked: await isAdminThreadBlocked(env, userId),
     messages: rows.map(threadOut), hasOlder, maxLength: CHAT_MAX_LENGTH,
+    seenSeq: await getAdminSeenSeq(env, admin.id, userId),
   });
 }
 
@@ -1691,6 +1814,7 @@ export async function adminPublicChatList(request, env, url) {
     messages: rows.map((r) =>
       publicOut(r, admin.linked_user_id || "", "admin")),
     hasOlder,
+    seenSeq: await getSeenSeq(env, admin.linked_user_id, "public"),
     onlineInChat,
   });
 }
@@ -2104,6 +2228,7 @@ export async function adminChatFeed(request, env, url) {
   const select = `SELECT ${cols}, u.name AS member_name,
       u.last_seen_at AS member_last_seen_at,
       u.presence_visibility AS member_presence_visibility,
+      u.presence_state AS member_presence_state,
       u.last_country AS member_country, u.whatsapp AS member_whatsapp
     FROM admin_thread_messages m
     JOIN users u ON u.id = m.user_id`;
@@ -2138,6 +2263,7 @@ export async function adminChatFeed(request, env, url) {
       presence: presenceOut({
         last_seen_at: r.member_last_seen_at,
         presence_visibility: r.member_presence_visibility,
+        presence_state: r.member_presence_state,
       }, "admin"),
       ...countryFields(resolveCountry({
         connectionCode: r.member_country,
@@ -2480,13 +2606,13 @@ export async function adminPollPin(request, env, pollId, pinned) {
 export async function adminOnlineMembersList(request, env) {
   await requirePermission(request, env, "viewUsers");
   await ensureChatTables(env);
-  const cutoff = new Date(
-    Date.now() - PRESENCE_ONLINE_SECONDS * 1000).toISOString();
+  await ensurePresenceColumns(env);
   const rows = await all(env,
     `SELECT u.id AS user_id, u.name AS name, u.email AS email,
        u.status AS status,
        u.last_seen_at AS last_seen_at,
        u.presence_visibility AS presence_visibility,
+       u.presence_state AS presence_state,
        u.last_country AS last_country, u.whatsapp AS whatsapp,
        (a.id IS NOT NULL) AS admin_tag, a.role AS admin_role
      FROM users u
@@ -2494,8 +2620,9 @@ export async function adminOnlineMembersList(request, env) {
        AND a.status = 'active' AND a.show_admin_tag = 1
        AND a.identity_confirmed_at IS NOT NULL
        AND u.email_verified_at IS NOT NULL
-     WHERE u.status = 'approved' AND u.last_seen_at >= ?
-     ORDER BY u.name COLLATE NOCASE ASC LIMIT 200`, cutoff);
+     WHERE u.status = 'approved' AND ${onlineWhere("u")}
+     ORDER BY u.name COLLATE NOCASE ASC LIMIT 200`,
+    ...onlineCutoffs());
   return ok({
     members: rows.map((r) => ({
       id: r.user_id, userId: r.user_id, name: r.name,
@@ -2540,12 +2667,12 @@ export async function onlineMembersList(request, env) {
         "Online members list", user.id);
     }
   }
-  const cutoff = new Date(
-    Date.now() - PRESENCE_ONLINE_SECONDS * 1000).toISOString();
+  await ensurePresenceColumns(env);
   const rows = await all(env,
     `SELECT u.id AS user_id, u.name AS name,
        u.last_seen_at AS last_seen_at,
        u.presence_visibility AS presence_visibility,
+       u.presence_state AS presence_state,
        u.last_country AS last_country, u.whatsapp AS whatsapp,
        (a.id IS NOT NULL) AS admin_tag, a.role AS admin_role
      FROM users u
@@ -2553,13 +2680,17 @@ export async function onlineMembersList(request, env) {
        AND a.status = 'active' AND a.show_admin_tag = 1
        AND a.identity_confirmed_at IS NOT NULL
        AND u.email_verified_at IS NOT NULL
-     WHERE u.status = 'approved' AND u.last_seen_at >= ?
+     WHERE u.status = 'approved' AND ${onlineWhere("u")}
        AND (? = 1 OR u.id = ?
          OR COALESCE(u.presence_visibility, 'everyone')
             = 'everyone')
      ORDER BY u.name COLLATE NOCASE ASC LIMIT 200`,
-    cutoff, role ? 1 : 0, user.id);
+    ...onlineCutoffs(), role ? 1 : 0, user.id);
   return ok({
+    // Owner/Admin team may tap a name to open the profile from
+    // the public app too (owner order 2026-12-22); ordinary
+    // members' names stay plain, not clickable.
+    canOpenProfiles: Boolean(role),
     members: rows.map((r) => ({
       userId: r.user_id, name: r.name,
       adminTag: Boolean(r.admin_tag),

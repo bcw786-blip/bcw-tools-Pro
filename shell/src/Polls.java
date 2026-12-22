@@ -22,6 +22,31 @@ import org.json.JSONObject;
 public final class Polls {
     private Polls() {}
 
+    /** Polls feature control (owner order 2026-12-22): in
+     *  the public app every poll screen follows the
+     *  "public-chat-polls" state - Off or Hidden shows this
+     *  plain Coming soon screen instead of the poll
+     *  interior. Admin-tagged members and testers with
+     *  access still open polls for testing (FeatureStates
+     *  .isOn). BCW Admin poll screens are unchanged: the
+     *  Admin team always reaches polls there. */
+    private static Ui.Screen gatedScreen(
+            final MainActivity act) {
+        if (ApiClient.isAdmin() || FeatureStates.isOn(act,
+                FeatureStates.PUBLIC_CHAT_POLLS)) {
+            return null;
+        }
+        final Ui.Screen screen =
+            new Ui.Screen(act, "Polls in Public chat");
+        screen.line(FeatureStates.comingSoonNotice(
+            "Polls in Public chat"));
+        screen.placeStatus();
+        screen.button("Back", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        return screen;
+    }
+
     /** BCW poll sound for this phone (create / vote / ended),
      *  each its own final sound, no whistle. The sounds ship
      *  only in the protected pack (ProtectedSounds): no plain
@@ -35,6 +60,8 @@ public final class Polls {
     public static Ui.Screen createScreen(final MainActivity act,
             final String pollPath,
             final Attachments.SentListener sent) {
+        Ui.Screen gated = gatedScreen(act);
+        if (gated != null) return gated;
         final Ui.Screen screen = new Ui.Screen(act, "Create poll");
         screen.hint("Write the poll title, a short description "
             + "if you want, then the options. As soon as you "
@@ -163,6 +190,8 @@ public final class Polls {
     /** More options > Polls: every poll, newest first. */
     public static Ui.Screen listScreen(final MainActivity act,
             final String listPath, final String pollBasePath) {
+        Ui.Screen gated = gatedScreen(act);
+        if (gated != null) return gated;
         final Ui.Screen screen = new Ui.Screen(act, "Polls");
         screen.hint("All polls here, newest first, so a poll "
             + "is not lost when the chat fills up. Tap a poll "
@@ -346,6 +375,8 @@ public final class Polls {
     /** One poll: vote, move a vote, hear results. */
     public static Ui.Screen pollScreen(final MainActivity act,
             final String pollId, final String pollBasePath) {
+        Ui.Screen gated = gatedScreen(act);
+        if (gated != null) return gated;
         final Ui.Screen screen = new Ui.Screen(act, "Poll");
         final LinearLayout box = new LinearLayout(act);
         box.setOrientation(LinearLayout.VERTICAL);

@@ -5,11 +5,16 @@
 // app never reads or uploads the address book).
 //
 // Safety / storage rules, all server-enforced:
-// - Feature control key "chat-attachments": On / Off-coming soon /
-//   Hidden, plus the per-feature tester toggle, exactly like every
-//   other feature. It starts Off-coming soon; the owner turns it
-//   On (or On for testers) from Admin when ready. Owner/Admin-
-//   tagged members can always test it.
+// - Feature control per place (owner order 2026-12-22): files
+//   in Public chat, files in the Live Voice Room, files in
+//   Message Admin team and polls in Public chat each have their
+//   own On / Off-coming soon / Hidden state plus tester toggle.
+//   They start Off-coming soon; the owner turns each On (or On
+//   for testers) from Admin when ready. Owner/Admin-tagged
+//   members can always test. Message Admin team files are
+//   governed for BOTH members and the Admin team: while that
+//   control is Off/Hidden a team admin cannot send files there
+//   either (the Owner is never excluded).
 // - Only whitelisted file types (document/image/video/audio, and
 //   an Android app file .apk as kind "app": never auto-installed,
 //   the app shows a clear warning before download, and the same
@@ -34,7 +39,13 @@ import {
   getFeatureTesterAccess, adminTaggedRole,
 } from "./db.js";
 
-export const ATTACH_FEATURE_KEY = "chat-attachments";
+export const ATTACH_FEATURE_KEY = "chat-files-public";
+export const ATTACH_FEATURE_KEYS = {
+  public: "chat-files-public",
+  voiceroom: "chat-files-voiceroom",
+  adminteam: "chat-files-adminteam",
+  polls: "public-chat-polls",
+};
 export const ATTACH_MAX_BYTES = 10 * 1024 * 1024; // member, one file
 export const ATTACH_ADMIN_MAX_BYTES = 25 * 1024 * 1024;
 export const ATTACH_DAILY_MAX_COUNT = 20;
@@ -214,27 +225,45 @@ export function assertAttachSize(sizeBytes, privileged) {
   }
 }
 
-/** Feature gate: On for everyone, or tester toggle On for an
- *  owner-made tester, or Owner/Admin-tagged testing access.
- *  Admin-app actors always pass. */
+/** Feature gate for one place: On for everyone, or tester
+ *  toggle On for an owner-made tester, or Owner/Admin-tagged
+ *  testing access. Admin-app actors pass in Public chat and
+ *  the Voice Room (moderation/testing as before); in Message
+ *  Admin team the control governs the Admin team too, so only
+ *  the Owner passes while it is Off/Hidden. */
 export async function assertAttachmentsAllowed(env, userId,
-    adminActor = false) {
-  if (adminActor) return;
+    adminActor = false, featureKey = ATTACH_FEATURE_KEY,
+    adminRole = "") {
+  const key = Object.values(ATTACH_FEATURE_KEYS).includes(featureKey)
+    ? featureKey : ATTACH_FEATURE_KEY;
+  if (adminActor && key !== ATTACH_FEATURE_KEYS.adminteam) return;
+  if (adminActor && adminRole === "owner") return;
   const states = await getFeatureStates(env);
-  if (states[ATTACH_FEATURE_KEY] === "on") return;
+  if (states[key] === "on") return;
   if (userId && await adminTaggedRole(env, userId)) return;
-  if (userId) {
+  if (userId && !adminActor) {
     const ids = await getJsonSetting(env, "update_testers", []);
     const isTester = Array.isArray(ids)
       && ids.map(String).includes(String(userId));
     if (isTester) {
       const access = await getFeatureTesterAccess(env);
-      if (access[ATTACH_FEATURE_KEY] === true) return;
+      if (access[key] === true) return;
     }
   }
-  throw new ApiError(403, "attachments_coming_soon",
-    "Sending files here is coming soon. It is not open yet. "
-    + "فائلیں بھیجنے کی سہولت جلد آ رہی ہے، ابھی کھلی نہیں ہے۔");
+  const polls = key === ATTACH_FEATURE_KEYS.polls;
+  throw new ApiError(403,
+    polls ? "polls_coming_soon" : "attachments_coming_soon",
+    polls
+      ? "Polls in Public chat are coming soon. They are not "
+        + "open yet. پول جلد آ رہے ہیں، ابھی کھلے نہیں ہیں۔"
+      : "Sending files here is coming soon. It is not open yet. "
+        + "فائلیں بھیجنے کی سہولت جلد آ رہی ہے، ابھی کھلی نہیں ہے۔");
+}
+
+/** Polls gate: the separate "Polls in Public chat" control. */
+export function assertPollsAllowed(env, userId, adminActor = false) {
+  return assertAttachmentsAllowed(env, userId, adminActor,
+    ATTACH_FEATURE_KEYS.polls);
 }
 
 /** Daily count/size cap for ordinary members (both chats share

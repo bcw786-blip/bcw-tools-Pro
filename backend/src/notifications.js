@@ -17,6 +17,8 @@
 //     POST /api/push/status        { token } (this-device status)
 //     POST /api/me/presence        { visibility:
 //                                    everyone|admins|nobody }
+//     POST /api/presence           { state: online|offline }
+//                                    (app foreground / leaving)
 //   Admin (BCW Admin app): same under /api/admin/push/*, plus
 //     POST /api/admin/me/presence  { visibility }
 //     POST /api/admin/push/broadcast-update   (OWNER ONLY)
@@ -41,6 +43,7 @@ import { requireAdmin, requireOwner, publicAdmin } from "./admin.js";
 import {
   presenceOut, isPresenceVisibility,
   setUserPresenceVisibility, setAdminPresenceVisibility,
+  setUserPresenceState, setAdminPresenceState,
 } from "./presence.js";
 import {
   pushClientConfig,
@@ -266,3 +269,32 @@ export async function adminBroadcastUpdate(request, env, ctx) {
 }
 
 export { schedulePush };
+
+/** App foreground/leaving word (owner order 2026-12-22):
+ *  online while the app is in front, offline + last seen the
+ *  moment it leaves, quiet heartbeat while silent. */
+export async function userPresenceState(request, env) {
+  const { user } = await requireUser(request, env);
+  await rateLimit(env, `presence-state:${user.id}`, 180, 3600);
+  const body = await readBody(request, 4096);
+  const state = cleanString(pick(body, "state"), 20).toLowerCase();
+  if (state !== "online" && state !== "offline") {
+    throw new ApiError(400, "presence_state_invalid",
+      "Presence state must be online or offline.");
+  }
+  const result = await setUserPresenceState(env, user, state);
+  return ok({ presence: result });
+}
+
+export async function adminPresenceState(request, env) {
+  const admin = await requireAdmin(request, env);
+  await rateLimit(env, `presence-state-admin:${admin.id}`, 180, 3600);
+  const body = await readBody(request, 4096);
+  const state = cleanString(pick(body, "state"), 20).toLowerCase();
+  if (state !== "online" && state !== "offline") {
+    throw new ApiError(400, "presence_state_invalid",
+      "Presence state must be online or offline.");
+  }
+  const result = await setAdminPresenceState(env, admin, state);
+  return ok({ presence: result });
+}

@@ -620,6 +620,7 @@ export async function adminListCommunity(request, env, url) {
             u.last_country AS submitter_last_country,
             u.last_seen_at AS submitter_last_seen_at,
             u.presence_visibility AS submitter_presence_visibility,
+            u.presence_state AS submitter_presence_state,
             u.approval_requests_blocked AS submitter_approval_blocked
        FROM community_submissions c
        LEFT JOIN users u ON u.id = c.user_id
@@ -639,6 +640,7 @@ export async function adminListCommunity(request, env, url) {
         presence: presenceOut({
           last_seen_at: r.submitter_last_seen_at,
           presence_visibility: r.submitter_presence_visibility,
+          presence_state: r.submitter_presence_state,
         }, "admin"),
         submitterApprovalBlocked: Boolean(r.submitter_approval_blocked),
         approvalBlocked: Boolean(r.submitter_approval_blocked),

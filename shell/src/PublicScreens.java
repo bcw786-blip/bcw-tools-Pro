@@ -1672,6 +1672,29 @@ public final class PublicScreens {
                     });
             }
         };
+        // Cached-first Home counts (owner order 2026-12-22):
+        // paint the last known online total and unread
+        // count at once, instead of the online button
+        // staying hidden until the network answers. The
+        // refresh below replaces them with fresh numbers.
+        JSONObject cachedSummary =
+            ApiClient.cached(act, "/api/chat/summary");
+        if (cachedSummary != null) {
+            if (cachedSummary.has("membersOnline")) {
+                onlineTotal.setText(ApiClient.i(cachedSummary,
+                        "membersOnline")
+                    + " online, tap to see list");
+                onlineTotal.setVisibility(View.VISIBLE);
+            }
+            int cachedUnread = ApiClient.i(cachedSummary,
+                "unreadAdminReplies");
+            if (chatBtn != null && !chatComingSoon) {
+                chatBtn.setText(cachedUnread > 0
+                    ? Lang.t(act, "chat") + ", "
+                        + Lang.unread(act, cachedUnread)
+                    : Lang.t(act, "chat"));
+            }
+        }
         refreshChat.run();
         // Server push refreshes Home counts in place (no polling,
         // no notification from this handler: returning false lets
@@ -2941,8 +2964,10 @@ public final class PublicScreens {
     public static Ui.Screen onlineMembers(final MainActivity act) {
         final Ui.Screen screen =
             new Ui.Screen(act, "Online members");
-        screen.hint("Members online in BCW Tools Pro right now. "
+        final android.widget.TextView hintView = screen.hintStop(
+            "Members online in BCW Tools Pro right now. "
             + "Swipe through the names.");
+        final int[] announcedCount = {-1};
         final android.widget.LinearLayout body =
             new android.widget.LinearLayout(act);
         body.setOrientation(android.widget.LinearLayout.VERTICAL);
@@ -2958,6 +2983,21 @@ public final class PublicScreens {
                 if (!act.isCurrent(screen)) return;
                 body.removeAllViews();
                 JSONArray members = ApiClient.arr(data, "members");
+                // Owner/Admin-team viewers may tap a name
+                // to open that member's profile here too
+                // (owner order 2026-12-22); the server
+                // says so with canOpenProfiles. Ordinary
+                // members keep plain swipeable names.
+                final boolean canOpenProfiles =
+                    ApiClient.b(data, "canOpenProfiles");
+                hintView.setText(canOpenProfiles
+                    ? "Members online in BCW Tools Pro "
+                        + "right now. Swipe through the "
+                        + "names. Tap a name to open their "
+                        + "profile."
+                    : "Members online in BCW Tools Pro "
+                        + "right now. Swipe through the "
+                        + "names.");
                 if (members.length() == 0) {
                     body.addView(Ui.lineText(act,
                         "No members online right now."),
@@ -2967,18 +3007,47 @@ public final class PublicScreens {
                 for (int i = 0; i < members.length(); i++) {
                     final JSONObject m = members.optJSONObject(i);
                     if (m == null) continue;
-                    // Names are swipeable only here, never
-                    // clickable (owner correction 2026-12-22);
-                    // clickable profiles stay in BCW Admin.
-                    String label = ApiClient.s(m, "name")
+                    final String memberName =
+                        ApiClient.s(m, "name");
+                    String label = memberName
                         + ApiClient.tagSuffix(m)
                         + Presence.suffix(m);
-                    body.addView(Ui.lineText(act, label),
-                        bodyLineParams(act));
+                    String memberId = ApiClient.s(m, "userId");
+                    if (memberId.isEmpty()) {
+                        memberId = ApiClient.s(m, "id");
+                    }
+                    final String profileId = memberId;
+                    if (canOpenProfiles
+                            && !profileId.isEmpty()) {
+                        screen.buttonIn(body, label, 0,
+                            new Ui.Action() {
+                                public void run() {
+                                    act.navShow(
+                                        new Ui.Factory() {
+                                            public Ui.Screen
+                                                    create() {
+                                                return memberProfile(
+                                                    act, profileId,
+                                                    memberName);
+                                            }
+                                        });
+                                }
+                            });
+                    } else {
+                        body.addView(Ui.lineText(act, label),
+                            bodyLineParams(act));
+                    }
                 }
-                screen.announce(members.length()
-                    + (members.length() == 1
-                        ? " member online." : " members online."));
+                // Cached copy first, fresh copy behind it:
+                // announce only the first paint, or when
+                // the count really changed.
+                if (announcedCount[0] != members.length()) {
+                    announcedCount[0] = members.length();
+                    screen.announce(members.length()
+                        + (members.length() == 1
+                            ? " member online."
+                            : " members online."));
+                }
             }
             public void onError(ApiClient.ApiException e) {
                 if (!act.isCurrent(screen)) return;
@@ -3721,97 +3790,134 @@ public final class PublicScreens {
             Button moreBtn = Ui.barButton(act, "More options",
                 new Ui.Action() {
                     public void run() {
-                        ChatOptions.show(act, "More options",
-                            new String[]{
-                                "Create poll",
-                                "View polls",
-                                "Search",
-                                "Clear chat for me",
-                            },
-                            new Ui.Action[]{
-                                new Ui.Action() {
-                                    public void run() {
-                                        act.navShow(
-                                            new Ui.Factory() {
-                                                public Ui.Screen
-                                                        create() {
-                                                    return Polls
-                                                        .createScreen(
-                                                            act,
-                                                            "/api/chat/public/poll",
-                                                            new Attachments.SentListener() {
-                                                                public void onSent(JSONObject message) {
-                                                                    if (message != null
-                                                                            && message.length() > 0) {
-                                                                        appendMessages(act, screen,
-                                                                            screenState.get(screen) == null
-                                                                                ? null
-                                                                                : screenState.get(screen).notice,
-                                                                            true,
-                                                                            single(message), false);
-                                                                    }
-                                                                }
-                                                            });
-                                                }
-                                            });
+                        // Polls follow their own feature
+                        // control (owner order 2026-12-22):
+                        // Hidden removes Create poll and
+                        // View polls here, Off keeps them
+                        // with a Coming soon label and
+                        // notice. Admin-tagged members and
+                        // testers with access open them.
+                        boolean pollsHidden =
+                            FeatureStates.isHidden(act,
+                                FeatureStates.PUBLIC_CHAT_POLLS);
+                        final boolean pollsOff =
+                            !FeatureStates.isOn(act,
+                                FeatureStates.PUBLIC_CHAT_POLLS);
+                        java.util.ArrayList<String> labels =
+                            new java.util.ArrayList<String>();
+                        java.util.ArrayList<Ui.Action> actions =
+                            new java.util.ArrayList<Ui.Action>();
+                        if (!pollsHidden) {
+                            labels.add("Create poll"
+                                + (pollsOff
+                                    ? Lang.t(act, "comingSoon")
+                                    : ""));
+                            actions.add(new Ui.Action() {
+                                public void run() {
+                                    if (pollsOff) {
+                                        screen.info(FeatureStates
+                                            .comingSoonNotice(
+                                                "Polls in "
+                                                + "Public chat"));
+                                        return;
                                     }
-                                },
-                                new Ui.Action() {
-                                    public void run() {
-                                        act.navShow(
-                                            new Ui.Factory() {
-                                                public Ui.Screen
-                                                        create() {
-                                                    return Polls
-                                                        .listScreen(
-                                                            act,
-                                                            "/api/chat/public/polls",
-                                                            "/api/polls/");
-                                                }
-                                            });
-                                    }
-                                },
-                                new Ui.Action() {
-                                    public void run() {
-                                        act.navShow(
-                                            new Ui.Factory() {
-                                                public Ui.Screen
-                                                        create() {
-                                                    return publicChatSearch(act);
-                                                }
-                                            });
-                                    }
-                                },
-                                new Ui.Action() {
-                                    public void run() {
-                                        ChatOptions.confirmDelete(
-                                            act,
-                                            "Clear chat for me?",
-                                            "All messages up to "
-                                                + "now will be "
-                                                + "hidden on your "
-                                                + "phone only. "
-                                                + "Other members "
-                                                + "can still see "
-                                                + "them. New "
-                                                + "messages will "
-                                                + "appear.",
-                                            "Clear chat for me",
-                                            new Ui.Action() {
-                                                public void
-                                                        run() {
-                                                    clearPublicForMe(
+                                    act.navShow(
+                                        new Ui.Factory() {
+                                            public Ui.Screen
+                                                    create() {
+                                                return Polls
+                                                    .createScreen(
                                                         act,
-                                                        screen);
-                                                    screen.ok(
-                                                        "Chat "
-                                                        + "cleared "
-                                                        + "for you.");
-                                                }
-                                            });
-                                    }
-                                },
+                                                        "/api/chat/public/poll",
+                                                        new Attachments.SentListener() {
+                                                            public void onSent(JSONObject message) {
+                                                                if (message != null
+                                                                        && message.length() > 0) {
+                                                                    appendMessages(act, screen,
+                                                                        screenState.get(screen) == null
+                                                                            ? null
+                                                                            : screenState.get(screen).notice,
+                                                                        true,
+                                                                        single(message), false);
+                                                                }
+                                                            }
+                                                        });
+                                            }
+                                        });
+                                }
                             });
+                            labels.add("View polls"
+                                + (pollsOff
+                                    ? Lang.t(act, "comingSoon")
+                                    : ""));
+                            actions.add(new Ui.Action() {
+                                public void run() {
+                                    if (pollsOff) {
+                                        screen.info(FeatureStates
+                                            .comingSoonNotice(
+                                                "Polls in "
+                                                + "Public chat"));
+                                        return;
+                                    }
+                                    act.navShow(
+                                        new Ui.Factory() {
+                                            public Ui.Screen
+                                                    create() {
+                                                return Polls
+                                                    .listScreen(
+                                                        act,
+                                                        "/api/chat/public/polls",
+                                                        "/api/polls/");
+                                            }
+                                        });
+                                }
+                            });
+                        }
+                        labels.add("Search");
+                        actions.add(new Ui.Action() {
+                            public void run() {
+                                act.navShow(
+                                    new Ui.Factory() {
+                                        public Ui.Screen
+                                                create() {
+                                            return publicChatSearch(act);
+                                        }
+                                    });
+                            }
+                        });
+                        labels.add("Clear chat for me");
+                        actions.add(new Ui.Action() {
+                            public void run() {
+                                ChatOptions.confirmDelete(
+                                    act,
+                                    "Clear chat for me?",
+                                    "All messages up to "
+                                        + "now will be "
+                                        + "hidden on your "
+                                        + "phone only. "
+                                        + "Other members "
+                                        + "can still see "
+                                        + "them. New "
+                                        + "messages will "
+                                        + "appear.",
+                                    "Clear chat for me",
+                                    new Ui.Action() {
+                                        public void
+                                                run() {
+                                            clearPublicForMe(
+                                                act,
+                                                screen);
+                                            screen.ok(
+                                                "Chat "
+                                                + "cleared "
+                                                + "for you.");
+                                        }
+                                    });
+                            }
+                        });
+                        ChatOptions.show(act, "More options",
+                            labels.toArray(new String[0]),
+                            actions.toArray(new Ui.Action[0]));
                     }
                 });
             moreBtn.setContentDescription("More options");
@@ -3990,10 +4096,14 @@ public final class PublicScreens {
             }
             android.widget.LinearLayout composeRow =
                 Ui.barRow(act);
-            if (Attachments.visible(act)) {
+            final String attachFeature = publicRoom
+                ? FeatureStates.CHAT_FILES_PUBLIC
+                : FeatureStates.CHAT_FILES_ADMINTEAM;
+            if (Attachments.visible(act, attachFeature)) {
                 Button attachBtn = Attachments.button(act, screen,
                     publicRoom ? "/api/chat/public/attach"
                         : "/api/chat/admin-thread/attach",
+                    attachFeature,
                     new Attachments.CaptionSource() {
                         public String caption() {
                             String text = compose.getText()
@@ -4108,7 +4218,9 @@ public final class PublicScreens {
                         }
                         screen.info("");
                         focusFirstUnread(act, publicRoom, state,
-                            compose);
+                            compose, data.optLong("seenSeq", 0));
+                        postChatSeen(act, publicRoom,
+                            state.lastSeq);
                     }
                     public void onError(ApiClient.ApiException e) {
                         if (act.isCurrent(screen)) {
@@ -4213,6 +4325,11 @@ public final class PublicScreens {
         PushClient.registerChatPush(pushHandler);
         screen.onHide = new Runnable() {
             public void run() {
+                // Leaving the chat: everything loaded so
+                // far counts as seen, on the server too,
+                // so the other app agrees (owner order
+                // 2026-12-22). Fire and forget, no UI.
+                postChatSeen(act, publicRoom, state.lastSeq);
                 state.stopped = true;
                 handler.removeCallbacks(poll[0]);
                 PushClient.unregisterChatPush(pushHandler);
@@ -4239,16 +4356,38 @@ public final class PublicScreens {
     }
 
 
+    /** Tell the server how far this member has read, so
+     *  Public chat and Message Admin team show the same
+     *  unread state in both apps (owner order 2026-12-22).
+     *  Fire and forget: no announcement, no retry; the
+     *  local pref below still covers this phone offline. */
+    private static void postChatSeen(MainActivity act,
+            boolean publicRoom, long seq) {
+        if (seq <= 0 || ApiClient.token(act).isEmpty()) return;
+        ApiClient.post(act, "/api/chat/seen",
+            ApiClient.body("room",
+                publicRoom ? "public" : "adminthread",
+                "seq", seq),
+            new ApiClient.Callback() {
+                public void onOk(JSONObject data) {}
+                public void onError(ApiClient.ApiException e) {}
+            });
+    }
+
     /** Chat open focus (owner 2026-12-20): first unread message
-     *  if any, otherwise the edit box at the bottom. */
+     *  if any, otherwise the edit box at the bottom. Unread
+     *  is measured from the later of the server seenSeq
+     *  (read in either app) and this phone's saved mark. */
     private static void focusFirstUnread(MainActivity act,
-            boolean publicRoom, ChatState state, EditText compose) {
+            boolean publicRoom, ChatState state, EditText compose,
+            long serverSeenSeq) {
         String key = publicRoom ? "bcw_chat_seen_public"
             : "bcw_chat_seen_adminthread";
-        long seenSeq = 0;
+        long localSeenSeq = 0;
         try {
-            seenSeq = Long.parseLong(ApiClient.pref(act, key));
+            localSeenSeq = Long.parseLong(ApiClient.pref(act, key));
         } catch (Exception ignored) {}
+        long seenSeq = Math.max(localSeenSeq, serverSeenSeq);
         View target = null;
         if (seenSeq > 0) {
             for (java.util.Map.Entry<Long, View> e
@@ -4259,9 +4398,9 @@ public final class PublicScreens {
                 }
             }
         }
-        if (state.lastSeq > seenSeq) {
-            ApiClient.putPref(act, key,
-                String.valueOf(state.lastSeq));
+        long mark = Math.max(state.lastSeq, seenSeq);
+        if (mark > localSeenSeq) {
+            ApiClient.putPref(act, key, String.valueOf(mark));
         }
         if (target == null) act.scrollToBottom();
         Ui.focusView(target != null ? target : compose);
@@ -4693,6 +4832,12 @@ public final class PublicScreens {
         JSONObject a = ApiClient.obj(m, "attachment");
         String kind = ApiClient.s(a, "kind");
         if ("poll".equals(kind)) {
+            if (!FeatureStates.isOn(act,
+                    FeatureStates.PUBLIC_CHAT_POLLS)) {
+                screen.info(FeatureStates.comingSoonNotice(
+                    "Polls in Public chat"));
+                return;
+            }
             final String pollId = ApiClient.s(a, "pollId");
             act.navShow(new Ui.Factory() {
                 public Ui.Screen create() {
@@ -4957,6 +5102,14 @@ public final class PublicScreens {
                     JSONObject a = ApiClient.obj(m, "attachment");
                     String kind = ApiClient.s(a, "kind");
                     if ("poll".equals(kind)) {
+                        if (!FeatureStates.isOn(act,
+                                FeatureStates
+                                    .PUBLIC_CHAT_POLLS)) {
+                            screen.info(FeatureStates
+                                .comingSoonNotice(
+                                    "Polls in Public chat"));
+                            return;
+                        }
                         final String pollId =
                             ApiClient.s(a, "pollId");
                         act.navShow(new Ui.Factory() {

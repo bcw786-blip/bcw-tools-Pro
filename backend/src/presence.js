@@ -9,11 +9,21 @@
 // new accounts start at 'everyone'; the choice is the member's own
 // and applies at once (a privacy choice never waits for approval).
 //
-// Online means last_seen_at is at most PRESENCE_ONLINE_SECONDS old.
-// Authenticated user/admin requests touch last_seen_at centrally
+// Online, WhatsApp-style (owner order 2026-12-22): the app in
+// the foreground with internet is online however long it stays
+// silent. The app says so once when it comes to the front, once
+// when it leaves (offline + last seen at that moment), and with
+// a quiet heartbeat about every ten minutes only while silent.
+// Ordinary authenticated requests refresh last_seen_at centrally
 // (auth.requireUser / admin.requireAdmin), throttled to one write
-// per PRESENCE_TOUCH_SECONDS per person, so chat polling does not
-// turn into a database write every few seconds.
+// per PRESENCE_TOUCH_SECONDS per person. presence_state holds
+// the app's own word: 'online' while in front, 'offline' after
+// leaving. A sudden internet/phone-off cannot say goodbye, so
+// 'online' also needs a contact within PRESENCE_ONLINE_SECONDS
+// (heartbeat window); after that the person shows offline with
+// last seen = last contact. Rows from older app builds have no
+// state yet: for them the old six-minute activity window rules,
+// so nobody on the old build changes behaviour.
 //
 // Privacy, by viewer:
 //   self   -> { online, lastSeenAt, visibility, visible: true }
@@ -38,7 +48,8 @@ import { all, run } from "./db.js";
 import { nowIso } from "./util.js";
 
 export const PRESENCE_VISIBILITIES = ["everyone", "admins", "nobody"];
-export const PRESENCE_ONLINE_SECONDS = 360; // online <= 6 minutes
+export const PRESENCE_ONLINE_SECONDS = 720; // heartbeat window
+export const PRESENCE_LEGACY_ONLINE_SECONDS = 360; // old builds
 export const PRESENCE_TOUCH_SECONDS = 60;
 
 export function normalizePresenceVisibility(value, fallback = "everyone") {
@@ -75,19 +86,43 @@ export async function ensurePresenceColumns(env) {
   const columns = {
     last_seen_at: "TEXT",
     presence_visibility: "TEXT NOT NULL DEFAULT 'everyone'",
+    presence_state: "TEXT",
   };
   await addColumns(env, "users", columns);
   await addColumns(env, "admins", columns);
   presenceColumnsReady = true;
 }
 
-/** Online right now? lastSeenAt is ISO text (or null). */
-export function isOnline(lastSeenAt, nowMs = Date.now()) {
+/** Online right now? lastSeenAt is ISO text (or null); state is
+ *  the app's own 'online'/'offline' word, or null on old builds. */
+export function isOnline(lastSeenAt, nowMs = Date.now(), state = null) {
+  if (state === "offline") return false;
   const t = Date.parse(lastSeenAt || "");
   if (!Number.isFinite(t)) return false;
   const ageMs = nowMs - t;
+  const windowMs = (state === "online"
+    ? PRESENCE_ONLINE_SECONDS : PRESENCE_LEGACY_ONLINE_SECONDS) * 1000;
   return ageMs >= -PRESENCE_TOUCH_SECONDS * 1000
-    && ageMs <= PRESENCE_ONLINE_SECONDS * 1000;
+    && ageMs <= windowMs;
+}
+
+/** SQL cutoff matching isOnline for list queries: a row is in
+ *  the online list when it said online and contacted us within
+ *  the heartbeat window, or (old build, no state) was active
+ *  within the legacy window. `alias` prefixes the columns. */
+export function onlineWhere(alias = "") {
+  const a = alias ? alias + "." : "";
+  return `((COALESCE(${a}presence_state, '') = 'online'`
+    + ` AND ${a}last_seen_at >= ?)`
+    + ` OR (COALESCE(${a}presence_state, '') = ''`
+    + ` AND ${a}last_seen_at >= ?))`;
+}
+export function onlineCutoffs(nowMs = Date.now()) {
+  return [
+    new Date(nowMs - PRESENCE_ONLINE_SECONDS * 1000).toISOString(),
+    new Date(nowMs - PRESENCE_LEGACY_ONLINE_SECONDS * 1000)
+      .toISOString(),
+  ];
 }
 
 /**
@@ -105,7 +140,8 @@ export function presenceOut(row, viewer = "public", nowMs = Date.now()) {
     return { online: false, lastSeenAt: null, visible: false };
   }
   const out = {
-    online: isOnline(lastSeenAt, nowMs),
+    online: isOnline(lastSeenAt, nowMs,
+      row?.presence_state ?? row?.presence_state_value ?? null),
     lastSeenAt: lastSeenAt || null,
     visible: true,
   };
@@ -117,6 +153,10 @@ async function touch(env, table, row) {
   if (!row?.id) return row;
   try {
     await ensurePresenceColumns(env);
+    // The app said it left: background fetches (push wake-ups,
+    // retries) must not move last seen or revive online. The
+    // next foreground "online" word starts it again.
+    if (row.presence_state === "offline") return row;
     const now = Date.now();
     const last = Date.parse(row.last_seen_at || "");
     if (Number.isFinite(last)
@@ -125,7 +165,9 @@ async function touch(env, table, row) {
     }
     const iso = new Date(now).toISOString();
     await run(env,
-      `UPDATE ${table} SET last_seen_at = ? WHERE id = ?`, iso, row.id);
+      `UPDATE ${table} SET last_seen_at = ? WHERE id = ?
+        AND COALESCE(presence_state, '') != 'offline'`,
+      iso, row.id);
     row.last_seen_at = iso;
     // One unified presence across both apps (owner order
     // 2026-12-22): activity in the public app also marks the
@@ -140,12 +182,14 @@ async function touch(env, table, row) {
       await run(env,
         `UPDATE admins SET last_seen_at = ?
           WHERE linked_user_id = ? AND status = 'active'
+            AND COALESCE(presence_state, '') != 'offline'
             AND (last_seen_at IS NULL OR last_seen_at < ?)`,
         iso, row.id, staleBefore);
     } else if (table === "admins" && row.linked_user_id) {
       await run(env,
         `UPDATE users SET last_seen_at = ?
           WHERE id = ?
+            AND COALESCE(presence_state, '') != 'offline'
             AND (last_seen_at IS NULL OR last_seen_at < ?)`,
         iso, row.linked_user_id, staleBefore);
     }
@@ -186,4 +230,37 @@ export async function setAdminPresenceVisibility(env, adminId, visibility) {
     + "WHERE id = ?",
     value, nowIso(), adminId);
   return value;
+}
+
+/** The app's own word (owner order 2026-12-22): foreground =
+ *  online, leaving = offline with last seen at that moment.
+ *  One request on open, one on leave, heartbeat while silent.
+ *  Linked member/Admin rows move together, so both apps agree. */
+export async function setUserPresenceState(env, user, state) {
+  await ensurePresenceColumns(env);
+  const value = state === "online" ? "online" : "offline";
+  const iso = nowIso();
+  await run(env,
+    "UPDATE users SET presence_state = ?, last_seen_at = ? "
+    + "WHERE id = ?", value, iso, user.id);
+  await run(env,
+    `UPDATE admins SET presence_state = ?, last_seen_at = ?
+      WHERE linked_user_id = ? AND status = 'active'`,
+    value, iso, user.id);
+  return { online: value === "online", lastSeenAt: iso };
+}
+
+export async function setAdminPresenceState(env, admin, state) {
+  await ensurePresenceColumns(env);
+  const value = state === "online" ? "online" : "offline";
+  const iso = nowIso();
+  await run(env,
+    "UPDATE admins SET presence_state = ?, last_seen_at = ? "
+    + "WHERE id = ?", value, iso, admin.id);
+  if (admin.linked_user_id) {
+    await run(env,
+      "UPDATE users SET presence_state = ?, last_seen_at = ? "
+      + "WHERE id = ?", value, iso, admin.linked_user_id);
+  }
+  return { online: value === "online", lastSeenAt: iso };
 }

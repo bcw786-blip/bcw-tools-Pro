@@ -11,9 +11,10 @@
 // - The poll also appears as a chat message, and every poll is
 //   listed under More options > View polls so it is not lost when the
 //   chat fills up.
-// - Same feature gate as attachments ("chat-attachments", starts
-//   Off-coming soon for ordinary members, tester toggle in Admin
-//   Feature control). Nothing about polls goes in public update
+// - Own feature gate ("public-chat-polls", owner order
+//   2026-12-22; starts Off-coming soon for ordinary members,
+//   tester toggle in Admin Feature control). Nothing about
+//   polls goes in public update
 //   notes while the feature is Off (feature-tagged changelog).
 // - Results carry counts and percentages for accessible labels.
 // - Creator can close their poll; Admin team can close any poll
@@ -25,7 +26,7 @@ import { all, first, run, rateLimit, assertFeatureOn,
   from "./db.js";
 import { notifyPollEvent, schedulePush } from "./push.js";
 import { requireApprovedUser } from "./auth.js";
-import { assertAttachmentsAllowed } from "./attachments.js";
+import { assertPollsAllowed } from "./attachments.js";
 
 export const POLL_MAX_OPTIONS = 20;
 export const POLL_TITLE_MAX = 120;
@@ -108,7 +109,7 @@ export async function ensurePollTables(env) {
  *  polls). Returns null for everyone. */
 export async function pollNotifyAudience(env) {
   const states = await getFeatureStates(env);
-  if (states["chat-attachments"] === "on") return null;
+  if (states["public-chat-polls"] === "on") return null;
   const ids = new Set();
   try {
     const tagged = await all(env,
@@ -122,7 +123,7 @@ export async function pollNotifyAudience(env) {
     for (const r of tagged) if (r.id) ids.add(String(r.id));
   } catch { /* admins table shape differs in some tests */ }
   const access = await getFeatureTesterAccess(env);
-  if (access["chat-attachments"] === true) {
+  if (access["public-chat-polls"] === true) {
     const testers = await getJsonSetting(env, "update_testers", []);
     if (Array.isArray(testers)) {
       for (const id of testers) ids.add(String(id));
@@ -410,7 +411,7 @@ export async function voteOnPoll(env, poll, viewerId, optionId) {
 export async function publicPollsList(request, env, url, match, ctx) {
   const { user } = await requireApprovedUser(request, env);
   await assertFeatureOn(env, "public-chat", "Public chat", user.id);
-  await assertAttachmentsAllowed(env, user.id);
+  await assertPollsAllowed(env, user.id);
   await sweepExpiredPolls(env, ctx);
   return ok({ polls: await listPolls(env, "public", user.id) });
 }
@@ -420,7 +421,7 @@ export async function pollDetail(request, env, pollId, ctx) {
   const poll = await getPoll(env, pollId);
   if (poll.scope === "public") {
     await assertFeatureOn(env, "public-chat", "Public chat", user.id);
-    await assertAttachmentsAllowed(env, user.id);
+    await assertPollsAllowed(env, user.id);
   } else {
     // Voice-room polls are read through the room endpoints,
     // which check room membership; this generic detail is only
@@ -442,7 +443,7 @@ export async function pollVote(request, env, pollId, ctx) {
       "Vote in this poll from inside the Live Voice Room.");
   }
   await assertFeatureOn(env, "public-chat", "Public chat", user.id);
-  await assertAttachmentsAllowed(env, user.id);
+  await assertPollsAllowed(env, user.id);
   await rateLimit(env, `poll-vote:${user.id}`, 30, 60);
   const body = await readBody(request, 4096);
   const optionId = cleanString(pick(body, "optionId", "option_id"), 100);

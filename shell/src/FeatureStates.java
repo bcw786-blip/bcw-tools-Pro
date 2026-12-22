@@ -29,6 +29,33 @@ public final class FeatureStates {
     public static final String BETTER_READING =
         "better-document-reading";
 
+    /** Send-files controls, split by place (owner order
+     *  2026-12-22): each chat has its own On/Off/Hidden and
+     *  For-testers choice, instead of the one old
+     *  "chat-attachments" control for everywhere. Polls in
+     *  Public chat got their own control at the same time;
+     *  before, polls were tied to chat-attachments. */
+    public static final String CHAT_FILES_PUBLIC =
+        "chat-files-public";
+    public static final String CHAT_FILES_VOICEROOM =
+        "chat-files-voiceroom";
+    public static final String CHAT_FILES_ADMINTEAM =
+        "chat-files-adminteam";
+    public static final String PUBLIC_CHAT_POLLS =
+        "public-chat-polls";
+    /** The old single control, kept only so a phone that has
+     *  not fetched the new keys yet falls back to the state
+     *  the owner last set for sending files. */
+    public static final String LEGACY_CHAT_ATTACHMENTS =
+        "chat-attachments";
+
+    private static boolean isSplitChatKey(String key) {
+        return CHAT_FILES_PUBLIC.equals(key)
+            || CHAT_FILES_VOICEROOM.equals(key)
+            || CHAT_FILES_ADMINTEAM.equals(key)
+            || PUBLIC_CHAT_POLLS.equals(key);
+    }
+
     /** All controllable items: {key, label, group}. Tools first. */
     public static final String[][] ITEMS = {
         {"tool:document-reader", "Document Reader", "Tools"},
@@ -51,13 +78,18 @@ public final class FeatureStates {
         {"public-chat-voice",
             "Voice messages in Public chat for all members",
             "App features"},
-        {"chat-attachments",
-            "Send files in Public chat and Voice Room",
+        {CHAT_FILES_PUBLIC, "Send files in Public chat",
+            "App features"},
+        {PUBLIC_CHAT_POLLS, "Polls in Public chat",
             "App features"},
         {"live-voice-room", "Live Voice Room", "App features"},
+        {CHAT_FILES_VOICEROOM, "Send files in Live Voice Room",
+            "App features"},
         {"live-blind-cricket", "Live Blind Cricket Matches",
             "App features"},
         {"message-admin-team", "Message Admin team", "App features"},
+        {CHAT_FILES_ADMINTEAM,
+            "Send files in Message Admin team", "App features"},
         {"online-members-list", "Online members list",
             "App features"},
         {"community-whatsapp-groups", "Public WhatsApp Groups", "App features"},
@@ -78,16 +110,29 @@ public final class FeatureStates {
             || "live-blind-cricket".equals(key)
             || "live-voice-room".equals(key)
             || "public-chat-voice".equals(key)
-            || "chat-attachments".equals(key)
+            || isSplitChatKey(key)
+            || LEGACY_CHAT_ATTACHMENTS.equals(key)
             || "online-members-list".equals(key)
             || "tool:cash-reader".equals(key) ? OFF : ON;
     }
 
-    /** Cached state for one item; the default until first fetch. */
+    /** Cached state for one item; the default until first fetch.
+     *  A split chat key with no saved state yet falls back to
+     *  the old single chat-attachments state, so an update
+     *  never silently turns sending files or polls off (or
+     *  on) before the first settings fetch. */
     public static String state(Context act, String key) {
         String saved = ApiClient.pref(act, prefKey(key));
         if (ON.equals(saved) || OFF.equals(saved) || HIDDEN.equals(saved)) {
             return saved;
+        }
+        if (isSplitChatKey(key)) {
+            String legacy = ApiClient.pref(act,
+                prefKey(LEGACY_CHAT_ATTACHMENTS));
+            if (ON.equals(legacy) || OFF.equals(legacy)
+                    || HIDDEN.equals(legacy)) {
+                return legacy;
+            }
         }
         return defaultState(key);
     }
@@ -122,6 +167,16 @@ public final class FeatureStates {
             + key.replace(':', '_').replace('-', '_');
         if (ApiClient.prefs(act).contains(pref)) {
             return ApiClient.prefBool(act, pref);
+        }
+        // Split chat keys: until the server sends the new
+        // per-place tester choices, keep the old single
+        // chat-attachments tester choice.
+        if (isSplitChatKey(key)) {
+            String legacyPref = "bcw_tester_feature_"
+                + LEGACY_CHAT_ATTACHMENTS.replace('-', '_');
+            if (ApiClient.prefs(act).contains(legacyPref)) {
+                return ApiClient.prefBool(act, legacyPref);
+            }
         }
         return "tool:cash-reader".equals(key)
             || "online-members-list".equals(key);

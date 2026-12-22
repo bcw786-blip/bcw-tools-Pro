@@ -1,5 +1,7 @@
 package __PACKAGE__;
 
+import android.os.Handler;
+import android.os.Looper;
 import java.text.SimpleDateFormat;
 import java.util.Calendar;
 import java.util.Date;
@@ -282,5 +284,73 @@ public final class Presence {
         String who = name == null || name.trim().isEmpty()
             ? "Member" : name.trim();
         return who + suffix(obj);
+    }
+
+    // ---------- own presence reporting ----------
+    // WhatsApp-style (owner order 2026-12-22): app in the
+    // foreground with internet = Online, however long the
+    // person stays silent; leaving the app = offline with
+    // Last seen at once. Wired from MainActivity onStart /
+    // onStop only, never onPause / onResume, so a dialog
+    // over the app does not flicker the person offline.
+    // One
+    // request on opening, one on leaving, and a quiet
+    // heartbeat every 10 minutes while in front, well
+    // inside the server's roughly 12-minute fallback for a
+    // phone that suddenly loses internet or switches off.
+    // The heartbeat always sends: skipping it because
+    // another request happened a few minutes earlier could
+    // stretch the gap past that fallback and show the
+    // person offline while the app is still open. Six
+    // small requests an hour is the whole cost.
+    // Fire and forget throughout: no announcements, no
+    // retry loops. Logged out = nothing is sent.
+    private static boolean foregroundActive;
+    private static Handler heartbeatHandler;
+    private static Runnable heartbeat;
+
+    public static void onAppForeground(
+            final MainActivity act) {
+        if (foregroundActive) return;
+        foregroundActive = true;
+        send(act, "online");
+        if (heartbeatHandler == null) {
+            heartbeatHandler =
+                new Handler(Looper.getMainLooper());
+        }
+        heartbeat = new Runnable() {
+            public void run() {
+                if (!foregroundActive) return;
+                send(act, "online");
+                heartbeatHandler.postDelayed(this,
+                    10L * 60L * 1000L);
+            }
+        };
+        heartbeatHandler.postDelayed(heartbeat,
+            10L * 60L * 1000L);
+    }
+
+    public static void onAppBackground(MainActivity act) {
+        if (!foregroundActive) return;
+        foregroundActive = false;
+        if (heartbeatHandler != null && heartbeat != null) {
+            heartbeatHandler.removeCallbacks(heartbeat);
+        }
+        heartbeat = null;
+        send(act, "offline");
+    }
+
+    private static void send(MainActivity act, String state) {
+        if (act == null || ApiClient.token(act).isEmpty()) {
+            return;
+        }
+        ApiClient.post(act,
+            ApiClient.isAdmin()
+                ? "/api/admin/presence" : "/api/presence",
+            ApiClient.body("state", state),
+            new ApiClient.Callback() {
+                public void onOk(JSONObject data) {}
+                public void onError(ApiClient.ApiException e) {}
+            });
     }
 }

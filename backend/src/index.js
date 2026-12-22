@@ -659,6 +659,8 @@ const routes = [
   ["POST", /^\/api\/admin\/update-testers$/, admin.adminSetTester],
 
   ["GET", /^\/api\/chat\/public$/, (req, env, url) => chat.publicChatList(req, env, url)],
+  ["POST", /^\/api\/chat\/seen$/, chat.chatSeen],
+  ["POST", /^\/api\/admin\/chat\/seen$/, chat.adminChatSeen],
   ["POST", /^\/api\/chat\/public$/, (req, env, url, m, ctx) => chat.publicChatSend(req, env, ctx)],
   ["POST", /^\/api\/chat\/public\/voice$/, (req, env, url, m, ctx) => chat.publicChatVoiceSend(req, env, ctx)],
   ["POST", /^\/api\/chat\/public\/attach$/, (req, env, url, m, ctx) => chat.publicChatAttachSend(req, env, ctx)],
@@ -697,6 +699,8 @@ const routes = [
   ["GET", /^\/api\/push\/status$/, notifications.userPushStatus],
   ["POST", /^\/api\/push\/status$/, notifications.userPushStatus],
   ["POST", /^\/api\/me\/presence$/, notifications.userSetPresence],
+  ["POST", /^\/api\/presence$/, notifications.userPresenceState],
+  ["POST", /^\/api\/admin\/presence$/, notifications.adminPresenceState],
   ["PUT", /^\/api\/me\/presence$/, notifications.userSetPresence],
   ["POST", /^\/api\/admin\/push\/register$/, notifications.adminPushRegister],
   ["POST", /^\/api\/admin\/push\/unregister$/, notifications.adminPushUnregister],

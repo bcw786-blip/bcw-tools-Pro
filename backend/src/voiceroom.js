@@ -1624,7 +1624,8 @@ export async function voiceRoomChatAttachSend(request, env) {
   }
   const privileged = actor.kind === "admin";
   await assertAttachmentsAllowed(env,
-    privileged ? null : actor.id, privileged);
+    privileged ? null : actor.id, privileged,
+    "chat-files-voiceroom");
   await rateLimit(env, `voice-chat-attach:${actor.id}`, 15, 60);
   const type = (request.headers.get("content-type") || "")
     .toLowerCase();

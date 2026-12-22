@@ -596,6 +596,16 @@ export const FEATURE_KEYS = [
   "tool:zakat-percent-calculator", "tool:age-calculator",
   "tool:password-generator", "tool:stopwatch", "tool:cash-reader",
   "public-chat", "public-chat-voice", "chat-attachments", "message-admin-team", "community-whatsapp-groups",
+  // Separate file/poll controls per place (owner order
+  // 2026-12-22): files in Public chat, files in the Live Voice
+  // Room, files in Message Admin team (members and Admin team
+  // both governed), and polls in Public chat each have their
+  // own On / Off-coming soon / Hidden state and tester toggle.
+  // "chat-attachments" above is the legacy combined key: it is
+  // kept only so older app builds still read a sensible state
+  // and an older Admin build toggling it sets all four.
+  "chat-files-public", "chat-files-voiceroom",
+  "chat-files-adminteam", "public-chat-polls",
   "community-youtube-channels", "join-section", "latest-videos",
   "name-change", "better-document-reading",
   // Live Voice Room (voiceroom.js): starts OFF (coming soon) until
@@ -609,9 +619,16 @@ export const FEATURE_KEYS = [
   // soon) for ordinary members; Owner/Admin-tagged open it.
   "online-members-list",
 ];
+export const SPLIT_FEATURE_KEYS = [
+  "chat-files-public", "chat-files-voiceroom",
+  "chat-files-adminteam", "public-chat-polls",
+];
+export const LEGACY_SPLIT_FEATURE_KEY = "chat-attachments";
+
 export const FEATURE_DEFAULTS = Object.fromEntries(
   FEATURE_KEYS.map((k) => [k,
     k.startsWith("community-") || k === "live-voice-room" || k === "live-blind-cricket" || k === "tool:cash-reader" || k === "public-chat-voice" || k === "chat-attachments" || k === "online-members-list"
+      || SPLIT_FEATURE_KEYS.includes(k)
       ? "off" : "on"]));
 
 export function normalizeFeatureState(value, fallback = "on") {
@@ -631,6 +648,22 @@ export async function getFeatureStates(env) {
       if (saved[key] !== undefined) {
         states[key] = normalizeFeatureState(saved[key], states[key]);
       }
+    }
+  }
+  // Split file/poll controls inherit the old combined state
+  // until the owner sets each one separately, so nothing opens
+  // or closes by itself when this update lands. The legacy key
+  // then mirrors Public-chat files for older app builds.
+  if (saved && typeof saved === "object" && !Array.isArray(saved)) {
+    for (const key of SPLIT_FEATURE_KEYS) {
+      if (saved[key] === undefined
+          && saved[LEGACY_SPLIT_FEATURE_KEY] !== undefined) {
+        states[key] = normalizeFeatureState(
+          saved[LEGACY_SPLIT_FEATURE_KEY], states[key]);
+      }
+    }
+    if (SPLIT_FEATURE_KEYS.some((k) => saved[k] !== undefined)) {
+      states[LEGACY_SPLIT_FEATURE_KEY] = states["chat-files-public"];
     }
   }
   // Community modes are the older setting; they win unless a feature
@@ -681,6 +714,17 @@ export async function getFeatureTesterAccess(env) {
     for (const key of FEATURE_KEYS) {
       if (saved[key] !== undefined) out[key] = saved[key] === true;
     }
+    // Split controls inherit the old combined tester toggle
+    // until set separately; legacy mirrors Public-chat files.
+    for (const key of SPLIT_FEATURE_KEYS) {
+      if (saved[key] === undefined
+          && saved[LEGACY_SPLIT_FEATURE_KEY] !== undefined) {
+        out[key] = saved[LEGACY_SPLIT_FEATURE_KEY] === true;
+      }
+    }
+    if (SPLIT_FEATURE_KEYS.some((k) => saved[k] !== undefined)) {
+      out[LEGACY_SPLIT_FEATURE_KEY] = out["chat-files-public"];
+    }
   }
   return out;
 }
@@ -693,6 +737,14 @@ export async function setFeatureTesterAccess(env, partial) {
   }
   for (const [key, value] of Object.entries(partial || {})) {
     if (FEATURE_KEYS.includes(key)) next[key] = value === true;
+  }
+  // An older Admin build toggling the combined key sets all
+  // four split controls together, as it did before the split.
+  if (partial && partial[LEGACY_SPLIT_FEATURE_KEY] !== undefined
+      && !SPLIT_FEATURE_KEYS.some((k) => partial[k] !== undefined)) {
+    for (const key of SPLIT_FEATURE_KEYS) {
+      next[key] = partial[LEGACY_SPLIT_FEATURE_KEY] === true;
+    }
   }
   await setSetting(env, "feature_tester_access", JSON.stringify(next));
   return getFeatureTesterAccess(env);
@@ -711,6 +763,13 @@ export async function setFeatureStates(env, partial) {
   for (const [key, value] of Object.entries(partial || {})) {
     if (!FEATURE_KEYS.includes(key)) continue;
     next[key] = normalizeFeatureState(value, FEATURE_DEFAULTS[key]);
+  }
+  if (partial && partial[LEGACY_SPLIT_FEATURE_KEY] !== undefined
+      && !SPLIT_FEATURE_KEYS.some((k) => partial[k] !== undefined)) {
+    for (const key of SPLIT_FEATURE_KEYS) {
+      next[key] = normalizeFeatureState(
+        partial[LEGACY_SPLIT_FEATURE_KEY], FEATURE_DEFAULTS[key]);
+    }
   }
   await setSetting(env, "feature_states", JSON.stringify(next));
   // Keep the older community mode settings in step.

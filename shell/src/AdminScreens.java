@@ -378,6 +378,13 @@ public final class AdminScreens {
 
     // ---------- dashboard ----------
     public static Ui.Screen dashboard(final MainActivity act) {
+        // Keep the feature states cached on this phone
+        // fresh: Message Admin team files follow the raw
+        // chat-files-adminteam state even in BCW Admin
+        // (owner order 2026-12-22), and that check reads
+        // the cached state. Quiet background fetch only;
+        // the dashboard below paints at once as before.
+        FeatureStates.refresh(act, null);
         // Periodic alerts only until push is active (schedule
         // stands down then); counts below refresh on every open
         // and resume either way - the app-open safety check.
@@ -3892,6 +3899,20 @@ public final class AdminScreens {
             });
     }
 
+    /** Tell the server how far this admin has read, so
+     *  unread state agrees between BCW Admin and the
+     *  public app (owner order 2026-12-22). Fire and
+     *  forget: no announcement, no retry. */
+    private static void postAdminSeen(MainActivity act,
+            JSONObject body, long seq) {
+        if (seq <= 0 || ApiClient.token(act).isEmpty()) return;
+        ApiClient.post(act, "/api/admin/chat/seen", body,
+            new ApiClient.Callback() {
+                public void onOk(JSONObject data) {}
+                public void onError(ApiClient.ApiException e) {}
+            });
+    }
+
     public static Ui.Screen chatThreads(final MainActivity act) {
         final Ui.Screen screen = new Ui.Screen(act, "Admin team messages");
         // Fixed Back top-left and More options top-right (owner
@@ -4334,10 +4355,12 @@ public final class AdminScreens {
             bar.setBackgroundColor(Ui.bgColor(act));
             android.widget.LinearLayout composeRow =
                 Ui.barRow(act);
-            if (Attachments.visible(act)) {
+            if (Attachments.visible(act,
+                    FeatureStates.CHAT_FILES_ADMINTEAM)) {
                 Button attachBtn = Attachments.button(act, screen,
                     "/api/admin/chat/threads/"
                         + ApiClient.enc(userId) + "/attach",
+                    FeatureStates.CHAT_FILES_ADMINTEAM,
                     new Attachments.CaptionSource() {
                         public String caption() {
                             String text = compose.getText()
@@ -4660,10 +4683,12 @@ public final class AdminScreens {
             bar.setBackgroundColor(Ui.bgColor(act));
             android.widget.LinearLayout composeRow =
                 Ui.barRow(act);
-            if (Attachments.visible(act)) {
+            if (Attachments.visible(act,
+                    FeatureStates.CHAT_FILES_ADMINTEAM)) {
                 Button attachBtn = Attachments.button(act, screen,
                     "/api/admin/chat/threads/"
                         + ApiClient.enc(userId) + "/attach",
+                    FeatureStates.CHAT_FILES_ADMINTEAM,
                     new Attachments.CaptionSource() {
                         public String caption() {
                             String text = reply.getText()
@@ -4884,11 +4909,15 @@ public final class AdminScreens {
                     screen.info("");
                     String seenKey = "bcw_chat_seen_thread_"
                         + userId;
-                    long seenSeq = 0;
+                    long localSeenSeq = 0;
                     try {
-                        seenSeq = Long.parseLong(
+                        localSeenSeq = Long.parseLong(
                             ApiClient.pref(act, seenKey));
                     } catch (Exception ignored) {}
+                    // Later of this phone's mark and the
+                    // server seenSeq (read in either app).
+                    long seenSeq = Math.max(localSeenSeq,
+                        data.optLong("seenSeq", 0));
                     View target = null;
                     if (seenSeq > 0) {
                         for (java.util.Map.Entry<Long, View> e
@@ -4899,11 +4928,16 @@ public final class AdminScreens {
                             }
                         }
                     }
-                    if (state.lastSeq > seenSeq) {
+                    long mark = Math.max(state.lastSeq, seenSeq);
+                    if (mark > localSeenSeq) {
                         ApiClient.putPref(act, seenKey,
-                            String.valueOf(state.lastSeq));
+                            String.valueOf(mark));
                     }
+                    if (target == null) act.scrollToBottom();
                     Ui.focusView(target != null ? target : reply);
+                    postAdminSeen(act, ApiClient.body(
+                        "room", "thread", "userId", userId,
+                        "seq", state.lastSeq), state.lastSeq);
                 }
                 public void onError(ApiClient.ApiException e) {
                     if (!act.isCurrent(screen)) return;
@@ -4982,6 +5016,11 @@ public final class AdminScreens {
         PushClient.registerChatPush(pushHandler);
         screen.onHide = new Runnable() {
             public void run() {
+                // Leaving: everything loaded counts as
+                // seen on the server too. No UI.
+                postAdminSeen(act, ApiClient.body(
+                    "room", "thread", "userId", userId,
+                    "seq", state.lastSeq), state.lastSeq);
                 state.stopped = true;
                 handler.removeCallbacks(poll[0]);
                 PushClient.unregisterChatPush(pushHandler);
@@ -5675,9 +5714,11 @@ public final class AdminScreens {
             bar.setBackgroundColor(Ui.bgColor(act));
             android.widget.LinearLayout composeRow =
                 Ui.barRow(act);
-            if (Attachments.visible(act)) {
+            if (Attachments.visible(act,
+                    FeatureStates.CHAT_FILES_PUBLIC)) {
                 Button attachBtn = Attachments.button(act, screen,
                     "/api/admin/chat/public/attach",
+                    FeatureStates.CHAT_FILES_PUBLIC,
                     new Attachments.CaptionSource() {
                         public String caption() {
                             String text = compose.getText()
@@ -5757,6 +5798,41 @@ public final class AdminScreens {
                     screen.insertAt(screen.root.indexOfChild(anchor), empty);
                 }
                 screen.info("");
+                // Open at the first unread message, like
+                // the public app (owner order 2026-12-22:
+                // this screen used to open at the first
+                // message). Unread is measured from the
+                // later of the server seenSeq (the linked
+                // member's read mark, shared with the
+                // public app) and this phone's saved mark.
+                // No unread: bottom, writing box.
+                long localSeenSeq = 0;
+                try {
+                    localSeenSeq = Long.parseLong(ApiClient.pref(
+                        act, "bcw_chat_seen_public"));
+                } catch (Exception ignored) {}
+                long seenSeq = Math.max(localSeenSeq,
+                    data.optLong("seenSeq", 0));
+                View target = null;
+                if (seenSeq > 0) {
+                    for (java.util.Map.Entry<Long, View> e
+                            : state.otherSeqViews.entrySet()) {
+                        if (e.getKey() > seenSeq) {
+                            target = e.getValue();
+                            break;
+                        }
+                    }
+                }
+                long mark = Math.max(state.lastSeq, seenSeq);
+                if (mark > localSeenSeq) {
+                    ApiClient.putPref(act, "bcw_chat_seen_public",
+                        String.valueOf(mark));
+                }
+                if (target == null) act.scrollToBottom();
+                Ui.focusView(target != null ? target : compose);
+                postAdminSeen(act, ApiClient.body(
+                    "room", "public", "seq", state.lastSeq),
+                    state.lastSeq);
             }
             public void onError(ApiClient.ApiException e) {
                 if (!act.isCurrent(screen)) return;
@@ -5791,6 +5867,11 @@ public final class AdminScreens {
                     PushClient.chatPollIntervalMs(act, 10000));
         screen.onHide = new Runnable() {
             public void run() {
+                // Leaving: everything loaded counts as
+                // seen on the server too. No UI.
+                postAdminSeen(act, ApiClient.body(
+                    "room", "public", "seq", state.lastSeq),
+                    state.lastSeq);
                 state.stopped = true;
                 handler.removeCallbacks(poll[0]);
                 threadState.remove(screen);
@@ -5975,6 +6056,7 @@ public final class AdminScreens {
             });
             final View block = line;
             state.messageViews.add(block);
+            if (seq > 0) state.otherSeqViews.put(seq, block);
             screen.insertAt(screen.root.indexOfChild(anchor), block);
             if (state.firstMessageView == null) state.firstMessageView = block;
             lastName = name;
@@ -6186,26 +6268,72 @@ public final class AdminScreens {
     }
 
     // ---------- announcements / settings ----------
+    /** The values this screen paints, in one comparable
+     *  list: announcement title and body, email
+     *  verification, VPN, and the two community modes. */
+    private static String[] settingsValues(JSONObject data) {
+        JSONObject s = ApiClient.obj(data, "settings");
+        return new String[]{
+            ApiClient.s(s, "announcementTitle"),
+            ApiClient.s(s, "announcementBody"),
+            (!s.has("emailVerificationEnabled")
+                || ApiClient.b(s, "emailVerificationEnabled"))
+                ? "on" : "off",
+            ApiClient.b(s, "allowVpn") ? "on" : "off",
+            communityMode(
+                ApiClient.s(s, "communityWhatsappMode")),
+            communityMode(
+                ApiClient.s(s, "communityYoutubeMode")),
+        };
+    }
+    private static Ui.Screen settingsLoadedValues(
+            MainActivity act, String[] values) {
+        return settingsLoaded(act, values[0], values[1],
+            "on".equals(values[2]), "on".equals(values[3]),
+            values[4], values[5]);
+    }
+
     public static Ui.Screen settings(final MainActivity act) {
-        final Ui.Screen screen = new Ui.Screen(act, "Announcements and settings");
-        screen.loading();
+        // Cached-first (owner order 2026-12-22): paint the
+        // full settings screen at once from the last known
+        // values, then refresh behind it. The screen is
+        // replaced only if the fresh announcement,
+        // verification, VPN or community values really
+        // differ, so swipe focus is never thrown away for
+        // nothing. No cached copy yet: the old loading
+        // screen, with Feature control and Extra controls
+        // reachable while it loads.
+        JSONObject cachedSettings =
+            ApiClient.cached(act, "/api/admin/settings");
+        final String[] paintedValues = cachedSettings == null
+            ? null : settingsValues(cachedSettings);
+        final Ui.Screen screen = paintedValues == null
+            ? new Ui.Screen(act, "Announcements and settings")
+            : settingsLoadedValues(act, paintedValues);
+        if (paintedValues == null) screen.loading();
         ApiClient.get(act, "/api/admin/settings", true, new ApiClient.Callback() {
             public void onOk(JSONObject data) {
                 if (!act.isCurrent(screen)) return;
-                JSONObject s = ApiClient.obj(data, "settings");
-                Ui.Screen fresh = settingsLoaded(act,
-                    ApiClient.s(s, "announcementTitle"),
-                    ApiClient.s(s, "announcementBody"),
-                    !s.has("emailVerificationEnabled")
-                        || ApiClient.b(s, "emailVerificationEnabled"),
-                    ApiClient.b(s, "allowVpn"),
-                    communityMode(ApiClient.s(s, "communityWhatsappMode")),
-                    communityMode(ApiClient.s(s, "communityYoutubeMode")));
-                act.replaceCurrent(fresh);
+                String[] values = settingsValues(data);
+                if (paintedValues != null
+                        && java.util.Arrays.equals(
+                            paintedValues, values)) {
+                    return;
+                }
+                act.replaceCurrent(
+                    settingsLoadedValues(act, values));
             }
             public void onError(ApiClient.ApiException e) {
                 if (!act.isCurrent(screen)) return;
                 if (handle401(act, e)) return;
+                if (paintedValues != null) {
+                    // Last known settings stay on screen;
+                    // say plainly they could not refresh.
+                    screen.err("Settings could not load "
+                        + "fresh. Showing the last known "
+                        + "settings. " + e.getMessage());
+                    return;
+                }
                 // Never trap the owner on a loading screen: show
                 // the settings screen with last known choices so
                 // Feature control stays reachable, and say plainly
@@ -6218,34 +6346,36 @@ public final class AdminScreens {
                     + " Feature control below still opens.");
             }
         });
-        screen.placeStatus();
-        if (ApiClient.can(act, "manageFeatureControl")) {
-        screen.button("Feature control. Tools and app features, "
-                + "on, off or hidden", new Ui.Action() {
-            public void run() {
-                act.navShow(new Ui.Factory() {
-                    public Ui.Screen create() {
-                        return featureControl(act);
+        if (paintedValues == null) {
+            screen.placeStatus();
+            if (ApiClient.can(act, "manageFeatureControl")) {
+                screen.button("Feature control. Tools and app features, "
+                        + "on, off or hidden", new Ui.Action() {
+                    public void run() {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return featureControl(act);
+                            }
+                        });
                     }
                 });
             }
-        });
-        }
-        if (ApiClient.can(act, "manageExtraControls")) {
-        screen.button("Extra controls. Small on, off, limit, text, "
-                + "order and style controls", new Ui.Action() {
-            public void run() {
-                act.navShow(new Ui.Factory() {
-                    public Ui.Screen create() {
-                        return extraControls(act);
+            if (ApiClient.can(act, "manageExtraControls")) {
+                screen.button("Extra controls. Small on, off, limit, text, "
+                        + "order and style controls", new Ui.Action() {
+                    public void run() {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return extraControls(act);
+                            }
+                        });
                     }
                 });
             }
-        });
+            screen.button("Back", new Ui.Action() {
+                public void run() { act.navBack(); }
+            });
         }
-        screen.button("Back", new Ui.Action() {
-            public void run() { act.navBack(); }
-        });
         return screen;
     }
     /** Community section mode: off (Coming soon), on, or hidden. */
@@ -6416,10 +6546,22 @@ public final class AdminScreens {
         screen.button("Back", new Ui.Action() {
             public void run() { act.navBack(); }
         });
+        // Cached copy paints first, fresh copy behind it
+        // (owner order 2026-12-22): announce only the
+        // first paint, or when the number of controls
+        // really changed, so the second delivery never
+        // steals the announcement or the swipe place
+        // for nothing.
+        final int[] announcedCount = {-1};
+        final String[] paintedRaw = {null};
         ApiClient.get(act, "/api/admin/settings", true,
             new ApiClient.Callback() {
             public void onOk(JSONObject data) {
                 if (!act.isCurrent(screen)) return;
+                if (data.toString().equals(paintedRaw[0])) {
+                    return;
+                }
+                paintedRaw[0] = data.toString();
                 box.removeAllViews();
                 JSONArray defs = ApiClient.arr(
                     data, "extraControlDefinitions");
@@ -6444,8 +6586,11 @@ public final class AdminScreens {
                     addExtraControl(act, screen, box, def, values,
                         rights);
                 }
-                screen.announce("Extra controls, " + defs.length()
-                    + " controls.");
+                if (announcedCount[0] != defs.length()) {
+                    announcedCount[0] = defs.length();
+                    screen.announce("Extra controls, "
+                        + defs.length() + " controls.");
+                }
             }
             public void onError(ApiClient.ApiException e) {
                 if (!act.isCurrent(screen)) return;
@@ -6938,6 +7083,20 @@ public final class AdminScreens {
             + key.replace(':', '_').replace('-', '_');
         if (ApiClient.prefs(act).contains(pref)) {
             return ApiClient.prefBool(act, pref);
+        }
+        // Split chat keys: until fresh server states land,
+        // show the old single chat-attachments tester
+        // choice instead of a wrong Off.
+        if (FeatureStates.CHAT_FILES_PUBLIC.equals(key)
+                || FeatureStates.CHAT_FILES_VOICEROOM.equals(key)
+                || FeatureStates.CHAT_FILES_ADMINTEAM.equals(key)
+                || FeatureStates.PUBLIC_CHAT_POLLS.equals(key)) {
+            String legacyPref = "bcw_admin_tester_feature_"
+                + FeatureStates.LEGACY_CHAT_ATTACHMENTS
+                    .replace('-', '_');
+            if (ApiClient.prefs(act).contains(legacyPref)) {
+                return ApiClient.prefBool(act, legacyPref);
+            }
         }
         return "tool:cash-reader".equals(key);
     }

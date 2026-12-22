@@ -173,8 +173,18 @@ public final class ApiClient {
 
     private static boolean diskCacheable(String path) {
         if (isAdmin()) {
+            // Counts and settings only (owner order
+            // 2026-12-22): the dashboard numbers and the
+            // Announcements and settings / Feature control
+            // / Extra controls values paint at once on a
+            // cold start instead of starting from zero or
+            // Loading. Still encrypted on disk, still
+            // cleared on logout. No user lists, no phone
+            // or email, no messages.
             return path.startsWith("/api/app/changelog")
-                || path.equals("/api/settings");
+                || path.equals("/api/settings")
+                || path.equals("/api/admin/stats")
+                || path.equals("/api/admin/settings");
         }
         return path.equals("/api/me")
             || path.equals("/api/me/profile")
@@ -316,13 +326,30 @@ public final class ApiClient {
                         }
                     }
                     if (lastError != null) throw lastError;
-                    if (!"GET".equals(method)) {
+                    // Presence and read-marks are automatic
+                    // and frequent; they change no counts or
+                    // settings, and clearing the remembered
+                    // copies for them would wipe the cold-
+                    // start cache every time the app is left.
+                    boolean harmlessWrite =
+                        "/api/presence".equals(path)
+                        || "/api/admin/presence".equals(path)
+                        || "/api/chat/seen".equals(path)
+                        || "/api/admin/chat/seen".equals(path);
+                    if (!"GET".equals(method) && !harmlessWrite) {
                         // A write can change counts/states: drop
                         // remembered copies so Approvals and
                         // Feature control never repaint stale
                         // numbers after an approve/change.
+                        // The disk copies go too, or the next
+                        // cold start would paint the old
+                        // counts/settings first.
                         MEM_CACHE.remove("/api/admin/stats");
                         MEM_CACHE.remove("/api/admin/settings");
+                        putPref(act, cacheKey("/api/admin/stats"),
+                            "");
+                        putPref(act,
+                            cacheKey("/api/admin/settings"), "");
                         MEM_CACHE.remove(
                             "/api/admin/profile-approvals");
                         MEM_CACHE.remove(

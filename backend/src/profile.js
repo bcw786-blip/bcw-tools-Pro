@@ -819,7 +819,8 @@ export async function adminProfileApprovals(request, env) {
     `SELECT r.*, u.name AS current_name, u.email AS email,
        u.whatsapp AS whatsapp, u.last_country AS last_country,
        u.last_seen_at AS last_seen_at,
-       u.presence_visibility AS presence_visibility
+       u.presence_visibility AS presence_visibility,
+       u.presence_state AS presence_state
      FROM profile_change_requests r JOIN users u ON u.id = r.user_id
      WHERE r.status = 'pending' ORDER BY r.created_at ASC LIMIT 200`);
   return ok({

@@ -30,7 +30,7 @@ import {
 import { emailStatus, emailDiagnostics, saveBrevoApiKey, saveSenderEmail, sendTestEmail, sendEmail } from "./email.js";
 import {
   presenceOut, touchAdminPresence, ensurePresenceColumns,
-  PRESENCE_ONLINE_SECONDS,
+  isOnline, onlineWhere, onlineCutoffs,
 } from "./presence.js";
 import {
   notifyUserApproval, notifyAppUpdate, notifyTestUpdateToUser, schedulePush, pushStatus,
@@ -362,6 +362,8 @@ export function publicAdmin(a) {
       last_seen_at: [a.last_seen_at, a.linked_last_seen_at]
         .filter(Boolean).sort().pop() || null,
       presence_visibility: a.presence_visibility,
+      presence_state: a.presence_state
+        || a.linked_presence_state || null,
     }, "admin"),
     lastSeenAt: [a.last_seen_at, a.linked_last_seen_at]
       .filter(Boolean).sort().pop() || null,
@@ -763,7 +765,8 @@ export async function adminListAdmins(request, env) {
   const rows = await all(env,
     `SELECT a.*, u.name AS linked_member_name,
        u.status AS linked_member_status, u.email AS linked_member_email,
-       u.last_seen_at AS linked_last_seen_at
+       u.last_seen_at AS linked_last_seen_at,
+       u.presence_state AS linked_presence_state
      FROM admins a LEFT JOIN users u ON u.id = a.linked_user_id
      ORDER BY CASE a.role WHEN 'owner' THEN 0 ELSE 1 END,
        a.created_at ASC`);
@@ -928,7 +931,8 @@ async function adminWithIdentity(env, id) {
   const row = await first(env,
     `SELECT a.*, u.name AS linked_member_name,
        u.status AS linked_member_status, u.email AS linked_member_email,
-       u.last_seen_at AS linked_last_seen_at
+       u.last_seen_at AS linked_last_seen_at,
+       u.presence_state AS linked_presence_state
      FROM admins a LEFT JOIN users u ON u.id = a.linked_user_id
      WHERE a.id = ?`, id);
   return publicAdmin(row);
@@ -1393,11 +1397,11 @@ export async function adminStats(request, env) {
   // 2026-12-22): shown on the BCW Admin opening screen like
   // public Home. Public-app presence only, never Admin-app.
   const membersOnline = await safe(async () => {
-    const cutoff = new Date(
-      Date.now() - PRESENCE_ONLINE_SECONDS * 1000).toISOString();
+    await ensurePresenceColumns(env);
     const row = await first(env,
       `SELECT COUNT(*) AS n FROM users
-        WHERE status = 'approved' AND last_seen_at >= ?`, cutoff);
+        WHERE status = 'approved' AND ${onlineWhere()}`,
+      ...onlineCutoffs());
     return Number(row?.n || 0);
   });
   const pendingProfileApprovals = profileCounts.total;
@@ -1670,7 +1674,7 @@ export function memberCategoryValue(user, group, admin = null,
       if (!Number.isFinite(t)) {
         return unknown("Online state not known yet");
       }
-      return nowMs - t <= PRESENCE_ONLINE_SECONDS * 1000
+      return isOnline(user.last_seen_at, nowMs, user.presence_state)
         ? { value: "online", label: "Online now" }
         : { value: "offline", label: "Offline" };
     }
@@ -2068,6 +2072,7 @@ export async function adminVisits(request, env, url) {
     `SELECT v.*, u.name AS user_name, u.email AS user_email, u.status AS user_status, u.created_at AS user_created_at,
             u.whatsapp AS user_whatsapp, u.last_country AS user_last_country,
             u.last_seen_at AS user_last_seen_at,
+            u.presence_state AS user_presence_state,
             u.presence_visibility AS user_presence_visibility
      FROM visits v LEFT JOIN users u ON u.id = v.user_id
      ${where}
@@ -2107,6 +2112,7 @@ export async function adminVisits(request, env, url) {
       presence: v.user_id ? presenceOut({
         last_seen_at: v.user_last_seen_at,
         presence_visibility: v.user_presence_visibility,
+        presence_state: v.user_presence_state,
       }, "admin") : null,
       datePk: v.visit_date_pk, visitedAt: v.visited_at,
     })),

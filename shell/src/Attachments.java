@@ -30,11 +30,19 @@ import java.util.Map;
  * sent as a document; it is never installed automatically and
  * downloading one first shows a clear warning.
  *
- * Feature control: "chat-attachments" starts Off-coming soon for
- * ordinary members (owner turns it On, or On for testers, in
- * Admin Feature control). Hidden removes the button. Owner/Admin
- * can always test. The server enforces the same gate plus type,
- * size (10 MB members / 25 MB Admin team) and daily limits.
+ * Feature control (owner order 2026-12-22): sending files is
+ * controlled separately in each place - "chat-files-public",
+ * "chat-files-voiceroom" and "chat-files-adminteam" - each
+ * starting Off-coming soon for ordinary members (owner turns
+ * it On, or On for testers, in Admin Feature control).
+ * Hidden removes the button in that place. In Public chat
+ * and the Voice Room the Admin team can always send
+ * (testing and moderation), but Message Admin team files
+ * follow the chat-files-adminteam state for BOTH members
+ * and the Admin team: Off shows Coming soon even in BCW
+ * Admin, Hidden removes the button there too. The server
+ * enforces the same gates plus type, size (10 MB members /
+ * 25 MB Admin team) and daily limits.
  *
  * Contact privacy: Android's own contact picker is used, so only
  * the one contact the sender personally chooses is read and sent;
@@ -43,20 +51,42 @@ import java.util.Map;
 public final class Attachments {
     private Attachments() {}
 
-    public static final String FEATURE = "chat-attachments";
+    /** The old single control; kept only for the fallback in
+     *  FeatureStates. New code passes the per-place key. */
+    public static final String FEATURE =
+        FeatureStates.LEGACY_CHAT_ATTACHMENTS;
     private static final long MAX_READ_BYTES = 26L * 1024 * 1024;
 
     public interface CaptionSource { String caption(); }
     public interface SentListener { void onSent(JSONObject message); }
 
-    public static boolean visible(MainActivity act) {
-        return ApiClient.isAdmin()
-            || !FeatureStates.isHidden(act, FEATURE);
+    /** Show the Attach button in this place at all? Hidden
+     *  removes it for ordinary members; Admin-tagged members
+     *  and testers with access still see it (testing). In
+     *  BCW Admin it always shows in Public chat and the
+     *  Voice Room, but Message Admin team follows the raw
+     *  state there too (owner order 2026-12-22). */
+    public static boolean visible(MainActivity act,
+            String featureKey) {
+        if (ApiClient.isAdmin()) {
+            return !FeatureStates.CHAT_FILES_ADMINTEAM
+                    .equals(featureKey)
+                || !FeatureStates.HIDDEN.equals(
+                    FeatureStates.state(act, featureKey));
+        }
+        return !FeatureStates.isHidden(act, featureKey);
     }
 
-    public static boolean allowed(MainActivity act) {
-        return ApiClient.isAdmin()
-            || FeatureStates.isOn(act, FEATURE);
+    /** May files actually be sent from this place now? Off
+     *  keeps the button but tapping it shows Coming soon. */
+    public static boolean allowed(MainActivity act,
+            String featureKey) {
+        if (ApiClient.isAdmin()) {
+            return !FeatureStates.CHAT_FILES_ADMINTEAM
+                    .equals(featureKey)
+                || FeatureStates.rawIsOn(act, featureKey);
+        }
+        return FeatureStates.isOn(act, featureKey);
     }
 
     /** "document: file.pdf, 2.3 MB" / "contact: Name, number" /
@@ -105,11 +135,12 @@ public final class Attachments {
      */
     public static Button button(final MainActivity act,
             final Ui.Screen screen, final String sendPath,
+            final String featureKey,
             final CaptionSource caption,
             final SentListener sent) {
         Button btn = Ui.barButton(act, "Attach", new Ui.Action() {
             public void run() {
-                if (!allowed(act)) {
+                if (!allowed(act, featureKey)) {
                     screen.info("Sending files here is coming "
                         + "soon. It is not open yet. "
                         + "\u0641\u0627\u0626\u0644\u06cc\u06ba "
