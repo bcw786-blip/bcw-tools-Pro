@@ -735,6 +735,8 @@ const routes = [
   ["POST", /^\/api\/admin\/chat\/public\/clear$/, chat.adminClearPublicChat],
   ["POST", /^\/api\/admin\/chat\/threads\/([^/]+)\/clear$/, (req, env, url, m) => chat.adminClearThread(req, env, decodeURIComponent(m[1]))],
   ["POST", /^\/api\/admin\/chat\/threads-clear-all$/, chat.adminClearAllThreads],
+  ["GET", /^\/api\/admin\/chat\/feed$/, chat.adminChatFeed],
+  ["POST", /^\/api\/admin\/chat\/public\/clear-for-users$/, chat.adminClearPublicChatForUsers],
   ["POST", /^\/api\/admin\/chat\/threads-delete-all$/, chat.adminDeleteAllThreads],
   ["POST", /^\/api\/admin\/chat\/public\/send$/, (req, env, url, m, ctx) => chat.adminPublicChatSend(req, env, ctx)],
   ["GET", /^\/api\/admin\/chat\/public\/search$/, chat.adminPublicChatSearch],

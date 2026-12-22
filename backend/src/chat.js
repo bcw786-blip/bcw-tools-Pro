@@ -159,6 +159,9 @@ export async function ensureChatTables(env) {
     // into Public chat (owner order 2026-12-22): the label shows
     // even when that admin's tag is hidden elsewhere.
     admin_label: "TEXT NOT NULL DEFAULT ''",
+    // Clear for users (owner order 2026-12-22): hidden from
+    // members, retained on hosting for the Admin team.
+    hidden_from_users: "INTEGER NOT NULL DEFAULT 0",
   })) {
     if (chatCols.length && !chatCols.some((c) => c.name === name)) {
       try {
@@ -245,6 +248,9 @@ export async function ensureChatTables(env) {
     report_body: "TEXT NOT NULL DEFAULT ''",
     report_message_at: "TEXT NOT NULL DEFAULT ''",
     report_status: "TEXT NOT NULL DEFAULT ''",
+    reply_to_id: "TEXT NOT NULL DEFAULT ''",
+    reply_to_name: "TEXT NOT NULL DEFAULT ''",
+    reply_to_body: "TEXT NOT NULL DEFAULT ''",
     report_resolved_at: "TEXT",
     report_resolved_by: "TEXT",
   })) {
@@ -309,6 +315,7 @@ function publicOut(row, meId, viewer = "public") {
       ? (row.admin_label === "Owner" ? "owner" : "admin")
       : row.admin_tag
         ? (row.admin_role === "owner" ? "owner" : "admin") : null,
+    hiddenFromUsers: Boolean(row.hidden_from_users),
     adminTagLabel: row.admin_label
       || (row.admin_tag
         ? (row.admin_role === "owner" ? "Owner" : "Admin") : ""),
@@ -344,7 +351,7 @@ const PUBLIC_SELECT = `SELECT m.seq, m.id, m.user_id, m.body, m.created_at,
     m.reply_to_id, m.reply_to_name, m.reply_to_body,
     m.attach_kind, m.attach_name, m.attach_mime, m.attach_size,
     m.attach_key, m.contact_name, m.contact_phone, m.poll_id,
-    m.admin_label,
+    m.admin_label, m.hidden_from_users,
     (m.attach_base64 IS NOT NULL AND m.attach_base64 != '')
       AS attach_has_bytes,
     u.name AS name, u.last_seen_at AS last_seen_at,
@@ -400,12 +407,12 @@ export async function publicChatList(request, env, url) {
   const before = Number.parseInt(url.searchParams.get("before") || "", 10);
   let rows;
   if (Number.isFinite(after) && after > 0) {
-    rows = await all(env, `${PUBLIC_SELECT} AND m.seq > ? ORDER BY m.seq ASC LIMIT 100`, after);
+    rows = await all(env, `${PUBLIC_SELECT} AND COALESCE(m.hidden_from_users,0) = 0 AND m.seq > ? ORDER BY m.seq ASC LIMIT 100`, after);
   } else if (Number.isFinite(before) && before > 0) {
-    rows = await all(env, `${PUBLIC_SELECT} AND m.seq < ? ORDER BY m.seq DESC LIMIT ?`, before, PAGE);
+    rows = await all(env, `${PUBLIC_SELECT} AND COALESCE(m.hidden_from_users,0) = 0 AND m.seq < ? ORDER BY m.seq DESC LIMIT ?`, before, PAGE);
     rows.reverse();
   } else {
-    rows = await all(env, `${PUBLIC_SELECT} ORDER BY m.seq DESC LIMIT ?`, PAGE);
+    rows = await all(env, `${PUBLIC_SELECT} AND COALESCE(m.hidden_from_users,0) = 0 ORDER BY m.seq DESC LIMIT ?`, PAGE);
     rows.reverse();
   }
   let hasOlder = false;
@@ -747,6 +754,7 @@ export async function publicChatSearch(request, env, url) {
   const like = "%" + q.replace(/[%_\\]/g, "\\$&") + "%";
   const rows = await all(env,
     `${PUBLIC_SELECT}
+       AND COALESCE(m.hidden_from_users,0) = 0
        AND (m.body LIKE ? ESCAPE '\\'
          OR u.name LIKE ? ESCAPE '\\'
          OR m.attach_name LIKE ? ESCAPE '\\'
@@ -1085,6 +1093,7 @@ const THREAD_COLS = "seq, id, user_id, sender_type, sender_admin_id, "
   + "AS sender_admin_role, "
   + "audio_mime, audio_duration_ms, audio_size_bytes, "
   + "kind, report_status, report_message_id, report_author_id, report_author_name, "
+  + "reply_to_id, reply_to_name, reply_to_body, "
   + "report_body, report_message_at, "
   + "attach_kind, attach_name, attach_mime, attach_size, "
   + "attach_key, contact_name, contact_phone, "
@@ -1127,6 +1136,9 @@ function threadOut(row) {
     reportStatus: row.kind === "report"
       ? (row.report_status === "resolved" ? "resolved"
         : row.read_by_admin_at ? "seen" : "sent") : "",
+    replyToId: row.reply_to_id || "",
+    replyToName: row.reply_to_name || "",
+    replyToBody: row.reply_to_body || "",
     attachment: attachmentOut(row),
     reportSeenAt: row.kind === "report"
       ? (row.read_by_admin_at || null) : null,
@@ -1591,14 +1603,38 @@ export async function adminChatReply(request, env, userId, ctx) {
   ]);
   if (!target) throw new ApiError(404, "user_not_found", "User not found.");
   const text = cleanBody(body);
+  // Quoted reply from the combined feed (owner order
+  // 2026-12-22): the quoted message must belong to THIS
+  // member's private thread; the reply can only ever go to
+  // this member, never to everyone.
+  let quote = { id: "", name: "", body: "" };
+  const replyToId = cleanString(pick(body, "replyToId"), 100);
+  if (replyToId) {
+    const orig = await first(env,
+      `SELECT id, body, sender_name, sender_type
+        FROM admin_thread_messages
+        WHERE id = ? AND user_id = ?`, replyToId, userId);
+    if (!orig) {
+      throw new ApiError(400, "reply_target_invalid",
+        "That message does not belong to this member. "
+        + "Reply was not sent.");
+    }
+    quote = {
+      id: orig.id,
+      name: orig.sender_type === "admin" ? "Admin team"
+        : (orig.sender_name || target.name),
+      body: String(orig.body || "").slice(0, 300),
+    };
+  }
   const id = crypto.randomUUID();
   const now = nowIso();
   const inserted = await first(env,
     `INSERT INTO admin_thread_messages
-       (id, user_id, sender_type, sender_admin_id, sender_name, body, created_at, read_by_admin_at)
-     VALUES (?, ?, 'admin', ?, 'Admin team', ?, ?, ?) RETURNING seq`,
-    id, userId, admin.id, text, now, now);
-  const row = {seq:inserted?.seq||0,id,user_id:userId,sender_type:"admin",sender_admin_role:admin.role,body:text,created_at:now};
+       (id, user_id, sender_type, sender_admin_id, sender_name, body, created_at, read_by_admin_at, reply_to_id, reply_to_name, reply_to_body)
+     VALUES (?, ?, 'admin', ?, 'Admin team', ?, ?, ?, ?, ?, ?) RETURNING seq`,
+    id, userId, admin.id, text, now, now,
+    quote.id, quote.name, quote.body);
+  const row = {seq:inserted?.seq||0,id,user_id:userId,sender_type:"admin",sender_admin_role:admin.role,body:text,created_at:now,reply_to_id:quote.id,reply_to_name:quote.name,reply_to_body:quote.body};
   const logPromise = logSecurityEvent(env, "chat_admin_reply",
     `to ${target.name} <${target.email}> by ${admin.email}: ${text.slice(0, 200)}`,
     "", userId);
@@ -2048,6 +2084,97 @@ async function deleteAllThreadMessages(env) {
     deleted: Number(count?.n) || 0,
     inboxes: Number(count?.inboxes) || 0,
   };
+}
+
+/**
+ * Combined Admin-team feed (owner order 2026-12-22): every
+ * member's messages to the Admin team in one ordered feed,
+ * like Public Chat. Member side is unchanged: each member
+ * still has only their own private thread. There is no
+ * broadcast reply; replies go through the per-member thread
+ * endpoints, so a reply can only reach that member.
+ */
+export async function adminChatFeed(request, env, url) {
+  await requireChatAdmin(request, env, "read");
+  const after = Number.parseInt(url.searchParams.get("after") || "", 10);
+  const before = Number.parseInt(url.searchParams.get("before") || "", 10);
+  const cols = THREAD_COLS.split(", ").map((c) =>
+    c.includes(" AS ") || c.startsWith("(") ? c : "m." + c)
+    .join(", ");
+  const select = `SELECT ${cols}, u.name AS member_name,
+      u.last_seen_at AS member_last_seen_at,
+      u.presence_visibility AS member_presence_visibility,
+      u.last_country AS member_country, u.whatsapp AS member_whatsapp
+    FROM admin_thread_messages m
+    JOIN users u ON u.id = m.user_id`;
+  let rows;
+  if (Number.isFinite(after) && after > 0) {
+    rows = await all(env,
+      `${select} WHERE m.seq > ? ORDER BY m.seq ASC LIMIT 100`,
+      after);
+  } else if (Number.isFinite(before) && before > 0) {
+    rows = await all(env,
+      `${select} WHERE m.seq < ? ORDER BY m.seq DESC LIMIT ?`,
+      before, PAGE);
+    rows.reverse();
+  } else {
+    rows = await all(env,
+      `${select} ORDER BY m.seq DESC LIMIT ?`, PAGE);
+    rows.reverse();
+  }
+  let hasOlder = false;
+  if (rows.length) {
+    const older = await first(env,
+      "SELECT seq FROM admin_thread_messages WHERE seq < ? LIMIT 1",
+      rows[0].seq);
+    hasOlder = Boolean(older);
+  }
+  return ok({
+    messages: rows.map((r) => ({
+      ...threadOut(r),
+      userId: r.user_id,
+      memberName: r.member_name,
+      unread: r.sender_type === "user" && !r.read_by_admin_at,
+      presence: presenceOut({
+        last_seen_at: r.member_last_seen_at,
+        presence_visibility: r.member_presence_visibility,
+      }, "admin"),
+      ...countryFields(resolveCountry({
+        connectionCode: r.member_country,
+        whatsapp: r.member_whatsapp,
+      })),
+    })),
+    hasOlder,
+  });
+}
+
+/**
+ * Clear Public chat FOR USERS (admin, chatModeration; owner
+ * order 2026-12-22): messages disappear from members' side
+ * for privacy but remain on hosting for the Admin team.
+ * Clear from hosting (adminClearPublicChat) deletes fully.
+ * Ordinary members only ever have Clear chat for me.
+ */
+export async function adminClearPublicChatForUsers(request, env) {
+  const admin = await requireChatAdmin(request, env);
+  const count = await first(env,
+    `SELECT COUNT(*) AS n FROM chat_messages
+      WHERE COALESCE(hidden_from_users,0) = 0`);
+  await run(env,
+    "UPDATE chat_messages SET hidden_from_users = 1 "
+    + "WHERE COALESCE(hidden_from_users,0) = 0");
+  const hidden = Number(count?.n) || 0;
+  await logSecurityEvent(env, "chat_public_cleared_for_users",
+    `${hidden} messages hidden from users by ${admin.email}`,
+    "", null);
+  await alertOwnerOfAdminAction(env, admin,
+    `cleared Public chat for users (${hidden} messages hidden, `
+    + "kept on hosting)");
+  return ok({
+    cleared: true, hiddenMessages: hidden,
+    message: "Public chat cleared for users. Messages are "
+      + "hidden from members and kept on hosting.",
+  });
 }
 
 /**

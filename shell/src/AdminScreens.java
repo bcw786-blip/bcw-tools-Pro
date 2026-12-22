@@ -3969,54 +3969,425 @@ public final class AdminScreens {
             });
         moreBtn.setContentDescription("More options");
         screen.setHeaderRight(moreBtn);
-        final android.widget.LinearLayout listBox =
-            new android.widget.LinearLayout(act);
-        listBox.setOrientation(android.widget.LinearLayout.VERTICAL);
-        screen.add(listBox);
-        listBox.addView(Ui.loadingText(act));
+        // ONE combined feed (owner order 2026-12-22): all
+        // members' messages to the Admin team in order, like
+        // Public Chat. NO writing box and NO reply button here,
+        // so a reply can never accidentally go to everyone.
+        // Long press a member's message, choose Reply, and the
+        // reply screen sends only to that member's private
+        // thread, with the quoted message shown.
+        screen.hint("All members' messages to the Admin team in "
+            + "one list, newest at the bottom. There is no "
+            + "writing box here. Long press a member's message "
+            + "and choose Reply to answer only that member. "
+            + "More options at the top right holds Clear chats "
+            + "and Delete chats.");
+        final Button[] olderBtn = new Button[1];
+        olderBtn[0] = screen.button("Load older messages",
+            new Ui.Action() {
+                public void run() { loadOlderFeed(act, screen); }
+            });
+        olderBtn[0].setVisibility(View.GONE);
+        final android.widget.TextView anchor = Ui.lineText(act, "");
+        anchor.setVisibility(View.GONE);
+        screen.add(anchor);
         screen.placeStatus();
-        final boolean[] stopped = {false};
-        listBoxRef[0] = listBox;
-        stoppedRef[0] = stopped;
-        final Ui.Action load = new Ui.Action() {
-            public void run() { loadThreads(act, screen, listBox, stopped, false); }
-        };
-        screen.button("Refresh messages", new Ui.Action() {
-            public void run() { loadThreads(act, screen, listBox, stopped, true); }
-        });
-        screen.button("Back", new Ui.Action() {
-            public void run() { act.navBack(); }
+        ThreadState state = new ThreadState();
+        state.anchor = anchor;
+        state.olderBtn = olderBtn[0];
+        threadState.put(screen, state);
+        listBoxRef[0] = null;
+        stoppedRef[0] = null;
+        screen.info("Loading. Please wait.");
+        ApiClient.get(act, "/api/admin/chat/feed", true,
+                new ApiClient.Callback() {
+            public void onOk(JSONObject data) {
+                if (!act.isCurrent(screen)) return;
+                appendFeed(act, screen, anchor,
+                    ApiClient.arr(data, "messages"), false);
+                state.hasOlder = ApiClient.b(data, "hasOlder");
+                olderBtn[0].setVisibility(state.hasOlder
+                    ? View.VISIBLE : View.GONE);
+                if (state.seen.isEmpty()) {
+                    android.widget.TextView empty = Ui.lineText(act,
+                        "No messages from members yet.");
+                    state.emptyView = empty;
+                    screen.insertAt(screen.root
+                        .indexOfChild(anchor), empty);
+                }
+                screen.info("");
+                // Open at first unread, else latest at bottom.
+                View target = state.firstUnreadView != null
+                    ? state.firstUnreadView
+                    : state.messageViews.isEmpty() ? null
+                        : state.messageViews.get(
+                            state.messageViews.size() - 1);
+                if (target != null) {
+                    Ui.focusForAccessibility(target, 300);
+                }
+            }
+            public void onError(ApiClient.ApiException e) {
+                if (!act.isCurrent(screen)) return;
+                if (!handle401(act, e)) screen.err(e.getMessage());
+            }
         });
         final Handler handler = new Handler(Looper.getMainLooper());
         final Runnable[] poll = new Runnable[1];
         poll[0] = new Runnable() {
             public void run() {
-                if (stopped[0]) return;
-                if (act.isCurrent(screen)) load.run();
+                if (state.stopped) return;
+                if (state.lastSeq > 0 && act.isCurrent(screen)) {
+                    ApiClient.get(act, "/api/admin/chat/feed?after="
+                            + state.lastSeq, true,
+                            new ApiClient.Callback() {
+                        public void onOk(JSONObject data) {
+                            if (state.stopped
+                                    || !act.isCurrent(screen)) return;
+                            appendFeed(act, screen, anchor,
+                                ApiClient.arr(data, "messages"),
+                                true);
+                        }
+                        public void onError(
+                                ApiClient.ApiException e) {
+                            /* silent retry */
+                        }
+                    });
+                }
                 handler.postDelayed(poll[0],
-                    PushClient.chatPollIntervalMs(act, 30000));
+                    PushClient.chatPollIntervalMs(act, 10000));
             }
         };
         handler.postDelayed(poll[0],
-                    PushClient.chatPollIntervalMs(act, 30000));
+            PushClient.chatPollIntervalMs(act, 10000));
         screen.onHide = new Runnable() {
             public void run() {
-                stopped[0] = true;
+                state.stopped = true;
                 handler.removeCallbacks(poll[0]);
             }
         };
         screen.onResume = new Runnable() {
             public void run() {
-                stopped[0] = false;
+                state.stopped = false;
                 handler.removeCallbacks(poll[0]);
                 handler.postDelayed(poll[0],
-                    PushClient.chatPollIntervalMs(act, 30000));
-                load.run();
+                    PushClient.chatPollIntervalMs(act, 10000));
             }
         };
-        load.run();
+        screen.button("Back", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
         return screen;
     }
+
+    private static int appendFeed(final MainActivity act,
+            final Ui.Screen screen, View anchor,
+            JSONArray messages, boolean announceNew) {
+        ThreadState state = threadState.get(screen);
+        if (state == null) return 0;
+        int added = 0;
+        String lastName = "";
+        for (int idx = 0; idx < messages.length(); idx++) {
+            final JSONObject m = messages.optJSONObject(idx);
+            if (m == null) continue;
+            String id = ApiClient.s(m, "id");
+            if (!id.isEmpty() && state.seen.contains(id)) continue;
+            if (!id.isEmpty()) state.seen.add(id);
+            long seq = m.optLong("seq", 0);
+            if (state.firstSeq < 0 || seq < state.firstSeq) {
+                state.firstSeq = seq;
+            }
+            if (seq > state.lastSeq) state.lastSeq = seq;
+            final String memberName = firstNonEmpty(
+                ApiClient.s(m, "memberName"), "Member");
+            final boolean fromAdmin =
+                "admin".equals(ApiClient.s(m, "senderType"));
+            String who = fromAdmin
+                ? ApiClient.s(m, "senderLabel") + " to "
+                    + memberName
+                : memberName + Presence.suffix(m);
+            String quote = "";
+            if (!ApiClient.s(m, "replyToBody").isEmpty()) {
+                quote = "Reply to \""
+                    + ApiClient.s(m, "replyToBody") + "\". ";
+            }
+            JSONObject attach = ApiClient.obj(m, "attachment");
+            String attachText = attach.length() > 0
+                ? "Attachment: " + ApiClient.s(attach, "name")
+                    + ". "
+                : VoiceNote.isVoice(m) ? "Voice note. " : "";
+            String label = who
+                + (ApiClient.b(m, "unread") ? ", unread" : "")
+                + ", " + ApiClient.fmtDate(
+                    ApiClient.s(m, "createdAt"))
+                + ": " + quote + attachText
+                + ApiClient.s(m, "body");
+            final android.widget.TextView line =
+                Ui.lineText(act, ChatOptions.hint(label));
+            final String bodyText = ApiClient.s(m, "body");
+            ChatOptions.attach(line, new Ui.Action() {
+                public void run() {
+                    java.util.ArrayList<String> labels =
+                        new java.util.ArrayList<String>();
+                    java.util.ArrayList<Ui.Action> actions =
+                        new java.util.ArrayList<Ui.Action>();
+                    if (!fromAdmin
+                            && ApiClient.can(act, "chatReply")) {
+                        labels.add("Reply to " + memberName);
+                        actions.add(new Ui.Action() {
+                            public void run() {
+                                act.navShow(new Ui.Factory() {
+                                    public Ui.Screen create() {
+                                        return feedReply(act, m);
+                                    }
+                                });
+                            }
+                        });
+                    }
+                    labels.add("View conversation with "
+                        + memberName);
+                    actions.add(new Ui.Action() {
+                        public void run() {
+                            final JSONObject thread =
+                                new JSONObject();
+                            try {
+                                thread.put("userId",
+                                    ApiClient.s(m, "userId"));
+                                thread.put("name", memberName);
+                            } catch (Exception ignored) {}
+                            act.navShow(new Ui.Factory() {
+                                public Ui.Screen create() {
+                                    return chatThread(act, thread);
+                                }
+                            });
+                        }
+                    });
+                    labels.add("Copy message");
+                    actions.add(new Ui.Action() {
+                        public void run() {
+                            ChatOptions.copy(act, screen, bodyText);
+                        }
+                    });
+                    ChatOptions.show(act, "Message options",
+                        labels.toArray(new String[0]),
+                        actions.toArray(new Ui.Action[0]));
+                }
+            });
+            state.messageViews.add(line);
+            screen.insertAt(screen.root.indexOfChild(anchor), line);
+            if (state.firstMessageView == null) {
+                state.firstMessageView = line;
+            }
+            if (ApiClient.b(m, "unread")
+                    && state.firstUnreadView == null) {
+                state.firstUnreadView = line;
+            }
+            if (!fromAdmin) lastName = memberName;
+            added++;
+        }
+        if (added > 0) {
+            if (state.emptyView != null) {
+                screen.remove(state.emptyView);
+                state.emptyView = null;
+            }
+            if (announceNew && !lastName.isEmpty()) {
+                screen.announce("New message from " + lastName);
+            }
+        }
+        return added;
+    }
+
+    private static void loadOlderFeed(final MainActivity act,
+            final Ui.Screen screen) {
+        final ThreadState state = threadState.get(screen);
+        if (state == null || !state.hasOlder
+                || state.firstSeq < 0) return;
+        state.olderBtn.setEnabled(false);
+        ApiClient.get(act, "/api/admin/chat/feed?before="
+                + state.firstSeq, true, new ApiClient.Callback() {
+            public void onOk(JSONObject data) {
+                state.olderBtn.setEnabled(true);
+                if (!act.isCurrent(screen)) return;
+                View anchor = state.firstMessageView == null
+                    ? state.anchor : state.firstMessageView;
+                int before = state.seen.size();
+                appendFeed(act, screen, anchor,
+                    ApiClient.arr(data, "messages"), false);
+                int addedCount = state.seen.size() - before;
+                if (addedCount > 0) {
+                    int at = screen.root.indexOfChild(anchor);
+                    if (at >= addedCount) {
+                        state.firstMessageView =
+                            screen.root.getChildAt(at - addedCount);
+                    }
+                }
+                state.hasOlder = ApiClient.b(data, "hasOlder");
+                state.olderBtn.setVisibility(state.hasOlder
+                    ? View.VISIBLE : View.GONE);
+                screen.announce(addedCount
+                    + " older messages loaded.");
+            }
+            public void onError(ApiClient.ApiException e) {
+                state.olderBtn.setEnabled(true);
+                if (!handle401(act, e)) screen.err(e.getMessage());
+            }
+        });
+    }
+
+    /** Reply to one member from the combined feed: quoted
+     *  original on top, writing box fixed at the bottom, and
+     *  the reply goes ONLY to that member's private thread. */
+    static Ui.Screen feedReply(final MainActivity act,
+            final JSONObject m) {
+        final String userId = ApiClient.s(m, "userId");
+        final String memberName = firstNonEmpty(
+            ApiClient.s(m, "memberName"), "Member");
+        final Ui.Screen screen = new Ui.Screen(act,
+            "Reply to " + memberName);
+        screen.hint("Your reply goes only to " + memberName
+            + ", in their private Message Admin team thread. "
+            + "It does not go to everyone.");
+        String original = ApiClient.s(m, "body");
+        if (original.isEmpty() && VoiceNote.isVoice(m)) {
+            original = "Voice note";
+        }
+        screen.line(memberName + ", "
+            + ApiClient.fmtDate(ApiClient.s(m, "createdAt"))
+            + ": " + original);
+        screen.placeStatus();
+        final EditText compose = Ui.makeField(act,
+            "Reply to " + memberName, Ui.INPUT_MULTILINE);
+        compose.setMinLines(1);
+        compose.setMaxLines(4);
+        final VoiceNote[] voiceHolder = new VoiceNote[1];
+        final Button[] sendBtn = new Button[1];
+        final Runnable[] refreshBtn = new Runnable[1];
+        refreshBtn[0] = new Runnable() {
+            public void run() {
+                String label = "Send reply, " + memberName;
+                if (voiceHolder[0] != null
+                        && compose.getText().toString().trim()
+                            .isEmpty()) {
+                    label = voiceHolder[0].composeBusy()
+                        ? "Send voice note" : VoiceNote.VOICE_LABEL;
+                }
+                Ui.setBarLabel(sendBtn[0], label);
+            }
+        };
+        compose.addTextChangedListener(
+            new android.text.TextWatcher() {
+                public void beforeTextChanged(CharSequence c,
+                        int a, int b, int d) {}
+                public void onTextChanged(CharSequence c,
+                        int a, int b, int d) {}
+                public void afterTextChanged(
+                        android.text.Editable e) {
+                    refreshBtn[0].run();
+                }
+            });
+        sendBtn[0] = Ui.barButton(act, VoiceNote.VOICE_LABEL,
+                new Ui.Action() {
+            public void run() {
+                String text = compose.getText().toString().trim();
+                if (text.isEmpty() && voiceHolder[0] != null) {
+                    voiceHolder[0].composeAction();
+                    refreshBtn[0].run();
+                    return;
+                }
+                if (text.isEmpty()) {
+                    screen.err("Write a message first.");
+                    compose.requestFocus();
+                    return;
+                }
+                sendBtn[0].setEnabled(false);
+                JSONObject body = new JSONObject();
+                try {
+                    body.put("body", text);
+                    body.put("replyToId", ApiClient.s(m, "id"));
+                } catch (Exception ignored) {}
+                ApiClient.post(act, "/api/admin/chat/threads/"
+                        + ApiClient.enc(userId) + "/reply", body,
+                        new ApiClient.Callback() {
+                    public void onOk(JSONObject data) {
+                        sendBtn[0].setEnabled(true);
+                        compose.setText("");
+                        SentSound.playThenAnnounce(act, screen,
+                            "Reply sent to " + memberName
+                                + " only.");
+                        act.navBack();
+                    }
+                    public void onError(ApiClient.ApiException e) {
+                        sendBtn[0].setEnabled(true);
+                        if (!handle401(act, e)) {
+                            screen.err(e.getMessage());
+                        }
+                    }
+                });
+            }
+        });
+        {
+            android.widget.LinearLayout bar =
+                new android.widget.LinearLayout(act);
+            bar.setOrientation(
+                android.widget.LinearLayout.VERTICAL);
+            bar.setBackgroundColor(Ui.bgColor(act));
+            android.widget.LinearLayout composeRow =
+                Ui.barRow(act);
+            if (Attachments.visible(act)) {
+                Button attachBtn = Attachments.button(act, screen,
+                    "/api/admin/chat/threads/"
+                        + ApiClient.enc(userId) + "/attach",
+                    new Attachments.CaptionSource() {
+                        public String caption() {
+                            String text = compose.getText()
+                                .toString().trim();
+                            compose.setText("");
+                            return text;
+                        }
+                    },
+                    new Attachments.SentListener() {
+                        public void onSent(JSONObject message) {
+                            screen.ok("Reply sent to "
+                                + memberName + " only.");
+                            act.navBack();
+                        }
+                    });
+                composeRow.addView(attachBtn,
+                    Ui.barParams(act, 0.55f));
+            }
+            composeRow.addView(compose, Ui.barParams(act, 2f));
+            composeRow.addView(sendBtn[0],
+                Ui.barParams(act, 0.7f));
+            bar.addView(composeRow);
+            screen.bottomBar = bar;
+        }
+        final VoiceNote voice = VoiceNote.addTo(act, screen,
+            "/api/admin/chat/threads/" + ApiClient.enc(userId)
+                + "/voice",
+            new VoiceNote.SentListener() {
+                public void onSending(long durationMs) {
+                    screen.info("Sending voice note to "
+                        + memberName + " only.");
+                }
+                public void onSendFailed(String message) {
+                    screen.err("Voice note not sent. Tap Send "
+                        + "voice note to try again.");
+                }
+                public void onSent(JSONObject message) {
+                    screen.ok("Reply sent to " + memberName
+                        + " only.");
+                    act.navBack();
+                }
+            });
+        voiceHolder[0] = voice;
+        voice.setComposeRefresh(refreshBtn[0]);
+        voice.bindComposeButton(sendBtn[0]);
+        refreshBtn[0].run();
+        screen.button("Back", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        return screen;
+    }
+
     /** Clear chats / Delete chats from the inbox list More
      *  options (owner order 2026-12-22). */
     private static void bulkThreads(final MainActivity act,
@@ -4030,8 +4401,29 @@ public final class AdminScreens {
             public void onOk(JSONObject data) {
                 String msg = ApiClient.s(data, "message");
                 screen.ok(msg.isEmpty() ? "Done." : msg);
-                if (listBox != null && stopped != null) {
-                    loadThreads(act, screen, listBox, stopped, true);
+                ThreadState state = threadState.get(screen);
+                if (state != null) {
+                    for (View v : state.messageViews) {
+                        screen.remove(v);
+                    }
+                    state.messageViews.clear();
+                    state.seen.clear();
+                    state.firstMessageView = null;
+                    state.firstUnreadView = null;
+                    state.firstSeq = state.lastSeq + 1;
+                    state.hasOlder = false;
+                    if (state.olderBtn != null) {
+                        state.olderBtn.setVisibility(View.GONE);
+                    }
+                    if (state.emptyView == null
+                            && state.anchor != null) {
+                        android.widget.TextView empty =
+                            Ui.lineText(act,
+                                "No messages from members yet.");
+                        state.emptyView = empty;
+                        screen.insertAt(screen.root
+                            .indexOfChild(state.anchor), empty);
+                    }
                 }
             }
             public void onError(ApiClient.ApiException e) {
@@ -4620,6 +5012,7 @@ public final class AdminScreens {
         View anchor;
         View emptyView;
         View firstMessageView;
+        View firstUnreadView;
         Button olderBtn;
         VoiceNote voice;
         String userId = "";
@@ -5047,22 +5440,70 @@ public final class AdminScreens {
         screen.placeStatus();
         final Button[] clearBtn = new Button[1];
         clearBtn[0] = Ui.barButton(act,
-                "Clear chat for everyone, Admin team",
+                "Clear from hosting, Admin team",
                 new Ui.Action() {
             public void run() {
                 ChatOptions.confirmTwice(act,
-                    "Clear chat for everyone?",
+                    "Clear from hosting?",
                     "All public chat messages will be deleted "
-                        + "for everyone, including from hosting. "
-                        + "The chat will be empty for all "
-                        + "members. This cannot be undone.",
-                    "Clear chat for everyone",
+                        + "for everyone, including from hosting "
+                        + "storage. Nothing will remain. This "
+                        + "cannot be undone. Clear for users is "
+                        + "the softer choice: messages disappear "
+                        + "from members but stay on hosting.",
+                    "Clear from hosting",
                     new Ui.Action() {
                         public void run() {
                             clearChat(act, screen, clearBtn[0],
                                 "/api/admin/chat/public/clear",
                                 "No messages yet. Write the "
                                     + "first message.");
+                        }
+                    });
+            }
+        });
+        final Button[] clearUsersBtn = new Button[1];
+        clearUsersBtn[0] = Ui.barButton(act,
+                "Clear for users, Admin team",
+                new Ui.Action() {
+            public void run() {
+                ChatOptions.confirmTwice(act,
+                    "Clear for users?",
+                    "All public chat messages will disappear "
+                        + "from members' side, so they do not "
+                        + "stay visible for long. The messages "
+                        + "remain on hosting, and the Admin team "
+                        + "can still see them here. Clear from "
+                        + "hosting deletes them fully.",
+                    "Clear for users",
+                    new Ui.Action() {
+                        public void run() {
+                            clearUsersBtn[0].setEnabled(false);
+                            ApiClient.post(act,
+                                "/api/admin/chat/public/"
+                                    + "clear-for-users",
+                                new JSONObject(),
+                                new ApiClient.Callback() {
+                                public void onOk(JSONObject data) {
+                                    clearUsersBtn[0]
+                                        .setEnabled(true);
+                                    String msg = ApiClient.s(
+                                        data, "message");
+                                    screen.ok(msg.isEmpty()
+                                        ? "Public chat cleared "
+                                            + "for users."
+                                        : msg);
+                                }
+                                public void onError(
+                                        ApiClient.ApiException e) {
+                                    clearUsersBtn[0]
+                                        .setEnabled(true);
+                                    if (!handle401(act, e)) {
+                                        screen.err(
+                                            e.getMessage());
+                                    }
+                                }
+                            });
                         }
                     });
             }
@@ -5130,6 +5571,13 @@ public final class AdminScreens {
                         }
                     });
                     if (ApiClient.can(act, "chatModeration")) {
+                        labels.add(
+                            clearUsersBtn[0].getText().toString());
+                        actions.add(new Ui.Action() {
+                            public void run() {
+                                clearUsersBtn[0].performClick();
+                            }
+                        });
                         labels.add(clearBtn[0].getText().toString());
                         actions.add(new Ui.Action() {
                             public void run() {
