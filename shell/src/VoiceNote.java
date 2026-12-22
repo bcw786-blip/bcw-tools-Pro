@@ -1,6 +1,11 @@
 package __PACKAGE__;
 
+import android.content.Context;
+import android.content.Intent;
 import android.media.MediaPlayer;
+import android.net.Uri;
+import android.os.PowerManager;
+import android.provider.Settings;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.media.MediaRecorder;
 import android.os.Handler;
@@ -10,9 +15,15 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.TextView;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.security.MessageDigest;
+import java.util.ArrayDeque;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Set;
 import org.json.JSONObject;
 
 /**
@@ -27,6 +38,18 @@ import org.json.JSONObject;
  * 15 seconds. The same helper plays received voice notes in the
  * member thread and in BCW Admin; deleting one is a long-press
  * option on the message (ChatOptions), not a per-message button.
+ *
+ * Received voice messages render as three swipe stops: the
+ * message line (sender/You, voice message, date/time,
+ * duration), then a Play button only, then a progress line
+ * (0:00 / 0:14, percent) that updates during playback. Voice
+ * audio auto-downloads in the background when a chat renders
+ * (prefetch) into a persistent on-phone cache keyed by the
+ * audio path/message id, so Play is instant; your own sent
+ * voice message is cached from the local file on send.
+ * Recording: press-and-hold speaks nothing during the hold
+ * (start bell only), release sends, slide left while holding
+ * cancels; tap-to-record with Cancel recording stays.
  *
  * Attachment mode (addOptionalAttachment, report screen): the same
  * record / cancel / stop-and-preview / re-record / delete flow, but
@@ -100,6 +123,8 @@ public final class VoiceNote {
     private float holdDownX;
     private float holdDownY;
     private long suppressRecordClickUntil;
+    private Button composeBtn;
+    private boolean lastSendWasHold;
 
     private VoiceNote(MainActivity act, Ui.Screen screen,
                       String sendPath, SentListener listener,
@@ -151,7 +176,9 @@ public final class VoiceNote {
                 + "voice note, speak, then tap Send report to "
                 + "admin team above: recording stops and your "
                 + "report sends with the voice note. Cancel "
-                + "recording is next to Send report. "
+                + "recording is next to Send report. Or press and "
+                + "hold Record voice note and release to send; "
+                + "slide left while holding to cancel. "
                 + "\u0622\u067e \u0627\u067e\u0646\u06cc \u0631\u067e\u0648\u0631\u0679 \u06a9\u06d2 \u0633\u0627\u062a\u06be \u0648\u0627\u0626\u0633 \u0646\u0648\u0679 \u0628\u06be\u06cc \u0628\u06be\u06cc\u062c \u0633\u06a9\u062a\u06d2 \u06c1\u06cc\u06ba\u06d4 Record voice note \u067e\u0631 \u0679\u06cc\u067e \u06a9\u0631\u06cc\u06ba\u060c \u0628\u0648\u0644\u06cc\u06ba\u060c \u067e\u06be\u0631 \u0627\u0648\u067e\u0631 Send report to admin team \u067e\u0631 \u0679\u06cc\u067e \u06a9\u0631\u06cc\u06ba\u06d4"
             : voice.limitText() + "Tap "
                 + "Record voice note, speak, then tap Send voice "
@@ -182,7 +209,7 @@ public final class VoiceNote {
         });
         voice.recordBtn.setOnTouchListener(new View.OnTouchListener() {
             public boolean onTouch(View v, MotionEvent event) {
-                return voice.recordTouch(event);
+                return voice.recordTouch(v, event);
             }
         });
         // Send first, Cancel recording immediately after it: while
@@ -243,6 +270,7 @@ public final class VoiceNote {
     }
     /** The ONE compose button also carries press-and-hold. */
     public void bindComposeButton(Button btn) {
+        composeBtn = btn;
         btn.setLongClickable(true);
         btn.setOnLongClickListener(new View.OnLongClickListener() {
             public boolean onLongClick(View v) {
@@ -252,15 +280,23 @@ public final class VoiceNote {
         });
         btn.setOnTouchListener(new View.OnTouchListener() {
             public boolean onTouch(View v, MotionEvent event) {
-                return recordTouch(event);
+                return recordTouch(v, event);
             }
         });
     }
     public static final String VOICE_LABEL =
         "Voice message. Tap to start recording, then tap "
         + "Send voice note. Or press and hold and release "
-        + "to send; with TalkBack, double-tap and hold, "
-        + "then release.";
+        + "to send; slide left while holding to cancel. "
+        + "With TalkBack, double-tap and hold, then release.";
+
+    /** True while a press-and-hold recording is running: chat
+     *  screens keep the compose button label unchanged then,
+     *  so TalkBack does not speak Send/edit-box changes
+     *  during the hold (bell only, owner order 2026-12-22). */
+    public boolean isHoldRecording() {
+        return holdMode && (recorder != null || startingRecording);
+    }
 
     private Button sendFocusButton() {
         return attachment && externalSendBtn != null
@@ -440,15 +476,12 @@ public final class VoiceNote {
         recordBtn.setVisibility(!attachment || hasRecording
                 || (recording && !holdMode)
             ? View.GONE : View.VISIBLE);
-        if (startingRecording) {
-            recordBtn.setText(holdMode
-                ? "Starting recording. Keep holding, release to send"
-                : "Starting recording");
-        } else if (recording && holdMode) {
-            recordBtn.setText(attachment
-                ? "Recording voice note. Release to send report"
-                : "Recording voice note. Release to send");
+        if (startingRecording && !holdMode) {
+            recordBtn.setText("Starting recording");
         } else if (!recording && !hasRecording) {
+            // During a hold the button text is deliberately
+            // left unchanged: changing the focused button's
+            // label makes TalkBack speak during the hold.
             recordBtn.setText("Record voice note. Tap to start, "
                 + "or press and hold and release to send");
         }
@@ -505,32 +538,34 @@ public final class VoiceNote {
         startFlow(false);
     }
 
-    private boolean recordTouch(MotionEvent event) {
+    private boolean recordTouch(View view, MotionEvent event) {
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
             holdTouchActive = true;
             holdCancelArmed = false;
             holdDownX = event.getRawX();
             holdDownY = event.getRawY();
-            if (recordBtn.getParent() != null) {
-                recordBtn.getParent()
+            if (view.getParent() != null) {
+                view.getParent()
                     .requestDisallowInterceptTouchEvent(true);
             }
             return false; // tap click and long-press still work
         }
         if (action == MotionEvent.ACTION_MOVE) {
             if (holdMode && recorder != null) {
+                // Slide LEFT while holding cancels (owner
+                // order 2026-12-22). No speech while holding:
+                // arming/disarming cancel is silent; the
+                // release itself confirms with the end sound
+                // and, for cancel, one announcement after.
+                // Note: with TalkBack touch exploration the
+                // phone may not deliver every MOVE to the app;
+                // tap-to-record + Cancel recording remains
+                // the guaranteed TalkBack cancel path.
                 float dx = event.getRawX() - holdDownX;
-                float dy = event.getRawY() - holdDownY;
-                float limit = 96 * act.getResources()
+                float limit = 72 * act.getResources()
                     .getDisplayMetrics().density;
-                boolean armed = Math.sqrt(dx * dx + dy * dy) > limit;
-                if (armed != holdCancelArmed) {
-                    holdCancelArmed = armed;
-                    screen.announce(armed
-                        ? "Release to cancel recording."
-                        : "Release to send voice note.");
-                }
+                holdCancelArmed = dx < -limit;
                 return true;
             }
             return false;
@@ -539,8 +574,8 @@ public final class VoiceNote {
                 || action == MotionEvent.ACTION_CANCEL) {
             boolean wasTouch = holdTouchActive;
             holdTouchActive = false;
-            if (recordBtn.getParent() != null) {
-                recordBtn.getParent()
+            if (view.getParent() != null) {
+                view.getParent()
                     .requestDisallowInterceptTouchEvent(false);
             }
             if (holdMode && recorder != null) {
@@ -567,6 +602,7 @@ public final class VoiceNote {
 
     private void releaseHold() {
         holdCancelArmed = false;
+        lastSendWasHold = true;
         if (attachment) {
             holdMode = false;
             if (externalSendBtn != null) {
@@ -703,7 +739,7 @@ public final class VoiceNote {
         startedAt = System.currentTimeMillis();
         statusLine.setText("Recording voice note, 0 seconds. "
             + limitText() + (hold
-                ? "Release to send, or slide away and release "
+                ? "Release to send, or slide left and release "
                     + "to cancel."
                 : "Tap " + sendLabel()
                     + " to stop and send, or Cancel recording to "
@@ -737,11 +773,13 @@ public final class VoiceNote {
             }
         };
         handler.postDelayed(tick, 1000);
-        screen.announce(hold
-            ? "Recording started. Release to send."
-            : "Recording started. " + sendLabel()
+        if (!hold) {
+            // Hold mode: bell only, no TalkBack speech during
+            // the hold (owner order 2026-12-22).
+            screen.announce("Recording started. " + sendLabel()
                 + " is ready: tap it to stop and send. Cancel "
                 + "recording is next.");
+        }
         if (hold && holdReleasePending) {
             holdReleasePending = false;
             // Released during the start cue: keep a minimum usable
@@ -912,7 +950,9 @@ public final class VoiceNote {
         sending = true;
         paint();
         if (listener != null) listener.onSending(durationMs);
-        screen.announce("Sending voice note.");
+        if (!lastSendWasHold) {
+            screen.announce("Sending voice note.");
+        }
         java.util.Map<String,String> headers =
             new java.util.HashMap<String,String>();
         headers.put("X-BCW-Voice-Duration-Ms", String.valueOf(durationMs));
@@ -920,16 +960,40 @@ public final class VoiceNote {
             new ApiClient.Callback() {
             public void onOk(JSONObject data) {
                 sending = false;
+                // Cache my own sent voice message from the
+                // local bytes, so Play on it is instant too
+                // (no download, no Please wait).
+                JSONObject sentMessage =
+                    ApiClient.obj(data, "message");
+                String audioPath = deriveAudioPath(sendPath,
+                    ApiClient.s(sentMessage, "id"));
+                if (audioPath != null) {
+                    writeCacheAsync(act, audioPath, bytes);
+                }
                 deleteRecording(false);
-                SentSound.playThenAnnounce(act, screen,
-                    "Voice note sent.");
+                lastSendWasHold = false;
+                // Sent sound + announcement only; no persistent
+                // Sent status line above the edit box.
+                if (act.isCurrent(screen) && act.isForeground()) {
+                    SentSound.play(act);
+                    handler.postDelayed(new Runnable() {
+                        public void run() {
+                            if (act.isCurrent(screen)
+                                    && act.isForeground()) {
+                                screen.announce(
+                                    "Voice note sent.");
+                            }
+                        }
+                    }, 340);
+                }
                 focusButton(recordBtn);
                 if (listener != null) {
-                    listener.onSent(ApiClient.obj(data, "message"));
+                    listener.onSent(sentMessage);
                 }
             }
             public void onError(ApiClient.ApiException e) {
                 sending = false;
+                lastSendWasHold = false;
                 paint();
                 focusButton(sendBtn);
                 String msg = e.status == 0
@@ -979,117 +1043,546 @@ public final class VoiceNote {
             + rest + (rest == 1 ? " second" : " seconds");
     }
 
+    // ---------- received voice messages: cache + play ----------
+
+    /**
+     * Persistent voice cache (owner order 2026-12-22): voice
+     * messages auto-download in the background on arrival /
+     * chat render and Play is instant, with no Please wait.
+     * Files live in the app's private files dir (survives
+     * restarts; not the system cache dir), one file per audio
+     * path, keyed by a hash of that path (which carries the
+     * message id). Oldest files are pruned past a size cap.
+     */
+    private static final long CACHE_MAX_BYTES =
+        200L * 1024L * 1024L;
+    private static final int PREFETCH_PARALLEL = 3;
+    private static final Object CACHE_LOCK = new Object();
+    private static final Set<String> downloading =
+        new HashSet<String>();
+    private static final ArrayDeque<Object[]> prefetchQueue =
+        new ArrayDeque<Object[]>();
+    private static int prefetchActive;
+
+    private static File cacheDir(Context ctx) {
+        File dir = new File(ctx.getFilesDir(), "voice-cache");
+        if (!dir.exists()) dir.mkdirs();
+        return dir;
+    }
+
+    private static String cacheKey(Context ctx,
+            String audioPath) {
+        // Account-scoped: a different account signing in on
+        // this phone must never play the previous account's
+        // cached voice messages.
+        String account = ApiClient.pref(ctx, "bcw_user_email")
+            .trim().toLowerCase(Locale.US);
+        if (account.isEmpty()) {
+            account = ApiClient.isAdmin() ? "admin" : "me";
+        }
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] hash = md.digest(
+                (account + "\n" + audioPath).getBytes("UTF-8"));
+            StringBuilder sb = new StringBuilder();
+            for (byte b : hash) {
+                sb.append(String.format(Locale.US, "%02x", b));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return String.valueOf(audioPath.hashCode());
+        }
+    }
+
+    private static File cacheFile(Context ctx, String audioPath) {
+        return new File(cacheDir(ctx),
+            cacheKey(ctx, audioPath) + ".m4a");
+    }
+
+    /** True when this voice message is already on the phone. */
+    public static boolean isCached(Context ctx, String audioPath) {
+        if (audioPath == null || audioPath.isEmpty()) return false;
+        File f = cacheFile(ctx, audioPath);
+        return f.exists() && f.length() > 0;
+    }
+
+    private static void writeCache(Context ctx, String audioPath,
+            byte[] bytes) {
+        synchronized (CACHE_LOCK) {
+            try {
+                File dest = cacheFile(ctx, audioPath);
+                if (dest.exists() && dest.length() > 0) return;
+                File tmp = new File(cacheDir(ctx),
+                    cacheKey(ctx, audioPath) + ".tmp-"
+                        + System.nanoTime());
+                FileOutputStream out = new FileOutputStream(tmp);
+                out.write(bytes);
+                out.close();
+                if (!tmp.renameTo(dest)) tmp.delete();
+                pruneCache(ctx);
+            } catch (Exception ignored) {}
+        }
+    }
+
+    private static void writeCacheAsync(final Context ctx,
+            final String audioPath, final byte[] bytes) {
+        new Thread(new Runnable() {
+            public void run() {
+                writeCache(ctx, audioPath, bytes);
+            }
+        }, "bcw-voice-cache").start();
+    }
+
+    private static void pruneCache(Context ctx) {
+        try {
+            File[] files = cacheDir(ctx).listFiles();
+            if (files == null) return;
+            long total = 0;
+            for (File f : files) total += f.length();
+            if (total <= CACHE_MAX_BYTES) return;
+            java.util.Arrays.sort(files,
+                new java.util.Comparator<File>() {
+                    public int compare(File a, File b) {
+                        return Long.compare(a.lastModified(),
+                            b.lastModified());
+                    }
+                });
+            for (File f : files) {
+                if (total <= CACHE_MAX_BYTES) break;
+                long len = f.length();
+                if (f.delete()) total -= len;
+            }
+        } catch (Exception ignored) {}
+    }
+
+    /**
+     * Audio path for a just-sent voice message, derived from
+     * the send path + returned message id, so the sender's own
+     * copy can be cached locally. Null when unknown.
+     */
+    public static String deriveAudioPath(String sendPath,
+            String messageId) {
+        if (sendPath == null || messageId == null
+                || messageId.isEmpty()) return null;
+        String id = ApiClient.enc(messageId);
+        if (sendPath.contains("/admin/chat/threads/")
+                && sendPath.endsWith("/voice")) {
+            return sendPath.substring(0,
+                    sendPath.length() - "/voice".length())
+                + "/messages/" + id + "/audio";
+        }
+        if (sendPath.contains("/admin/chat/public/voice")) {
+            return "/api/admin/chat/public/messages/" + id
+                + "/audio";
+        }
+        if (sendPath.contains("/chat/public/voice")) {
+            return "/api/chat/public/messages/" + id + "/audio";
+        }
+        if (sendPath.contains("/chat/admin-thread/voice")) {
+            return "/api/chat/admin-thread/messages/" + id
+                + "/audio";
+        }
+        return null;
+    }
+
+    /**
+     * Background auto-download of one voice message. Safe to
+     * call repeatedly (chat render, poll arrival, push): a
+     * cached or already-downloading message is skipped, at
+     * most a few downloads run at once, newest first.
+     */
+    public static void prefetch(final MainActivity act,
+            final String audioPath) {
+        if (act == null || audioPath == null
+                || audioPath.isEmpty()
+                || isCached(act, audioPath)) return;
+        synchronized (CACHE_LOCK) {
+            if (downloading.contains(audioPath)) return;
+            for (Object[] queued : prefetchQueue) {
+                if (audioPath.equals(queued[1])) return;
+            }
+            // Newest first: the latest message is the one most
+            // likely to be played.
+            prefetchQueue.addFirst(new Object[]{act, audioPath});
+            while (prefetchQueue.size() > 200) {
+                prefetchQueue.removeLast();
+            }
+        }
+        pumpPrefetch();
+    }
+
+    /** Prefetch every voice message in a list of audio paths. */
+    public static void prefetchAll(MainActivity act,
+            java.util.List<String> audioPaths) {
+        if (audioPaths == null) return;
+        for (String path : audioPaths) prefetch(act, path);
+    }
+
+    private static void pumpPrefetch() {
+        while (true) {
+            final Object[] next;
+            synchronized (CACHE_LOCK) {
+                if (prefetchActive >= PREFETCH_PARALLEL
+                        || prefetchQueue.isEmpty()) return;
+                next = prefetchQueue.removeFirst();
+                if (downloading.contains((String) next[1])) {
+                    continue;
+                }
+                downloading.add((String) next[1]);
+                prefetchActive++;
+            }
+            final MainActivity act = (MainActivity) next[0];
+            final String audioPath = (String) next[1];
+            if (isCached(act, audioPath)) {
+                finishPrefetch(audioPath);
+                continue;
+            }
+            ApiClient.get(act, audioPath, true,
+                    new ApiClient.Callback() {
+                public void onOk(JSONObject data) {
+                    final String base64 =
+                        ApiClient.s(data, "audioBase64");
+                    if (base64.isEmpty()) {
+                        finishPrefetch(audioPath);
+                        return;
+                    }
+                    new Thread(new Runnable() {
+                        public void run() {
+                            try {
+                                writeCache(act, audioPath,
+                                    Base64.decode(base64,
+                                        Base64.DEFAULT));
+                            } catch (Exception ignored) {}
+                            finishPrefetch(audioPath);
+                        }
+                    }, "bcw-voice-prefetch").start();
+                }
+                public void onError(ApiClient.ApiException e) {
+                    // Quiet: a later chat render retries, and
+                    // Play still downloads on demand.
+                    finishPrefetch(audioPath);
+                }
+            });
+        }
+    }
+
+    private static void finishPrefetch(String audioPath) {
+        synchronized (CACHE_LOCK) {
+            downloading.remove(audioPath);
+            if (prefetchActive > 0) prefetchActive--;
+        }
+        pumpPrefetch();
+    }
+
+    /**
+     * Once per app version, only when battery optimisation is
+     * still on for BCW: explain and offer the Android battery
+     * screen, so voice messages can download in the
+     * background. Never nags again in that version.
+     */
+    private static boolean batteryAskScheduled;
+
+    public static void maybeAskBatteryExemption(
+            final MainActivity act, final Ui.Screen screen) {
+        try {
+            if (batteryAskScheduled) return;
+            if (android.os.Build.VERSION.SDK_INT < 23) return;
+            PowerManager pm = (PowerManager) act.getSystemService(
+                Context.POWER_SERVICE);
+            if (pm == null || pm.isIgnoringBatteryOptimizations(
+                    act.getPackageName())) return;
+            final String key = "bcw_voice_battery_asked_"
+                + ApiClient.installedVersionCode(act);
+            if (!ApiClient.pref(act, key).isEmpty()) return;
+            batteryAskScheduled = true;
+            new Handler(Looper.getMainLooper()).postDelayed(
+                    new Runnable() {
+                public void run() {
+                    batteryAskScheduled = false;
+                    if (!act.isCurrent(screen)
+                            || !act.isForeground()) return;
+                    // Consume the once-per-version ask only
+                    // when it is actually shown.
+                    ApiClient.putPref(act, key, "1");
+                    ChatOptions.confirmDelete(act,
+                        "Download voice messages in background?",
+                        "BCW can download voice messages by "
+                            + "itself when they arrive, so Play "
+                            + "starts at once with no waiting. "
+                            + "For that, Android battery saving "
+                            + "must be off for BCW. Tap Open "
+                            + "battery settings, then choose "
+                            + "Allow. If you tap Cancel, voice "
+                            + "messages still download when you "
+                            + "open the chat. "
+                            + "\u0648\u0627\u0626\u0633 \u067e\u06cc\u063a\u0627\u0645\u0627\u062a \u062e\u0648\u062f \u0688\u0627\u0624\u0646 \u0644\u0648\u0688 \u06c1\u0648\u0646\u06d2 \u06a9\u06d2 \u0644\u06cc\u06d2 Android \u06a9\u06cc battery saving BCW \u06a9\u06d2 \u0644\u06cc\u06d2 \u0628\u0646\u062f \u06a9\u0631\u06cc\u06ba\u060c \u067e\u06be\u0631 Allow \u0686\u0646\u06cc\u06ba\u06d4",
+                        "Open battery settings",
+                        new Ui.Action() {
+                            public void run() {
+                                openBatterySettings(act, screen);
+                            }
+                        });
+                }
+            }, 2000);
+        } catch (Exception ignored) {}
+    }
+
+    private static void openBatterySettings(MainActivity act,
+            Ui.Screen screen) {
+        try {
+            Intent intent = new Intent(
+                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                Uri.parse("package:" + act.getPackageName()));
+            act.startActivity(intent);
+            screen.announce("Choose Allow, so BCW can "
+                + "download voice messages in the background.");
+            return;
+        } catch (Exception ignored) {}
+        try {
+            act.startActivity(new Intent(
+                Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+            screen.announce("Find BCW in this list and choose "
+                + "Do not optimise, or Allow background use.");
+            return;
+        } catch (Exception ignored) {}
+        screen.info("Open Android Settings, then Apps, then "
+            + "BCW, then Battery, and choose Unrestricted, so "
+            + "voice messages download in the background.");
+    }
+
     private static MediaPlayer playingPlayer;
     private static Button playingButton;
-    private static String playingLabel = "";
-    private static File playingFile;
+    private static TextView playingProgress;
+    private static long playingDurationMs;
+    private static final Handler playHandler =
+        new Handler(Looper.getMainLooper());
+    private static Runnable playTick;
 
-    /** Stop any received voice note that is playing (on delete). */
+    /** Stop any received voice message that is playing. The
+     *  cached file is kept, so replay is instant. */
     public static void stopPlaying() {
+        stopPlaying(false);
+    }
+
+    private static void stopPlaying(boolean finished) {
+        if (playTick != null) {
+            playHandler.removeCallbacks(playTick);
+            playTick = null;
+        }
         if (playingPlayer != null) {
             try { playingPlayer.stop(); } catch (Exception ignored) {}
             try { playingPlayer.release(); } catch (Exception ignored) {}
             playingPlayer = null;
         }
-        if (playingButton != null && !playingLabel.isEmpty()) {
-            playingButton.setText(playingLabel);
+        if (playingButton != null) {
+            playingButton.setText("Play");
+            playingButton.setContentDescription("Play");
+        }
+        if (playingProgress != null && finished) {
+            setProgressText(playingProgress, playingDurationMs,
+                playingDurationMs);
         }
         playingButton = null;
-        playingLabel = "";
-        if (playingFile != null) {
-            playingFile.delete();
-            playingFile = null;
+        playingProgress = null;
+        playingDurationMs = 0;
+    }
+
+    /** "0:07" / "1:02:03" clock for the progress line. */
+    public static String clockText(long ms) {
+        long secs = Math.max(0, Math.round(ms / 1000.0));
+        long h = secs / 3600;
+        long m = (secs % 3600) / 60;
+        long sec = secs % 60;
+        if (h > 0) {
+            return String.format(Locale.US, "%d:%02d:%02d",
+                h, m, sec);
         }
+        return String.format(Locale.US, "%d:%02d", m, sec);
+    }
+
+    private static void setProgressText(TextView view,
+            long elapsedMs, long totalMs) {
+        long total = Math.max(0, totalMs);
+        long elapsed = Math.max(0, Math.min(elapsedMs,
+            total > 0 ? total : elapsedMs));
+        int percent = total > 0
+            ? (int) Math.round(elapsed * 100.0 / total) : 0;
+        String text = clockText(elapsed) + " / "
+            + clockText(total) + ", " + percent + " percent";
+        if (text.equals(view.getText().toString())) return;
+        view.setText(text);
+        view.setContentDescription(text);
     }
 
     /**
-     * Play button for one received voice note, inside its message
-     * block. There is no delete button to swipe past: deleting is
-     * a long-press option on the message line (ChatOptions).
-     * Audio downloads through the authenticated endpoint each play
-     * and is not kept on the phone.
+     * Play + progress for one received voice message, inside
+     * its message block. Swipe order (owner order
+     * 2026-12-22): message line, then Play button only, then
+     * the progress line (0:00 / 0:14, percent, updating
+     * during playback). Rendering also starts the background
+     * auto-download, so Play is normally instant from cache.
+     * label describes the message for announcements
+     * ("voice message from Name, date, duration").
      */
     public static void addMessageButtons(final MainActivity act,
             final Ui.Screen screen, LinearLayout block,
             final String label, final String audioPath) {
-        addMessageButtons(act, screen, block, label, audioPath, null);
+        addMessageButtons(act, screen, block, label, audioPath,
+            0, null);
     }
 
-    /** onPlayed runs only after playback actually starts
-     *  (Message info Played by, owner 2026-12-21). */
+    /** onPlayed runs only after playback actually starts. */
     public static void addMessageButtons(final MainActivity act,
             final Ui.Screen screen, LinearLayout block,
             final String label, final String audioPath,
             final Runnable onPlayed) {
+        addMessageButtons(act, screen, block, label, audioPath,
+            0, onPlayed);
+    }
+
+    public static void addMessageButtons(final MainActivity act,
+            final Ui.Screen screen, LinearLayout block,
+            final String label, final String audioPath,
+            final long durationMs, final Runnable onPlayed) {
+        prefetch(act, audioPath);
+        maybeAskBatteryExemption(act, screen);
         final Button[] playBtn = new Button[1];
-        playBtn[0] = screen.buttonIn(block, "Play " + label, 0,
+        final TextView progress = Ui.lineText(act, "");
+        setProgressText(progress, 0, durationMs);
+        playBtn[0] = screen.buttonIn(block, "Play", 0,
                 new Ui.Action() {
             public void run() {
                 if (playingButton == playBtn[0]) {
                     stopPlaying();
-                    screen.announce("Voice note stopped.");
+                    screen.announce("Voice message stopped.");
                     return;
                 }
                 stopPlaying();
-                playBtn[0].setText("Loading voice note, please wait");
+                File cached = cacheFile(act, audioPath);
+                if (cached.exists() && cached.length() > 0) {
+                    startPlayback(act, screen, playBtn[0],
+                        progress, label, cached, durationMs,
+                        onPlayed);
+                    return;
+                }
+                // Not downloaded yet (offline earlier, or just
+                // arrived): download now, cache it, then play.
+                playBtn[0].setText("Loading");
+                playBtn[0].setContentDescription(
+                    "Loading voice message");
+                screen.announce("Downloading voice message.");
                 ApiClient.get(act, audioPath, true,
                         new ApiClient.Callback() {
                     public void onOk(JSONObject data) {
-                        String base64 =
+                        final String base64 =
                             ApiClient.s(data, "audioBase64");
                         if (base64.isEmpty()) {
-                            playBtn[0].setText("Play " + label);
-                            screen.err("Voice note could not load. "
-                                + "Please try again.");
+                            resetPlayButton(playBtn[0]);
+                            screen.err("Voice message could not "
+                                + "load. Please try again.");
                             return;
                         }
-                        try {
-                            File file = new File(act.getCacheDir(),
-                                "bcw-voice-play-"
-                                    + System.currentTimeMillis()
-                                    + ".m4a");
-                            FileOutputStream out =
-                                new FileOutputStream(file);
-                            out.write(Base64.decode(base64,
-                                Base64.DEFAULT));
-                            out.close();
-                            MediaPlayer player = new MediaPlayer();
-                            player.setDataSource(
-                                file.getAbsolutePath());
-                            player.setOnCompletionListener(
-                                new MediaPlayer.OnCompletionListener() {
-                                    public void onCompletion(
-                                            MediaPlayer mp) {
-                                        stopPlaying();
-                                        screen.announce(
-                                            "Voice note finished.");
+                        new Thread(new Runnable() {
+                            public void run() {
+                                try {
+                                    writeCache(act, audioPath,
+                                        Base64.decode(base64,
+                                            Base64.DEFAULT));
+                                } catch (Exception ignored) {}
+                                act.runOnUiThread(new Runnable() {
+                                    public void run() {
+                                        File file = cacheFile(
+                                            act, audioPath);
+                                        if (file.exists()
+                                                && file.length()
+                                                    > 0) {
+                                            startPlayback(act,
+                                                screen,
+                                                playBtn[0],
+                                                progress, label,
+                                                file, durationMs,
+                                                onPlayed);
+                                        } else {
+                                            resetPlayButton(
+                                                playBtn[0]);
+                                            screen.err(
+                                                "Voice message "
+                                                + "could not "
+                                                + "play. Please "
+                                                + "try again.");
+                                        }
                                     }
                                 });
-                            player.prepare();
-                            player.start();
-                            if (onPlayed != null) onPlayed.run();
-                            playingPlayer = player;
-                            playingButton = playBtn[0];
-                            playingLabel = "Play " + label;
-                            playingFile = file;
-                            playBtn[0].setText("Stop " + label);
-                            screen.announce("Playing " + label + ".");
-                        } catch (Exception e) {
-                            stopPlaying();
-                            playBtn[0].setText("Play " + label);
-                            screen.err("Voice note could not play. "
-                                + "Please try again.");
-                        }
+                            }
+                        }, "bcw-voice-play").start();
                     }
                     public void onError(ApiClient.ApiException e) {
-                        playBtn[0].setText("Play " + label);
+                        resetPlayButton(playBtn[0]);
                         screen.err(e.status == 0
-                            ? "Voice note needs internet. You are "
-                                + "offline now."
+                            ? "Voice message needs internet. "
+                                + "You are offline now."
                             : e.getMessage());
                     }
                 });
             }
         });
+        playBtn[0].setContentDescription("Play");
+        block.addView(progress, Ui.matchWrapParams(act, 4));
+    }
+
+    private static void resetPlayButton(Button btn) {
+        btn.setText("Play");
+        btn.setContentDescription("Play");
+    }
+
+    private static void startPlayback(final MainActivity act,
+            final Ui.Screen screen, final Button playBtn,
+            final TextView progress, final String label,
+            File file, final long knownDurationMs,
+            final Runnable onPlayed) {
+        try {
+            final MediaPlayer player = new MediaPlayer();
+            player.setDataSource(file.getAbsolutePath());
+            player.setOnCompletionListener(
+                new MediaPlayer.OnCompletionListener() {
+                    public void onCompletion(MediaPlayer mp) {
+                        if (playingPlayer == player) {
+                            stopPlaying(true);
+                        }
+                        screen.announce(
+                            "Voice message finished.");
+                    }
+                });
+            player.prepare();
+            long total = player.getDuration();
+            if (total <= 0) total = knownDurationMs;
+            final long totalMs = total;
+            player.start();
+            playingPlayer = player;
+            playingButton = playBtn;
+            playingProgress = progress;
+            playingDurationMs = totalMs;
+            playBtn.setText("Stop");
+            playBtn.setContentDescription("Stop");
+            setProgressText(progress, 0, totalMs);
+            if (onPlayed != null) onPlayed.run();
+            screen.announce("Playing " + label + ".");
+            playTick = new Runnable() {
+                public void run() {
+                    if (playingPlayer != player) return;
+                    try {
+                        setProgressText(progress,
+                            player.getCurrentPosition(), totalMs);
+                    } catch (Exception ignored) {}
+                    playHandler.postDelayed(this, 250);
+                }
+            };
+            playHandler.postDelayed(playTick, 250);
+        } catch (Exception e) {
+            stopPlaying();
+            resetPlayButton(playBtn);
+            screen.err("Voice message could not play. "
+                + "Please try again.");
+        }
     }
 }

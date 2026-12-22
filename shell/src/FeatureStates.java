@@ -13,6 +13,15 @@ import org.json.JSONObject;
  * state. Defaults: everything on, except new sections (community,
  * Live Voice Room, Live Blind Cricket Matches) which start
  * off, coming soon, for Admin-tagged testing first.
+ *
+ * Owner rule for every NEW feature (2026-12-22 bundle): it
+ * starts Off / Coming soon for ordinary members, open for
+ * Owner + Admin-tagged members, with its own "For testers"
+ * toggle in Admin Feature control (default On for the new
+ * bundle, so staged testers can test it; the owner can turn
+ * that off per feature). Existing tools keep their current
+ * defaults: File Manager, Notepad and the rest stay On, so
+ * nothing already working closes by itself.
  */
 public final class FeatureStates {
     private FeatureStates() {}
@@ -49,6 +58,27 @@ public final class FeatureStates {
     public static final String LEGACY_CHAT_ATTACHMENTS =
         "chat-attachments";
 
+    /** New tools/facilities of the 2026-12-22 bundle. Each is
+     *  its own Feature control item, Off / Coming soon for
+     *  ordinary members until the owner turns it On. */
+    public static final String MEDIA_PLAYER = "tool:media-player";
+    public static final String PACKAGE_INSTALLER =
+        "tool:package-installer";
+    /** Opening/sharing files with BCW from other apps (and
+     *  BCW appearing in Android's Open with / Share choices).
+     *  Gate every incoming file/share intent and every
+     *  outgoing share entry point with isOn(act, SHARE_OPEN_WITH)
+     *  before showing BCW as a choice. */
+    public static final String SHARE_OPEN_WITH = "share-open-with";
+
+    /** True for the new-bundle keys that start Off for ordinary
+     *  members but On for update testers by default. */
+    public static boolean isNewBundleKey(String key) {
+        return MEDIA_PLAYER.equals(key)
+            || PACKAGE_INSTALLER.equals(key)
+            || SHARE_OPEN_WITH.equals(key);
+    }
+
     private static boolean isSplitChatKey(String key) {
         return CHAT_FILES_PUBLIC.equals(key)
             || CHAT_FILES_VOICEROOM.equals(key)
@@ -74,7 +104,11 @@ public final class FeatureStates {
         {"tool:age-calculator", "Age Calculator", "Tools"},
         {"tool:password-generator", "Password Generator", "Tools"},
         {"tool:stopwatch", "Stopwatch", "Tools"},
+        {MEDIA_PLAYER, "BCW Player", "Tools"},
+        {PACKAGE_INSTALLER, "Package Installer", "Tools"},
         {"public-chat", "Public chat", "App features"},
+        {SHARE_OPEN_WITH, "Share and Open with BCW",
+            "App features"},
         {"public-chat-voice",
             "Voice messages in Public chat for all members",
             "App features"},
@@ -113,6 +147,7 @@ public final class FeatureStates {
             || isSplitChatKey(key)
             || LEGACY_CHAT_ATTACHMENTS.equals(key)
             || "online-members-list".equals(key)
+            || isNewBundleKey(key)
             || "tool:cash-reader".equals(key) ? OFF : ON;
     }
 
@@ -159,8 +194,12 @@ public final class FeatureStates {
     /** Per-feature tester toggle, set by the owner in Admin
      *  Feature control ("For testers: On/Off" under the main
      *  On/Off-coming soon/Hidden choice) and delivered to
-     *  testers in /api/me. Default: Cash Reader On for testers,
-     *  everything else Off, until the owner changes it. */
+     *  testers in /api/me. Default: Cash Reader, the online
+     *  members list and the new 2026-12-22 bundle features On
+     *  for testers (staged testers test the new bundle first),
+     *  everything else Off, until the owner changes it. The
+     *  owner's saved For-testers choice always wins over this
+     *  default, per feature. */
     public static boolean testerAccess(Context act, String key) {
         if (!updateTester(act)) return false;
         String pref = "bcw_tester_feature_"
@@ -179,7 +218,8 @@ public final class FeatureStates {
             }
         }
         return "tool:cash-reader".equals(key)
-            || "online-members-list".equals(key);
+            || "online-members-list".equals(key)
+            || isNewBundleKey(key);
     }
 
     public static boolean isOn(Context act, String key) {

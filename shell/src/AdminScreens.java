@@ -4134,10 +4134,15 @@ public final class AdminScreens {
                     + ApiClient.s(m, "replyToBody") + "\". ";
             }
             JSONObject attach = ApiClient.obj(m, "attachment");
+            long voiceDurationMs = m.optLong("audioDurationMs",
+                m.optLong("durationMs", 0));
             String attachText = attach.length() > 0
                 ? "Attachment: " + ApiClient.s(attach, "name")
                     + ". "
-                : VoiceNote.isVoice(m) ? "Voice note. " : "";
+                : VoiceNote.isVoice(m)
+                    ? "Voice message, "
+                        + VoiceNote.durationText(voiceDurationMs)
+                        + ". " : "";
             String label = who
                 + (ApiClient.b(m, "unread") ? ", unread" : "")
                 + ", " + ApiClient.fmtDate(
@@ -4195,14 +4200,38 @@ public final class AdminScreens {
                         actions.toArray(new Ui.Action[0]));
                 }
             });
-            state.messageViews.add(line);
-            screen.insertAt(screen.root.indexOfChild(anchor), line);
+            View feedView = line;
+            if (VoiceNote.isVoice(m)) {
+                // Same three swipes as every chat: message,
+                // Play only, progress. Rendering also starts
+                // the background auto-download.
+                android.widget.LinearLayout block =
+                    new android.widget.LinearLayout(act);
+                block.setOrientation(
+                    android.widget.LinearLayout.VERTICAL);
+                block.addView(line, topParams(act, 10));
+                VoiceNote.addMessageButtons(act, screen, block,
+                    "voice message from " + who + ", "
+                        + ApiClient.fmtDate(
+                            ApiClient.s(m, "createdAt")) + ", "
+                        + VoiceNote.durationText(
+                            voiceDurationMs),
+                    "/api/admin/chat/threads/"
+                        + ApiClient.enc(ApiClient.s(m, "userId"))
+                        + "/messages/" + ApiClient.enc(id)
+                        + "/audio",
+                    voiceDurationMs, null);
+                feedView = block;
+            }
+            state.messageViews.add(feedView);
+            screen.insertAt(screen.root.indexOfChild(anchor),
+                feedView);
             if (state.firstMessageView == null) {
-                state.firstMessageView = line;
+                state.firstMessageView = feedView;
             }
             if (ApiClient.b(m, "unread")
                     && state.firstUnreadView == null) {
-                state.firstUnreadView = line;
+                state.firstUnreadView = feedView;
             }
             if (!fromAdmin) lastName = memberName;
             added++;
@@ -4279,6 +4308,8 @@ public final class AdminScreens {
         screen.placeStatus();
         final EditText compose = Ui.makeField(act,
             "Reply to " + memberName, Ui.INPUT_MULTILINE);
+        compose.setHint("Write message, or Add caption "
+            + "then Attach");
         compose.setMinLines(1);
         compose.setMaxLines(4);
         final VoiceNote[] voiceHolder = new VoiceNote[1];
@@ -4286,6 +4317,12 @@ public final class AdminScreens {
         final Runnable[] refreshBtn = new Runnable[1];
         refreshBtn[0] = new Runnable() {
             public void run() {
+                // No label change during press-and-hold:
+                // TalkBack must not speak during the hold.
+                if (voiceHolder[0] != null
+                        && voiceHolder[0].isHoldRecording()) {
+                    return;
+                }
                 String label = "Send reply, " + memberName;
                 if (voiceHolder[0] != null
                         && compose.getText().toString().trim()
@@ -4333,9 +4370,9 @@ public final class AdminScreens {
                     public void onOk(JSONObject data) {
                         sendBtn[0].setEnabled(true);
                         compose.setText("");
-                        SentSound.playThenAnnounce(act, screen,
-                            "Reply sent to " + memberName
-                                + " only.");
+                        SentSound.play(act);
+                        screen.announce("Reply sent to "
+                            + memberName + " only.");
                         act.navBack();
                     }
                     public void onError(ApiClient.ApiException e) {
@@ -4371,7 +4408,7 @@ public final class AdminScreens {
                     },
                     new Attachments.SentListener() {
                         public void onSent(JSONObject message) {
-                            screen.ok("Reply sent to "
+                            screen.announce("Reply sent to "
                                 + memberName + " only.");
                             act.navBack();
                         }
@@ -4398,7 +4435,7 @@ public final class AdminScreens {
                         + "voice note to try again.");
                 }
                 public void onSent(JSONObject message) {
-                    screen.ok("Reply sent to " + memberName
+                    screen.announce("Reply sent to " + memberName
                         + " only.");
                     act.navBack();
                 }
@@ -4624,6 +4661,8 @@ public final class AdminScreens {
         // More options top-right.
         final EditText reply = Ui.makeField(act,
             "Reply to " + userName, Ui.INPUT_MULTILINE);
+        reply.setHint("Write message, or Add caption "
+            + "then Attach");
         reply.setMinLines(1);
         reply.setMaxLines(4);
         screen.placeStatus();
@@ -4634,6 +4673,12 @@ public final class AdminScreens {
         final Runnable[] refreshBtn = new Runnable[1];
         refreshBtn[0] = new Runnable() {
             public void run() {
+                // No label change during press-and-hold:
+                // TalkBack must not speak during the hold.
+                if (voiceHolder[0] != null
+                        && voiceHolder[0].isHoldRecording()) {
+                    return;
+                }
                 String label = "Send reply, " + userName;
                 if (voiceHolder[0] != null
                         && reply.getText().toString().trim()
@@ -5133,11 +5178,12 @@ public final class AdminScreens {
         String date = ApiClient.fmtDate(ApiClient.s(m, "createdAt"));
         final boolean voice = VoiceNote.isVoice(m);
         final String body = ApiClient.s(m, "body");
-        String length = VoiceNote.durationText(
-            m.optLong("audioDurationMs", m.optLong("durationMs", 0)));
+        long voiceDurationMs = m.optLong("audioDurationMs",
+            m.optLong("durationMs", 0));
+        String length = VoiceNote.durationText(voiceDurationMs);
         String attachLabel = Attachments.label(m);
         String text = voice
-            ? who + ", " + date + ": Voice note, " + length
+            ? who + ", " + date + ": Voice message, " + length
                 + (body.trim().isEmpty() ? "." : ". " + body.trim())
             : !attachLabel.isEmpty()
                 ? who + ", " + date + ": " + attachLabel
@@ -5146,7 +5192,8 @@ public final class AdminScreens {
                 : who + ", " + date + ": " + body;
         final String copyText = voice
             ? (body.trim().isEmpty()
-                ? "Voice note, " + length + " from " + who : body)
+                ? "Voice message, " + length + " from " + who
+                : body)
             : body;
         final android.widget.TextView line = Ui.lineText(act,
             ChatOptions.hint(text));
@@ -5231,11 +5278,12 @@ public final class AdminScreens {
             new android.widget.LinearLayout(act);
         block.setOrientation(android.widget.LinearLayout.VERTICAL);
         block.addView(line, topParams(act, 10));
-        String label = "voice note from " + who + ", " + date
+        String label = "voice message from " + who + ", " + date
             + ", " + length;
         VoiceNote.addMessageButtons(act, screen, block, label,
             "/api/admin/chat/threads/" + ApiClient.enc(userId)
-                + "/messages/" + ApiClient.enc(messageId) + "/audio");
+                + "/messages/" + ApiClient.enc(messageId) + "/audio",
+            voiceDurationMs, null);
         viewHolder[0] = block;
         return block;
     }
@@ -5256,8 +5304,11 @@ public final class AdminScreens {
                     JSONObject msg = ApiClient.obj(data, "message");
                     if (msg.length() > 0) appendThreadMessages(act,
                         screen, anchor, userName, single(msg), false);
-                    SentSound.playThenAnnounce(act, screen,
-                        "Message sent.");
+                    if (act.isCurrent(screen)
+                            && act.isForeground()) {
+                        SentSound.play(act);
+                        screen.announce("Message sent.");
+                    }
                 }
                 public void onError(ApiClient.ApiException e) {
                     pending.setText("You: Message not sent: " + text);
@@ -5637,6 +5688,8 @@ public final class AdminScreens {
         // one Voice/Send button at its right, like Public chat.
         final EditText compose = Ui.makeField(act,
             "Write in Public chat", Ui.INPUT_MULTILINE);
+        compose.setHint("Write message, or Add caption "
+            + "then Attach");
         compose.setMinLines(1);
         compose.setMaxLines(4);
         final VoiceNote[] voiceHolder = new VoiceNote[1];
@@ -5644,6 +5697,12 @@ public final class AdminScreens {
         final Runnable[] refreshBtn = new Runnable[1];
         refreshBtn[0] = new Runnable() {
             public void run() {
+                // No label change during press-and-hold:
+                // TalkBack must not speak during the hold.
+                if (voiceHolder[0] != null
+                        && voiceHolder[0].isHoldRecording()) {
+                    return;
+                }
                 String label = "Send message";
                 if (voiceHolder[0] != null
                         && compose.getText().toString().trim()
@@ -5694,8 +5753,11 @@ public final class AdminScreens {
                             appendModeration(act, screen, anchor,
                                 single(m), false);
                         }
-                        SentSound.playThenAnnounce(act, screen,
-                            "Message sent.");
+                        if (act.isCurrent(screen)
+                                && act.isForeground()) {
+                            SentSound.play(act);
+                            screen.announce("Message sent.");
+                        }
                     }
                     public void onError(ApiClient.ApiException e) {
                         sendBtn[0].setEnabled(true);
@@ -5946,8 +6008,14 @@ public final class AdminScreens {
                     ? "Poll: " + ApiClient.s(attach, "name") + ". "
                     : "Attachment: " + ApiClient.s(attach, "name")
                         + ". ";
-            } else if (VoiceNote.isVoice(m)) {
-                attachText = "Voice note. ";
+            }
+            final long voiceDurationMs =
+                m.optLong("audioDurationMs",
+                    m.optLong("durationMs", 0));
+            if (attach.length() == 0 && VoiceNote.isVoice(m)) {
+                attachText = "Voice message, "
+                    + VoiceNote.durationText(voiceDurationMs)
+                    + ". ";
             }
             final String labelRest =
                 (tagLabel.isEmpty() ? "" : ", " + tagLabel)
@@ -6054,7 +6122,64 @@ public final class AdminScreens {
                         });
                 }
             });
-            final View block = line;
+            // Voice messages get the same three swipes as
+            // every chat (message, Play only, progress) and
+            // auto-download in the background on render.
+            // Attachments tap to download/open like Public
+            // chat. (Server routes for admin public-chat
+            // audio/attachment download must exist for these
+            // paths; see handoff note.)
+            View blockView = line;
+            if (VoiceNote.isVoice(m)
+                    && !Attachments.hasAttachment(m)) {
+                android.widget.LinearLayout voiceBlock =
+                    new android.widget.LinearLayout(act);
+                voiceBlock.setOrientation(
+                    android.widget.LinearLayout.VERTICAL);
+                voiceBlock.addView(line, topParams(act, 10));
+                VoiceNote.addMessageButtons(act, screen,
+                    voiceBlock,
+                    "voice message from " + name + ", "
+                        + ApiClient.fmtDate(
+                            ApiClient.s(m, "createdAt")) + ", "
+                        + VoiceNote.durationText(
+                            voiceDurationMs),
+                    "/api/admin/chat/public/messages/"
+                        + ApiClient.enc(messageId) + "/audio",
+                    voiceDurationMs, null);
+                blockView = voiceBlock;
+            } else if (Attachments.hasAttachment(m)) {
+                line.setClickable(true);
+                line.setOnClickListener(
+                        new View.OnClickListener() {
+                    public void onClick(View v) {
+                        JSONObject a = ApiClient.obj(m,
+                            "attachment");
+                        String kind = ApiClient.s(a, "kind");
+                        if ("contact".equals(kind)) {
+                            Attachments.contactOptions(act,
+                                screen, m);
+                        } else if ("poll".equals(kind)) {
+                            screen.info("Open this poll from "
+                                + "More options, View polls.");
+                        } else if (ApiClient.b(a, "expired")) {
+                            screen.info("This file has expired. "
+                                + "Please ask the sender to "
+                                + "send it again.");
+                        } else {
+                            Attachments.downloadAndOpen(act,
+                                screen,
+                                "/api/admin/chat/public/"
+                                    + "messages/"
+                                    + ApiClient.enc(messageId)
+                                    + "/attachment",
+                                ApiClient.s(a, "name"),
+                                ApiClient.s(a, "mime"));
+                        }
+                    }
+                });
+            }
+            final View block = blockView;
             state.messageViews.add(block);
             if (seq > 0) state.otherSeqViews.put(seq, block);
             screen.insertAt(screen.root.indexOfChild(anchor), block);

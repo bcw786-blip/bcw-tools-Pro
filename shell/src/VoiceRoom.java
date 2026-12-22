@@ -680,6 +680,8 @@ public final class VoiceRoom {
             }
             chatField = Ui.makeField(act,
                 "Write a room chat message", Ui.INPUT_MULTILINE);
+            chatField.setHint("Write message, or Add caption "
+                + "then Attach");
             chatField.setMinLines(1);
             chatField.setMaxLines(4);
             composeRow.addView(chatField, Ui.barParams(act, 2f));
@@ -2018,7 +2020,10 @@ public final class VoiceRoom {
                 new ApiClient.Callback() {
                     public void onOk(JSONObject data) {
                         chatField.setText("");
-                        screen.ok("Room chat message sent.");
+                        // Announce only; no persistent Sent
+                        // line above the edit box.
+                        screen.announce(
+                            "Room chat message sent.");
                         JSONObject message =
                             ApiClient.obj(data, "message");
                         if (message.length() > 0) {
@@ -2080,6 +2085,7 @@ public final class VoiceRoom {
                 sig.append(m.optInt("seq", 0)).append(':')
                     .append(VoiceEngine.firstStr(m, "body"))
                     .append(':').append(Attachments.label(m))
+                    .append(':').append(VoiceNote.isVoice(m))
                     .append('|');
             }
             sig.append(state.meChatMuted());
@@ -2100,11 +2106,53 @@ public final class VoiceRoom {
                 for (int i = from; i < chatMessages.size(); i++) {
                     final JSONObject m = chatMessages.get(i);
                     String name = personName(m);
+                    String who = ApiClient.b(m, "mine")
+                        ? "You, " + name : name;
                     String text = VoiceEngine.firstStr(m, "body");
                     String when = ApiClient.fmtDate(
                         VoiceEngine.firstStr(m, "createdAt"));
                     String attachLabel = Attachments.label(m);
-                    lastLabel = name + ": "
+                    if (VoiceNote.isVoice(m)
+                            && attachLabel.isEmpty()) {
+                        // Same three swipes as every chat:
+                        // message line, Play only, progress;
+                        // auto-downloads in the background.
+                        // (Room voice messages need the server
+                        // audio route for this path; see
+                        // handoff note.)
+                        long voiceDurationMs =
+                            m.optLong("audioDurationMs",
+                                m.optLong("durationMs", 0));
+                        lastLabel = who
+                            + (when.isEmpty() ? "" : ", " + when)
+                            + ": Voice message, "
+                            + VoiceNote.durationText(
+                                voiceDurationMs)
+                            + (text.isEmpty() ? "."
+                                : ". " + text);
+                        android.widget.LinearLayout block =
+                            new android.widget.LinearLayout(act);
+                        block.setOrientation(
+                            android.widget.LinearLayout.VERTICAL);
+                        block.addView(Ui.lineText(act, lastLabel),
+                            Ui.matchWrapParams(act, 10));
+                        VoiceNote.addMessageButtons(act, screen,
+                            block,
+                            "voice message from " + who
+                                + (when.isEmpty() ? ""
+                                    : ", " + when) + ", "
+                                + VoiceNote.durationText(
+                                    voiceDurationMs),
+                            "/api/voice-room/chat/"
+                                + ApiClient.enc(
+                                    VoiceEngine.firstStr(m, "id"))
+                                + "/audio",
+                            voiceDurationMs, null);
+                        chatBox.addView(block,
+                            Ui.matchWrapParams(act, 0));
+                        continue;
+                    }
+                    lastLabel = who + ": "
                         + (attachLabel.isEmpty() ? text
                             : attachLabel
                                 + (text.isEmpty() ? ""

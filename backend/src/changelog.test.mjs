@@ -12,9 +12,11 @@
 // exactly, including the per-app seq maps.
 import assert from "node:assert";
 import { readFileSync } from "node:fs";
-import { CHANGELOG, INSTALLED_SEQ, changelogFor, changesSince,
-  installedSeq, featureOpeningNote }
+import { CHANGELOG, INSTALLED_SEQ,
+  changelogFor, changesSince, installedSeq, featureOpeningNote }
   from "./changelog.js";
+import { FEATURE_KEYS, FEATURE_DEFAULTS, FEATURE_TESTER_DEFAULTS,
+  NEW_BUNDLE_FEATURE_KEYS } from "./db.js";
 
 const versions = (list) => list.map((e) => e.version);
 
@@ -231,7 +233,65 @@ assert.equal(cashAgain.parts, 0);
 assert.equal(cashAgain.text, "Cash Reader is now open for everyone.");
 const docNote = featureOpeningNote("tool:document-reader", 0);
 assert.ok(/Document Reader problems fixed/.test(docNote.text));
-assert.equal(featureOpeningNote("tool:notepad", 0), null);
+assert.equal(featureOpeningNote("tool:calculator", 0), null);
+
+// --- v2.10.0 entry: active, staged testers-only ---
+const NEXT_CHANGELOG_ENTRY = CHANGELOG[0];
+assert.equal(NEXT_CHANGELOG_ENTRY.version, "2.10.0");
+assert.ok(versions(changelogFor("tester")).includes("2.10.0"),
+  "2.10.0 served to testers");
+assert.equal(NEXT_CHANGELOG_ENTRY.parts.map((p) => p.text)
+  .join(" "), NEXT_CHANGELOG_ENTRY.changes,
+  "next parts join EN");
+assert.equal(NEXT_CHANGELOG_ENTRY.parts.map((p) => p.textUr)
+  .join(" "), NEXT_CHANGELOG_ENTRY.changesUr,
+  "next parts join UR");
+assert.equal(NEXT_CHANGELOG_ENTRY.parts
+  .map((p) => p.testerText || p.text).join(" "),
+  NEXT_CHANGELOG_ENTRY.testerChanges, "next parts join tester EN");
+assert.equal(NEXT_CHANGELOG_ENTRY.parts
+  .map((p) => p.testerTextUr || p.textUr).join(" "),
+  NEXT_CHANGELOG_ENTRY.testerChangesUr,
+  "next parts join tester UR");
+for (const part of NEXT_CHANGELOG_ENTRY.parts) {
+  if (part.feature) {
+    assert.ok(FEATURE_NOTE_NAMES[part.feature],
+      `next opening name for ${part.feature}`);
+    assert.ok(FEATURE_KEYS.includes(part.feature),
+      `next part feature is a real key: ${part.feature}`);
+  }
+}
+for (const re of BANNED) {
+  assert.ok(!re.test(NEXT_CHANGELOG_ENTRY.changes),
+    `next EN banned ${re}`);
+  assert.ok(!re.test(NEXT_CHANGELOG_ENTRY.changesUr),
+    `next UR banned ${re}`);
+}
+for (const re of TESTING_WORDING) {
+  assert.ok(!re.test(NEXT_CHANGELOG_ENTRY.changes),
+    "next public text clean of tester wording");
+}
+// Bundled Java copy carries the same prepared public text, also
+// outside its served list (the mirror count above proves that).
+assert.ok(java.includes(JSON.stringify(NEXT_CHANGELOG_ENTRY.changes)),
+  "java next changes mirror");
+assert.ok(java.includes(
+  JSON.stringify(NEXT_CHANGELOG_ENTRY.changesUr)),
+  "java next changesUr mirror");
+
+// --- new bundle feature defaults (owner rule 2026-12-22) ---
+for (const key of NEW_BUNDLE_FEATURE_KEYS) {
+  assert.ok(FEATURE_KEYS.includes(key), `${key} is a feature key`);
+  assert.equal(FEATURE_DEFAULTS[key], "off",
+    `${key} starts Off for ordinary members`);
+  assert.equal(FEATURE_TESTER_DEFAULTS[key], true,
+    `${key} starts On for testers`);
+}
+// Existing working tools keep their defaults.
+for (const key of ["tool:file-manager", "tool:notepad",
+    "tool:document-reader", "tool:calculator"]) {
+  assert.equal(FEATURE_DEFAULTS[key], "on", `${key} stays On`);
+}
 
 console.log("changelog.test.mjs: all checks passed ("
   + CHANGELOG.length + " entries)");

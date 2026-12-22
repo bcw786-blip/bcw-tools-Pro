@@ -71,6 +71,10 @@ public final class Changelog {
         return screen;
     }
 
+    // v2.10.0 public text (staged testers-only 2026-12-22):
+    // newest entry in bundled() below. Tester wording never
+    // ships in this file.
+
     // Installed/target versionCode -> changelog seq already included,
     // per app. Admin ran behind public (public-only releases), so the
     // same versionCode is a different release in each app: Admin vc34
@@ -84,14 +88,14 @@ public final class Changelog {
         {18, 15}, {19, 16}, {20, 17}, {21, 18}, {22, 19}, {23, 20},
         {24, 21}, {25, 22}, {26, 23}, {27, 24}, {28, 25}, {29, 26},
         {30, 27}, {31, 28}, {32, 29}, {33, 30}, {34, 31}, {35, 32},
-        {36, 33}, {37, 34}, {39, 36}, {40, 37}, {41, 38}, {42, 39}, {43, 40}, {44, 41}, {45, 42}, {46, 43}, {47, 44}, {48, 45}, {49, 46}, {50, 47}, {51, 48}, {52, 49}, {53, 50}, {54, 51}, {55, 52}, {56, 53}, {57, 54}, {58, 55}, {59, 56}, {60, 57},
+        {36, 33}, {37, 34}, {39, 36}, {40, 37}, {41, 38}, {42, 39}, {43, 40}, {44, 41}, {45, 42}, {46, 43}, {47, 44}, {48, 45}, {49, 46}, {50, 47}, {51, 48}, {52, 49}, {53, 50}, {54, 51}, {55, 52}, {56, 53}, {57, 54}, {58, 55}, {59, 56}, {60, 57}, {61, 58},
     };
     private static final int[][] ADMIN_SEQ = {
         {5, 1}, {6, 1}, {7, 4}, {8, 5}, {9, 6}, {10, 7}, {11, 8},
         {12, 9}, {13, 10}, {14, 11}, {15, 12}, {16, 13}, {17, 14},
         {18, 15}, {19, 16}, {20, 17}, {21, 18}, {23, 20}, {24, 23},
         {25, 25}, {26, 26}, {27, 27}, {28, 28}, {29, 29}, {30, 30},
-        {31, 31}, {32, 32}, {33, 33}, {34, 34}, {38, 35}, {39, 36}, {40, 37}, {41, 38}, {42, 39}, {43, 40}, {44, 41}, {45, 42}, {46, 43}, {47, 44}, {48, 45}, {49, 46}, {50, 47}, {51, 48}, {52, 49}, {53, 50}, {54, 51}, {55, 52}, {56, 53}, {57, 54}, {58, 55}, {59, 56}, {60, 57},
+        {31, 31}, {32, 32}, {33, 33}, {34, 34}, {38, 35}, {39, 36}, {40, 37}, {41, 38}, {42, 39}, {43, 40}, {44, 41}, {45, 42}, {46, 43}, {47, 44}, {48, 45}, {49, 46}, {50, 47}, {51, 48}, {52, 49}, {53, 50}, {54, 51}, {55, 52}, {56, 53}, {57, 54}, {58, 55}, {59, 56}, {60, 57}, {61, 58},
     };
 
     /**
@@ -257,6 +261,9 @@ public final class Changelog {
     static JSONArray bundled(MainActivity act) {
         JSONArray a = new JSONArray();
         try {
+            a.put(entry("2.10.0", 58, "22 Dec 2026",
+                "Going back now returns you to the same option you had opened, instead of the top of the screen, so you do not have to swipe through everything again. Screens you have seen before appear at once with what is already on your phone and then refresh quietly, and offline tools open straight away without waiting for internet. New BCW Player tool: play audio and video files from your phone in one simple player, with play, pause, forward, back and speed choices that are easy to reach by swiping. Play a folder or make your own playlist, and Previous and Next take you through the files while the next one starts by itself. File Manager is easier: folders and files are clearer to swipe through, and zip files can now be opened and made inside BCW, so a packed file no longer needs another app. Long press a folder to play it, add it to a playlist, or zip it; a folder is zipped first and then the zip file is sent like any file. Select many files or folders together and play them as a playlist, pictures included as a slideshow, or zip, share, send or delete them together. New Package Installer tool: choose an app file on your phone and install it with clear spoken steps, instead of hunting through other screens. Files can now be opened with BCW from other apps, and shared to BCW, so a document or media file sent to you can come straight into the right BCW place. Voice messages now download by themselves when they arrive, so tapping one plays it straight away instead of waiting for a download first. When you send a file you can now write a caption with it, and send it as a document so its name and quality stay as they are. Notepad can now create a new file as well as open and save one, so a fresh note can be started and kept where you choose.",
+                "واپس جانے پر اب آپ اسی آپشن پر پہنچیں گے جو آپ نے کھولا تھا، اسکرین کے شروع پر نہیں، اس لیے سب کچھ دوبارہ سوائپ نہیں کرنا پڑے گا۔ پہلے دیکھی ہوئی اسکرینیں فون میں موجود معلومات کے ساتھ فوراً آ جائیں گی اور پھر خاموشی سے تازہ ہو جائیں گی، اور آف لائن ٹولز انٹرنیٹ کا انتظار کیے بغیر فوراً کھلیں گے۔ نیا BCW Player ٹول: اپنے فون کی آڈیو اور ویڈیو فائلیں ایک سادہ پلیئر میں چلائیں، پلے، پاز، آگے، پیچھے اور رفتار کے آپشن سوائپ سے آسانی سے ملیں گے۔ فولڈر چلائیں یا اپنی playlist بنائیں، Previous اور Next سے فائلوں میں آگے پیچھے جائیں اور اگلی فائل خود شروع ہو جائے گی۔ File Manager آسان ہو گیا ہے: فولڈر اور فائلیں سوائپ میں زیادہ صاف ملیں گی، اور zip فائلیں اب BCW کے اندر کھولی اور بنائی جا سکیں گی، اس لیے بند فائل کے لیے کسی اور ایپ کی ضرورت نہیں رہے گی۔ فولڈر کو دیر تک دبائیں تو اسے چلایا، playlist میں ڈالا یا zip کیا جا سکے گا؛ فولڈر پہلے zip ہوگا، پھر zip فائل عام فائل کی طرح بھیجی جائے گی۔ کئی فائلیں یا فولڈر ایک ساتھ منتخب کر کے playlist کی طرح چلائیں، تصویریں slideshow کی طرح شامل ہوں گی، یا انہیں اکٹھے zip، share، send یا delete کریں۔ نیا Package Installer ٹول: اپنے فون میں ایپ فائل منتخب کریں اور صاف بولے جانے والے مراحل کے ساتھ انسٹال کریں، دوسری اسکرینوں میں ڈھونڈنے کی ضرورت نہیں رہے گی۔ اب فائلیں دوسری ایپس سے BCW کے ساتھ کھولی جا سکیں گی اور BCW کو شیئر بھی کی جا سکیں گی، اس لیے آپ کو بھیجی گئی دستاویز یا میڈیا فائل سیدھی BCW کی درست جگہ پر آ سکے گی۔ وائس پیغام اب آتے ہی خود ڈاؤن لوڈ ہو جائیں گے، اس لیے کسی وائس پیغام پر ٹیپ کرتے ہی وہ فوراً چلے گا، پہلے ڈاؤن لوڈ کا انتظار نہیں کرنا پڑے گا۔ فائل بھیجتے وقت اب اس کے ساتھ کیپشن بھی لکھا جا سکے گا، اور فائل دستاویز کے طور پر بھیجی جا سکے گی تاکہ اس کا نام اور معیار ویسا ہی رہے۔ Notepad اب فائل کھولنے اور محفوظ کرنے کے ساتھ نئی فائل بھی بنا سکے گا، اس لیے نیا نوٹ شروع کر کے اپنی پسند کی جگہ محفوظ کیا جا سکے گا۔"));
             a.put(entry("2.9.9", 57, "22 Dec 2026",
                 "Online now works like WhatsApp: while you are inside the app you stay online, and when you leave the app your last seen time is shown straight away. Chat now remembers where you stopped reading, so Public chat and Message Admin team open at the first unread message, or at the writing box when nothing is unread. Screens also open faster: counts and lists you saw before appear at once and then refresh quietly.",
                 "آن لائن اب WhatsApp کی طرح ہے: جب تک آپ ایپ کے اندر ہیں آن لائن رہیں گے، اور ایپ سے باہر جاتے ہی آپ کا لاسٹ سین وقت فوراً دکھ جائے گا۔ چیٹ اب یاد رکھتی ہے کہ آپ نے کہاں تک پڑھا تھا، اس لیے Public chat اور Message Admin team پہلے ان ریڈ پیغام سے کھلیں گے، اور ان ریڈ نہ ہو تو لکھنے والے خانے پر۔ اسکرینیں بھی تیز کھلتی ہیں: پہلے دیکھی ہوئی گنتی اور فہرستیں فوراً آ جاتی ہیں اور پھر خاموشی سے تازہ ہو جاتی ہیں۔"));

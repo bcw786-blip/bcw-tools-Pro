@@ -766,6 +766,18 @@ public final class MediaEditors {
     }
 
     public static Ui.Screen audioEditor(final MainActivity act) {
+        return audioEditor(act, null);
+    }
+
+    /** Open Audio Editor with a file already loaded (Share /
+     *  Open with). */
+    public static Ui.Screen audioEditorWith(final MainActivity act,
+            final Uri initial) {
+        return audioEditor(act, initial);
+    }
+
+    private static Ui.Screen audioEditor(final MainActivity act,
+            final Uri initial) {
         final AudioState st = new AudioState();
         final Ui.Screen screen = new Ui.Screen(act, "Audio Editor");
         st.screen = screen;
@@ -786,6 +798,11 @@ public final class MediaEditors {
             }
         });
         st.info = screen.line("No audio file loaded.");
+        if (initial != null) {
+            screen.root.post(new Runnable() {
+                public void run() { loadAudio(act, st, initial); }
+            });
+        }
         screen.placeStatus();
         st.startField = screen.field("Trim start, seconds",
             NativeTools.INPUT_DECIMAL);
@@ -1542,6 +1559,17 @@ public final class MediaEditors {
     }
 
     public static Ui.Screen videoEditor(final MainActivity act) {
+        return videoEditor(act, null);
+    }
+
+    /** Open Video Editor with a file already loaded. */
+    public static Ui.Screen videoEditorWith(final MainActivity act,
+            final Uri initial) {
+        return videoEditor(act, initial);
+    }
+
+    private static Ui.Screen videoEditor(final MainActivity act,
+            final Uri initial) {
         final VideoState st = new VideoState();
         final Ui.Screen screen = new Ui.Screen(act, "Video Editor");
         st.screen = screen;
@@ -1574,6 +1602,13 @@ public final class MediaEditors {
             ViewGroup.LayoutParams.MATCH_PARENT, dp(act, 240));
         vp.topMargin = dp(act, 10);
         st.videoView.setLayoutParams(vp);
+        if (initial != null) {
+            screen.root.post(new Runnable() {
+                public void run() {
+                    loadVideo(act, st, initial, null);
+                }
+            });
+        }
         setupVideoListeners(act, st);
         screen.placeStatus();
         st.startField = screen.field("Trim start, seconds",

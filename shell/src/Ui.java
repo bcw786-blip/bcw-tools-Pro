@@ -17,9 +17,14 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
+import java.util.ArrayList;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.WeakHashMap;
 
 /**
  * Native accessible UI framework: programmatic views only, no libraries.
@@ -207,6 +212,16 @@ public final class Ui {
      * default) so the system click preference is respected as usual.
      */
     public static void activate(final View v, final Action action) {
+        // Remember exactly which option was clicked, before the
+        // action runs: if it opens a new screen, MainActivity
+        // stores this on the navigation stack and Back returns
+        // TalkBack focus to this same option, not to the top of
+        // the screen (owner order 2026-12-22). Every button made
+        // by makeButton/barButton/screen.button passes through
+        // here, so no screen needs its own return-focus code.
+        if (v != null && v.getContext() instanceof MainActivity) {
+            ((MainActivity) v.getContext()).noteActivatedView(v);
+        }
         // A fault in one button must never throw the member out
         // of the app (owner voice-room crash 2026-12-18): log it
         // and stay on the screen.
@@ -280,6 +295,82 @@ public final class Ui {
         };
         if (delayMs > 0) view.postDelayed(move, delayMs);
         else view.post(move);
+    }
+
+    // ---------- Return focus (Back goes back to the same option) ----------
+    // A FocusKey identifies one swipe stop well enough to find it
+    // again after the screen underneath has been redisplayed or
+    // its list rebuilt in place (counts changed, rows recreated):
+    // a caller-set stable key wins, then the exact spoken label
+    // (with its place among identical labels), then the label
+    // with numbers blanked out (unread counts change while the
+    // member is away), then the same position in the swipe list.
+    public static final class FocusKey {
+        public final String stableKey;
+        public final String label;
+        public final String normalizedLabel;
+        public final int labelOrdinal;
+        public final int normalizedOrdinal;
+        public final int index;
+        public final String viewClass;
+        FocusKey(String stableKey, String label, int labelOrdinal,
+                int normalizedOrdinal, int index, String viewClass) {
+            this.stableKey = stableKey == null ? "" : stableKey;
+            this.label = label == null ? "" : label;
+            this.normalizedLabel = normalizeLabel(this.label);
+            this.labelOrdinal = labelOrdinal;
+            this.normalizedOrdinal = normalizedOrdinal;
+            this.index = index;
+            this.viewClass = viewClass == null ? "" : viewClass;
+        }
+        /** Key for a caller-named stop, e.g. a chat message id. */
+        public static FocusKey stable(String stableKey) {
+            return new FocusKey(stableKey, "", 0, 0, -1, "");
+        }
+    }
+
+    private static final WeakHashMap<View, String> STABLE_KEYS =
+        new WeakHashMap<View, String>();
+
+    /**
+     * Give a view a stable identity for return focus, for lists
+     * whose labels repeat or change (file rows, chat messages,
+     * mic seats): Ui.setStableKey(row, "file:" + path). When the
+     * list is rebuilt, tag the recreated row with the same key
+     * and Back/refresh focus lands on it again. Optional: plain
+     * buttons are found by their spoken label without this.
+     */
+    public static void setStableKey(View view, String key) {
+        if (view == null) return;
+        if (key == null || key.isEmpty()) STABLE_KEYS.remove(view);
+        else STABLE_KEYS.put(view, key);
+    }
+    public static String stableKeyOf(View view) {
+        String key = view == null ? null : STABLE_KEYS.get(view);
+        return key == null ? "" : key;
+    }
+
+    /** Spoken label of a view: content description, else text. */
+    public static String labelOf(View view) {
+        if (view == null) return "";
+        CharSequence desc = view.getContentDescription();
+        if (desc != null && desc.toString().trim().length() > 0) {
+            return desc.toString().trim();
+        }
+        if (view instanceof TextView) {
+            CharSequence text = ((TextView) view).getText();
+            if (text != null) return text.toString().trim();
+        }
+        return "";
+    }
+
+    /** Label with every number blanked, so a count that changed
+     *  while the member was on another screen still matches. */
+    static String normalizeLabel(String label) {
+        if (label == null) return "";
+        return label.toLowerCase(java.util.Locale.ROOT)
+            .replaceAll("[0-9\u06f0-\u06f9\u0660-\u0669]+", "#")
+            .replaceAll("\\s+", " ").trim();
     }
 
     public interface Factory { Screen create(); }
@@ -513,6 +604,33 @@ public final class Ui {
             return tv;
         }
 
+        /**
+         * Decorative BCW logo (held design, owner 2026-12-21).
+         * The heading and permanent tagline already carry the
+         * spoken identity, so the picture is never a swipe stop
+         * and never steals TalkBack focus from real controls.
+         */
+        public ImageView brandLogo(int sizeDp) {
+            ImageView logo = new ImageView(act);
+            int resId = act.getResources().getIdentifier(
+                "bcw_logo_full", "drawable", act.getPackageName());
+            if (resId != 0) logo.setImageResource(resId);
+            logo.setAdjustViewBounds(true);
+            logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            logo.setBackgroundColor(Color.WHITE);
+            logo.setContentDescription(null);
+            logo.setFocusable(false);
+            logo.setImportantForAccessibility(
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            LinearLayout.LayoutParams p =
+                new LinearLayout.LayoutParams(
+                    dp(act, sizeDp), dp(act, sizeDp));
+            p.gravity = Gravity.CENTER_HORIZONTAL;
+            p.topMargin = dp(act, 14);
+            root.addView(logo, p);
+            return logo;
+        }
+
         /** One-swipe button. Label must carry name + count/state together. */
         public Button button(String label, final Action action) {
             return button(label, 0, action);
@@ -656,6 +774,177 @@ public final class Ui {
         /** Disable a button while its request runs; always re-enable. */
         public void busy(final Button btn, boolean busy) {
             btn.setEnabled(!busy);
+        }
+
+        /** Explicit return-focus stop for this screen, set with
+         *  setReturnFocus when the option that opens the next
+         *  screen is not a normal button (a long-press, a row
+         *  with its own click listener). Null = automatic: the
+         *  clicked button, else the TalkBack-focused stop. */
+        public FocusKey explicitReturnFocus;
+
+        /** Remember this view as where Back must return to. */
+        public void setReturnFocus(View view) {
+            explicitReturnFocus = captureFocusKey(view);
+        }
+        /** Remember a stable key as where Back must return to. */
+        public void setReturnFocusKey(String stableKey) {
+            explicitReturnFocus = FocusKey.stable(stableKey);
+        }
+
+        /**
+         * Every swipe stop of this screen in speaking order:
+         * fixed header, fixed top area, scrolling content, fixed
+         * bottom bar. The header/tagline live inside root on
+         * ordinary screens and in the fixed header on chat-like
+         * screens; each view is listed once either way.
+         */
+        public List<View> swipeStops() {
+            List<View> out = new ArrayList<View>();
+            IdentityHashMap<View, Boolean> seen =
+                new IdentityHashMap<View, Boolean>();
+            collectStops(headerRow, out, seen);
+            collectStops(taglineView, out, seen);
+            collectStops(fixedTop, out, seen);
+            collectStops(root, out, seen);
+            collectStops(bottomBar, out, seen);
+            return out;
+        }
+        private void collectStops(View view, List<View> out,
+                IdentityHashMap<View, Boolean> seen) {
+            if (view == null || seen.containsKey(view)) return;
+            seen.put(view, Boolean.TRUE);
+            if (view.getVisibility() != View.VISIBLE) return;
+            if (view.getImportantForAccessibility()
+                    == View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    || view.getImportantForAccessibility()
+                    == View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS) {
+                return;
+            }
+            boolean stop = view.isFocusable() || view.isClickable()
+                || labelOf(view).length() > 0;
+            if (stop && !(view instanceof ViewGroup
+                    && ((ViewGroup) view).getChildCount() > 0
+                    && labelOf(view).length() == 0)) {
+                out.add(view);
+            }
+            if (view instanceof ViewGroup) {
+                ViewGroup group = (ViewGroup) view;
+                for (int i = 0; i < group.getChildCount(); i++) {
+                    collectStops(group.getChildAt(i), out, seen);
+                }
+            }
+        }
+
+        /** True when the view belongs to this screen right now. */
+        public boolean containsView(View view) {
+            if (view == null) return false;
+            for (View stop : swipeStops()) {
+                if (stop == view) return true;
+            }
+            // A clicked view need not itself be a swipe stop
+            // (an icon inside a row): walk up to a known root.
+            View v = view;
+            while (v != null) {
+                if (v == root || v == headerRow || v == fixedTop
+                        || v == bottomBar
+                        || (fixedHeader != null && v == fixedHeader)) {
+                    return true;
+                }
+                android.view.ViewParent parent = v.getParent();
+                v = parent instanceof View ? (View) parent : null;
+            }
+            return false;
+        }
+
+        /** The stop TalkBack focus is on now, or null. */
+        public View accessibilityFocusedStop() {
+            for (View stop : swipeStops()) {
+                if (stop.isAccessibilityFocused()) return stop;
+            }
+            return null;
+        }
+
+        /** Identity of one stop, for finding it again later. */
+        public FocusKey captureFocusKey(View view) {
+            if (view == null) return null;
+            List<View> stops = swipeStops();
+            String label = labelOf(view);
+            String normalized = normalizeLabel(label);
+            int index = -1, labelOrdinal = 0, normalizedOrdinal = 0;
+            int seenLabel = 0, seenNormalized = 0;
+            for (int i = 0; i < stops.size(); i++) {
+                View stop = stops.get(i);
+                if (stop == view) {
+                    index = i;
+                    labelOrdinal = seenLabel;
+                    normalizedOrdinal = seenNormalized;
+                    break;
+                }
+                String other = labelOf(stop);
+                if (label.length() > 0 && label.equals(other)) {
+                    seenLabel++;
+                }
+                if (normalized.length() > 0
+                        && normalized.equals(normalizeLabel(other))) {
+                    seenNormalized++;
+                }
+            }
+            return new FocusKey(stableKeyOf(view), label,
+                labelOrdinal, normalizedOrdinal, index,
+                view.getClass().getSimpleName());
+        }
+
+        /**
+         * Find the stop a FocusKey names in the screen as it is
+         * now (it may have been rebuilt since capture). Null
+         * when nothing matches; the caller then keeps heading
+         * focus, exactly as a fresh open.
+         */
+        public View findFocusTarget(FocusKey key) {
+            if (key == null) return null;
+            List<View> stops = swipeStops();
+            if (key.stableKey.length() > 0) {
+                for (View stop : stops) {
+                    if (key.stableKey.equals(stableKeyOf(stop))) {
+                        return stop;
+                    }
+                }
+            }
+            View found = pickByLabel(stops, key.label,
+                key.labelOrdinal, false);
+            if (found != null) return found;
+            found = pickByLabel(stops, key.normalizedLabel,
+                key.normalizedOrdinal, true);
+            if (found != null) return found;
+            // Last resort: same place in the list, same kind of
+            // control (the label was rewritten while away).
+            if (key.index >= 0 && key.index < stops.size()) {
+                View at = stops.get(key.index);
+                if (key.viewClass.length() == 0
+                        || key.viewClass.equals(
+                            at.getClass().getSimpleName())) {
+                    return at;
+                }
+            }
+            return null;
+        }
+        private View pickByLabel(List<View> stops, String wanted,
+                int ordinal, boolean normalized) {
+            if (wanted == null || wanted.length() == 0) return null;
+            View last = null;
+            int seen = 0;
+            for (View stop : stops) {
+                String label = normalized
+                    ? normalizeLabel(labelOf(stop)) : labelOf(stop);
+                if (!wanted.equals(label)) continue;
+                if (seen == ordinal) return stop;
+                seen++;
+                last = stop;
+            }
+            // The list shrank: nearest same-label stop still
+            // beats dropping the member at the top.
+            return last;
         }
     }
 

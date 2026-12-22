@@ -338,6 +338,33 @@ public final class NativeTools2 {
     }
 
     public static Ui.Screen notepad(final MainActivity act) {
+        return notepad(act, null, null);
+    }
+
+    /**
+     * Notepad pre-filled with text from elsewhere (Document Reader
+     * "Open this text in Notepad", Share/Open-with for text files).
+     * The text is a new unsaved note: nothing is saved until the
+     * member taps Save, so an opened document is never changed.
+     */
+    public static Ui.Screen notepadWithText(final MainActivity act,
+            String title, String text) {
+        return notepad(act, title == null ? "" : title,
+            text == null ? "" : text);
+    }
+
+    /** Push a pre-filled Notepad screen (Back returns to caller). */
+    public static void openNotepadWithText(final MainActivity act,
+            final String title, final String text) {
+        act.navShow(new Ui.Factory() {
+            public Ui.Screen create() {
+                return notepadWithText(act, title, text);
+            }
+        });
+    }
+
+    private static Ui.Screen notepad(final MainActivity act,
+            String initialTitle, String initialBody) {
         final NotepadState st = new NotepadState();
         final Ui.Screen screen = new Ui.Screen(act, "Notepad");
         st.screen = screen;
@@ -364,6 +391,12 @@ public final class NativeTools2 {
             public void onTextChanged(CharSequence s, int a, int b, int c) {}
             public void afterTextChanged(Editable s) { disarmNoteDelete(st); }
         });
+        if (initialTitle != null) st.title.setText(initialTitle);
+        if (initialBody != null) {
+            st.body.setText(initialBody);
+            st.body.setSelection(0);
+            updateNoteCounts(st);
+        }
 
         final Button[] saveAccountBtn = new Button[1];
         saveAccountBtn[0] = screen.button("Save to my account", new Ui.Action() {
@@ -927,48 +960,195 @@ public final class NativeTools2 {
         });
     }
 
+    /**
+     * Create file (owner order 2026-12-22): one "Create file"
+     * button instead of nine long Export buttons. Tap it, choose
+     * a file type from the list, the settings for that type open
+     * below the list (file name, title inside the file, and what
+     * that type does with the note), then "Create and save" makes
+     * the real file in Downloads. NoteExport itself takes only
+     * format + title + body, so these are all the settings that
+     * truly exist; nothing here is a dead control. All nine
+     * formats keep working exactly as before.
+     */
     private static void addNoteExport(final MainActivity act,
                                       final NotepadState st,
                                       final Ui.Screen screen) {
-        screen.subheading("Export note");
-        screen.hint("Save this note as a real file in Downloads. "
-            + "The title is included. In Excel and CSV each line "
-            + "is one row, and Tab makes a new column.");
-        String[][] formats = {
-            {"txt", "Export note as TXT text file"},
-            {"pdf", "Export note as PDF file"},
-            {"docx", "Export note as Word file, docx"},
-            {"xlsx", "Export note as Excel file, xlsx"},
-            {"pptx", "Export note as PowerPoint file, pptx"},
-            {"rtf", "Export note as RTF file"},
-            {"html", "Export note as HTML web page file"},
-            {"md", "Export note as Markdown file"},
-            {"csv", "Export note as CSV file"},
+        screen.subheading("File from this note");
+        screen.hint("Make a real file from this note and save it "
+            + "in Downloads. Tap Create file, choose the file "
+            + "type, check its settings, then tap Create and save.");
+        final LinearLayout typesBox = container(screen);
+        typesBox.setVisibility(View.GONE);
+        final LinearLayout settingsBox = container(screen);
+        settingsBox.setVisibility(View.GONE);
+        // {format, type button label, settings hint}
+        final String[][] formats = {
+            {"txt", "TXT text file",
+                "Plain text. The title inside the file is the "
+                + "first line, then a blank line, then your note."},
+            {"pdf", "PDF file",
+                "A4 pages with the title at the top. Headings "
+                + "starting with #, bullets starting with - and "
+                + "**bold** are shown properly."},
+            {"docx", "Word file, docx",
+                "Opens in Microsoft Word and other word apps. "
+                + "Headings starting with #, bullets starting "
+                + "with - and **bold** are shown properly."},
+            {"xlsx", "Excel file, xlsx",
+                "Opens in Microsoft Excel. The title is the "
+                + "first row, then each note line is one row. "
+                + "Press Tab inside a line to start a new column."},
+            {"pptx", "PowerPoint file, pptx",
+                "Opens in Microsoft PowerPoint. The title is "
+                + "the first slide, then your note is split "
+                + "into slides of about 12 lines each."},
+            {"rtf", "RTF file",
+                "Rich text that word apps open. Headings, "
+                + "bullets and **bold** are shown properly."},
+            {"html", "HTML web page file",
+                "A web page file that opens in a browser. "
+                + "Headings, bullets and **bold** are shown "
+                + "properly."},
+            {"md", "Markdown file, md",
+                "Markdown text. The title becomes the top "
+                + "heading, then your note as written."},
+            {"csv", "CSV file",
+                "A table file for Excel and similar apps. The "
+                + "title is the first row, then each note line "
+                + "is one row. Press Tab inside a line to start "
+                + "a new column."},
         };
+        dynSubheading(act, typesBox, "Choose file type");
         for (final String[] format : formats) {
-            screen.button(format[1], new Ui.Action() {
+            dynButton(act, typesBox, format[1], new Ui.Action() {
                 public void run() {
-                    exportNote(act, st, format[0], format[1]);
+                    showNoteFileSettings(act, st, screen,
+                        settingsBox, format);
                 }
             });
         }
+        final Button[] createBtn = new Button[1];
+        createBtn[0] = screen.button("Create file", new Ui.Action() {
+            public void run() {
+                boolean show = typesBox.getVisibility() != View.VISIBLE;
+                typesBox.setVisibility(show ? View.VISIBLE : View.GONE);
+                if (!show) settingsBox.setVisibility(View.GONE);
+                Ui.relabel(createBtn[0], show
+                    ? "Create file, file types are open below. "
+                        + "Tap again to close"
+                    : "Create file");
+                screen.announce(show
+                    ? "Choose a file type. Total " + formats.length
+                        + " file types are listed below Create file."
+                    : "File types closed.");
+                if (show) {
+                    Ui.focusForAccessibility(
+                        typesBox.getChildAt(0), 400);
+                }
+            }
+        });
+        // The type list and settings belong under the Create file
+        // button, although their containers had to be created
+        // before it: move them after the button in the screen, so
+        // sighted order and swipe order both read button, types,
+        // settings.
+        screen.root.removeView(typesBox);
+        screen.root.removeView(settingsBox);
+        screen.add(typesBox, 6);
+        screen.add(settingsBox, 6);
+    }
+
+    /** Settings for the chosen file type, below the type list. */
+    private static void showNoteFileSettings(final MainActivity act,
+            final NotepadState st, final Ui.Screen screen,
+            final LinearLayout settingsBox, final String[] format) {
+        settingsBox.removeAllViews();
+        settingsBox.setVisibility(View.VISIBLE);
+        TextView heading = Ui.headingText(act,
+            format[1] + " settings", 20);
+        LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT);
+        hp.topMargin = dp(act, 26);
+        settingsBox.addView(heading, hp);
+        dynHint(act, settingsBox, format[2]);
+        final EditText fileName = dynNoteField(act, settingsBox,
+            "File name, without ." + format[0],
+            "The file is saved in Downloads with this name, "
+                + "ending ." + format[0] + ".",
+            noteFileBaseName(trimmed(st.title)));
+        final EditText insideTitle = dynNoteField(act, settingsBox,
+            "Title inside the file",
+            "Written at the top inside the file. Leave it as "
+                + "your note title, or change it for this file "
+                + "only; your note itself does not change.",
+            trimmed(st.title));
+        dynButton(act, settingsBox,
+            "Create and save " + format[1], new Ui.Action() {
+                public void run() {
+                    exportNote(act, st, format[0], format[1],
+                        trimmed(fileName), trimmed(insideTitle));
+                }
+            });
+        screen.announce(format[1] + " chosen. Its settings are "
+            + "below the file type list: file name, title inside "
+            + "the file, then Create and save " + format[1] + ".");
+        Ui.focusForAccessibility(heading, 500);
+    }
+
+    /** Labelled field inside a dynamic box (Create file settings). */
+    private static EditText dynNoteField(MainActivity act,
+            LinearLayout parent, String label, String hint,
+            String value) {
+        TextView labelView = Ui.lineText(act, label);
+        labelView.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        labelView.setTextSize(16);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(act, 18);
+        parent.addView(labelView, lp);
+        if (hint != null && !hint.isEmpty()) dynHint(act, parent, hint);
+        EditText input = new EditText(act);
+        input.setInputType(Ui.INPUT_TEXT);
+        input.setTextSize(18);
+        input.setMinHeight(dp(act, 56));
+        input.setContentDescription(label);
+        input.setSoundEffectsEnabled(true);
+        input.setSingleLine(true);
+        if (value != null) input.setText(value);
+        LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT);
+        ip.topMargin = dp(act, 4);
+        parent.addView(input, ip);
+        return input;
+    }
+
+    /** Safe file base name from a title (no extension). */
+    private static String noteFileBaseName(String title) {
+        String base = (title == null ? "" : title)
+            .replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", " ")
+            .replaceAll(" +", " ").trim();
+        if (base.length() > 60) base = base.substring(0, 60).trim();
+        return base.isEmpty() ? "note" : base;
     }
 
     private static void exportNote(final MainActivity act,
                                    final NotepadState st,
                                    final String format,
-                                   final String label) {
-        final String title = trimmed(st.title);
+                                   final String label,
+                                   final String chosenFileName,
+                                   final String chosenInsideTitle) {
+        final String title = chosenInsideTitle;
         final String body = noteBody(st);
-        if (body.trim().isEmpty() && title.isEmpty()) {
+        if (body.trim().isEmpty() && title.isEmpty()
+                && trimmed(st.title).isEmpty()) {
             st.screen.err("Write something first.");
             return;
         }
-        String base = title.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", " ")
-            .replaceAll(" +", " ").trim();
-        if (base.length() > 60) base = base.substring(0, 60).trim();
-        if (base.isEmpty()) base = "note";
-        final String baseName = base;
+        final String baseName = noteFileBaseName(chosenFileName);
         st.screen.info("Preparing file, please wait");
         new Thread(new Runnable() {
             public void run() {

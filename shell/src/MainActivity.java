@@ -59,7 +59,7 @@ public class MainActivity extends Activity {
     static final int REQ_PICK = 1008;
     static final int REQ_STORAGE = 1009;
     static final int REQ_TREE = 1010;
-    private Uri pendingDocUri;
+    private Intent pendingShareIntent;
     private Runnable pendingPermAction;
     private UriCallback pendingPick;
 
@@ -70,12 +70,37 @@ public class MainActivity extends Activity {
     private static final class Entry {
         final Ui.Factory factory;
         Ui.Screen screen;
+        /** Where Back must return TalkBack focus on this screen:
+         *  the exact option that opened the screen above it
+         *  (owner order 2026-12-22). Captured when that screen
+         *  was pushed; found again by label/stable key when this
+         *  screen comes back, even if its list was rebuilt. */
+        Ui.FocusKey returnFocus;
+        /** Scroll position when this screen was covered, so a
+         *  chat/list returns to the same place, not the top. */
+        int scrollY;
         Entry(Ui.Factory factory, Ui.Screen screen) {
             this.factory = factory; this.screen = screen;
         }
     }
     private final List<Entry> stack = new ArrayList<Entry>();
     private Entry current;
+    // Last button activated on the current screen (Ui.activate
+    // reports every button click here before its action runs).
+    // Consumed by the next push; a click that opens nothing
+    // expires, so a later unrelated navigation never inherits it.
+    private View pendingActivatedView;
+    private long pendingActivatedAt;
+    private static final long ACTIVATED_FRESH_MS = 10000;
+    // A return-focus restore in flight: retried a few times
+    // because onResume/background refresh may rebuild the list
+    // just after Back, recreating the target view. Cancelled by
+    // any new navigation, and it never steals focus the member
+    // (or chat first-unread logic) has already moved elsewhere.
+    private int restoreGeneration;
+    private Entry restoreEntry;
+    private Ui.FocusKey restoreKey;
+    private View restoreAppliedView;
     private static volatile boolean foreground;
     boolean isForeground() { return foreground && !isFinishing(); }
     private ScrollView scrollView;
@@ -162,8 +187,10 @@ public class MainActivity extends Activity {
                 }, 2500);
             pendingSection = sectionOf(getIntent());
             pendingChat = chatOf(getIntent());
-            pendingDocUri = ApiClient.isAdmin() ? null
-                : DocReader.intentUri(getIntent());
+            pendingShareIntent = ApiClient.isAdmin() ? null
+                : (ShareOpen.isShareOrViewIntent(getIntent())
+                    ? getIntent() : null);
+            registerBundleHandlers();
             start();
             if (getIntent() != null) handleInstallIntent(getIntent());
         } catch (Throwable t) {
@@ -186,11 +213,9 @@ public class MainActivity extends Activity {
             // Admin, home routing for the public app).
             if (bootContinued) openPendingSectionLater();
         }
-        Uri docUri = ApiClient.isAdmin() ? null : DocReader.intentUri(intent);
-        if (docUri != null) {
-            pendingDocUri = docUri;
-            bootContinued = true;
-            DocReader.open(this, docUri);
+        if (!ApiClient.isAdmin()
+                && ShareOpen.handleIntent(this, intent)) {
+            return;
         }
     }
 
@@ -259,6 +284,146 @@ public class MainActivity extends Activity {
         openPendingSectionLater();
     }
 
+    /** Wire Share/Open-with and File Manager send/document
+     *  actions to the real chats and tools (2026-12-22 bundle). */
+    private void registerBundleHandlers() {
+        if (ApiClient.isAdmin()) return;
+        ShareOpen.setSendToChatHandler(new ShareOpen.SendToChat() {
+            public boolean sendToPublicChat(MainActivity act,
+                    List<Uri> uris, List<String> names,
+                    String mimeType) {
+                return sendSharedFiles(act, uris,
+                    "/api/chat/public/attach", "Public Chat");
+            }
+            public boolean sendToAdminTeam(MainActivity act,
+                    List<Uri> uris, List<String> names,
+                    String mimeType) {
+                return sendSharedFiles(act, uris,
+                    "/api/chat/admin-thread/attach",
+                    "Admin team");
+            }
+        });
+        FileManager.setSendToPublicChatCallback(
+            new FileManager.SendCallback() {
+                public void send(MainActivity act, Uri uri,
+                        String name, String mime) {
+                    List<Uri> uris = new ArrayList<Uri>();
+                    uris.add(uri);
+                    sendSharedFiles(act, uris,
+                        "/api/chat/public/attach", "Public Chat");
+                }
+            });
+        FileManager.setSendToAdminTeamCallback(
+            new FileManager.SendCallback() {
+                public void send(MainActivity act, Uri uri,
+                        String name, String mime) {
+                    List<Uri> uris = new ArrayList<Uri>();
+                    uris.add(uri);
+                    sendSharedFiles(act, uris,
+                        "/api/chat/admin-thread/attach",
+                        "Admin team");
+                }
+            });
+        FileManager.setNotepadOpener(
+            new FileManager.DocumentCallback() {
+                public void open(final MainActivity act,
+                        final Uri uri, final String name) {
+                    new Thread(new Runnable() {
+                        public void run() {
+                            try {
+                                java.io.InputStream in = act
+                                    .getContentResolver()
+                                    .openInputStream(uri);
+                                java.io.ByteArrayOutputStream out =
+                                    new java.io
+                                        .ByteArrayOutputStream();
+                                byte[] buf = new byte[65536];
+                                int n;
+                                while (in != null
+                                        && (n = in.read(buf)) > 0) {
+                                    out.write(buf, 0, n);
+                                    if (out.size() > 8 * 1024 * 1024) {
+                                        throw new Exception(
+                                            "too large");
+                                    }
+                                }
+                                if (in != null) in.close();
+                                String mime = act
+                                    .getContentResolver()
+                                    .getType(uri);
+                                DocParse.Doc doc = DocParse.parse(
+                                    name, mime == null ? "" : mime,
+                                    out.toByteArray());
+                                StringBuilder text =
+                                    new StringBuilder();
+                                for (DocParse.Page page
+                                        : doc.pages) {
+                                    for (String para
+                                            : page.paragraphs) {
+                                        if (text.length() > 0) {
+                                            text.append("\n\n");
+                                        }
+                                        text.append(para);
+                                    }
+                                }
+                                final String body = text.toString();
+                                act.runOnUiThread(new Runnable() {
+                                    public void run() {
+                                        NativeTools2
+                                            .openNotepadWithText(act,
+                                                name, body);
+                                    }
+                                });
+                            } catch (final Exception e) {
+                                act.runOnUiThread(new Runnable() {
+                                    public void run() {
+                                        act.announceCurrent(
+                                            "This file text could "
+                                            + "not be opened in "
+                                            + "Notepad. Try "
+                                            + "Document Reader.");
+                                    }
+                                });
+                            }
+                        }
+                    }, "bcw-fm-notepad").start();
+                }
+            });
+        FileManager.setReaderAloudOpener(
+            new FileManager.DocumentCallback() {
+                public void open(MainActivity act, Uri uri,
+                        String name) {
+                    ShareOpen.openReaderAloud(act, uri, name);
+                }
+            });
+    }
+
+    private boolean sendSharedFiles(final MainActivity act,
+            final List<Uri> uris, final String sendPath,
+            final String where) {
+        if (uris == null || uris.isEmpty()) return false;
+        act.navShow(new Ui.Factory() {
+            public Ui.Screen create() {
+                Ui.Screen screen = new Ui.Screen(act,
+                    "Send to " + where);
+                screen.line(uris.size() == 1
+                    ? "Sending one file to " + where + "."
+                    : "Sending " + uris.size() + " files to "
+                        + where + ".");
+                screen.placeStatus();
+                NativeTools.backButton(screen);
+                screen.root.post(new Runnable() {
+                    public void run() {
+                        Attachments.sendFiles(act, screen,
+                            sendPath, uris);
+                    }
+                });
+                return screen;
+            }
+        });
+        return true;
+    }
+
     private void start() {
         scrollView = new ScrollView(this);
         scrollView.setFillViewport(true);
@@ -268,14 +433,14 @@ public class MainActivity extends Activity {
         String appName = ApiClient.isAdmin() ? "BCW Admin" : "BCW Tools Pro";
         Ui.Screen splash = new Ui.Screen(this, appName);
         current = new Entry(null, splash);
-        if (pendingDocUri != null) {
-            // Opened from Files/Share: go straight to the document,
-            // no update prompt or login gate in the way.
-            bootContinued = true;
-            Uri uri = pendingDocUri;
-            pendingDocUri = null;
-            DocReader.open(this, uri);
-            return;
+        if (pendingShareIntent != null) {
+            // Opened from Files/Share: go straight to the BCW
+            // chooser; Back boots normally (docBack).
+            Intent shareIntent = pendingShareIntent;
+            pendingShareIntent = null;
+            if (ShareOpen.handleIntent(this, shareIntent)) {
+                return;
+            }
         }
         // Instant start (owner complaint 2026-12-18): Home/login
         // appears immediately from what is already on the phone;
@@ -606,17 +771,137 @@ public class MainActivity extends Activity {
             try { current.screen.onHide.run(); } catch (Exception ignored) {}
         }
     }
+    // ---------- return focus ----------
+    /** Called by Ui.activate for every button click, before the
+     *  action runs. Screens with their own click listeners (chat
+     *  message rows, mic seats) may call this too, or set
+     *  screen.setReturnFocus(view) / Ui.setStableKey(row, key). */
+    void noteActivatedView(View view) {
+        pendingActivatedView = view;
+        pendingActivatedAt = android.os.SystemClock.uptimeMillis();
+    }
+    private boolean activatedRecently(long withinMs) {
+        return pendingActivatedView != null
+            && android.os.SystemClock.uptimeMillis()
+                - pendingActivatedAt <= withinMs;
+    }
+    /** The stop Back must return to on the current screen: an
+     *  explicit screen choice first, then the exact option just
+     *  clicked, then wherever TalkBack focus already is. */
+    private Ui.FocusKey captureReturnFocus() {
+        if (current == null || current.screen == null) return null;
+        Ui.Screen screen = current.screen;
+        if (screen.explicitReturnFocus != null) {
+            return screen.explicitReturnFocus;
+        }
+        if (activatedRecently(ACTIVATED_FRESH_MS)
+                && screen.containsView(pendingActivatedView)) {
+            return screen.captureFocusKey(pendingActivatedView);
+        }
+        View focused = screen.accessibilityFocusedStop();
+        if (focused == null) {
+            View input = getCurrentFocus();
+            if (input != null && screen.containsView(input)) {
+                focused = input;
+            }
+        }
+        return focused == null ? null
+            : screen.captureFocusKey(focused);
+    }
+    /** Cover the current screen: remember its scroll place and
+     *  the exact option that opened the screen above it. */
+    private void pushCurrent() {
+        if (current == null) return;
+        current.returnFocus = captureReturnFocus();
+        current.scrollY = scrollView == null ? 0
+            : scrollView.getScrollY();
+        stack.add(current);
+    }
+    private void cancelRestore() {
+        restoreGeneration++;
+        restoreEntry = null;
+        restoreKey = null;
+        restoreAppliedView = null;
+    }
+    /**
+     * Put TalkBack focus back on the remembered option of the
+     * entry now showing. Retried briefly because onResume and
+     * background refresh can rebuild the list right after Back
+     * (recreated rows are found again by label/stable key).
+     * Never steals focus already moved elsewhere: if focus is
+     * on some other stop (the member swiped, or chat moved to
+     * its first unread message), the restore stops. A fresh
+     * open is untouched: heading focus stays the rule there.
+     */
+    private void scheduleRestoreFocus(final Entry entry,
+            final Ui.FocusKey key) {
+        if (entry == null || key == null) return;
+        final int generation = ++restoreGeneration;
+        restoreEntry = entry;
+        restoreKey = key;
+        restoreAppliedView = null;
+        long[] delays = {0, 350, 1000};
+        for (final long delay : delays) {
+            handler.postDelayed(new Runnable() {
+                public void run() {
+                    if (generation != restoreGeneration
+                            || current != entry
+                            || entry.screen == null) return;
+                    Ui.Screen screen = entry.screen;
+                    View target = screen.findFocusTarget(key);
+                    if (target == null) return;
+                    if (target == restoreAppliedView
+                            && target.isAccessibilityFocused()) {
+                        return;
+                    }
+                    View focused = screen.accessibilityFocusedStop();
+                    boolean focusFree = focused == null
+                        || focused == target
+                        || focused == screen.headingView
+                        || focused == restoreAppliedView;
+                    if (!focusFree) {
+                        // Focus already belongs somewhere else;
+                        // do not pull the member back.
+                        cancelRestore();
+                        return;
+                    }
+                    restoreAppliedView = target;
+                    Ui.focusForAccessibility(target, 0);
+                }
+            }, delay);
+        }
+    }
+    /** Show a popped entry again: same scroll place, focus back
+     *  on the option that opened the screen above it, then its
+     *  onResume refresh (which may rebuild rows in place; the
+     *  restore retries find the recreated option). */
+    private void redisplayPopped(Entry entry) {
+        current = entry;
+        display(entry.screen, entry.returnFocus, entry.scrollY);
+        if (entry.screen.onResume != null) {
+            try { entry.screen.onResume.run(); }
+            catch (Exception ignored) {}
+        }
+        // onResume may have replaced the screen object; the
+        // restore follows the entry, not the old screen.
+        scheduleRestoreFocus(entry, entry.returnFocus);
+    }
+
     void navShow(Ui.Factory factory) {
         // From the update screen only the changelog may open.
         if (updateGate && !allowUpdateChildNav) return;
         allowUpdateChildNav = false;
+        cancelRestore();
         hideCurrent();
-        if (current != null) stack.add(current);
+        pushCurrent();
+        pendingActivatedView = null;
         current = new Entry(factory, factory.create());
         display(current.screen);
     }
     void navReset(Ui.Factory factory) {
         if (navBlockedByUpdate()) return;
+        cancelRestore();
+        pendingActivatedView = null;
         hideCurrent();
         stack.clear();
         current = new Entry(factory, factory.create());
@@ -624,6 +909,8 @@ public class MainActivity extends Activity {
     }
     void navResetScreen(Ui.Screen screen) {
         if (navBlockedByUpdate()) return;
+        cancelRestore();
+        pendingActivatedView = null;
         hideCurrent();
         stack.clear();
         current = new Entry(null, screen);
@@ -632,8 +919,10 @@ public class MainActivity extends Activity {
     void navShowScreen(Ui.Screen screen) {
         if (updateGate && !allowUpdateChildNav) return;
         allowUpdateChildNav = false;
+        cancelRestore();
         hideCurrent();
-        if (current != null) stack.add(current);
+        pushCurrent();
+        pendingActivatedView = null;
         current = new Entry(null, screen);
         display(screen);
     }
@@ -663,22 +952,103 @@ public class MainActivity extends Activity {
      * Pop the current screen (e.g. the language selector) and
      * re-render the screen underneath it from factory, in one
      * display: the stale underneath screen is never shown again.
-     * The stack below that screen is unchanged.
+     * The stack below that screen is unchanged. Focus returns
+     * to the option that had opened the popped screen (the
+     * Language button), found again in the re-rendered screen.
      */
     void popAndReplace(Ui.Factory factory) {
         if (navBlockedByUpdate()) return;
         hideCurrent();
-        if (!stack.isEmpty()) stack.remove(stack.size() - 1);
+        Entry under = stack.isEmpty() ? null
+            : stack.remove(stack.size() - 1);
+        Ui.FocusKey backTo = under == null ? null : under.returnFocus;
+        int scrollY = under == null ? 0 : under.scrollY;
         current = new Entry(factory, factory.create());
-        display(current.screen);
+        display(current.screen, backTo, scrollY);
+        scheduleRestoreFocus(current, backTo);
     }
-    /** Swap the current screen in place (loaded data), stack unchanged. */
+    /**
+     * Swap the current screen in place (loaded data), stack
+     * unchanged. Cached-first rule: a background refresh that
+     * rebuilds the same screen (same heading) while the member
+     * is swiping must not throw them back to the top, so their
+     * focused stop is remembered and restored on the rebuilt
+     * screen. A swap the member just caused by tapping a button
+     * (next page, theme toggle, wizard step) is a real move and
+     * keeps the fresh-open heading focus, as before.
+     */
     void replaceCurrent(Ui.Screen screen) {
         if (navBlockedByUpdate()) return;
+        Ui.FocusKey keep = null;
+        int scrollY = scrollView == null ? 0 : scrollView.getScrollY();
+        if (current != null && current.screen != null
+                && !activatedRecently(1500)
+                && Ui.labelOf(current.screen.headingView).equals(
+                    Ui.labelOf(screen.headingView))) {
+            View focused = current.screen.accessibilityFocusedStop();
+            if (focused != null
+                    && focused != current.screen.headingView) {
+                keep = current.screen.captureFocusKey(focused);
+            }
+        }
+        // A Back restore still in flight follows the rebuild.
+        Entry restoreFor = restoreEntry == current ? current : null;
+        Ui.FocusKey restore = restoreFor == null ? null : restoreKey;
         hideCurrent();
         if (current == null) current = new Entry(null, screen);
         else current.screen = screen;
-        display(screen);
+        if (keep != null) {
+            display(screen, keep, scrollY);
+            scheduleRestoreFocus(current, keep);
+        } else {
+            display(screen);
+            if (restore != null) {
+                scheduleRestoreFocus(current, restore);
+            }
+        }
+    }
+    /**
+     * Refresh-in-place for screens that rebuild themselves from
+     * fresh data: same screen, same scroll place, TalkBack
+     * focus back on the same option even when every row was
+     * recreated. Prefer updating rows in place where possible;
+     * use this when a full rebuild is unavoidable, instead of
+     * a Loading placeholder replacing what the member is reading.
+     */
+    void replaceCurrentPreservingFocus(Ui.Screen screen) {
+        if (navBlockedByUpdate()) return;
+        // Where the member is now, not the explicit return stop
+        // meant for the next pushed screen.
+        Ui.FocusKey keep = null;
+        if (current != null && current.screen != null) {
+            View focused = current.screen.accessibilityFocusedStop();
+            if (focused != null) {
+                keep = current.screen.captureFocusKey(focused);
+            }
+        }
+        if (keep == null) keep = captureReturnFocus();
+        int scrollY = scrollView == null ? 0 : scrollView.getScrollY();
+        hideCurrent();
+        if (current == null) current = new Entry(null, screen);
+        else current.screen = screen;
+        display(screen, keep, scrollY);
+        scheduleRestoreFocus(current, keep);
+    }
+    /**
+     * Restore focus to a remembered stop on the current screen.
+     * For screens with their own inner stack (File Manager
+     * folders): capture Ui.FocusKey key =
+     * screen.captureFocusKey(folderRow) (with
+     * Ui.setStableKey(row, "folder:" + path) on every row)
+     * before opening the folder, then after rebuilding the
+     * parent folder call act.restoreFocus(key).
+     */
+    void restoreFocus(Ui.FocusKey key) {
+        if (current != null) scheduleRestoreFocus(current, key);
+    }
+    /** Factory form of replaceCurrentPreservingFocus. */
+    void refreshCurrent(Ui.Factory factory) {
+        replaceCurrentPreservingFocus(factory.create());
     }
     /** Pop one screen without running its onBack (File Manager
      *  folder Back manages its own folder stack, then pops). */
@@ -687,13 +1057,12 @@ public class MainActivity extends Activity {
         if (webOpen) { closeWeb(); return; }
         if (stack.isEmpty()) { finish(); return; }
         hideCurrent();
-        current = stack.remove(stack.size() - 1);
-        display(current.screen);
-        if (current.screen.onResume != null) {
-            try { current.screen.onResume.run(); } catch (Exception ignored) {}
-        }
+        redisplayPopped(stack.remove(stack.size() - 1));
     }
     void navBack() {
+        if (MediaPlayer.closeOptionsOverlayIfOpen(this)) {
+            return;
+        }
         if (updateGate && !isCurrent(updateScreen)
                 && (stack.isEmpty()
                     || stack.get(stack.size() - 1).screen
@@ -702,6 +1071,7 @@ public class MainActivity extends Activity {
             // showing under the gate, restore the update screen
             // instead of leaving Back dead on that screen.
             if (updateScreen != null) {
+                cancelRestore();
                 stack.clear();
                 current = new Entry(null, updateScreen);
                 display(updateScreen);
@@ -716,11 +1086,7 @@ public class MainActivity extends Activity {
         }
         if (stack.isEmpty()) { finish(); return; }
         hideCurrent();
-        current = stack.remove(stack.size() - 1);
-        display(current.screen);
-        if (current.screen.onResume != null) {
-            try { current.screen.onResume.run(); } catch (Exception ignored) {}
-        }
+        redisplayPopped(stack.remove(stack.size() - 1));
     }
     /** Chat: show the latest message just above the edit box. */
     public void scrollToBottom() {
@@ -814,10 +1180,35 @@ public class MainActivity extends Activity {
             Ui.applyTheme(screen.root);
             setContentView(scrollView);
         }
+        // Fresh open: top of the screen, heading focus (the
+        // standing rule; chat then moves to its first unread
+        // message itself). Returning/refreshing passes a
+        // remembered stop and scroll place instead, below.
         scrollView.scrollTo(0, 0);
         screen.headingView.requestFocus();
         screen.headingView.performAccessibilityAction(
             AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null);
+    }
+    /**
+     * Display a screen the member is returning to (Back) or a
+     * rebuilt copy of the screen they are on (background
+     * refresh): restore the scroll place and, when a remembered
+     * stop is given, put TalkBack focus back on that exact
+     * option instead of the heading. With no remembered stop
+     * this is exactly a fresh open.
+     */
+    private void display(Ui.Screen screen, Ui.FocusKey restore,
+            final int scrollY) {
+        display(screen);
+        if (restore == null) return;
+        if (scrollY > 0) {
+            scrollView.post(new Runnable() {
+                public void run() { scrollView.scrollTo(0, scrollY); }
+            });
+        }
+        if (current != null && current.screen == screen) {
+            scheduleRestoreFocus(current, restore);
+        }
     }
 
     @Override
@@ -917,6 +1308,14 @@ public class MainActivity extends Activity {
     private void openWeb(String readyMessage) { openWeb(readyMessage, null); }
     private void openWeb(String readyMessage, String toolId) {
         try {
+            // Remember the exact tool option clicked, so Back
+            // from the web tools returns focus to it.
+            if (current != null) {
+                current.returnFocus = captureReturnFocus();
+                current.scrollY = scrollView == null ? 0
+                    : scrollView.getScrollY();
+            }
+            pendingActivatedView = null;
             ensureWebView();
             webOpen = true;
             webTokenInjected = false;
@@ -934,10 +1333,8 @@ public class MainActivity extends Activity {
     private void closeWeb() {
         webOpen = false;
         if (current != null) {
-            display(current.screen);
-            if (current.screen.onResume != null) {
-                try { current.screen.onResume.run(); } catch (Exception ignored) {}
-            }
+            // Same place as any Back: scroll + clicked option.
+            redisplayPopped(current);
         }
     }
     /** Inject the native token into WebView localStorage, then reload once

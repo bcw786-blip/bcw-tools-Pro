@@ -6,6 +6,9 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.webkit.MimeTypeMap;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.widget.Button;
@@ -24,7 +27,15 @@ import java.util.Map;
  * Public chat, Message Admin team and the Live Voice Room.
  * Gallery (photos and videos), Audio, Document and Contact,
  * WhatsApp-style, at the left of the edit box. A sent file
- * keeps the exact name it had on the sender's phone. Polls are
+ * keeps the exact name it had on the sender's phone. Writing
+ * in the message box first and then tapping Attach sends that
+ * text as the file's caption (read and cleared on the UI
+ * thread before any background upload); with no caption the
+ * phone file name is shown, as before. Document accepts ANY
+ * file type (video, audio, APK, anything) and sends it as a
+ * document/file: the recipient taps it, it downloads, and the
+ * phone asks which app should open it. Gallery and Audio keep
+ * their own photo/video and audio presentation. Polls are
  * NOT in Attach: they are Public chat only, created and viewed
  * from More options there. An Android app file (APK) can be
  * sent as a document; it is never installed automatically and
@@ -106,7 +117,8 @@ public final class Attachments {
         String kindWord = "image".equals(kind) ? "Photo"
             : "video".equals(kind) ? "Video"
             : "audio".equals(kind) ? "Audio file"
-            : "app".equals(kind) ? "App file, APK" : "Document";
+            : "app".equals(kind) ? "App file, APK"
+            : "document".equals(kind) ? "Document" : "File";
         long size = a.optLong("sizeBytes", 0);
         String sizeText = size >= 1024 * 1024
             ? String.format(java.util.Locale.ENGLISH, "%.1f MB",
@@ -154,29 +166,19 @@ public final class Attachments {
                 }
                 String[] labels = {
                     "Gallery, photos and videos", "Audio",
-                    "Document", "Contact",
+                    "Document, any file", "Contact",
                 };
                 Ui.Action[] actions = {
                     pickAction(act, screen, sendPath, caption, sent,
+                        "gallery",
                         new String[]{"image/*", "video/*"}),
                     pickAction(act, screen, sendPath, caption, sent,
-                        new String[]{"audio/*"}),
+                        "audio", new String[]{"audio/*"}),
+                    // Document = ANY file type, sent as a
+                    // document/file (owner order 2026-12-22):
+                    // no MIME whitelist in the picker.
                     pickAction(act, screen, sendPath, caption, sent,
-                        new String[]{
-                            "application/pdf", "application/msword",
-                            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                            "application/vnd.oasis.opendocument.text",
-                            "application/rtf", "text/plain",
-                            "application/vnd.ms-excel",
-                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                            "application/vnd.oasis.opendocument.spreadsheet",
-                            "application/vnd.ms-powerpoint",
-                            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-                            "application/vnd.oasis.opendocument.presentation",
-                            "text/csv", "application/epub+zip",
-                            "application/zip",
-                            "application/vnd.android.package-archive",
-                        }),
+                        "document", new String[]{"*/*"}),
                     new Ui.Action() {
                         public void run() {
                             pickContact(act, screen, sendPath,
@@ -187,14 +189,17 @@ public final class Attachments {
                 ChatOptions.show(act, "Attach", labels, actions);
             }
         });
-        btn.setContentDescription("Attach");
+        btn.setContentDescription("Attach. To add a caption, "
+            + "write it in the message box first, then tap "
+            + "Attach and choose the file. With no caption, "
+            + "the file keeps its phone name.");
         return btn;
     }
 
     private static Ui.Action pickAction(final MainActivity act,
             final Ui.Screen screen, final String sendPath,
             final CaptionSource caption, final SentListener sent,
-            final String[] mimeTypes) {
+            final String attachKind, final String[] mimeTypes) {
         return new Ui.Action() {
             public void run() {
                 act.pickFile(mimeTypes,
@@ -202,7 +207,7 @@ public final class Attachments {
                         public void run(Uri uri) {
                             if (uri != null) {
                                 upload(act, screen, sendPath,
-                                    caption, sent, uri);
+                                    caption, sent, attachKind, uri);
                             }
                         }
                     });
@@ -213,7 +218,25 @@ public final class Attachments {
     private static void upload(final MainActivity act,
             final Ui.Screen screen, final String sendPath,
             final CaptionSource caption, final SentListener sent,
-            final Uri uri) {
+            final String attachKind, final Uri uri) {
+        // Proven bug (2026-12-22): the caption was read inside
+        // the background upload thread, touching the compose
+        // EditText off the UI thread ("Only the original thread
+        // that created a view hierarchy can touch its views"),
+        // so Gallery/Audio/Document failed in every chat. Read
+        // and clear the caption HERE, on the UI thread, before
+        // any background work starts.
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            new Handler(Looper.getMainLooper()).post(new Runnable() {
+                public void run() {
+                    upload(act, screen, sendPath, caption, sent,
+                        attachKind, uri);
+                }
+            });
+            return;
+        }
+        final String capText = caption == null ? ""
+            : caption.caption();
         screen.info("Sending file. Please wait.");
         new Thread(new Runnable() {
             public void run() {
@@ -225,18 +248,28 @@ public final class Attachments {
                     headers.put("X-BCW-File-Name",
                         URLEncoder.encode(name, "UTF-8")
                             .replace("+", "%20"));
-                    String cap = caption == null ? ""
-                        : caption.caption();
-                    if (cap != null && !cap.trim().isEmpty()) {
+                    // Which Attach option was used, so Document
+                    // stays a document/file even for a video,
+                    // audio or APK file, while Gallery/Audio
+                    // keep their own presentation.
+                    headers.put("X-BCW-Attach-Kind", attachKind);
+                    if ("document".equals(attachKind)) {
+                        headers.put("X-BCW-As-Document", "1");
+                    }
+                    if (capText != null
+                            && !capText.trim().isEmpty()) {
                         headers.put("X-BCW-Caption",
-                            URLEncoder.encode(cap.trim(), "UTF-8")
-                                .replace("+", "%20"));
+                            URLEncoder.encode(capText.trim(),
+                                "UTF-8").replace("+", "%20"));
                     }
                     ApiClient.postBytes(act, sendPath, bytes,
                         "application/octet-stream", headers,
                         new ApiClient.Callback() {
                             public void onOk(JSONObject data) {
-                                screen.ok("File sent.");
+                                // No persistent Sent line above
+                                // the edit box (owner order
+                                // 2026-12-22); announce only.
+                                screen.announce("File sent.");
                                 if (sent != null) {
                                     sent.onSent(ApiClient.obj(
                                         data, "message"));
@@ -259,6 +292,18 @@ public final class Attachments {
                 }
             }
         }, "bcw-attach-upload").start();
+    }
+
+    /** Send already-chosen files (Share sheet / File Manager)
+     *  to a chat as documents, keeping phone file names. */
+    public static void sendFiles(final MainActivity act,
+            final Ui.Screen screen, final String sendPath,
+            final java.util.List<Uri> uris) {
+        if (uris == null || uris.isEmpty()) return;
+        for (Uri uri : uris) {
+            upload(act, screen, sendPath, null, null,
+                "document", uri);
+        }
     }
 
     private static byte[] readCapped(MainActivity act, Uri uri)
@@ -360,7 +405,7 @@ public final class Attachments {
                         "caption", cap == null ? "" : cap.trim()),
                     new ApiClient.Callback() {
                         public void onOk(JSONObject data) {
-                            screen.ok("Contact sent.");
+                            screen.announce("Contact sent.");
                             if (sent != null) {
                                 sent.onSent(ApiClient.obj(data,
                                     "message"));
@@ -432,8 +477,10 @@ public final class Attachments {
     public static void downloadAndOpen(final MainActivity act,
             final Ui.Screen screen, final String path,
             final String fileName, final String mime) {
-        if (fileName != null && fileName.toLowerCase(
-                java.util.Locale.US).endsWith(".apk")) {
+        if ((fileName != null && fileName.toLowerCase(
+                java.util.Locale.US).endsWith(".apk"))
+                || "application/vnd.android.package-archive"
+                    .equals(mime)) {
             ChatOptions.confirmDelete(act,
                 "Warning: app file",
                 fileName + " is an Android app file. An app "
@@ -495,13 +542,32 @@ public final class Attachments {
 
     private static void openSaved(MainActivity act,
             Ui.Screen screen, Uri uri, String mime) {
+        // A Document can be any file type: work out the real
+        // type from the name when the stored type is generic,
+        // and when even that fails let the phone ask which app
+        // should open it (chooser over */*).
+        String type = mime == null ? "" : mime.trim();
+        if (type.isEmpty()
+                || "application/octet-stream".equals(type)) {
+            String name = uri.getLastPathSegment();
+            String ext = name == null ? ""
+                : MimeTypeMap.getFileExtensionFromUrl(name);
+            String guessed = ext == null || ext.isEmpty() ? null
+                : MimeTypeMap.getSingleton()
+                    .getMimeTypeFromExtension(
+                        ext.toLowerCase(java.util.Locale.US));
+            type = guessed == null ? "*/*" : guessed;
+        }
         try {
             Intent intent = new Intent(Intent.ACTION_VIEW);
-            intent.setDataAndType(uri,
-                mime == null || mime.isEmpty()
-                    ? "*/*" : mime);
+            intent.setDataAndType(uri, type);
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            act.startActivity(intent);
+            if ("*/*".equals(type)) {
+                act.startActivity(Intent.createChooser(intent,
+                    "Open file with"));
+            } else {
+                act.startActivity(intent);
+            }
         } catch (Exception e) {
             screen.info("The file is saved in Downloads. "
                 + "Open it from your Files app.");

@@ -618,6 +618,20 @@ export const FEATURE_KEYS = [
   // Home online count opens who is online. Starts OFF (coming
   // soon) for ordinary members; Owner/Admin-tagged open it.
   "online-members-list",
+  // New 2026-12-22 bundle (owner rule: every new feature starts
+  // Off / Coming soon for ordinary members, open for Owner +
+  // Admin-tagged members, with its own For-testers toggle whose
+  // default is On so staged testers test the bundle first).
+  // Existing tools (File Manager, Notepad, ...) keep their On
+  // defaults; only these new keys start Off. These facilities
+  // run on the phone, so the settings delivered from here are
+  // the enforcement point; there is no server action to gate.
+  "tool:media-player", "tool:package-installer",
+  "share-open-with",
+];
+export const NEW_BUNDLE_FEATURE_KEYS = [
+  "tool:media-player", "tool:package-installer",
+  "share-open-with",
 ];
 export const SPLIT_FEATURE_KEYS = [
   "chat-files-public", "chat-files-voiceroom",
@@ -629,6 +643,7 @@ export const FEATURE_DEFAULTS = Object.fromEntries(
   FEATURE_KEYS.map((k) => [k,
     k.startsWith("community-") || k === "live-voice-room" || k === "live-blind-cricket" || k === "tool:cash-reader" || k === "public-chat-voice" || k === "chat-attachments" || k === "online-members-list"
       || SPLIT_FEATURE_KEYS.includes(k)
+      || NEW_BUNDLE_FEATURE_KEYS.includes(k)
       ? "off" : "on"]));
 
 export function normalizeFeatureState(value, fallback = "on") {
@@ -700,13 +715,17 @@ export async function getFeatureStatesForClient(env, request) {
  *  the On / Off-coming soon / Hidden state for everyone. When a
  *  feature is Off or Hidden for ordinary members, this decides
  *  whether owner-made update testers may still open it to test.
- *  Default: only Cash Reader is On for testers (it is being
- *  tested while ordinary members see Coming soon); every other
- *  feature is Off for testers until the owner turns it On in
- *  Admin Feature control. Owner/Admin-tag access is unchanged. */
+ *  Default: Cash Reader, the online members list and the new
+ *  2026-12-22 bundle features are On for testers (staged
+ *  testers test the new bundle first while ordinary members
+ *  see Coming soon); every other feature is Off for testers
+ *  until the owner turns it On in Admin Feature control. The
+ *  owner's saved For-testers choice always wins, per feature.
+ *  Owner/Admin-tag access is unchanged. */
 export const FEATURE_TESTER_DEFAULTS = Object.fromEntries(
   FEATURE_KEYS.map((k) => [k, k === "tool:cash-reader"
-    || k === "online-members-list"]));
+    || k === "online-members-list"
+    || NEW_BUNDLE_FEATURE_KEYS.includes(k)]));
 export async function getFeatureTesterAccess(env) {
   const saved = await getJsonSetting(env, "feature_tester_access", {});
   const out = { ...FEATURE_TESTER_DEFAULTS };

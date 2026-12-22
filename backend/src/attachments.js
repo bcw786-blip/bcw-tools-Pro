@@ -187,11 +187,29 @@ export function cleanFileName(raw) {
 
 /** Validate one uploaded file. Returns { kind, mime, name, ext }
  *  or throws a plain error the member can act on. */
-export function validateAttachment(rawName, bytes) {
+export function validateAttachment(rawName, bytes, asDocument = false) {
   const name = cleanFileName(rawName);
   const dot = name.lastIndexOf(".");
   const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
   const type = TYPES[ext];
+  // Owner order 2026-12-22: Document sends ANY file type as a
+  // document/file (video, audio, APK, anything). It is stored
+  // and presented as a document; the recipient downloads it and
+  // the phone asks which app opens it. Unknown kinds get a
+  // neutral mime so nothing auto-opens as something else.
+  if (asDocument) {
+    if (!name) {
+      throw new ApiError(400, "attachment_type_not_allowed",
+        "This file has no name and cannot be sent.");
+    }
+    if (!bytes || !bytes.length) {
+      throw new ApiError(400, "attachment_empty",
+        "The chosen file is empty. Please choose another file.");
+    }
+    return { kind: "document",
+      mime: type ? type[1] : "application/octet-stream",
+      name, ext };
+  }
   if (!name || !type) {
     throw new ApiError(400, "attachment_type_not_allowed",
       "This kind of file cannot be sent here. You can send a "

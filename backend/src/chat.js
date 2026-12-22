@@ -724,7 +724,8 @@ async function readAttachCols(request, env, id, privileged,
     throw new ApiError(400, "message_too_long",
       `Caption is too long. Keep it under ${CHAT_MAX_LENGTH} characters.`);
   }
-  const valid = validateAttachment(fileName, bytes);
+  const valid = validateAttachment(fileName, bytes,
+      request.headers.get("x-bcw-as-document") === "1");
   if (dailyUserId) {
     await assertAndCountAttachDaily(env, dailyUserId,
       bytes.length, privileged);
@@ -945,7 +946,8 @@ export async function publicChatAttachSend(request, env, ctx) {
       throw new ApiError(400, "message_too_long",
         `Caption is too long. Keep it under ${CHAT_MAX_LENGTH} characters.`);
     }
-    const valid = validateAttachment(fileName, bytes);
+    const valid = validateAttachment(fileName, bytes,
+      request.headers.get("x-bcw-as-document") === "1");
     await assertAndCountAttachDaily(env, user.id, bytes.length,
       Boolean(role));
     const stored = await storeAttachment(env, id, bytes, valid.mime);
@@ -1029,6 +1031,45 @@ export async function publicChatPollSend(request, env, ctx) {
       await first(env, "SELECT * FROM polls WHERE id = ?", poll.id),
       user.id),
   }, 201);
+}
+
+/** Admin app: voice audio of one public-chat message.
+ *  (Admin Public Chat Play; route added 2026-12-22 bundle.) */
+export async function adminPublicChatVoiceAudio(request, env,
+    messageId) {
+  await requireChatAdmin(request, env, "read");
+  await ensureChatTables(env);
+  const row = await first(env,
+    `SELECT id, audio_base64, audio_key, audio_mime,
+       audio_duration_ms, audio_size_bytes
+     FROM chat_messages
+     WHERE id = ? AND deleted_at IS NULL
+       AND ((audio_base64 IS NOT NULL AND audio_base64 != '')
+         OR (audio_key IS NOT NULL AND audio_key != ''))`,
+    messageId);
+  if (!row) {
+    throw new ApiError(404, "voice_not_found", "Voice note not found.");
+  }
+  return audioOut(env, row);
+}
+
+/** Admin app: download one public-chat attachment. */
+export async function adminPublicChatAttachDownload(request, env,
+    messageId) {
+  await requireChatAdmin(request, env, "read");
+  await ensureChatTables(env);
+  const row = await first(env,
+    `SELECT attach_kind, attach_name, attach_mime, attach_size,
+       attach_key, attach_base64, contact_name, contact_phone
+     FROM chat_messages
+     WHERE id = ? AND deleted_at IS NULL
+       AND attach_kind != '' AND attach_kind != 'contact'`,
+    messageId);
+  if (!row) {
+    throw new ApiError(404, "attachment_not_found",
+      "This file was not found.");
+  }
+  return attachmentDownload(env, row);
 }
 
 /** Download one public-chat attachment (approved members). */
@@ -1881,7 +1922,8 @@ export async function adminPublicChatAttachSend(request, env, ctx) {
       throw new ApiError(400, "message_too_long",
         `Caption is too long. Keep it under ${CHAT_MAX_LENGTH} characters.`);
     }
-    const valid = validateAttachment(fileName, bytes);
+    const valid = validateAttachment(fileName, bytes,
+      request.headers.get("x-bcw-as-document") === "1");
     await assertAndCountAttachDaily(env, user.id, bytes.length, true);
     const stored = await storeAttachment(env, id, bytes, valid.mime);
     cols = {

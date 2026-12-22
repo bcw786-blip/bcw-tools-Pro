@@ -54,6 +54,7 @@ import {
   assertAttachmentsAllowed, assertAttachSize,
   assertAndCountAttachDaily, validateAttachment, cleanContact,
   storeAttachment, attachmentDownload, attachmentOut,
+  readAttachmentBytes,
   attachmentSummary, deleteAttachmentObject,
   ensureAttachColumns, cleanupOldAttachments,
 } from "./attachments.js";
@@ -1663,7 +1664,8 @@ export async function voiceRoomChatAttachSend(request, env) {
       throw new ApiError(400, "message_too_long",
         "Caption is too long.");
     }
-    const valid = validateAttachment(fileName, bytes);
+    const valid = validateAttachment(fileName, bytes,
+      request.headers.get("x-bcw-as-document") === "1");
     await assertAndCountAttachDaily(env, actor.id, bytes.length,
       privileged);
     const stored = await storeAttachment(env, id, bytes, valid.mime);
@@ -1712,6 +1714,33 @@ export async function voiceRoomChatAttachDownload(request, env,
       "This file was not found.");
   }
   return attachmentDownload(env, row);
+}
+
+/** Play one room-chat audio attachment in place (2026-12-22
+ *  bundle: voice-style Play for audio files in the room). */
+export async function voiceRoomChatAudio(request, env, messageId) {
+  const { actor } = await roomContext(request, env);
+  await assertNotRoomBanned(env, actor);
+  const row = await first(env,
+    `SELECT attach_kind, attach_name, attach_mime, attach_size,
+       attach_key, attach_base64, contact_name, contact_phone
+     FROM voice_room_messages
+     WHERE id = ? AND room_id = ? AND deleted_at IS NULL
+       AND attach_kind = 'audio'`,
+    messageId, VOICE_ROOM_ID);
+  if (!row) {
+    throw new ApiError(404, "voice_not_found",
+      "This audio was not found.");
+  }
+  const bytes = await readAttachmentBytes(env, row);
+  if (!bytes) {
+    throw new ApiError(404, "voice_not_found",
+      "This audio was not found.");
+  }
+  return new Response(bytes, { headers: {
+    "content-type": row.attach_mime || "audio/mpeg",
+    "cache-control": "private, max-age=86400",
+  } });
 }
 
 /** Delete my own room message (admins use the admin endpoint). */

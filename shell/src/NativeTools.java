@@ -4,6 +4,7 @@ import android.app.DatePickerDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.net.Uri;
 import android.content.Intent;
 import android.graphics.Typeface;
 import android.os.Build;
@@ -303,6 +304,26 @@ public final class NativeTools {
                 "Files and media", android.R.drawable.ic_menu_myplaces,
                 new Opener() {
                     public void open(MainActivity a) { FileManager.open(a); }
+                }),
+            new ToolEntry("tool:media-player", "BCW Player",
+                "Audio, video and picture folders, playlists, "
+                    + "Recent and Player Settings",
+                "Files and media", android.R.drawable.ic_media_play,
+                new Opener() {
+                    public void open(MainActivity a) {
+                        PlayerHome.open(a);
+                    }
+                }),
+            new ToolEntry("tool:package-installer",
+                "Package Installer",
+                "Install APK, XAPK, APKS and APKM app files "
+                    + "from this phone",
+                "Files and media",
+                android.R.drawable.ic_menu_add,
+                new Opener() {
+                    public void open(MainActivity a) {
+                        PackageInstaller.open(a);
+                    }
                 }),
             new ToolEntry("tool:calculator", "Calculator",
                 "Labelled calculator with history",

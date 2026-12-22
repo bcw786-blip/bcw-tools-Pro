@@ -44,6 +44,7 @@ public final class DocReader {
         "application/vnd.oasis.opendocument.spreadsheet",
         "application/vnd.oasis.opendocument.presentation",
         "application/epub+zip",
+        "application/x-subrip", "text/vtt",
     };
 
     private static DocParse.Doc doc;
@@ -113,7 +114,10 @@ public final class DocReader {
             + "documents are never sent anywhere. Small Nastaliq "
             + "print can still have mistakes.");
         screen.hint("You can also open a document from your Files app "
-            + "with Open with, or share a document to BCW Tools Pro.");
+            + "with Open with, or share a document to BCW Tools Pro. "
+            + "While reading, Open this text in Notepad puts the "
+            + "page text, or the complete file text, into Notepad "
+            + "as a new note you can edit and save.");
         screen.hint("Choose any pages: type one or more page numbers from anywhere in this book or document, for example 5, 7, 13. This is only an example. If you read the book before and remember something is on this page and something on that page, open those pages together instead of opening them one by one. Next page and Previous page then move only among your chosen pages, like a small book of chosen pages.");
         screen.hint("OCR sounds: a soft sound when a page starts "
             + "reading with OCR, a quiet sound while you wait "
@@ -849,6 +853,57 @@ public final class DocReader {
                     + doc.pages.size() + " pages.");
             }
         });
+        // Extracted text into Notepad (owner order 2026-12-22):
+        // the readable text, never the raw file, so a PDF or Word
+        // file opens in Notepad as clean editable text. Hidden
+        // while Notepad itself is Off/Hidden for this member.
+        if (FeatureStates.isOn(act, "tool:notepad")) {
+            final boolean pageReady = !ocrNeeded.contains(pageNo - 1);
+            screen.button("Open this text in Notepad, page " + pageNo,
+                new Ui.Action() {
+                    public void run() {
+                        if (!pageReady) {
+                            screen.err("This page has not been read "
+                                + "yet. Open it with OCR first, then "
+                                + "its text can go to Notepad.");
+                            return;
+                        }
+                        NativeTools2.openNotepadWithText(act,
+                            notepadTitle(), pageText(currentPage));
+                        act.announceCurrent("Page " + pageNo
+                            + " text opened in Notepad as a new "
+                            + "note. It is not saved until you tap "
+                            + "Save in Notepad.");
+                    }
+                });
+            if (ocrNeeded.isEmpty()) {
+                screen.button("Open complete file text in Notepad, "
+                        + "total " + doc.pages.size() + " pages",
+                    new Ui.Action() {
+                        public void run() {
+                            StringBuilder sb = new StringBuilder();
+                            for (int i = 0; i < doc.pages.size(); i++) {
+                                sb.append("Page ").append(i + 1)
+                                    .append("\n\n");
+                                sb.append(pageText(doc.pages.get(i)))
+                                    .append("\n\n");
+                            }
+                            NativeTools2.openNotepadWithText(act,
+                                notepadTitle(), sb.toString().trim());
+                            act.announceCurrent("Complete file text "
+                                + "opened in Notepad as a new note, "
+                                + "total " + doc.pages.size()
+                                + " pages. It is not saved until you "
+                                + "tap Save in Notepad.");
+                        }
+                    });
+            } else {
+                screen.hint("Open complete file text in Notepad "
+                    + "appears when every page has been read. "
+                    + "Until then, open one ready page at a time "
+                    + "in Notepad.");
+            }
+        }
         if (!ocrNeeded.isEmpty() && !bgStopped) {
             screen.button("Stop background loading", new Ui.Action() {
                 public void run() {
@@ -889,6 +944,14 @@ public final class DocReader {
         lastReaderScreen = screen;
         lastReaderPage = pageNo;
         return screen;
+    }
+
+    /** Note title for text sent to Notepad: file name, no extension. */
+    private static String notepadTitle() {
+        String name = docName == null ? "" : docName.trim();
+        int dot = name.lastIndexOf('.');
+        if (dot > 0) name = name.substring(0, dot).trim();
+        return name.isEmpty() ? "Document text" : name;
     }
 
     private static String pageText(DocParse.Page page) {

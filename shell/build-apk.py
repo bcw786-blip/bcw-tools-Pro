@@ -33,8 +33,8 @@ OUT_DIR = HOME / "workspace/your_files"
 # see no update prompt at all. Version names may drift apart;
 # that is fine and expected.
 VERSIONS = {
-    "public": (60, "2.9.9"),
-    "admin": (60, "2.9.9"),
+    "public": (61, "2.10.0"),
+    "admin": (61, "2.10.0"),
 }
 
 APPS = {
@@ -113,6 +113,36 @@ def assemble_assets(kind, dest):
 VENDOR = SHELL / "vendor"
 TESS_JAR = VENDOR / "tesseract" / "classes.jar"
 ORT_JAR = VENDOR / "onnxruntime" / "classes.jar"
+# Archive libraries inside File Manager only (owner
+# 2026-12-22): Commons Compress (Apache-2.0, 7z/tar/gz/bz2/xz),
+# XZ for Java (public domain), junrar (UnRAR licence, RAR
+# extraction only). Pinned versions + SHA-256 verified below.
+ARCHIVE_JARS = [
+    VENDOR / "archive" / "commons-compress-1.27.1.jar",
+    VENDOR / "archive" / "xz-1.10.jar",
+    VENDOR / "archive" / "junrar-7.5.5.jar",
+    VENDOR / "archive" / "commons-io-2.18.0.jar",
+    VENDOR / "archive" / "commons-lang3-3.17.0.jar",
+    VENDOR / "archive" / "commons-codec-1.17.1.jar",
+]
+ARCHIVE_SHA256 = {
+    "commons-compress-1.27.1.jar":
+        "293d80f54b536b74095dcd7ea3cf0a29bbfc3402519281332495f4420d370d16",
+    "xz-1.10.jar":
+        "95c63c1a55b22dd6453890a419cc1a640f790bbf7d8ae82db1e30aefefb08888",
+    "junrar-7.5.5.jar":
+        "e01b949687e2a5b4c68011c1702aa5d2cc8e6c458656ac2c91658b69cebb1bb3",
+    "commons-io-2.18.0.jar":
+        "f3ca0f8d63c40e23a56d54101c60d5edee136b42d84bfb85bc7963093109cf8b",
+    "commons-lang3-3.17.0.jar":
+        "6ee731df5c8e5a2976a1ca023b6bb320ea8d3539fbe64c8a1d5cb765127c33b4",
+    "commons-codec-1.17.1.jar":
+        "f9f6cb103f2ddc3c99a9d80ada2ae7bf0685111fd6bffccb72033d1da4e6ff23",
+}
+for _jar in ARCHIVE_JARS:
+    _digest = hashlib.sha256(_jar.read_bytes()).hexdigest()
+    if _digest != ARCHIVE_SHA256[_jar.name]:
+        raise SystemExit(f"Archive vendor checksum mismatch: {_jar.name}")
 
 # Live Voice Room WebRTC engine (io.github.webrtc-sdk:android,
 # BSD-3-Clause, the prebuilt libwebrtc used by LiveKit). Pinned
@@ -257,6 +287,68 @@ FIREBASE_ARTIFACTS = (
      "91c77044a50c481636c32d916fd89c9118a72195390452c81065080f957de7ff", False),
 )
 FIREBASE_DIR = VENDOR / "firebase"
+
+# BCW Player own engine (owner 2026-12-22): AndroidX Media3
+# ExoPlayer 1.8.0 (Apache-2.0) extractors/renderers, so
+# containers are detected by content and many more types play
+# than the phone MediaPlayer alone. FFmpeg decoder extension
+# is NOT included: Google does not publish it as an AAR, it
+# must be built from FFmpeg source (LGPL) with the NDK, so
+# codecs the phone itself cannot decode (some AC3/DTS/HEVC
+# variants) may still fail honestly. Pinned + SHA-256.
+MEDIA3_ARTIFACTS = (
+    ("media3-exoplayer-1.8.0.aar", "https://dl.google.com/dl/android/maven2/androidx/media3/media3-exoplayer/1.8.0/media3-exoplayer-1.8.0.aar", "606275b20c57e5991834470457a23576ffd0e92db5bfa2a4562ac1782d2166fb", True),
+    ("media3-common-1.8.0.aar", "https://dl.google.com/dl/android/maven2/androidx/media3/media3-common/1.8.0/media3-common-1.8.0.aar", "001efb6ce0d21965a32c17b9c5be317c07c8722fb680601b19906f64064536b2", False),
+    ("media3-extractor-1.8.0.aar", "https://dl.google.com/dl/android/maven2/androidx/media3/media3-extractor/1.8.0/media3-extractor-1.8.0.aar", "778312cd8a9975debd50c86a20ae4ed7b0770ff43e9b72acfb6664b6ed36d3ae", False),
+    ("media3-decoder-1.8.0.aar", "https://dl.google.com/dl/android/maven2/androidx/media3/media3-decoder/1.8.0/media3-decoder-1.8.0.aar", "ffa96597c2418de39d6b24975c788d3aa4bdab00fb89e6b5b22aef2a49a919e8", False),
+    ("media3-datasource-1.8.0.aar", "https://dl.google.com/dl/android/maven2/androidx/media3/media3-datasource/1.8.0/media3-datasource-1.8.0.aar", "9bb676ab1f259b822b30f00755879c6111d7e88466622f9041d588fc7aeb6915", False),
+    ("media3-container-1.8.0.aar", "https://dl.google.com/dl/android/maven2/androidx/media3/media3-container/1.8.0/media3-container-1.8.0.aar", "3860a15aa5b2a2baf2dcde38c3b638a384a84daf4855ac47867714c9dac0368d", False),
+    ("media3-database-1.8.0.aar", "https://dl.google.com/dl/android/maven2/androidx/media3/media3-database/1.8.0/media3-database-1.8.0.aar", "13bf4ccce6bc9e8ef8e04a62e90fa6c1589b89bee8633f0db9f61ae2c23f6ef6", False),
+    ("exifinterface-1.3.6.aar", "https://dl.google.com/dl/android/maven2/androidx/exifinterface/exifinterface/1.3.6/exifinterface-1.3.6.aar", "1804105e9e05fdd8f760413bad5de498c381aa329f4f9d94c851bc891ac654c6", False),
+    ("guava-33.3.1-android.jar", "https://repo1.maven.org/maven2/com/google/guava/guava/33.3.1-android/guava-33.3.1-android.jar", "2c3e41d1b380f2044d257947a3aa82dabf3ae4b978622745254aa18b6cf89ab0", False),
+    ("annotation-jvm-1.6.0.jar", "https://dl.google.com/dl/android/maven2/androidx/annotation/annotation-jvm/1.6.0/annotation-jvm-1.6.0.jar", "60b10b5ef5769b79570172e015b8159405c92f034ba88b9391a977589c9deb4e", False),
+    ("collection-1.2.0.jar", "https://dl.google.com/dl/android/maven2/androidx/collection/collection/1.2.0/collection-1.2.0.jar", "16d77e8c443fa55fe9a6074d00445d520ca5c9f913cefdbf4828356255214e42", False),
+)
+MEDIA3_DIR = VENDOR / "media3"
+
+def ensure_media3():
+    MEDIA3_DIR.mkdir(parents=True, exist_ok=True)
+    for filename, url, want, _res in MEDIA3_ARTIFACTS:
+        dest = MEDIA3_DIR / filename
+        if dest.is_file() and _sha256(dest) == want:
+            continue
+        print("Downloading Media3 vendor file:", filename)
+        tmp = dest.with_suffix(dest.suffix + ".part")
+        with urllib.request.urlopen(url, timeout=120) as response, \
+                open(tmp, "wb") as out:
+            shutil.copyfileobj(response, out)
+        got = _sha256(tmp)
+        if got != want:
+            tmp.unlink()
+            raise SystemExit(
+                f"Media3 vendor checksum mismatch: {filename}")
+        tmp.replace(dest)
+
+def prepare_media3(work):
+    jars, res_dirs, rules = [], [], []
+    for filename, _url, _sha, include_res in MEDIA3_ARTIFACTS:
+        path = MEDIA3_DIR / filename
+        if filename.endswith(".jar"):
+            jars.append(path)
+            continue
+        extracted = work / "media3" / filename[:-4]
+        extracted.mkdir(parents=True)
+        with zipfile.ZipFile(path) as z:
+            z.extractall(extracted)
+        classes = extracted / "classes.jar"
+        if classes.is_file():
+            jars.append(classes)
+        if include_res and (extracted / "res").is_dir():
+            res_dirs.append(extracted / "res")
+        proguard = extracted / "proguard.txt"
+        if proguard.is_file():
+            rules.append(proguard.read_text())
+    return dict(jars=jars, res_dirs=res_dirs, rules=rules)
 
 def _sha256(path):
     h = hashlib.sha256()
@@ -458,6 +550,7 @@ def build(kind):
     ensure_vendor()
     ensure_webrtc()
     ensure_firebase()
+    ensure_media3()
     cfg = APPS[kind]
     VERSION_CODE, VERSION_NAME = VERSIONS[kind]
     work = Path("/tmp/bcw-shell-build") / kind
@@ -465,12 +558,22 @@ def build(kind):
     work.mkdir(parents=True)
 
     firebase = prepare_firebase(work)
+    media3 = prepare_media3(work)
+    # Guava (Media3) already contains ListenableFuture; the
+    # Firebase listenablefuture-only jar would duplicate it.
+    firebase["jars"] = [j for j in firebase["jars"]
+                        if "listenablefuture" not in j.name]
+    # Firebase already ships a newer annotation-jvm.
+    media3["jars"] = [j for j in media3["jars"]
+                      if "annotation-jvm" not in j.name
+                      and "collection-" not in j.name]
 
     # 1. resources: shell res plus the 3 Firebase AAR resource
     #    sets (messaging, play-services-basement, androidx.core).
     res_zips = []
     for i, res_dir in enumerate([SHELL / "res"]
-                                + firebase["res_dirs"]):
+                                + firebase["res_dirs"]
+                                + media3["res_dirs"]):
         res_zip = work / f"res{i}.zip"
         run([BT / "aapt2", "compile", "--dir", res_dir,
              "-o", res_zip])
@@ -494,7 +597,8 @@ def build(kind):
          "--java", gen_dir,
          "--extra-packages",
          "com.google.firebase.messaging:"
-         "com.google.android.gms.common:androidx.core",
+         "com.google.android.gms.common:androidx.core:"
+         "androidx.media3.exoplayer",
          "--auto-add-overlay", "--no-version-vectors",
          "--min-sdk-version", "24", "--target-sdk-version", "35",
          "--version-code", str(VERSION_CODE), "--version-name", VERSION_NAME,
@@ -531,8 +635,8 @@ def build(kind):
     java_files += sorted(gen_dir.rglob("*.java"))
     classes = work / "classes"; classes.mkdir()
     classpath = ":".join(str(j) for j in
-                         [TESS_JAR, ORT_JAR, WEBRTC_JAR]
-                         + firebase["jars"])
+                         [TESS_JAR, ORT_JAR, WEBRTC_JAR] + ARCHIVE_JARS
+                         + firebase["jars"] + media3["jars"])
     run([JAVA / "javac", "-source", "8", "-target", "8", "-g:none",
          "-bootclasspath", ANDROID_JAR,
          "-cp", classpath,
@@ -549,7 +653,7 @@ def build(kind):
     # Consumer rules shipped inside the Firebase/AndroidX/
     # coroutines artifacts (registrar keeps, Parcelable CREATORs,
     # ServiceLoader names, volatile fields, ...).
-    consumer_rules = "\n".join(firebase["rules"])
+    consumer_rules = "\n".join(firebase["rules"] + media3["rules"])
     rules.write_text(consumer_rules + f"""
 -keep class {pkg}.MainActivity {{ *; }}
 -keep class {pkg}.AdminNotify {{ *; }}
@@ -575,7 +679,8 @@ def build(kind):
     run([JAVA / "java", "-cp", R8_JAR, "com.android.tools.r8.R8", "--release", "--min-api", "24",
          "--lib", ANDROID_JAR, "--pg-conf", rules,
          "--output", dexdir, *class_files, TESS_JAR, ORT_JAR,
-         WEBRTC_JAR, *firebase["jars"]])
+         WEBRTC_JAR, *ARCHIVE_JARS, *firebase["jars"],
+         *media3["jars"]])
 
     # PERMANENT native-name check (voice crash, Dec 2026): the
     # WebRTC native library looks classes up BY NAME at runtime

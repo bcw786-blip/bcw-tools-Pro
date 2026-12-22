@@ -3998,6 +3998,11 @@ public final class PublicScreens {
         // Attach at its left in every chat.
         final EditText compose = Ui.makeField(act, composeLabel,
             Ui.INPUT_MULTILINE);
+        // Add caption behaviour, clear in the box itself:
+        // write here, then Attach sends it as the caption;
+        // no caption = the file keeps its phone name.
+        compose.setHint("Write message, or Add caption "
+            + "then Attach");
         compose.setMinLines(1);
         compose.setMaxLines(4);
         // Reply state (public chat only): a "Replying to ..." line and
@@ -4026,6 +4031,13 @@ public final class PublicScreens {
         final Runnable[] refreshBtn = new Runnable[1];
         refreshBtn[0] = new Runnable() {
             public void run() {
+                // During press-and-hold recording the label
+                // must not change: TalkBack would speak the
+                // Send/edit-box change during the hold.
+                if (voiceHolder[0] != null
+                        && voiceHolder[0].isHoldRecording()) {
+                    return;
+                }
                 String label = "Send message";
                 if (voiceAllowed && voiceHolder[0] != null
                         && compose.getText().toString().trim()
@@ -4431,7 +4443,12 @@ public final class PublicScreens {
                 JSONObject msg = ApiClient.obj(data, "message");
                 if (msg.length() > 0) appendMessages(act, screen,
                     notice, publicRoom, single(msg), false);
-                SentSound.playThenAnnounce(act, screen, "Message sent.");
+                // Sent sound + announcement only; no
+                // persistent Sent line above the edit box.
+                if (act.isCurrent(screen) && act.isForeground()) {
+                    SentSound.play(act);
+                    screen.announce("Message sent.");
+                }
             }
             public void onError(ApiClient.ApiException e) {
                 pending.setText("You: Message not sent: " + text);
@@ -4552,7 +4569,7 @@ public final class PublicScreens {
             + ApiClient.fmtDate(ApiClient.s(m, "createdAt")) + ": ";
         if (VoiceNote.isVoice(m)) {
             String caption = ApiClient.s(m, "body").trim();
-            return base + "Voice note, "
+            return base + "Voice message, "
                 + VoiceNote.durationText(
                     m.optLong("audioDurationMs",
                         m.optLong("durationMs", 0)))
@@ -4873,7 +4890,7 @@ public final class PublicScreens {
                 : (senderLabel.isEmpty() ? "Admin team" : senderLabel);
             final String copyText = voice
                 ? (body.trim().isEmpty()
-                    ? "Voice note, " + VoiceNote.durationText(
+                    ? "Voice message, " + VoiceNote.durationText(
                         m.optLong("audioDurationMs",
                             m.optLong("durationMs", 0)))
                         + " from " + who
@@ -4969,14 +4986,15 @@ public final class PublicScreens {
                 new android.widget.LinearLayout(act);
             block.setOrientation(android.widget.LinearLayout.VERTICAL);
             block.addView(line, bodyLineParams(act));
-            String label = "voice note from " + who + ", "
+            long voiceDurationMs = m.optLong("audioDurationMs",
+                m.optLong("durationMs", 0));
+            String label = "voice message from " + who + ", "
                 + ApiClient.fmtDate(ApiClient.s(m, "createdAt"))
-                + ", " + VoiceNote.durationText(
-                    m.optLong("audioDurationMs",
-                        m.optLong("durationMs", 0)));
+                + ", " + VoiceNote.durationText(voiceDurationMs);
             VoiceNote.addMessageButtons(act, screen, block, label,
                 "/api/chat/admin-thread/messages/"
-                    + ApiClient.enc(messageId) + "/audio");
+                    + ApiClient.enc(messageId) + "/audio",
+                voiceDurationMs, null);
             viewHolder[0] = block;
             return block;
         }
@@ -5033,7 +5051,8 @@ public final class PublicScreens {
                     public void run() {
                         ChatOptions.copy(act, screen,
                             body.trim().isEmpty()
-                                ? "Voice note from " + name : body);
+                                ? "Voice message from " + name
+                                : body);
                     }
                 });
                 if (mine) {
@@ -5141,14 +5160,16 @@ public final class PublicScreens {
                 new android.widget.LinearLayout(act);
             block.setOrientation(android.widget.LinearLayout.VERTICAL);
             block.addView(line, bodyLineParams(act));
+            long voiceDurationMs = m.optLong("audioDurationMs",
+                m.optLong("durationMs", 0));
             VoiceNote.addMessageButtons(act, screen, block,
-                "voice note from " + name + ", "
+                "voice message from "
+                    + (mine ? "You, " + name : name) + ", "
                     + ApiClient.fmtDate(createdAt) + ", "
-                    + VoiceNote.durationText(
-                        m.optLong("audioDurationMs",
-                            m.optLong("durationMs", 0))),
+                    + VoiceNote.durationText(voiceDurationMs),
                 "/api/chat/public/messages/"
                     + ApiClient.enc(messageId) + "/audio",
+                voiceDurationMs,
                 mine ? null : new Runnable() {
                     public void run() {
                         sendReceipt(act, messageId, "played");
