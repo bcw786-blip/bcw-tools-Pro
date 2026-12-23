@@ -2027,7 +2027,15 @@ public final class MediaPlayer {
         updateTransportLabels(st);
         refreshUi(st);
         updateSession(st);
-        startBackground(st);
+        // Notification only for background playback (owner
+        // 2026-12-23): with the setting off, no shade
+        // notification while playing in the player, and none
+        // left behind after Back/stop.
+        if (backgroundOn(st.act)) {
+            startBackground(st);
+        } else {
+            stopBackground(st);
+        }
     }
 
     private static void pausePlaying(State st) {
@@ -2046,7 +2054,11 @@ public final class MediaPlayer {
         updateTransportLabels(st);
         refreshUi(st);
         updateSession(st);
-        updateNotification(st);
+        if (backgroundOn(st.act)) {
+            updateNotification(st);
+        } else {
+            stopBackground(st);
+        }
     }
 
     private static void jump(State st, int direction) {
