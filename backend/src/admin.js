@@ -27,7 +27,7 @@ import { buildSearchText } from "./util.js";
 import {
   resolveCountry, countryFields, countrySearchSql,
 } from "./country.js";
-import { emailStatus, emailDiagnostics, saveBrevoApiKey, saveSenderEmail, sendTestEmail, sendEmail } from "./email.js";
+import { emailStatus, emailDiagnostics, saveGmailAppPassword, saveEmailProvider, saveSenderEmail, saveSenderName, sendTestEmail } from "./email.js";
 import {
   presenceOut, touchAdminPresence, ensurePresenceColumns,
   isOnline, onlineWhere, onlineCutoffs,
@@ -81,7 +81,7 @@ export const PERMISSION_KEYS = [
   // password help requests and generate a one-time temporary
   // password. Default OFF; owner always. Only the Owner may
   // give or take this right (see sanitizePermissions).
-  "passwordHelp",
+  "passwordHelp", "passwordHelpWhatsapp",
   // Account safety (owner order 2026-12-21): unblocking,
   // deleting a member account and approving a Gmail change
   // are separate dangerous rights. All default OFF, owner
@@ -264,6 +264,9 @@ export function sanitizePermissions(input, actor, current) {
       : false;
     out.passwordHelp = current
       ? Boolean(effectivePermissions(current).passwordHelp)
+      : false;
+    out.passwordHelpWhatsapp = current
+      ? Boolean(effectivePermissions(current).passwordHelpWhatsapp)
       : false;
     // Dangerous account rights are Owner-granted only, even
     // if the non-owner manager personally holds one.
@@ -1105,8 +1108,8 @@ const ACTIVITY_TYPES = [
   "community_members_set", "community_mode_changed",
   "feature_states_changed", "allow_vpn_changed",
   "announcement_settings_changed", "extra_controls_changed",
-  "brevo_key_saved",
-  "brevo_sender_saved", "chat_admin_reply", "chat_admin_voice_reply",
+  "email_key_saved",
+  "email_sender_saved", "chat_admin_reply", "chat_admin_voice_reply",
   "chat_message_deleted", "chat_public_cleared", "chat_user_muted",
   "chat_user_unmuted", "chat_thread_message_deleted",
   "chat_thread_cleared", "admin_thread_blocked",
@@ -1183,8 +1186,8 @@ const ACTIVITY_LABELS = {
   allow_vpn_changed: "VPN allowance changed",
   announcement_settings_changed: "Announcement settings changed",
   extra_controls_changed: "Extra controls changed",
-  brevo_key_saved: "Email sending key saved",
-  brevo_sender_saved: "Email sender saved",
+  email_key_saved: "Email sending key saved",
+  email_sender_saved: "Email sender saved",
   chat_admin_reply: "Admin replied to a member",
   chat_admin_voice_reply: "Admin sent a voice reply to a member",
   chat_message_deleted: "Public chat message deleted",
@@ -2239,11 +2242,12 @@ export async function adminSetSettings(request, env, ctx) {
     "featureStates", "feature_states", "featureTesterAccess",
     "extraControls"]
     .some((k) => body[k] !== undefined);
-  const brevoKeyEarly = pick(body, "brevoApiKey", "brevo_api_key");
-  if (typeof brevoKeyEarly === "string" && brevoKeyEarly.trim() &&
-      !hasPermission(actor, "emailSettings")) {
-    throw new ApiError(403, "permission_denied",
-      "You do not have permission for email settings. Ask the owner.");
+  const emailSecretEarly = pick(body, "gmailAppPassword", "gmail_app_password", "brevoApiKey", "brevo_api_key");
+  if ((typeof emailSecretEarly === "string" && emailSecretEarly.trim()
+      || body.emailProvider !== undefined || body.senderEmail !== undefined)
+      && actor.role !== "owner") {
+    throw new ApiError(403, "owner_only",
+      "Only the owner can change email sending settings.");
   }
   if (body.announcement !== undefined) {
     await setSetting(env, "announcement", cleanString(body.announcement, 2000));
@@ -2395,12 +2399,12 @@ export async function adminSetSettings(request, env, ctx) {
           ? v.slice(0, 40) + "..." : v}`).join(", ").slice(0, 400)
         + ` by ${actor.email}`, clientIp(request));
   }
-  // A Brevo key typed in settings is stored encrypted (see email.js).
-  // An empty field must never erase the saved key.
-  const brevoKey = pick(body, "brevoApiKey", "brevo_api_key");
-  if (typeof brevoKey === "string" && brevoKey.trim()) {
-    await saveBrevoApiKey(env, brevoKey);
-    await logSecurityEvent(env, "brevo_key_saved", "", clientIp(request));
+  // Gmail App Password typed in settings is stored encrypted.
+  // An empty field must never erase the saved password.
+  const gmailKey = pick(body, "gmailAppPassword", "gmail_app_password");
+  if (typeof gmailKey === "string" && gmailKey.trim()) {
+    await saveGmailAppPassword(env, gmailKey);
+    await logSecurityEvent(env, "email_key_saved", "", clientIp(request));
   }
   if (body.announcement !== undefined
       || body.announcementTitle !== undefined
@@ -2431,50 +2435,44 @@ export async function adminSetSettings(request, env, ctx) {
   return adminGetSettings(request, env);
 }
 
-// ---------- Email settings (Brevo key saved from BCW Admin) ----------
-// The owner pastes the Brevo API key once in the private BCW Admin app;
-// no Cloudflare dashboard access is needed. The key is stored encrypted
-// in D1 (see email.js), never returned, and an empty field never erases it.
+// ---------- Email settings (Gmail App Password, Owner only) ----------
+// Owner enters the App Password himself in BCW Admin; stored encrypted
+// in D1, never returned, empty field never erases it. Team admins
+// cannot save it even with the emailSettings right.
 
 export async function adminGetEmailSettings(request, env) {
   await requireOwner(request, env);
   const email = await emailStatus(env);
-  return ok({
-    email,
-    message: email.configured
-      ? "Email verification is on. The key is saved. Now send a test email; it will go to your admin email."
-      : "Email is not set up yet. Paste your Brevo API key and tap Save.",
-  });
+  return ok({ email, message: email.configured
+    ? "Gmail email is set up. Codes are sent by the server from " + email.senderEmail + ", even when your phone is off. Now send a test email; it will go to your admin email."
+    : "Email is not set up yet. Create a Gmail App Password, paste it here and tap Save. Codes will then be sent by the server, even when your phone is off." });
 }
 
 export async function adminSaveEmailSettings(request, env) {
   await requireOwner(request, env);
   await rateLimit(env, `admin-email-settings:${clientIp(request)}`, 20, 3600);
   const body = await readBody(request);
-  const brevoKey = pick(body, "brevoApiKey", "brevo_api_key", "apiKey", "key");
+  const provider = pick(body, "emailProvider", "provider");
+  if (typeof provider === "string" && provider.trim()) await saveEmailProvider(env, provider);
   const sender = pick(body, "senderEmail", "sender_email");
-  // Optional owner-chosen sender address; default stays as configured.
-  // Changing it is always the owner's explicit choice, never automatic.
   if (typeof sender === "string" && sender.trim()) {
     await saveSenderEmail(env, sender);
-    await logSecurityEvent(env, "brevo_sender_saved", "", clientIp(request));
+    await logSecurityEvent(env, "email_sender_saved", "", clientIp(request));
   }
-  if (typeof brevoKey !== "string" || !brevoKey.trim()) {
-    // Empty key field: keep whatever is already saved, erase nothing.
+  const senderName = pick(body, "senderName", "sender_name");
+  if (typeof senderName === "string" && senderName.trim()) await saveSenderName(env, senderName);
+  if (body.autoPasswordHelp !== undefined) await setSetting(env, "email_auto_password_help", body.autoPasswordHelp ? "1" : "0");
+  if (body.whatsappButton !== undefined) await setSetting(env, "email_whatsapp_button", body.whatsappButton ? "1" : "0");
+  const key = pick(body, "gmailAppPassword", "gmail_app_password", "appPassword");
+  if (typeof key !== "string" || !key.trim()) {
     const email = await emailStatus(env);
-    return ok({
-      email,
-      message: email.configured
-        ? `Saved. Mail will be sent from ${email.senderEmail}. The saved key was kept.`
-        : "Paste your Brevo API key first, then tap Save.",
-    });
+    return ok({ email, message: email.configured
+      ? `Saved. Mail will be sent from ${email.senderEmail}. The saved App Password was kept.`
+      : "Paste your Gmail App Password first, then tap Save." });
   }
-  const email = await saveBrevoApiKey(env, brevoKey);
-  await logSecurityEvent(env, "brevo_key_saved", "", clientIp(request));
-  return ok({
-    email,
-    message: `The key is saved. Mail will be sent from ${email.senderEmail}. Now send a test email; it will go to your admin email.`,
-  });
+  const email = await saveGmailAppPassword(env, key);
+  await logSecurityEvent(env, "email_key_saved", "", clientIp(request));
+  return ok({ email, message: `The App Password is saved. Mail will be sent from ${email.senderEmail}, even when your phone is off. Now send a test email; it will go to your admin email.` });
 }
 
 export async function adminTestEmail(request, env) {
@@ -2483,19 +2481,12 @@ export async function adminTestEmail(request, env) {
   const body = await readBody(request).catch(() => ({}));
   const to = normalizeEmail(pick(body, "to", "email") || adminEmail(env));
   if (!isValidEmail(to)) throw new ApiError(400, "email_invalid", "Enter a valid email address.");
-  // Test mail only to the Owner's own admin email, never an
-  // arbitrary address (held audit 2026-12-21).
   if (adminEmail(env) && to !== adminEmail(env)) {
-    throw new ApiError(403, "test_email_owner_only",
-      "Test email can only be sent to the owner admin email.");
+    throw new ApiError(403, "test_email_owner_only", "Test email can only be sent to the owner admin email.");
   }
   const result = await sendTestEmail(env, to);
-  // Brevo HTTP 201 = accepted for sending, NOT proof of delivery. Say so,
-  // and point at the delivery check instead of claiming success.
   return ok({ sent: true, accepted: true, to, messageId: result.messageId,
-    brevoStatus: result.brevoStatus,
-    message: `Brevo accepted the test email for ${to}. Accepted is not the same as delivered. ` +
-      "Wait one minute, check the inbox and Spam, then tap Check email delivery to see what Brevo did with it." });
+    message: `Gmail accepted the test email for ${to}. Accepted is not the same as seen in Inbox. Wait one minute, check Inbox and Spam.` });
 }
 
 /** Owner-only: why is email not arriving? (key, sender verification, events) */
@@ -2511,7 +2502,7 @@ export async function adminEmailDiagnostics(request, env) {
       checkedAt: nowIso(),
       senderEmail: diagnostics.senderEmail,
       keySaved: diagnostics.keySaved,
-      keyRestricted: diagnostics.keyRestricted,
+      provider: diagnostics.provider,
       lines: diagnostics.lines,
       nextStep: diagnostics.nextStep,
       recentEmails: (diagnostics.recentEmails || []).slice(0, 20),
@@ -2641,70 +2632,18 @@ export async function isUpdateTester(env, userId) {
   return (await testerIds(env)).includes(String(userId));
 }
 
-// First tester update for a member still on an old public version:
-// that old app's update check does not identify the member, so a
-// testers-only update cannot appear inside it, and a non-admin
-// tester has no Admin install button. The secure route is a
-// message to the tester's own Gmail with BCW's download link plus
-// the in-app notice (see auth.me); after installing that one
-// version, later test updates arrive inside the app by themselves.
-async function emailTesterFirstUpdate(env, user, info) {
-  const version = info?.versionName || "";
-  const link = "https://bcw-tools-pro-api.bcw786.workers.dev"
-    + "/api/app/apk-file?app=public";
-  const text = [
-    "Assalam-o-Alaikum " + (user.name || "") + ",",
-    "",
-    "You are now a BCW update tester. Test version " + version
-      + " of BCW Tools Pro is ready for you.",
-    "",
-    "Your installed app is an older version, so this first test "
-      + "update cannot appear inside it. Please download it from "
-      + "this BCW link:",
-    link,
-    "",
-    "Open the downloaded file and tap Install. If the phone asks, "
-      + "allow installing from your browser. Install it over your "
-      + "present BCW Tools Pro; your account and data stay as they "
-      + "are. After this one install, later test updates will "
-      + "arrive inside the app by themselves.",
-    "",
-    "آپ اب BCW اپڈیٹ ٹیسٹر ہیں۔ ٹیسٹ ورژن " + version
-      + " آپ کے لیے تیار ہے۔ آپ کی موجودہ ایپ پرانا ورژن ہے، اس لیے "
-      + "یہ پہلی ٹیسٹ اپڈیٹ ایپ کے اندر نہیں آ سکتی۔ اوپر دیے گئے "
-      + "BCW لنک سے ڈاؤن لوڈ کریں، ڈاؤن لوڈ شدہ فائل کھول کر Install "
-      + "دبائیں۔ اگر فون پوچھے تو براؤزر سے انسٹال کی اجازت دیں۔ "
-      + "موجودہ BCW Tools Pro کے اوپر ہی انسٹال کریں؛ آپ کا اکاؤنٹ "
-      + "اور ڈیٹا ویسا ہی رہے گا۔ اس ایک انسٹال کے بعد اگلی ٹیسٹ "
-      + "اپڈیٹس ایپ کے اندر خود آئیں گی۔",
-    "",
-    "Blind Communication World",
-  ].join("\n");
-  try {
-    await sendEmail(env, { to: user.email,
-      subject: "BCW test update " + version + " for you",
-      text, html: "<p>" + text.replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;").replace(/\n/g, "<br>") + "</p>" });
-    return { sent: true };
-  } catch (e) {
-    return { sent: false, error: String(e?.message || e).slice(0, 200) };
-  }
-}
+// Tester notice is PUSH ONLY (owner order 2026-12-23). Email must
+// never carry APK/download/install links; that closed Brevo.
 async function notifyAllTesters(env, info) {
   const ids = await testerIds(env);
-  let pushed = 0, emailed = 0;
+  let pushed = 0;
   for (const id of ids.slice(0, 50)) {
     const user = await getUserById(env, id);
-    if (!user || !user.email) continue;
-    try {
-      await notifyTestUpdateToUser(env,
-        { userId: id, version: info?.versionName || "" });
-      pushed++;
-    } catch { /* push is best-effort; email still goes */ }
-    const r = await emailTesterFirstUpdate(env, user, info);
-    if (r.sent) emailed++;
+    if (!user) continue;
+    try { await notifyTestUpdateToUser(env, { userId: id, version: info?.versionName || "" }); pushed++; }
+    catch { /* push is best-effort */ }
   }
-  return { testers: ids.length, pushed, emailed };
+  return { testers: ids.length, pushed, emailed: 0 };
 }
 
 export async function adminListTesters(request, env, url) {
@@ -2755,7 +2694,7 @@ export async function adminSetTester(request, env) {
     if (info.stage === "testers") {
       push = await notifyTestUpdateToUser(env,
         { userId, version: info.versionName || "" });
-      email = await emailTesterFirstUpdate(env, user, info);
+      email = null; // push only; never email download links
     }
   }
   return ok({ userId, isTester: make, name: user.name || "", push, email,

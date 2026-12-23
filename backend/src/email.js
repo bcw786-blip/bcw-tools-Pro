@@ -1,398 +1,164 @@
-// Email sending through Brevo, server-side, so codes reach users even when
-// the admin's phone is off.
-//
-// The Brevo API key is set by the logged-in admin inside the private
-// BCW Admin app (Email Settings) and stored in D1 ONLY as AES-GCM
-// ciphertext: the encryption key is derived from the CODE_PEPPER Worker
-// secret via HKDF, so the plaintext key is never stored, logged or
-// returned by any endpoint. The owner therefore never needs the
-// Cloudflare dashboard to paste the key. A BREVO_API_KEY Worker secret,
-// if one is ever set, is used as a fallback when no key is saved in D1.
-// Sender name is always "BCW". The sender address is BREVO_SENDER_EMAIL
-// (falling back to ADMIN_EMAIL) and must be a verified sender/domain in Brevo.
+// Email sending server-side, so codes reach users even when the
+// owner's phone is off. Provider: Gmail SMTP (owner order 2026-12-23,
+// after Brevo's final refusal). The Gmail App Password is entered by
+// the Owner himself in BCW Admin and stored in D1 ONLY as AES-GCM
+// ciphertext (key derived from CODE_PEPPER via HKDF); it is never
+// returned, logged, or sent anywhere except Gmail's SMTP login.
+// Brevo is never used and never a fallback. Email carries ONLY
+// registration/password codes and the owner's test mail: never APK,
+// download or install links (that is what closed the Brevo account).
+// Registry is extensible: add Resend here later once a domain exists.
 import { ApiError } from "./util.js";
 import { getSetting, setSetting } from "./db.js";
 
-const BREVO_KEY_SETTING = "brevo_api_key_encrypted";
+export const EMAIL_PROVIDERS = [
+  { id: "gmail", label: "Gmail (bcw786@gmail.com)", available: true },
+  { id: "resend", label: "Resend (needs own domain, later)", available: false },
+];
+const PROVIDER_SETTING = "email_provider";
+const GMAIL_KEY_SETTING = "gmail_app_password_encrypted";
+const SENDER_SETTING = "email_sender_email";
+const SENDER_NAME_SETTING = "email_sender_name";
+const LOG_SETTING = "email_recent_log";
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
-
-function bytesToBase64(bytes) {
-  let binary = "";
-  for (const b of bytes) binary += String.fromCharCode(b);
-  return btoa(binary);
-}
-function base64ToBytes(base64) {
-  const binary = atob(base64);
-  return Uint8Array.from(binary, (c) => c.charCodeAt(0));
-}
+const b64 = (bytes) => { let b=""; for (const x of bytes) b+=String.fromCharCode(x); return btoa(b); };
+const unb64 = (v) => Uint8Array.from(atob(v), c => c.charCodeAt(0));
+export const maskSubject = (v) => String(v||"").replace(/:\s*\d{4,8}\b/g, ": ******").replace(/\b\d{6}\b/g, "******");
 
 async function encryptionKey(env) {
-  if (!env.CODE_PEPPER) {
-    throw new ApiError(503, "email_key_storage_not_configured",
-      "Email key storage is not configured on the server yet.");
-  }
-  const material = await crypto.subtle.importKey(
-    "raw", encoder.encode(String(env.CODE_PEPPER)), "HKDF", false, ["deriveKey"]);
-  return crypto.subtle.deriveKey(
-    {
-      name: "HKDF", hash: "SHA-256",
-      salt: encoder.encode("bcw-tools-pro"),
-      info: encoder.encode("brevo-api-key-encryption-v1"),
-    },
-    material,
-    { name: "AES-GCM", length: 256 },
-    false,
-    ["encrypt", "decrypt"],
-  );
+  if (!env.CODE_PEPPER) throw new ApiError(503, "email_key_storage_not_configured", "Email key storage is not configured on the server yet.");
+  const material = await crypto.subtle.importKey("raw", encoder.encode(String(env.CODE_PEPPER)), "HKDF", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey({ name:"HKDF", hash:"SHA-256", salt:encoder.encode("bcw-tools-pro"), info:encoder.encode("email-secret-encryption-v2") }, material, { name:"AES-GCM", length:256 }, false, ["encrypt","decrypt"]);
 }
-
-/** Encrypt and store the Brevo key. Plaintext is never persisted or logged. */
-export async function saveBrevoApiKey(env, apiKey) {
-  const key = String(apiKey || "").trim();
-  if (!/^xkeysib-[A-Za-z0-9_-]{16,}$/.test(key)) {
-    throw new ApiError(400, "brevo_key_invalid",
-      "That does not look like a Brevo API key. Paste the full key from Brevo and try again.");
-  }
+async function saveSecret(env, setting, value) {
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const ciphertext = await crypto.subtle.encrypt(
-    { name: "AES-GCM", iv }, await encryptionKey(env), encoder.encode(key));
-  await setSetting(env, BREVO_KEY_SETTING, JSON.stringify({
-    v: 1, alg: "AES-GCM",
-    iv: bytesToBase64(iv),
-    data: bytesToBase64(new Uint8Array(ciphertext)),
-  }));
+  const data = await crypto.subtle.encrypt({name:"AES-GCM",iv}, await encryptionKey(env), encoder.encode(value));
+  await setSetting(env, setting, JSON.stringify({v:2,alg:"AES-GCM",iv:b64(iv),data:b64(new Uint8Array(data))}));
+}
+async function readSecret(env, setting) {
+  const raw = await getSetting(env, setting, null).catch(()=>null);
+  if (!raw) return "";
+  try { const s=JSON.parse(raw); return decoder.decode(await crypto.subtle.decrypt({name:"AES-GCM",iv:unb64(s.iv)}, await encryptionKey(env), unb64(s.data))); }
+  catch { console.error("email_secret_decrypt_failed"); return ""; }
+}
+export async function saveGmailAppPassword(env, value) {
+  const key = String(value||"").replace(/\s+/g,"");
+  if (!/^[A-Za-z0-9]{16}$/.test(key)) throw new ApiError(400,"gmail_app_password_invalid","That does not look like a Gmail App Password. It is 16 letters. Create it at https://myaccount.google.com/apppasswords and paste it here.");
+  await saveSecret(env, GMAIL_KEY_SETTING, key);
   return emailStatus(env);
 }
-
-async function storedBrevoApiKey(env) {
-  const raw = await getSetting(env, BREVO_KEY_SETTING, null);
-  if (!raw) return "";
-  try {
-    const stored = JSON.parse(raw);
-    const plaintext = await crypto.subtle.decrypt(
-      { name: "AES-GCM", iv: base64ToBytes(stored.iv) },
-      await encryptionKey(env),
-      base64ToBytes(stored.data),
-    );
-    return decoder.decode(plaintext);
-  } catch {
-    // Never log the stored value or any key material.
-    console.error("brevo_key_decrypt_failed");
-    return "";
-  }
+export async function saveEmailProvider(env, provider) {
+  const id = String(provider||"").trim().toLowerCase();
+  const found = EMAIL_PROVIDERS.find(p=>p.id===id);
+  if (!found) throw new ApiError(400,"email_provider_invalid","Choose a known email provider.");
+  if (!found.available) throw new ApiError(400,"email_provider_unavailable", found.label+" is not available yet. Gmail is the working choice now.");
+  await setSetting(env, PROVIDER_SETTING, id);
+  return emailStatus(env);
 }
-
-/** DB-stored key first; BREVO_API_KEY Worker secret as fallback. */
-async function resolveBrevoApiKey(env) {
-  const stored = await storedBrevoApiKey(env).catch(() => "");
-  if (stored) return { key: stored, source: "admin_app" };
-  if (env.BREVO_API_KEY) return { key: env.BREVO_API_KEY, source: "worker_secret" };
-  return { key: "", source: "" };
-}
-
-const SENDER_SETTING = "brevo_sender_email";
-
-/** Owner-chosen sender (Email Settings), else the configured default. */
 export async function senderEmail(env) {
-  const saved = await getSetting(env, SENDER_SETTING, null).catch(() => null);
-  return String(saved || env.BREVO_SENDER_EMAIL || env.ADMIN_EMAIL || "").trim().toLowerCase();
+  const saved = await getSetting(env, SENDER_SETTING, null).catch(()=>null)
+    || await getSetting(env, "brevo_sender_email", null).catch(()=>null);
+  return String(saved || env.ADMIN_EMAIL || "bcw786@gmail.com").trim().toLowerCase();
 }
-
-/** Owner-only: change which address mail is sent FROM. Never automatic. */
 export async function saveSenderEmail(env, email) {
-  const value = String(email || "").trim().toLowerCase();
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) {
-    throw new ApiError(400, "sender_email_invalid",
-      "Enter a valid sender email address.");
-  }
+  const value = String(email||"").trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) throw new ApiError(400,"sender_email_invalid","Enter a valid sender email address.");
   await setSetting(env, SENDER_SETTING, value);
   return emailStatus(env);
 }
-
+export async function saveSenderName(env, name) {
+  const value = String(name||"").trim().slice(0,60) || "BCW Tools Pro";
+  await setSetting(env, SENDER_NAME_SETTING, value);
+  return emailStatus(env);
+}
 export async function emailStatus(env) {
-  const { key, source } = await resolveBrevoApiKey(env);
-  return {
-    configured: Boolean(key),
-    provider: "brevo",
-    // Where the key came from ("admin_app" = saved in BCW Admin). The key
-    // itself is never included.
-    keySource: source,
-    senderName: "BCW",
-    senderEmail: await senderEmail(env),
-  };
+  const provider = String(await getSetting(env, PROVIDER_SETTING, "gmail").catch(()=>"gmail") || "gmail");
+  const key = provider==="gmail" ? await readSecret(env, GMAIL_KEY_SETTING) : "";
+  const senderName = String(await getSetting(env, SENDER_NAME_SETTING, "BCW Tools Pro").catch(()=>"BCW Tools Pro") || "BCW Tools Pro");
+  const autoPasswordHelp = String(await getSetting(env,"email_auto_password_help","1").catch(()=>"1")) !== "0";
+  const whatsappButton = String(await getSetting(env,"email_whatsapp_button","1").catch(()=>"1")) !== "0";
+  return { configured: Boolean(key), provider, providers: EMAIL_PROVIDERS, autoPasswordHelp, whatsappButton,
+    keySource: key ? "admin_app" : "", senderName, senderEmail: await senderEmail(env) };
 }
-
-/** One Brevo API call. Returns status + parsed body; never throws on HTTP errors. */
-async function brevoRequest(key, path, { method = "GET", body } = {}) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 10_000);
+async function logEmail(env, to, subject, statusLabel) {
   try {
-    const response = await fetch(`https://api.brevo.com/v3${path}`, {
-      method,
-      signal: controller.signal,
-      headers: {
-        "content-type": "application/json",
-        accept: "application/json",
-        "api-key": key,
-      },
-      body: body ? JSON.stringify(body) : undefined,
-    });
-    const data = await response.json().catch(() => ({}));
-    return { status: response.status, ok: response.ok, data };
-  } catch {
-    return { status: 0, ok: false, data: {}, networkError: true };
-  } finally {
-    clearTimeout(timer);
-  }
+    const raw = await getSetting(env, LOG_SETTING, "[]").catch(()=>"[]");
+    let list=[]; try{list=JSON.parse(raw)||[]}catch{}
+    list.unshift({recipient:to, subject:maskSubject(subject), status:statusLabel, statusLabel,
+      date:new Date().toISOString(),
+      timePkt:new Intl.DateTimeFormat("en-GB",{timeZone:"Asia/Karachi",day:"numeric",month:"short",year:"numeric",hour:"numeric",minute:"2-digit",hour12:true}).format(new Date())+" PKT"});
+    await setSetting(env, LOG_SETTING, JSON.stringify(list.slice(0,20)));
+  } catch {}
 }
-
-/** Brevo's own error wording, trimmed and with anything key-like removed. */
-function brevoErrorDetail(data) {
-  const code = String((data && data.code) || "").slice(0, 60);
-  const message = String((data && data.message) || "")
-    .replace(/xkeysib-[A-Za-z0-9_-]+/g, "[key]")
-    .slice(0, 300);
-  if (code && message) return `${code}: ${message}`;
-  return message || code || "";
+function mime({fromName,from,to,subject,text,html}) {
+  const boundary="bcw-"+crypto.randomUUID();
+  const clean=(v)=>String(v||"").replace(/[\r\n]+/g," ").trim();
+  const body=[`From: ${clean(fromName)} <${from}>`,`To: <${to}>`,`Reply-To: <${from}>`,
+    `Subject: ${clean(subject)}`,`Date: ${new Date().toUTCString()}`,
+    `Message-ID: <${crypto.randomUUID()}@bcw786.gmail.com>`,"MIME-Version: 1.0",
+    `Content-Type: multipart/alternative; boundary="${boundary}"`,"",
+    `--${boundary}`,'Content-Type: text/plain; charset="UTF-8"',"Content-Transfer-Encoding: 8bit","",text||"",
+    `--${boundary}`,'Content-Type: text/html; charset="UTF-8"',"Content-Transfer-Encoding: 8bit","",html||text||"",
+    `--${boundary}--`,""].join("\r\n");
+  return body.replace(/\r\n\./g,"\r\n..");
 }
-
-export async function sendEmail(env, { to, subject, text, html }) {
-  const status = await emailStatus(env);
-  const { key } = await resolveBrevoApiKey(env);
-  if (!key) {
-    throw new ApiError(
-      503, "email_not_configured",
-      "Email sending is not set up yet. Please contact the BCW admin team.",
-    );
-  }
-  if (!status.senderEmail) {
-    throw new ApiError(
-      503, "email_not_configured",
-      "Email sending is not set up yet. Please contact the BCW admin team.",
-    );
-  }
-
-  const { status: httpStatus, ok, data, networkError } = await brevoRequest(
-    key, "/smtp/email", {
-      method: "POST",
-      body: {
-        sender: { name: "BCW Tools Pro", email: status.senderEmail },
-        replyTo: { name: "BCW Tools Pro", email: status.senderEmail },
-        to: [{ email: to }],
-        subject,
-        textContent: text,
-        htmlContent: html,
-      },
-    });
-
-  if (networkError) {
-    throw new ApiError(502, "email_send_failed",
-      "Email could not be sent right now. Please try again in a few minutes.");
-  }
-  if (!ok) {
-    // Report Brevo's actual refusal (code + message) so the owner can act
-    // on it, e.g. an unverified sender. The API key is never included.
-    const detail = brevoErrorDetail(data);
-    console.error("brevo_send_failed", httpStatus, detail);
-    throw new ApiError(502, "email_send_failed",
-      `The email could not be sent (error ${httpStatus}). ` +
-      "Open Email settings and tap Check email delivery for the reason.",
-      { brevoStatus: httpStatus, brevoError: detail });
-  }
-  // HTTP 201 from Brevo means ACCEPTED for sending, not delivered.
-  return { ok: true, accepted: true, brevoStatus: httpStatus, messageId: data.messageId || null };
+async function gmailSend(env, status, {to,subject,text,html}) {
+  const password = await readSecret(env, GMAIL_KEY_SETTING);
+  if (!password) throw new ApiError(503,"email_not_configured","Email sending is not set up yet. The owner must save the Gmail App Password in BCW Admin Email settings.");
+  const { connect } = await import("cloudflare:sockets");
+  const socket = connect({hostname:"smtp.gmail.com",port:465},{secureTransport:"on",allowHalfOpen:false});
+  const writer = socket.writable.getWriter();
+  const reader = socket.readable.getReader();
+  let buf="";
+  const readReply = async () => {
+    const deadline=Date.now()+15000;
+    while (Date.now()<deadline) {
+      const lines=buf.split("\r\n");
+      for (let i=0;i<lines.length-1;i++) if (/^\d{3} /.test(lines[i])) { const line=lines[i]; buf=lines.slice(i+1).join("\r\n"); return line; }
+      const {value,done}=await reader.read();
+      if (done) break;
+      buf+=decoder.decode(value,{stream:true});
+    }
+    throw new Error("smtp_timeout");
+  };
+  const cmd=async(line,expect)=>{ if(line!==null) await writer.write(encoder.encode(line+"\r\n")); const r=await readReply(); if(!expect.includes(r.slice(0,3))) throw new Error("smtp_"+r.slice(0,3)); return r; };
+  try {
+    await cmd(null,["220"]);
+    await cmd("EHLO bcw-tools-pro",["250"]);
+    await cmd("AUTH LOGIN",["334"]);
+    await cmd(btoa(status.senderEmail),["334"]);
+    await cmd(btoa(password),["235"]);
+    await cmd(`MAIL FROM:<${status.senderEmail}>`,["250"]);
+    await cmd(`RCPT TO:<${to}>`,["250","251"]);
+    await cmd("DATA",["354"]);
+    await writer.write(encoder.encode(mime({fromName:status.senderName,from:status.senderEmail,to,subject,text,html})+"\r\n.\r\n"));
+    const done=await readReply();
+    if(!done.startsWith("250")) throw new Error("smtp_"+done.slice(0,3));
+    try{await cmd("QUIT",["221"])}catch{}
+    return {ok:true,accepted:true,provider:"gmail",messageId:null};
+  } catch(e) {
+    const code=String(e&&e.message||"");
+    console.error("gmail_send_failed", code.slice(0,40));
+    if (code==="smtp_535"||code==="smtp_534") throw new ApiError(502,"email_send_failed","Gmail did not accept the App Password. Make a new App Password at https://myaccount.google.com/apppasswords , save it in Email settings, then send a test email again.");
+    throw new ApiError(502,"email_send_failed","Email could not be sent right now. Open Email settings and tap Check email delivery.");
+  } finally { try{writer.releaseLock()}catch{} try{reader.releaseLock()}catch{} try{await socket.close()}catch{} }
 }
-
-/**
- * Owner-only delivery diagnostics using the saved Brevo key. Answers, in
- * plain words: is a key saved, does Brevo accept it, is the sender address
- * verified/active in Brevo, and what happened to recent emails to the
- * admin address (delivered / blocked / bounced / spam / only requested).
- * The key itself is never returned.
- */
+export async function sendEmail(env, {to,subject,text,html}) {
+  const status=await emailStatus(env);
+  if (status.provider!=="gmail") throw new ApiError(503,"email_not_configured","Email provider is not ready yet.");
+  try { const r=await gmailSend(env,status,{to,subject,text,html}); await logEmail(env,to,subject,"Accepted by Gmail"); return r; }
+  catch(e){ await logEmail(env,to,subject,"Failed"); throw e; }
+}
 export async function emailDiagnostics(env) {
-  const status = await emailStatus(env);
-  const { key } = await resolveBrevoApiKey(env);
-  const lines = [];
-  const result = {
-    keySaved: Boolean(key),
-    keySource: status.keySource,
-    senderEmail: status.senderEmail,
-    brevoReachable: false,
-    accountOk: false,
-    // The owner was instructed to create a RESTRICTED Brevo key (Transactional
-    // email only). Such a key correctly gets HTTP 403 permission_denied on
-    // /account, /senders etc. That is the safe, expected setup — NOT a wrong
-    // or expired key — and diagnostics must say so, never advise a new key.
-    keyRestricted: false,
-    senderCheckable: false,
-    senderFound: false,
-    senderActive: false,
-    senders: [],
-    recentEvents: [],
-    lines,
-    nextStep: "",
-  };
-  if (!key) {
-    lines.push("No Brevo API key is saved yet.");
-    result.nextStep = "Paste your Brevo API key above and tap Save.";
-    return result;
-  }
-  lines.push("Brevo API key is saved.");
-
-  const adminEmail = (env.ADMIN_EMAIL || status.senderEmail || "").toLowerCase();
-  const isRestricted = (r) =>
-    r.status === 403 &&
-    String((r.data && r.data.code) || "").toLowerCase().includes("permission_denied");
-  const [account, senders, events, emails] = await Promise.all([
-    brevoRequest(key, "/account"),
-    brevoRequest(key, "/senders"),
-    brevoRequest(key,
-      `/smtp/statistics/events?limit=50&days=7`),
-    brevoRequest(key,
-      `/smtp/emails?limit=50&days=7`),
-  ]);
-
-  result.brevoReachable = [account, senders, events, emails].some((r) => r.status !== 0);
-  if (!result.brevoReachable) {
-    lines.push("The server could not reach Brevo right now.");
-    result.nextStep = "Check again in a few minutes.";
-    return result;
-  }
-  if (account.ok) {
-    result.accountOk = true;
-    const plans = Array.isArray(account.data.plan) ? account.data.plan : [];
-    const planText = plans.map((p) => `${p.type || "plan"}${p.credits !== undefined ? `, ${p.credits} credits left` : ""}`).join("; ");
-    lines.push(`Brevo account is reachable and the key works${planText ? ` (${planText})` : ""}.`);
-  } else if (isRestricted(account)) {
-    result.keyRestricted = true;
-    lines.push("Key is saved and restricted to sending only. That is correct and safe; you do not need a new key.");
-  } else if (account.status === 401) {
-    const detail = brevoErrorDetail(account.data);
-    lines.push(`Brevo did not accept the saved API key (HTTP 401)${detail ? `: ${detail}` : ""}.`);
-    result.nextStep = "The key may be wrong, expired or deleted. Generate a new API key in Brevo, paste it above and tap Save.";
-    return result;
-  } else {
-    lines.push(`Brevo account details could not be read (HTTP ${account.status}). This alone does not mean the key is wrong.`);
-  }
-
-  const senderList = senders.ok && Array.isArray(senders.data.senders) ? senders.data.senders : [];
-  result.senders = senderList.map((s) => ({
-    name: String(s.name || ""), email: String(s.email || ""), active: Boolean(s.active),
-  }));
-  const mine = result.senders.find(
-    (s) => s.email.toLowerCase() === String(status.senderEmail).toLowerCase());
-  result.senderFound = Boolean(mine);
-  result.senderActive = Boolean(mine && mine.active);
-  result.senderCheckable = senders.ok;
-  if (!senders.ok && isRestricted(senders)) {
-    result.keyRestricted = true;
-    lines.push(`Sender: ${status.senderEmail}. Its verification cannot be checked with this restricted key; that is expected.`);
-  } else if (!senders.ok) {
-    lines.push(`Could not read the sender list from Brevo (HTTP ${senders.status}).`);
-  } else if (!mine) {
-    lines.push(`Sender ${status.senderEmail} is NOT in Brevo's sender list, so it is not verified. Brevo can accept an email and then not deliver it for this reason.`);
-  } else if (!mine.active) {
-    lines.push(`Sender ${status.senderEmail} is in Brevo but NOT active yet. Its verification is still pending.`);
-  } else {
-    lines.push(`Sender ${status.senderEmail} is verified and active in Brevo.`);
-  }
-
-  const STATUS_LABELS = {
-    delivered: "Delivered", opened: "Opened", clicks: "Opened",
-    requests: "Accepted by Brevo, not delivered yet",
-    accepted: "Accepted by Brevo, not delivered yet",
-    blocked: "Blocked", hardBounces: "Bounced (address refused)",
-    softBounces: "Bounced (temporary)", spam: "Marked as spam",
-    invalid: "Invalid address", error: "Error", deferred: "Delayed",
-    unsubscribed: "Unsubscribed",
-  };
-  const STATUS_RANK = { spam: 9, blocked: 8, hardBounces: 8, invalid: 8,
-    error: 7, softBounces: 6, opened: 5, clicks: 5, delivered: 4,
-    deferred: 3, requests: 2, accepted: 2, unsubscribed: 1 };
-  const pktTime = (iso) => {
-    const d = new Date(iso);
-    if (isNaN(d)) return String(iso || "");
-    return new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Karachi",
-      day: "numeric", month: "short", year: "numeric",
-      hour: "numeric", minute: "2-digit", hour12: true }).format(d) + " PKT";
-  };
-  const rawEvents = [];
-  if (events.ok && Array.isArray(events.data.events)) {
-    for (const e of events.data.events) rawEvents.push({
-      recipient: String(e.email || ""), date: String(e.date || ""),
-      event: String(e.event || ""), subject: String(e.subject || ""),
-      reason: String(e.reason || "").slice(0, 200),
-      messageId: String(e.messageId || e["message-id"] || ""),
-    });
-  }
-  if (!rawEvents.length && emails.ok && Array.isArray(emails.data.transactionalEmails)) {
-    for (const e of emails.data.transactionalEmails) rawEvents.push({
-      recipient: String(e.email || ""), date: String(e.date || ""),
-      event: "accepted", subject: String(e.subject || ""), reason: "",
-      messageId: String(e.messageId || ""),
-    });
-  }
-  // One entry per email: group its events (accepted -> delivered -> opened),
-  // keep the most final status and the latest time.
-  const grouped = new Map();
-  for (const e of rawEvents) {
-    const hour = e.date.slice(0, 13);
-    const key = e.messageId || `${e.recipient}|${e.subject}|${hour}`;
-    const prev = grouped.get(key);
-    if (!prev) { grouped.set(key, { ...e }); continue; }
-    if ((STATUS_RANK[e.event] || 0) >= (STATUS_RANK[prev.event] || 0)) {
-      prev.event = e.event; if (e.reason) prev.reason = e.reason;
-    }
-    if (e.date > prev.date) prev.date = e.date;
-  }
-  result.recentEmails = [...grouped.values()]
-    .sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 20)
-    .map((e) => ({ recipient: e.recipient, subject: e.subject,
-      status: e.event, statusLabel: STATUS_LABELS[e.event] || e.event || "Unknown",
-      date: e.date, timePkt: pktTime(e.date), reason: e.reason }));
-  result.recentEvents = result.recentEmails;
-  if (!events.ok && !result.recentEmails.length) {
-    if (isRestricted(events)) {
-      result.keyRestricted = true;
-      lines.push("Recent delivery results cannot be read with this restricted key.");
-    } else {
-      lines.push(`Could not read recent email events from Brevo (HTTP ${events.status}).`);
-    }
-  } else if (!result.recentEmails.length) {
-    lines.push("Brevo has no email events in the last 7 days.");
-  }
-
-  const latest = result.recentEmails[0];
-  if (result.senderCheckable && (!result.senderFound || !result.senderActive)) {
-    result.nextStep =
-      `Sender verification is one-time only, not every time. Verify the sender once in Brevo: open https://app.brevo.com/settings/senders , ` +
-      `add ${status.senderEmail} as a sender if it is not there, then open the ` +
-      `verification email Brevo sends to that Gmail inbox (check Spam too) and ` +
-      `tap its confirmation link. Then come back here and tap Check email delivery again.`;
-  } else if (latest && ["blocked", "hardBounces", "softBounces", "spam", "invalid", "error"].includes(latest.status)) {
-    result.nextStep =
-      `Latest email to ${latest.recipient}: ${latest.statusLabel}${latest.reason ? ` (${latest.reason})` : ""}. ` +
-      "Ask that person to check Spam and mark BCW mail as not spam, then send a new code.";
-  } else if (latest && ["delivered", "opened", "clicks"].includes(latest.status)) {
-    result.nextStep =
-      "Latest email was delivered. If the person cannot see it, ask them to check Spam, Promotions and All Mail, and search for BCW.";
-  } else if (latest && ["requests", "accepted"].includes(latest.status)) {
-    result.nextStep =
-      "Brevo accepted the latest email but has not delivered it yet. Wait a few minutes, then check again. If it stays like this, the Brevo account may still need activation for sending.";
-  } else if (!result.senderCheckable) {
-    result.nextStep =
-      `Do not make a new key. First check Gmail Spam, Promotions and All Mail for BCW test email. ` +
-      `If it is not there, the likely reason is the sender is not verified in Brevo yet. ` +
-      `Verification is one-time only: open https://app.brevo.com/settings/senders and confirm ` +
-      `${status.senderEmail} is listed as a sender and active; if Brevo sent a ` +
-      `verification email to that Gmail inbox, tap its confirmation link once, ` +
-      `and all future mail will work. Then send a test email again.`;
-  } else {
-    result.nextStep = "Send a test email, wait one minute, then tap Check email delivery again.";
-  }
-  return result;
+  const status=await emailStatus(env);
+  let recent=[]; try{recent=JSON.parse(await getSetting(env,LOG_SETTING,"[]")||"[]")}catch{}
+  recent=(Array.isArray(recent)?recent:[]).slice(0,20).map(e=>({...e,subject:maskSubject(e.subject)}));
+  const lines=[status.configured?"Gmail App Password is saved. Codes are sent by the server from "+status.senderEmail+", even when your phone is off.":"No Gmail App Password is saved yet. Codes cannot be sent until you save it.",
+    "Email is only for registration codes, password help and your test email. App download links are never sent by email."];
+  return {keySaved:status.configured,keySource:status.keySource,senderEmail:status.senderEmail,
+    provider:status.provider,recentEmails:recent,recentEvents:recent,lines,
+    nextStep:status.configured?"Send a test email, wait one minute, and check Inbox and Spam. Accepted by Gmail is not the same as seen in Inbox.":"Turn on 2-Step Verification, create an App Password at https://myaccount.google.com/apppasswords , paste it above and tap Save."};
 }
 
 function codeEmail({ heading, intro, code, expiry = "15 minutes" }) {
@@ -465,7 +231,7 @@ function escapeHtml(value) {
 /**
  * Alert the owner (ADMIN_EMAIL) that a verified user is now waiting for
  * approval. NOT CALLED anywhere: the owner declined approval-
- * notification email (2026-12-17) to save Brevo quota, so new
+ * notification email (2026-12-17) to save email quota, so new
  * registrations send the owner no mail. Kept unused in case he asks
  * for it back; do not re-wire it without his explicit OK.
  */
@@ -497,6 +263,14 @@ export function sendOwnerApprovalAlert(env, user) {
   });
 }
 
+export function sendTemporaryPassword(env, to, temp) {
+  const text = "Assalam-o-Alaikum,\n\nYour BCW Tools Pro temporary password is: " + temp
+    + "\n\nLog in with it within 24 hours. You must set a new password before your account opens. "
+    + "It works only once. If you did not ask for password help, ignore this email and tell the Admin team.\n\n"
+    + "آپ کا عارضی پاس ورڈ اوپر دیا گیا ہے۔ 24 گھنٹے کے اندر اس سے لاگ ان کریں، پھر نیا پاس ورڈ بنائیں۔\n\nBCW";
+  return sendEmail(env, { to, subject: "BCW Tools Pro temporary password", text,
+    html: "<div style=\"font-family:Arial,sans-serif;font-size:18px;line-height:1.5\"><h1 style=\"font-size:22px\">BCW Tools Pro temporary password</h1><p>Your temporary password is:</p><p style=\"font-size:32px;font-weight:bold;letter-spacing:3px\">" + temp + "</p><p>Log in within 24 hours and set a new password. It works only once.</p><p>BCW</p></div>" });
+}
 export function sendTestEmail(env, to) {
   return sendEmail(env, {
     to,

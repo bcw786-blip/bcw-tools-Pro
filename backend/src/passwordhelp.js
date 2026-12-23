@@ -12,7 +12,7 @@
 // owner. Old sessions are revoked when the new password is set.
 import {
   ApiError, ok, readBody, normalizeEmail, normalizeWhatsapp,
-  cleanString, pick, nowIso, addMinutesIso, hashPassword,
+  cleanString, pick, nowIso, correctWhatsapp, addMinutesIso, hashPassword,
   verifyPassword, validatePassword, clientIp, sha256Hex,
 } from "./util.js";
 import {
@@ -26,6 +26,7 @@ import {
   validateGmailAddress,
 } from "./accounts.js";
 import { hasPermission } from "./admin.js";
+import { sendTemporaryPassword, emailStatus } from "./email.js";
 
 let tableReady = false;
 export async function ensurePasswordHelpTable(env) {
@@ -87,10 +88,11 @@ async function findUser(env, identifier) {
 }
 
 const GENERIC_MESSAGE =
-  "If this account exists, your password help request has been "
-  + "sent to the Admin team. They will contact you. "
-  + "اگر یہ اکاؤنٹ موجود ہے تو آپ کی پاس ورڈ مدد کی درخواست "
-  + "ایڈمن ٹیم کو بھیج دی گئی ہے۔ وہ آپ سے رابطہ کریں گے۔";
+  "If this account exists, a temporary password has been sent "
+  + "to its registered email. Check Inbox and Spam. If it does "
+  + "not arrive, the Admin team can also help you. "
+  + "اگر یہ اکاؤنٹ موجود ہے تو عارضی پاس ورڈ اس کے رجسٹرڈ ای میل "
+  + "پر بھیج دیا گیا ہے۔ Inbox اور Spam دیکھیں۔";
 
 /** Member asks the Admin team for password help. No email. */
 export async function requestPasswordHelp(request, env, ctx) {
@@ -138,7 +140,38 @@ export async function requestPasswordHelp(request, env, ctx) {
         target: "approvals",
       }));
     }
-    if (!existing) {
+    if (!existing && !newEmail && (await emailStatus(env)).autoPasswordHelp) {
+      // Automatic Gmail route (owner order 2026-12-23): temp goes
+      // server-side to the REGISTERED email only, so no Admin needs
+      // to be online. Lost-Gmail/newEmail still needs Admin identity
+      // check below. If email fails, fall through to pending Admin help.
+      const temp = generateTempPassword();
+      const reqId = crypto.randomUUID();
+      await run(env,
+        `INSERT INTO password_help_requests
+           (id, user_id, identifier, status, temp_hash,
+            temp_expires_at, created_at, decided_by, decided_at, new_email)
+         VALUES (?, ?, ?, 'approved', ?, ?, ?, 'automatic-email', ?, '')`,
+        reqId, user.id, identifier,
+        await hashPassword(normalizeTemp(temp)),
+        addMinutesIso(24 * 60), nowIso(), nowIso());
+      try {
+        await sendTemporaryPassword(env, user.email, temp);
+        await logSecurityEvent(env, "password_help_approved",
+          `Temporary password emailed automatically for ${user.email}`,
+          clientIp(request), user.id);
+      } catch {
+        await run(env, `UPDATE password_help_requests
+          SET status='pending', temp_hash=NULL, temp_expires_at=NULL,
+              decided_by=NULL, decided_at=NULL WHERE id=?`, reqId);
+        await schedulePush(ctx, notifyAdminApproval(env, {
+          permissionKey: "passwordHelp",
+          title: "Password help request",
+          message: `${user.name} asked the Admin team for password help. Email could not be sent automatically.`,
+          target: "approvals",
+        }));
+      }
+    } else if (!existing) {
       await run(env,
         `INSERT INTO password_help_requests
            (id, user_id, identifier, status, created_at, new_email)
@@ -241,7 +274,7 @@ export async function adminPasswordHelpApprove(request, env, id, ctx) {
   const admin = await requirePermission(request, env, "passwordHelp");
   await ensurePasswordHelpTable(env);
   const row = await first(env,
-    `SELECT r.*, u.name, u.email FROM password_help_requests r
+    `SELECT r.*, u.name, u.email, u.whatsapp, u.last_country FROM password_help_requests r
        JOIN users u ON u.id = r.user_id WHERE r.id = ?`, id);
   if (!row) throw new ApiError(404, "not_found", "Request not found.");
   if (row.status !== "pending") {
@@ -292,15 +325,28 @@ export async function adminPasswordHelpApprove(request, env, id, ctx) {
       };
     }
   }
+  const correctedWa = correctWhatsapp(row.whatsapp || "", row.last_country || "");
+  const waAllowed = (admin.role === "owner" || hasPermission(admin, "passwordHelpWhatsapp"))
+    && (await emailStatus(env)).whatsappButton;
+  let emailed = false;
+  try { await sendTemporaryPassword(env, row.email, temp); emailed = true; } catch {}
+  const messageText = "Assalam-o-Alaikum " + (row.name || "") + ", your BCW Tools Pro temporary password is: "
+    + temp + ". Log in with it within 24 hours and set a new password. It works only once. "
+    + "آپ کا عارضی پاس ورڈ یہی ہے، 24 گھنٹے کے اندر لاگ ان کر کے نیا پاس ورڈ بنائیں۔";
   return ok({
-    emailChange,
+    emailChange, emailed,
     temporaryPassword: temp,
+    whatsapp: waAllowed && correctedWa.valid ? correctedWa.number : "",
+    whatsappValid: waAllowed && correctedWa.valid,
+    whatsappWarning: !waAllowed ? "WhatsApp send is off or you do not have the Password help WhatsApp right. Ask the owner." : correctedWa.warning,
+    messageText: waAllowed ? messageText : "",
     expiresAt: expires,
     name: row.name,
-    message: "Tell this temporary password to the member "
-      + "yourself. It is shown only once, works once, and "
-      + "expires in 24 hours. When they log in with it, they "
-      + "must set a new password before the account opens.",
+    message: (emailed
+      ? "Temporary password also sent automatically to the member's registered email. "
+      : "Email could not be sent automatically. ")
+      + "You can also send it on WhatsApp with the button below. "
+      + "It is shown only once, works once, and expires in 24 hours.",
   });
 }
 

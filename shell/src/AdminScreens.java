@@ -89,6 +89,8 @@ public final class AdminScreens {
             "Submit your development: submit a feature or code package for Owner review only. Approval never makes it live (only Owner can give or take this right)", "0"},
         {"passwordHelp",
             "Password help: see password help requests and give a one-time temporary password after confirming identity", "0"},
+        {"passwordHelpWhatsapp",
+            "Password help WhatsApp: see the member WhatsApp number in password help and use Send on WhatsApp and Copy message (only Owner can give or take this right)", "0"},
     };
 
     // Individual Extra controls under the manageExtraControls
@@ -1091,6 +1093,64 @@ public final class AdminScreens {
                                 "message");
                             if (!ecMsg.isEmpty()) shown.line(ecMsg);
                             shown.placeStatus();
+                            final String waNumber = ApiClient.s(
+                                data, "whatsapp")
+                                .replaceAll("[^0-9]", "");
+                            boolean waValid = ApiClient.b(data,
+                                "whatsappValid");
+                            String waWarn = ApiClient.s(data,
+                                "whatsappWarning");
+                            if (waValid && !waNumber.isEmpty()) {
+                                shown.line("Corrected WhatsApp "
+                                    + "number: +" + waNumber
+                                    + ". Check this number before "
+                                    + "opening WhatsApp.");
+                            } else if (!waWarn.isEmpty()) {
+                                shown.line("Warning: " + waWarn
+                                    + " WhatsApp will not be opened "
+                                    + "to a wrong chat.");
+                            }
+                            final String msgText = ApiClient.s(
+                                data, "messageText");
+                            if (waValid && !waNumber.isEmpty()
+                                    && !msgText.isEmpty()) {
+                                shown.button("Send on WhatsApp to "
+                                        + name,
+                                    new Ui.Action() {
+                                        public void run() {
+                                            try {
+                                                String url = "https://wa.me/"
+                                                    + waNumber + "?text="
+                                                    + java.net.URLEncoder
+                                                        .encode(msgText,
+                                                            "UTF-8");
+                                                act.startActivity(
+                                                    new android.content.Intent(
+                                                        android.content.Intent
+                                                            .ACTION_VIEW,
+                                                        android.net.Uri
+                                                            .parse(url)));
+                                                shown.ok("WhatsApp opened "
+                                                    + "with the message "
+                                                    + "ready. Tap Send "
+                                                    + "in WhatsApp.");
+                                            } catch (Exception e) {
+                                                shown.err("WhatsApp "
+                                                    + "could not open. "
+                                                    + "Use Copy message.");
+                                            }
+                                        }
+                                    });
+                            }
+                            if (!msgText.isEmpty()) {
+                                shown.button("Copy message",
+                                    new Ui.Action() {
+                                        public void run() {
+                                            copy(act, shown, msgText,
+                                                "Message copied.");
+                                        }
+                                    });
+                            }
                             shown.button("Copy temporary "
                                     + "password",
                                 new Ui.Action() {
@@ -6226,20 +6286,52 @@ public final class AdminScreens {
     // ---------- email settings ----------
     public static Ui.Screen emailSettings(final MainActivity act) {
         final Ui.Screen screen = new Ui.Screen(act, "Email settings");
-        screen.line("Paste your Brevo API key here once and tap Save. "
-            + "Registration and password-reset codes will then be sent by the "
-            + "server, even when your phone is off. The saved key is never "
-            + "shown here, and leaving the field empty never erases it.");
+        screen.line("Email provider: Gmail, selected. "
+            + "Paste your Gmail App Password here once and tap Save. "
+            + "Registration and password codes will then be sent by the "
+            + "server from bcw786@gmail.com, even when your phone is off "
+            + "or your internet is closed. The saved password is never "
+            + "shown here, and leaving the field empty never erases it. "
+            + "Never send this password to anyone in chat.");
+        screen.line("Resend provider, coming later. It needs your own "
+            + "domain first, so Gmail is the working choice now.");
         final EditText keyInput = screen.field(
-            "Brevo API key (paste the key here)", Ui.INPUT_PASSWORD,
-            "Sender name is BCW. The test email goes to your admin email. "
-                + "Leave empty to keep the saved key.");
+            "Gmail App Password, 16 letters, paste it here",
+            Ui.INPUT_PASSWORD,
+            "Create it at myaccount.google.com/apppasswords after "
+            + "turning on 2-Step Verification. Leave empty to keep "
+            + "the saved password.");
         final EditText senderInput = screen.field(
-            "Sender email (mail is sent from this address)", Ui.INPUT_EMAIL,
-            "This address must be verified once in Brevo as a sender. "
-                + "Verification is one-time only; after that, all future mail "
-                + "works. Change it only if you want mail sent from a "
-                + "different address.");
+            "Sender email, mail is sent from this address", Ui.INPUT_EMAIL,
+            "Keep bcw786@gmail.com. This must be the same Gmail "
+            + "account whose App Password you saved.");
+        final EditText senderNameInput = screen.field(
+            "Sender name, shown with the email", Ui.INPUT_TEXT,
+            "For example BCW Tools Pro.");
+        final boolean[] autoPw = {true};
+        final boolean[] waBtnOn = {true};
+        final Button[] autoBtn = new Button[1];
+        autoBtn[0] = screen.button(
+            "Automatic Gmail password help, On. Tap to turn Off",
+            new Ui.Action() { public void run() {
+                autoPw[0] = !autoPw[0];
+                autoBtn[0].setText("Automatic Gmail password help, "
+                    + (autoPw[0] ? "On. Tap to turn Off"
+                        : "Off. Tap to turn On"));
+                autoBtn[0].setContentDescription(autoBtn[0].getText());
+            }});
+        final Button[] waToggleBtn = new Button[1];
+        waToggleBtn[0] = screen.button(
+            "WhatsApp manual button in password help, On. Tap to turn Off",
+            new Ui.Action() { public void run() {
+                waBtnOn[0] = !waBtnOn[0];
+                waToggleBtn[0].setText(
+                    "WhatsApp manual button in password help, "
+                    + (waBtnOn[0] ? "On. Tap to turn Off"
+                        : "Off. Tap to turn On"));
+                waToggleBtn[0].setContentDescription(
+                    waToggleBtn[0].getText());
+            }});
         screen.placeStatus();
         final Button[] saveBtn = new Button[1];
         saveBtn[0] = screen.button("Save", new Ui.Action() {
@@ -6248,7 +6340,11 @@ public final class AdminScreens {
                 saveBtn[0].setEnabled(false);
                 screen.info("Saving, please wait");
                 ApiClient.post(act, "/api/admin/email-settings",
-                    ApiClient.body("brevoApiKey", key,
+                    ApiClient.body("emailProvider", "gmail",
+                        "autoPasswordHelp", autoPw[0],
+                        "whatsappButton", waBtnOn[0],
+                        "gmailAppPassword", key,
+                        "senderName", senderNameInput.getText().toString().trim(),
                         "senderEmail", senderInput.getText().toString().trim()),
                     new ApiClient.Callback() {
                         public void onOk(JSONObject data) {
@@ -6274,9 +6370,9 @@ public final class AdminScreens {
                             testBtn[0].setEnabled(true);
                             String msg = ApiClient.s(data, "message");
                             screen.ok(msg.isEmpty()
-                                ? "Brevo accepted the test email. Accepted is not "
-                                    + "the same as delivered. Wait one minute, "
-                                    + "then tap Check email delivery."
+                                ? "Gmail accepted the test email. Accepted is not "
+                                    + "the same as seen in Inbox. Wait one minute, "
+                                    + "then check Inbox and Spam."
                                 : msg);
                         }
                         public void onError(ApiClient.ApiException e) {
@@ -6361,6 +6457,29 @@ public final class AdminScreens {
                     String sender = ApiClient.s(ApiClient.obj(data, "email"),
                         "senderEmail");
                     if (!sender.isEmpty()) senderInput.setText(sender);
+                    String senderName = ApiClient.s(
+                        ApiClient.obj(data, "email"), "senderName");
+                    if (!senderName.isEmpty()) {
+                        senderNameInput.setText(senderName);
+                    }
+                    JSONObject em = ApiClient.obj(data, "email");
+                    if (em.has("autoPasswordHelp")) {
+                        autoPw[0] = ApiClient.b(em, "autoPasswordHelp");
+                        autoBtn[0].setText("Automatic Gmail password help, "
+                            + (autoPw[0] ? "On. Tap to turn Off"
+                                : "Off. Tap to turn On"));
+                        autoBtn[0].setContentDescription(
+                            autoBtn[0].getText());
+                    }
+                    if (em.has("whatsappButton")) {
+                        waBtnOn[0] = ApiClient.b(em, "whatsappButton");
+                        waToggleBtn[0].setText(
+                            "WhatsApp manual button in password help, "
+                            + (waBtnOn[0] ? "On. Tap to turn Off"
+                                : "Off. Tap to turn On"));
+                        waToggleBtn[0].setContentDescription(
+                            waToggleBtn[0].getText());
+                    }
                     screen.statusQuiet(describeEmail(data));
                 }
                 public void onError(ApiClient.ApiException e) {
@@ -6374,9 +6493,10 @@ public final class AdminScreens {
         String msg = ApiClient.s(data, "message");
         if (!msg.isEmpty()) return msg;
         return ApiClient.b(ApiClient.obj(data, "email"), "configured")
-            ? "Email verification is on. The key is saved. Now send a test "
-                + "email; it will go to your admin email."
-            : "Email is not set up yet. Paste your Brevo API key and tap Save.";
+            ? "Gmail email is set up. Now send a test email; it will "
+                + "go to your admin email."
+            : "Email is not set up yet. Paste your Gmail App Password "
+                + "and tap Save.";
     }
 
     // ---------- announcements / settings ----------
@@ -6555,7 +6675,7 @@ public final class AdminScreens {
         if (owner) {
             screen.subheading("Email verification");
             verifyBox = screen.check("Email verification", verifyOn);
-            screen.hint("The Brevo API key is set in Email settings, from the main "
+            screen.hint("The Gmail App Password is set in Email settings, from the main "
                 + "admin screen.");
             screen.subheading("VPN for users");
             vpnBox = screen.check("Allow VPN for users", allowVpn);

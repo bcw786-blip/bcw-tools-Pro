@@ -1,7 +1,7 @@
 // User auth: register -> email code -> waiting for approval -> approved.
 // Also login, forgot/reset password, /api/me (waiting-state poll) and visits.
 import {
-  ApiError, ok, readBody, normalizeEmail, isValidEmail, normalizeWhatsapp,
+  ApiError, ok, readBody, normalizeEmail, isValidEmail, normalizeWhatsapp, correctWhatsapp,
   isValidWhatsapp, cleanString, pick, deviceFields, nowIso, addMinutesIso,
   pakistanDate, hashPassword, verifyPassword, validatePassword, randomCode,
   hashCode, timingSafeEqual, clientIp, bearerToken, buildSearchText, locationFields, gpsFields,
@@ -190,7 +190,9 @@ export async function register(request, env) {
   const body = await readBody(request);
   const name = cleanString(pick(body, "name", "fullName", "full_name"), 120);
   const email = normalizeEmail(pick(body, "email"));
-  const whatsapp = normalizeWhatsapp(pick(body, "whatsapp", "whatsApp", "phone"));
+  const locEarly = locationFields(request);
+  const correctedWa = correctWhatsapp(pick(body, "whatsapp", "whatsApp", "phone"), locEarly.country);
+  const whatsapp = correctedWa.valid ? correctedWa.number : normalizeWhatsapp(pick(body, "whatsapp", "whatsApp", "phone"));
   const gender = normalizeGender(pick(body, "gender"));
   const password = pick(body, "password");
   const device = deviceFields(body);
@@ -207,7 +209,7 @@ export async function register(request, env) {
   if (!gender) {
     throw new ApiError(400, "gender_required", GENDER_REQUIRED_MESSAGE);
   }
-  if (!isValidWhatsapp(whatsapp)) {
+  if (!correctedWa.valid || !isValidWhatsapp(whatsapp)) {
     throw new ApiError(400, "whatsapp_invalid",
       "Enter a valid WhatsApp number with country code. "
       + "ملک کے کوڈ کے ساتھ درست WhatsApp نمبر لکھیں۔");

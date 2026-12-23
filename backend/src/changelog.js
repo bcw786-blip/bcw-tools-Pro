@@ -54,6 +54,25 @@
 
 export const CHANGELOG = [
   {
+  version: "2.10.4", versionCode: 65, seq: 62, date: "23 Dec 2026",
+  changes: "Email codes are sent by BCW's own system again, so registration and password help work even when the owner's phone is off. Forgot password: a temporary password is emailed automatically to your registered email, and the Admin team can also send it on WhatsApp.",
+  changesUr: "ای میل کوڈ اب دوبارہ BCW کے اپنے نظام سے جائیں گے، اس لیے رجسٹریشن اور پاس ورڈ مدد مالک کا فون بند ہونے پر بھی کام کرے گی۔",
+  testerChanges: "Admin tester update: Email settings now use Gmail. Owner saves the Gmail App Password himself; codes are sent by the server from bcw786@gmail.com even when his phone is off. Tester notices are push only; app download links are never emailed.",
+  testerChangesUr: "ایڈمن ٹیسٹر اپڈیٹ: ای میل ترتیبات اب Gmail استعمال کرتی ہیں۔ مالک Gmail App Password خود محفوظ کرے گا؛ کوڈ سرور سے bcw786@gmail.com سے جائیں گے، فون بند ہونے پر بھی۔ ٹیسٹر اطلاع صرف push سے ہوگی؛ ایپ ڈاؤن لوڈ لنک ای میل میں کبھی نہیں جائے گا۔",
+  parts: [{ text: "Email codes are sent by BCW's own system again, so registration and password help work even when the owner's phone is off. Forgot password: a temporary password is emailed automatically to your registered email, and the Admin team can also send it on WhatsApp.", textUr: "ای میل کوڈ اب دوبارہ BCW کے اپنے نظام سے جائیں گے، اس لیے رجسٹریشن اور پاس ورڈ مدد مالک کا فون بند ہونے پر بھی کام کرے گی۔", testerText: "Admin tester update: Email settings now use Gmail. Owner saves the Gmail App Password himself; codes are sent by the server from bcw786@gmail.com even when his phone is off. Tester notices are push only; app download links are never emailed.", testerTextUr: "ایڈمن ٹیسٹر اپڈیٹ: ای میل ترتیبات اب Gmail استعمال کرتی ہیں۔ مالک Gmail App Password خود محفوظ کرے گا؛ کوڈ سرور سے bcw786@gmail.com سے جائیں گے، فون بند ہونے پر بھی۔ ٹیسٹر اطلاع صرف push سے ہوگی؛ ایپ ڈاؤن لوڈ لنک ای میل میں کبھی نہیں جائے گا۔" }],
+  },
+  {
+  version: "2.10.3",
+  versionCode: 64,
+  seq: 61,
+  date: "23 Dec 2026",
+  changes: "Voice message and attached audio Play fixed: tapping Play no longer repeats the sender name or extra words; at most you hear Pause. Holding the Voice button to record is quiet like WhatsApp: only the start sound, then you speak, release for the end sound, then the sent sound; the writing or caption box is no longer spoken during the hold.",
+  changesUr: "وائس پیغام اور لگی ہوئی آڈیو کا Play درست ہو گیا: Play دبانے پر اب بھیجنے والے کا نام یا اضافی باتیں نہیں دہرائی جائیں گی؛ زیادہ سے زیادہ بس Pause سنائی دے گا۔ Voice بٹن دبا کر رکھ کر ریکارڈ کرنا واٹس ایپ کی طرح خاموش ہوگا: بس شروع کی آواز، پھر آپ بولیں، چھوڑنے پر ختم ہونے کی آواز، پھر بھیجنے کی آواز؛ دبا کر رکھنے کے دوران لکھنے یا کیپشن والا خانہ نہیں بولا جائے گا۔",
+  testerChanges: "Tester update: Voice message and attached audio Play fixed: tapping Play no longer repeats the sender name or extra words; at most you hear Pause. Holding the Voice button to record is quiet like WhatsApp: only the start sound, then you speak, release for the end sound, then the sent sound; the writing or caption box is no longer spoken during the hold.",
+  testerChangesUr: "ٹیسٹر اپڈیٹ: وائس پیغام اور لگی ہوئی آڈیو کا Play درست ہو گیا: Play دبانے پر اب بھیجنے والے کا نام یا اضافی باتیں نہیں دہرائی جائیں گی؛ زیادہ سے زیادہ بس Pause سنائی دے گا۔ Voice بٹن دبا کر رکھ کر ریکارڈ کرنا واٹس ایپ کی طرح خاموش ہوگا: بس شروع کی آواز، پھر آپ بولیں، چھوڑنے پر ختم ہونے کی آواز، پھر بھیجنے کی آواز؛ دبا کر رکھنے کے دوران لکھنے یا کیپشن والا خانہ نہیں بولا جائے گا۔",
+  parts: [{ text: "Voice message and attached audio Play fixed: tapping Play no longer repeats the sender name or extra words; at most you hear Pause. Holding the Voice button to record is quiet like WhatsApp: only the start sound, then you speak, release for the end sound, then the sent sound; the writing or caption box is no longer spoken during the hold.", textUr: "وائس پیغام اور لگی ہوئی آڈیو کا Play درست ہو گیا: Play دبانے پر اب بھیجنے والے کا نام یا اضافی باتیں نہیں دہرائی جائیں گی؛ زیادہ سے زیادہ بس Pause سنائی دے گا۔ Voice بٹن دبا کر رکھ کر ریکارڈ کرنا واٹس ایپ کی طرح خاموش ہوگا: بس شروع کی آواز، پھر آپ بولیں، چھوڑنے پر ختم ہونے کی آواز، پھر بھیجنے کی آواز؛ دبا کر رکھنے کے دوران لکھنے یا کیپشن والا خانہ نہیں بولا جائے گا۔", testerText: "Tester update: Voice message and attached audio Play fixed: tapping Play no longer repeats the sender name or extra words; at most you hear Pause. Holding the Voice button to record is quiet like WhatsApp: only the start sound, then you speak, release for the end sound, then the sent sound; the writing or caption box is no longer spoken during the hold.", testerTextUr: "ٹیسٹر اپڈیٹ: وائس پیغام اور لگی ہوئی آڈیو کا Play درست ہو گیا: Play دبانے پر اب بھیجنے والے کا نام یا اضافی باتیں نہیں دہرائی جائیں گی؛ زیادہ سے زیادہ بس Pause سنائی دے گا۔ Voice بٹن دبا کر رکھ کر ریکارڈ کرنا واٹس ایپ کی طرح خاموش ہوگا: بس شروع کی آواز، پھر آپ بولیں، چھوڑنے پر ختم ہونے کی آواز، پھر بھیجنے کی آواز؛ دبا کر رکھنے کے دوران لکھنے یا کیپشن والا خانہ نہیں بولا جائے گا۔" }],
+  },
+  {
   version: "2.10.2",
   versionCode: 63,
   seq: 60,
@@ -644,8 +663,8 @@ export const CHANGELOG = [
 // visitors) shipped between shell vc6 and vc7, so a vc6 user updating
 // straight to latest must still see them: vc6 maps to seq 1.
 export const INSTALLED_SEQ = {
-  public: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33, 37: 34, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56, 60: 57, 61: 58, 62: 59, 63: 60 },
-  admin: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 23: 20, 24: 23, 25: 25, 26: 26, 27: 27, 28: 28, 29: 29, 30: 30, 31: 31, 32: 32, 33: 33, 34: 34, 38: 35, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56, 60: 57, 61: 58, 62: 59, 63: 60 },
+  public: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33, 37: 34, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56, 60: 57, 61: 58, 62: 59, 63: 60, 64: 61, 65: 62 },
+  admin: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 23: 20, 24: 23, 25: 25, 26: 26, 27: 27, 28: 28, 29: 29, 30: 30, 31: 31, 32: 32, 33: 33, 34: 34, 38: 35, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56, 60: 57, 61: 58, 62: 59, 63: 60, 64: 61, 65: 62 },
 };
 
 /**

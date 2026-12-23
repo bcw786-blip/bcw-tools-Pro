@@ -68,6 +68,39 @@ export function normalizeWhatsapp(value) {
   return (raw.startsWith("+") || raw.startsWith("00") ? "+" : "") + digits.replace(/^00/, "");
 }
 
+const DIAL_BY_COUNTRY = {PK:"92",IN:"91",BD:"880",AF:"93",NP:"977",LK:"94",AE:"971",SA:"966",QA:"974",KW:"965",OM:"968",BH:"973",GB:"44",US:"1",CA:"1"};
+/** Correct a WhatsApp number using known country. Returns
+ * {number:"+923...", digits:"923...", valid, warning}. Never guesses
+ * when country/length is ambiguous. */
+export function correctWhatsapp(value, countryCode="") {
+  const raw=String(value??"").trim();
+  let digits=raw.replace(/\D/g,"");
+  const dial=DIAL_BY_COUNTRY[String(countryCode||"").toUpperCase()]||"";
+  const bad=(warning)=>({number:"",digits:"",valid:false,warning});
+  if(!digits) return bad("WhatsApp number is empty.");
+  if(raw.startsWith("+")||digits.startsWith("00")) {
+    digits=digits.replace(/^00/,"");
+    // trunk 0 written after dial code, e.g. +92 0300...
+    if(dial&&digits.startsWith(dial+"0")) digits=dial+digits.slice(dial.length+1);
+    if(digits.length<10||digits.length>15) return bad("WhatsApp number length looks wrong: +"+digits+". Check it before opening WhatsApp.");
+    return {number:"+"+digits,digits,valid:true,warning:""};
+  }
+  if(dial&&digits.startsWith(dial)&&digits.length>=dial.length+9&&digits.length<=dial.length+11) {
+    let d=digits; if(d.startsWith(dial+"0")) d=dial+d.slice(dial.length+1);
+    return {number:"+"+d,digits:d,valid:true,warning:""};
+  }
+  if(digits.startsWith("0")) {
+    if(!dial) return bad("WhatsApp number starts with 0 but the member country is not known, so the country code cannot be added safely.");
+    const sub=digits.slice(1);
+    if(sub.length<9||sub.length>11) return bad("WhatsApp number length looks wrong: "+raw+". Check it before opening WhatsApp.");
+    const d=dial+sub; return {number:"+"+d,digits:d,valid:true,warning:""};
+  }
+  if(dial&&digits.length>=9&&digits.length<=11) {
+    const d=dial+digits; return {number:"+"+d,digits:d,valid:true,warning:""};
+  }
+  if(digits.length>=11&&digits.length<=15) return {number:"+"+digits,digits,valid:true,warning:""};
+  return bad("WhatsApp number looks incomplete or ambiguous: "+raw+". Check it before opening WhatsApp.");
+}
 export function isValidWhatsapp(whatsapp) {
   const digits = whatsapp.replace(/\D/g, "");
   return digits.length >= 10 && digits.length <= 15;
