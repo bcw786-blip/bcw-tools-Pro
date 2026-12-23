@@ -95,7 +95,7 @@ public final class Changelog {
         {12, 9}, {13, 10}, {14, 11}, {15, 12}, {16, 13}, {17, 14},
         {18, 15}, {19, 16}, {20, 17}, {21, 18}, {23, 20}, {24, 23},
         {25, 25}, {26, 26}, {27, 27}, {28, 28}, {29, 29}, {30, 30},
-        {31, 31}, {32, 32}, {33, 33}, {34, 34}, {38, 35}, {39, 36}, {40, 37}, {41, 38}, {42, 39}, {43, 40}, {44, 41}, {45, 42}, {46, 43}, {47, 44}, {48, 45}, {49, 46}, {50, 47}, {51, 48}, {52, 49}, {53, 50}, {54, 51}, {55, 52}, {56, 53}, {57, 54}, {58, 55}, {59, 56}, {60, 57}, {61, 58}, {62, 59}, {63, 60}, {64, 61}, {65, 62}, {66, 64},
+        {31, 31}, {32, 32}, {33, 33}, {34, 34}, {38, 35}, {39, 36}, {40, 37}, {41, 38}, {42, 39}, {43, 40}, {44, 41}, {45, 42}, {46, 43}, {47, 44}, {48, 45}, {49, 46}, {50, 47}, {51, 48}, {52, 49}, {53, 50}, {54, 51}, {55, 52}, {56, 53}, {57, 54}, {58, 55}, {59, 56}, {60, 57}, {61, 58}, {62, 59}, {63, 60}, {64, 61}, {65, 62}, {66, 64}, {67, 66},
     };
 
     /**
@@ -261,9 +261,12 @@ public final class Changelog {
     static JSONArray bundled(MainActivity act) {
         JSONArray a = new JSONArray();
         try {
+            a.put(entry("2.10.6", 66, "23 Dec 2026",
+                "BCW Admin update: BCW now has its own fixed notification tune, a clear bell, the same for every notification; it cannot be changed in the app, and you can preview it in Notification sounds. Name changes are approved inside Profile approvals, with no separate name-change section.",
+                "BCW Admin اپڈیٹ: BCW کی اب اپنی مقررہ نوٹیفیکیشن دھن ہے، صاف گھنٹی جیسی آواز، ہر نوٹیفیکیشن کے لیے یہی؛ یہ ایپ میں بدلی نہیں جا سکتی، اور Notification sounds سے اسے سنا جا سکتا ہے۔ نام کی تبدیلی Profile approvals کے اندر منظور ہوتی ہے، اس کا الگ حصہ نہیں ہے۔"));
             a.put(entry("2.11.1", 65, "23 Dec 2026",
-                "BCW Phone fixes: only one ringtone plays now, the phone ringtone or the new BCW ringtone you chose, instead of two bells together. The call announcer uses your own screen reader voice and starts with the ring, and the incoming screen opens at once. Call controls sit at the bottom of the screen. Speaker recording now records the voices instead of silence. BCW Phone opens faster and works fully offline. Back from Add contact and from BCW Phone returns into the app properly. Help Centre is now in one place only, low in Settings. New Favourite tools on Home, just before Tools, and any offline tool can be added as a Home screen shortcut.",
-                "BCW Phone آنے والی کال درست ہو گئی: اب صرف ایک رنگ ٹون بجے گی، آپ کی منتخب فون رنگ ٹون یا BCW رنگ ٹون، دو گھنٹیاں ایک ساتھ نہیں بجیں گی۔ کال بتانے والی آواز کے دوران رنگ ٹون اب بھی آہستہ ہو جائے گی۔"));
+                "BCW Phone fixes: only one ringtone plays now, the phone ringtone or the new BCW ringtone you chose, instead of two bells together. The call announcer uses your own screen reader voice and starts with the ring, and the incoming screen opens at once. Call controls sit at the bottom of the screen. Speaker recording now records the voices instead of silence. BCW Phone opens faster and works fully offline. Back from Add contact and from BCW Phone returns into the app properly. Help Centre is now in one place only, low in Settings. New Favourite tools on Home, just before Tools, and any offline tool can be added as a Home screen shortcut. BCW now has its own fixed notification tune, a clear bell, the same for every notification; it cannot be changed in the app, and you can preview it in Settings, Notification sounds.",
+                "BCW Phone آنے والی کال درست ہو گئی: اب صرف ایک رنگ ٹون بجے گی، آپ کی منتخب فون رنگ ٹون یا BCW رنگ ٹون، دو گھنٹیاں ایک ساتھ نہیں بجیں گی۔ کال بتانے والی آواز کے دوران رنگ ٹون اب بھی آہستہ ہو جائے گی۔ BCW کی اب اپنی مقررہ نوٹیفیکیشن دھن ہے، صاف گھنٹی جیسی آواز، ہر نوٹیفیکیشن کے لیے یہی؛ یہ ایپ میں بدلی نہیں جا سکتی، اور Settings میں Notification sounds سے اسے سنا جا سکتا ہے۔"));
             a.put(entry("2.10.5", 64, "23 Dec 2026",
                 "BCW Admin update for the BCW Phone release: Feature control now has BCW Phone and Help Centre, each with its own On, Off coming soon and Hidden choice. The Voice message button label is short now. Before a new account is approved, only registration details and phone-detected details show; later profile fields like occupation appear after approval.",
                 "BCW Phone ریلیز کے لیے BCW Admin اپڈیٹ: Feature control میں اب BCW Phone اور Help Centre ہیں، ہر ایک کا اپنا آن، آف Coming soon اور Hidden انتخاب ہے۔ Voice message بٹن کا لیبل اب چھوٹا ہے۔ نیا اکاؤنٹ منظور ہونے سے پہلے صرف رجسٹریشن کی تفصیل اور فون سے معلوم تفصیل دکھے گی؛ occupation جیسے بعد والے پروفائل خانے منظوری کے بعد آئیں گے۔"));

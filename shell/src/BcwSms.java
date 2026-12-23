@@ -69,7 +69,7 @@ public class BcwSms extends BroadcastReceiver {
                 | PendingIntent.FLAG_IMMUTABLE);
         String channel = "phone".equals(
                 BcwPhone.pref(ctx, "sms_tone", "bcw"))
-            ? "bcw_sms_phone" : "bcw_sms_bcw";
+            ? "bcw_sms_phone" : "bcw_sms_bcw2";
         Notification.Builder builder = Build.VERSION.SDK_INT >= 26
             ? new Notification.Builder(ctx, channel)
             : new Notification.Builder(ctx);

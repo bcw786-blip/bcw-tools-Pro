@@ -2952,9 +2952,10 @@ public final class BcwPhone {
             });
         }
         screen.subheading("Ringtone");
-        String ring = pref(act, "ringtone", "phone");
+        String ring = pref(act, "ringtone", "bcw");
         screen.line("Ringtone: " + ("bcw".equals(ring)
-            ? "BCW ringtone" : "Phone ringtone"));
+            ? "BCW ringtone" : "phone_custom".equals(ring)
+            ? "Chosen phone ringtone" : "Phone ringtone"));
         screen.button("Use phone ringtone", new Ui.Action() {
             public void run() {
                 putPref(act, "ringtone", "phone");
@@ -2965,6 +2966,27 @@ public final class BcwPhone {
             public void run() {
                 putPref(act, "ringtone", "bcw");
                 act.replaceCurrent(phoneSettingsScreen(act));
+            }
+        });
+        screen.button("Choose phone ringtone", new Ui.Action() {
+            public void run() {
+                try {
+                    Intent pick = new Intent(
+                        android.media.RingtoneManager
+                            .ACTION_RINGTONE_PICKER);
+                    pick.putExtra(android.media.RingtoneManager
+                        .EXTRA_RINGTONE_TYPE,
+                        android.media.RingtoneManager.TYPE_RINGTONE);
+                    pick.putExtra(android.media.RingtoneManager
+                        .EXTRA_RINGTONE_TITLE, "Choose phone ringtone");
+                    pick.putExtra(android.media.RingtoneManager
+                        .EXTRA_RINGTONE_SHOW_DEFAULT, true);
+                    pick.putExtra(android.media.RingtoneManager
+                        .EXTRA_RINGTONE_SHOW_SILENT, false);
+                    act.startActivityForResult(pick, 7711);
+                } catch (Exception e) {
+                    act.announceCurrent("Phone ringtone list could not open");
+                }
             }
         });
         screen.button("Hear BCW ringtone", new Ui.Action() {

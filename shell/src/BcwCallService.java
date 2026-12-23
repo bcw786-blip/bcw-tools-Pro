@@ -93,9 +93,9 @@ public class BcwCallService extends InCallService {
         // SIM message tones: BCW's own tone or the phone tone,
         // chosen in BCW Phone settings. Separate channels
         // because a channel sound cannot change after creation.
-        if (nm.getNotificationChannel("bcw_sms_bcw") == null) {
+        if (nm.getNotificationChannel("bcw_sms_bcw2") == null) {
             NotificationChannel sms = new NotificationChannel(
-                "bcw_sms_bcw", "BCW Phone SIM messages",
+                "bcw_sms_bcw2", "BCW Phone SIM messages",
                 NotificationManager.IMPORTANCE_HIGH);
             int resId = ctx.getResources().getIdentifier(
                 "bcw_sms_tone", "raw", ctx.getPackageName());
@@ -241,7 +241,7 @@ public class BcwCallService extends InCallService {
         stopRinging();
         try {
             Uri uri;
-            if ("bcw".equals(BcwPhone.pref(this, "ringtone", "phone"))) {
+            if ("bcw".equals(BcwPhone.pref(this, "ringtone", "bcw"))) {
                 int resId = getResources().getIdentifier(
                     "bcw_ringtone", "raw", getPackageName());
                 uri = resId == 0
@@ -249,6 +249,12 @@ public class BcwCallService extends InCallService {
                         RingtoneManager.TYPE_RINGTONE)
                     : Uri.parse("android.resource://" + getPackageName()
                         + "/" + resId);
+            } else if ("phone_custom".equals(
+                    BcwPhone.pref(this, "ringtone", "bcw"))
+                    && !BcwPhone.pref(this, "ringtone_uri", "")
+                        .isEmpty()) {
+                uri = Uri.parse(
+                    BcwPhone.pref(this, "ringtone_uri", ""));
             } else {
                 uri = RingtoneManager.getDefaultUri(
                     RingtoneManager.TYPE_RINGTONE);

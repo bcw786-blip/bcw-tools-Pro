@@ -102,10 +102,9 @@ public final class AppSettings {
                 });
             }
         });
-        screen.hint("Choose BCW Signature Rise, phone "
-            + "default sound or silent for each kind of "
-            + "notification, and preview each sound. This "
-            + "applies at once on this phone.");
+        screen.hint("BCW has its own fixed notification "
+            + "tune for every kind of notification. "
+            + "Preview it here.");
 
         screen.subheading("Language and dark mode");
         Lang.addButton(screen, new Ui.Factory() {

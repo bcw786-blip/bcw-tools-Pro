@@ -1452,6 +1452,20 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == 7711) {
+            if (resultCode == RESULT_OK && data != null) {
+                android.net.Uri uri = data.getParcelableExtra(
+                    android.media.RingtoneManager
+                        .EXTRA_RINGTONE_PICKED_URI);
+                if (uri != null) {
+                    BcwPhone.putPref(this, "ringtone_uri",
+                        uri.toString());
+                    BcwPhone.putPref(this, "ringtone", "phone_custom");
+                    announceCurrent("Phone ringtone chosen");
+                }
+            }
+            return;
+        }
         if (requestCode == REQ_DOC) {
             if (resultCode == RESULT_OK && data != null && data.getData() != null) {
                 try {

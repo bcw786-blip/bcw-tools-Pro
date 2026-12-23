@@ -236,7 +236,7 @@ assert.ok(/Document Reader problems fixed/.test(docNote.text));
 assert.equal(featureOpeningNote("tool:calculator", 0), null);
 
 // --- v2.11.1 entry: active, staged testers-only ---
-const NEXT_CHANGELOG_ENTRY = CHANGELOG[0];
+const NEXT_CHANGELOG_ENTRY = CHANGELOG.find((e) => e.version === "2.11.1");
 assert.equal(NEXT_CHANGELOG_ENTRY.version, "2.11.1");
 assert.ok(versions(changelogFor("tester")).includes("2.11.1"),
   "2.11.1 served to testers");

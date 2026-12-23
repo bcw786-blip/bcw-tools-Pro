@@ -222,7 +222,7 @@ public final class BcwNotifications {
      */
     static String channelIdFor(String logicalChannel, String mode) {
         String m = normalizeMode(mode);
-        if (MODE_BCW.equals(m)) return logicalChannel + "_bcw2";
+        if (MODE_BCW.equals(m)) return logicalChannel + "_bcw3";
         if (MODE_SILENT.equals(m)) {
             return logicalChannel + "_silent1";
         }
@@ -236,7 +236,7 @@ public final class BcwNotifications {
      * changes.
      */
     static String soundRawName(String category) {
-        return "bcw_sound_signature_rise";
+        return "bcw_notification_tone";
     }
 
     /** "BCW Signature Rise" / "Phone default sound" / silent. */
@@ -244,7 +244,7 @@ public final class BcwNotifications {
         String m = normalizeMode(mode);
         if (MODE_PHONE.equals(m)) return "Phone default sound";
         if (MODE_SILENT.equals(m)) return "Silent, no sound";
-        return "BCW Signature Rise";
+        return "BCW notification tune";
     }
 
     /** Kind name for the settings screen, per app. */
@@ -265,12 +265,9 @@ public final class BcwNotifications {
 
     /** The member's saved choice for a kind (BCW by default). */
     public static String mode(Context ctx, String category) {
-        try {
-            String saved = ApiClient.pref(ctx,
-                PREF_SOUND_PREFIX + category);
-            if (!saved.isEmpty()) return normalizeMode(saved);
-        } catch (Exception ignored) {}
-        return migratedMode(ctx, category);
+        // Owner 2026-12-23: BCW notification tune is fixed,
+        // default for every kind, not changeable in the app.
+        return MODE_BCW;
     }
 
     /**
@@ -320,7 +317,7 @@ public final class BcwNotifications {
     /** Save a choice and create its channels at once. */
     public static String setMode(Context ctx, String category,
                                  String mode) {
-        String chosen = normalizeMode(mode);
+        String chosen = MODE_BCW; // fixed tune, see mode()
         ApiClient.putPref(ctx, PREF_SOUND_PREFIX + category,
             chosen);
         ensureChannels(ctx);
@@ -551,7 +548,7 @@ public final class BcwNotifications {
     private static void channel(Context ctx, NotificationManager nm,
             String logical, String category, String chosen) {
         String suffix = MODE_BCW.equals(chosen)
-            ? " (BCW Signature Rise)"
+            ? " (BCW notification tune)"
             : MODE_SILENT.equals(chosen) ? " (silent)"
             : " (phone sound)";
         String where = ApiClient.isAdmin()
@@ -560,7 +557,7 @@ public final class BcwNotifications {
             : "Change the sound in BCW Tools Pro: My profile, "
                 + "then Notification sounds.";
         String soundWords = MODE_BCW.equals(chosen)
-            ? " Sound: BCW Signature Rise, BCW's own sound. "
+            ? " Sound: BCW notification tune, BCW's own sound. "
                 + where
             : MODE_SILENT.equals(chosen)
             ? " Silent: these notifications appear with no "
