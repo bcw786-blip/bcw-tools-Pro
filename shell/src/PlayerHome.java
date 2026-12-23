@@ -69,6 +69,20 @@ public final class PlayerHome {
                     });
                 }
             });
+        // Search top, immediately left of More options
+        // (owner rule 2026-12-23).
+        Button searchTop = Ui.barButton(act, "Search",
+            new Ui.Action() {
+                public void run() {
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return searchScreen(act, null);
+                        }
+                    });
+                }
+            });
+        searchTop.setText("Search");
+        screen.setHeaderMiddle(searchTop);
         more.setText("More options");
         screen.setHeaderRight(more);
         screen.placeStatus();
@@ -88,16 +102,6 @@ public final class PlayerHome {
                     act.navShow(new Ui.Factory() {
                         public Ui.Screen create() {
                             return recentScreen(act);
-                        }
-                    });
-                }
-            });
-        screen.button("Search",
-            android.R.drawable.ic_menu_search, new Ui.Action() {
-                public void run() {
-                    act.navShow(new Ui.Factory() {
-                        public Ui.Screen create() {
-                            return searchScreen(act, null);
                         }
                     });
                 }

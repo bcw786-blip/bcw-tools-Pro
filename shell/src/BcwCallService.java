@@ -576,14 +576,24 @@ public class BcwCallService extends InCallService {
         };
         handler.postDelayed(check, 500);
     }
+    private String recorderLevelWords = "";
     public void stopRecording() {
         if (recorder != null) {
+            recorderLevelWords = "speaker".equals(recorder.mode)
+                ? (recorder.peakLevel < 0.0015
+                    ? " Warning: the microphone level stayed "
+                        + "silent on this phone."
+                    : " Microphone level was heard through the "
+                        + recorder.sourceName + ".")
+                : "";
             File saved = recorder.stop();
             recorder = null;
             recordingWanted = false;
             if (saved != null) {
+                String level = recorderLevelWords;
                 notifyPlain(this, "Recording saved",
-                    saved.getName() + " in Music, BCW Phone recordings.");
+                    saved.getName() + " in Music, BCW Phone "
+                        + "recordings." + level);
             }
         }
     }
@@ -613,6 +623,8 @@ public class BcwCallService extends InCallService {
         private volatile boolean running;
         private Thread thread;
         private AudioRecord audioRecord;
+        volatile double peakLevel;
+        volatile String sourceName = "";
 
         CallRecorder(Context ctx, String name, String number,
                 String cleanup, boolean fallbackAllowed) {
@@ -668,39 +680,82 @@ public class BcwCallService extends InCallService {
             if (!fallbackAllowed) return false;
             return startSpeaker();
         }
+        // Mic sources tried in order for speaker recording.
+        // During a carrier call some phones (Samsung tested
+        // 2026-12-23) feed plain MIC silence because telecom
+        // owns the microphone; VOICE_COMMUNICATION / CAMCORDER
+        // may still receive room audio. The record loop
+        // measures the real level and switches source when a
+        // source stays silent, instead of writing silence.
+        private static final int[] MIC_SOURCES = {
+            MediaRecorder.AudioSource.MIC,
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+            MediaRecorder.AudioSource.CAMCORDER,
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+        };
+        private static String sourceLabel(int source) {
+            switch (source) {
+                case MediaRecorder.AudioSource.MIC:
+                    return "microphone";
+                case MediaRecorder.AudioSource.VOICE_COMMUNICATION:
+                    return "voice communication microphone";
+                case MediaRecorder.AudioSource.CAMCORDER:
+                    return "camcorder microphone";
+                default:
+                    return "voice recognition microphone";
+            }
+        }
+        private AudioRecord openSource(int source, int sampleRate) {
+            int minBuffer = AudioRecord.getMinBufferSize(sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT);
+            if (minBuffer <= 0) return null;
+            try {
+                AudioRecord rec = new AudioRecord(source, sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    Math.max(minBuffer, sampleRate));
+                if (rec.getState()
+                        != AudioRecord.STATE_INITIALIZED) {
+                    rec.release();
+                    return null;
+                }
+                rec.startRecording();
+                if (rec.getRecordingState()
+                        != AudioRecord.RECORDSTATE_RECORDING) {
+                    rec.release();
+                    return null;
+                }
+                sourceName = sourceLabel(source);
+                return rec;
+            } catch (Exception e) {
+                return null;
+            }
+        }
         private boolean startSpeaker() {
             // Speaker + microphone fallback with cleanup.
-            // Plain MIC source and no echo canceller / noise
-            // suppressor: those treat the speaker voice as echo
-            // to remove, which left silent recordings.
+            // No echo canceller / noise suppressor: those treat
+            // the speaker voice as echo to remove.
             try {
                 File dir = BcwPhone.recordingsDir(ctx);
                 String base = BcwPhone.recordingFileName(name, number);
                 String wavBase = base.replace(".m4a", ".wav");
                 file = new File(dir, wavBase);
-                int sampleRate = 16000;
-                int minBuffer = AudioRecord.getMinBufferSize(sampleRate,
-                    AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT);
-                audioRecord = new AudioRecord(
-                    MediaRecorder.AudioSource.MIC,
-                    sampleRate, AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                    Math.max(minBuffer, sampleRate));
-                if (audioRecord.getState()
-                        != AudioRecord.STATE_INITIALIZED) {
-                    audioRecord = new AudioRecord(
-                        MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                        sampleRate, AudioFormat.CHANNEL_IN_MONO,
-                        AudioFormat.ENCODING_PCM_16BIT,
-                        Math.max(minBuffer, sampleRate));
+                final int sampleRate = 16000;
+                audioRecord = openSource(MIC_SOURCES[0], sampleRate);
+                if (audioRecord == null) {
+                    for (int i = 1; i < MIC_SOURCES.length; i++) {
+                        audioRecord = openSource(MIC_SOURCES[i],
+                            sampleRate);
+                        if (audioRecord != null) break;
+                    }
                 }
+                if (audioRecord == null) return false;
                 mode = "speaker";
                 running = true;
                 thread = new Thread(new Runnable() {
                     public void run() { recordLoop(sampleRate); }
                 }, "bcw-call-recorder");
-                audioRecord.startRecording();
                 thread.start();
                 return true;
             } catch (Exception e) {
@@ -717,14 +772,73 @@ public class BcwCallService extends InCallService {
                 out = new FileOutputStream(file);
                 writeWavHeader(out, sampleRate, 0);
                 short[] buffer = new short[1024];
+                int sourceIndex = 0;
+                long windowStart = System.currentTimeMillis();
+                double windowPeak = 0;
                 while (running) {
+                    if (audioRecord == null) break;
                     int read = audioRecord.read(buffer, 0, buffer.length);
-                    if (read <= 0) continue;
+                    if (read <= 0) {
+                        // Silent/erroring source: switch sooner.
+                        if (System.currentTimeMillis() - windowStart
+                                > 1500
+                                && sourceIndex + 1
+                                    < MIC_SOURCES.length) {
+                            sourceIndex++;
+                            try { audioRecord.stop(); }
+                            catch (Exception ignored) {}
+                            try { audioRecord.release(); }
+                            catch (Exception ignored) {}
+                            audioRecord = openSource(
+                                MIC_SOURCES[sourceIndex], sampleRate);
+                            windowStart = System.currentTimeMillis();
+                            windowPeak = 0;
+                        }
+                        continue;
+                    }
                     float[] samples = new float[read];
+                    double rawPeak = 0;
                     for (int i = 0; i < read; i++) {
                         samples[i] = buffer[i] / 32768f;
+                        rawPeak = Math.max(rawPeak,
+                            Math.abs(samples[i]));
+                    }
+                    windowPeak = Math.max(windowPeak, rawPeak);
+                    peakLevel = Math.max(peakLevel, rawPeak);
+                    // Source stayed silent for 2.5 seconds while
+                    // a call is active: this phone is feeding
+                    // this source silence. Try the next source
+                    // in the same file (owner phone test
+                    // 2026-12-23: speaker on, file made, neither
+                    // voice in it).
+                    if (System.currentTimeMillis() - windowStart
+                            > 2500) {
+                        if (windowPeak < 0.0015
+                                && sourceIndex + 1
+                                    < MIC_SOURCES.length) {
+                            sourceIndex++;
+                            try { audioRecord.stop(); }
+                            catch (Exception ignored) {}
+                            try { audioRecord.release(); }
+                            catch (Exception ignored) {}
+                            AudioRecord next = openSource(
+                                MIC_SOURCES[sourceIndex], sampleRate);
+                            if (next != null) audioRecord = next;
+                        }
+                        windowStart = System.currentTimeMillis();
+                        windowPeak = 0;
                     }
                     float[] cleaned = processor.process(samples);
+                    // Cleanup must never erase the voices: if it
+                    // made this chunk far quieter than the raw
+                    // microphone, write the raw chunk instead.
+                    double cleanPeak = 0;
+                    for (float v : cleaned) {
+                        cleanPeak = Math.max(cleanPeak, Math.abs(v));
+                    }
+                    if (rawPeak > 0.01 && cleanPeak < rawPeak * 0.15) {
+                        cleaned = samples;
+                    }
                     byte[] bytes = new byte[cleaned.length * 2];
                     for (int i = 0; i < cleaned.length; i++) {
                         int value = Math.max(-32768, Math.min(32767,

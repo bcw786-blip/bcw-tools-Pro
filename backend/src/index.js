@@ -82,9 +82,12 @@ async function publicSettings(env, request) {
     }
   }
   return ok({
+    // Owner 2026-12-23: only the owner's own announcement
+    // shows on Home. Feature opening notes no longer prepend
+    // themselves there (they read as a default announcement
+    // that could not be cleared from Admin).
     announcement: extraControls.announcementVisible
-      ? [...opening, announcement || ""].filter(Boolean).join("\n")
-      : "",
+      ? (announcement || "") : "",
     extraControls: publicExtraControls(extraControls),
     toolVisibility,
     // Owner toggle (Admin settings), default false. Client-facing flag

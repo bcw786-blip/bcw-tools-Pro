@@ -1179,9 +1179,22 @@ public class MainActivity extends Activity {
                         ViewGroup.LayoutParams.WRAP_CONTENT));
                 Ui.applyTheme(screen.fixedTop);
             }
-            wrap.addView(scrollView,
-                new android.widget.LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            if (screen.fixedLayout) {
+                // Fixed dialer (owner 2026-12-23): no whole-screen
+                // scrolling; root fills the middle as-is. Any
+                // small inner list scrolls inside itself only.
+                if (screen.root.getParent() != null) {
+                    ((ViewGroup) screen.root.getParent())
+                        .removeView(screen.root);
+                }
+                wrap.addView(screen.root,
+                    new android.widget.LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            } else {
+                wrap.addView(scrollView,
+                    new android.widget.LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            }
             if (screen.bottomBar != null) {
                 wrap.addView(screen.bottomBar,
                     new android.widget.LinearLayout.LayoutParams(

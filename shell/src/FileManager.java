@@ -236,8 +236,11 @@ public final class FileManager {
                 });
         }
         screen.placeStatus();
-        screen.button("Search files",
-            android.R.drawable.ic_menu_search, new Ui.Action() {
+        // Search top-right corner (owner rule 2026-12-23);
+        // no More options on this screen, so Search takes
+        // its place.
+        Button searchTop = Ui.makeButton(act, "Search files", 0,
+            new Ui.Action() {
                 public void run() {
                     act.navShow(new Ui.Factory() {
                         public Ui.Screen create() {
@@ -246,6 +249,9 @@ public final class FileManager {
                     });
                 }
             });
+        searchTop.setText("Search");
+        searchTop.setContentDescription("Search files");
+        screen.setHeaderRight(searchTop);
         screen.button("Recent files",
             android.R.drawable.ic_menu_recent_history,
             new Ui.Action() {

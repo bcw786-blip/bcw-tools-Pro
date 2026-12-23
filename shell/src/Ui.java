@@ -414,6 +414,9 @@ public final class Ui {
          *  like WhatsApp. Used by Public chat and the Voice Room
          *  (edit box + control line). Null on ordinary screens. */
         public View bottomBar;
+        /** Fixed, non-scrolling content (owner 2026-12-23 keypad):
+         *  MainActivity shows root directly, no ScrollView. */
+        public boolean fixedLayout;
         /** Fixed area under the header (Voice Room mic seats). */
         public View fixedTop;
         /** Top-left Back button (owner 2026-12-21): every
@@ -453,7 +456,10 @@ public final class Ui {
                     }
                 });
             topBackButton.setContentDescription("Back");
-            topBackButton.setTextSize(17);
+            topBackButton.setTextSize(16);
+            topBackButton.setSingleLine(true);
+            topBackButton.setPadding(dp(act, 10), dp(act, 6),
+                dp(act, 10), dp(act, 6));
             headerRow.addView(topBackButton,
                 new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -531,18 +537,35 @@ public final class Ui {
         /** Extra view in the header row, between the heading
          *  and the right side (Public chat online count). */
         public void setHeaderMiddle(View v) {
+            compactHeaderButton(v);
             headerRow.addView(v, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
         }
         /** Right-side header view (Public chat More options). */
         public void setHeaderRight(View v) {
+            compactHeaderButton(v);
             LinearLayout.LayoutParams lp =
                 new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT);
             lp.leftMargin = dp(act, 8);
             headerRow.addView(v, lp);
+        }
+
+        /** Header buttons stay compact and one line so the
+         *  heading (e.g. BCW Phone) is never hidden behind
+         *  Search / More options (owner screenshot 2026-12-23). */
+        private void compactHeaderButton(View v) {
+            if (v instanceof Button) {
+                Button b = (Button) v;
+                b.setSingleLine(true);
+                b.setMaxLines(1);
+                b.setTextSize(15);
+                b.setMinHeight(dp(act, 48));
+                b.setPadding(dp(act, 8), dp(act, 6),
+                    dp(act, 8), dp(act, 6));
+            }
         }
 
         public Screen add(View v) {
@@ -697,6 +720,59 @@ public final class Ui {
             return field(label, inputType, null);
         }
 
+        /** Compact search at the TOP of a list screen (owner
+         *  2026-12-23 23:08): one row, input + Search + Clear,
+         *  hint spoken in the input label, no big empty search
+         *  area pushing the list below half the screen. */
+        public EditText searchRow(String label, String hint,
+                final Action onSearch, final Action onClear) {
+            LinearLayout row = new LinearLayout(act);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            final EditText input = new EditText(act);
+            input.setInputType(INPUT_TEXT);
+            input.setTextSize(17);
+            input.setSingleLine(true);
+            input.setContentDescription(hint == null
+                || hint.isEmpty() ? label : label + ". " + hint);
+            input.setHint(label);
+            input.setSoundEffectsEnabled(true);
+            row.addView(input, new LinearLayout.LayoutParams(0,
+                dp(act, 54), 1f));
+            Button search = makeButton(act, "Search", 0, onSearch);
+            search.setSingleLine(true);
+            search.setTextSize(15);
+            search.setPadding(dp(act, 10), dp(act, 6),
+                dp(act, 10), dp(act, 6));
+            LinearLayout.LayoutParams slp =
+                new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    dp(act, 54));
+            slp.leftMargin = dp(act, 6);
+            row.addView(search, slp);
+            if (onClear != null) {
+                Button clear = makeButton(act, "Clear search", 0,
+                    new Action() {
+                        public void run() {
+                            input.setText("");
+                            onClear.run();
+                        }
+                    });
+                clear.setText("Clear");
+                clear.setSingleLine(true);
+                clear.setTextSize(15);
+                clear.setPadding(dp(act, 10), dp(act, 6),
+                    dp(act, 10), dp(act, 6));
+                LinearLayout.LayoutParams clp =
+                    new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        dp(act, 54));
+                clp.leftMargin = dp(act, 6);
+                row.addView(clear, clp);
+            }
+            add(row, 6);
+            return input;
+        }
+
         /** Checkbox with its full label; native checked state is spoken. */
         public CheckBox check(String label, boolean checked) {
             CheckBox box = new CheckBox(act);
@@ -753,6 +829,17 @@ public final class Ui {
             statusView.setTag("bcw_muted");
             statusView.setTextColor(mutedColor(act));
             statusView.setVisibility(View.VISIBLE);
+        }
+        /** Clear the status line only if it starts with prefix
+         *  (Player: 'Opening ..., please wait' must disappear
+         *  once playing; owner screenshot 2026-12-23). */
+        public void clearStatusStartingWith(String prefix) {
+            if (statusView != null && statusView.getText() != null
+                    && statusView.getText().toString()
+                        .startsWith(prefix)) {
+                statusView.setText("");
+                statusView.setVisibility(View.GONE);
+            }
         }
         public void announce(String message) {
             if (message != null && !message.isEmpty()) {

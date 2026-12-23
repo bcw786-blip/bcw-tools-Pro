@@ -495,22 +495,13 @@ public final class AdminScreens {
         // and the periodic check has stood down; without it the
         // 15-minute periodic check is still the fallback.
         if (PushClient.isPushActive(act)) {
-            addLine(act, body, "Notifications now arrive straight "
-                + "away on this phone, with a separate notification "
-                + "for each kind: new users waiting for approval, "
-                + "profile approvals, WhatsApp group submissions, "
-                + "YouTube channel submissions, chat messages and "
-                + "message reports. Tapping a notification opens "
-                + "that section.");
+            addLine(act, body, "Notifications arrive straight "
+                + "away on this phone. Tapping one opens that "
+                + "section.");
         } else {
             addLine(act, body, "BCW Admin checks about every 15 "
-                + "minutes and sends a separate notification for "
-                + "each kind: new users waiting for approval, "
-                + "profile approvals, WhatsApp group submissions, "
-                + "YouTube channel submissions, chat messages and "
-                + "message reports. Tapping a notification "
-                + "opens that section. 15 minutes is the shortest "
-                + "time Android allows.");
+                + "minutes for notifications. Tapping one opens "
+                + "that section.");
         }
         // Allow notifications and Notification sounds moved
         // to Settings (owner order 2026-12-22 night), same
@@ -2879,9 +2870,25 @@ public final class AdminScreens {
         final String groupKey = ApiClient.s(group, "key");
         final JSONArray options = ApiClient.arr(group, "options");
         final String[] search = {""};
-        final EditText searchInput = screen.field("Search",
-            Ui.INPUT_TEXT,
-            "Exact search in this list. For example, Pak finds Pakistan.");
+        final Runnable[] paintRef = new Runnable[1];
+        final EditText[] searchRef = new EditText[1];
+        searchRef[0] = screen.searchRow("Search",
+            "Exact search in this list. For example, Pak finds "
+                + "Pakistan.",
+            new Ui.Action() {
+                public void run() {
+                    search[0] = searchRef[0].getText().toString()
+                        .trim();
+                    if (paintRef[0] != null) paintRef[0].run();
+                }
+            },
+            new Ui.Action() {
+                public void run() {
+                    search[0] = "";
+                    if (paintRef[0] != null) paintRef[0].run();
+                }
+            });
+        final EditText searchInput = searchRef[0];
         final android.widget.LinearLayout box =
             new android.widget.LinearLayout(act);
         box.setOrientation(android.widget.LinearLayout.VERTICAL);
@@ -2921,21 +2928,9 @@ public final class AdminScreens {
                 }
             }
         };
-        screen.button("Search", new Ui.Action() {
-            public void run() {
-                search[0] = searchInput.getText().toString().trim();
-                paint.run();
-            }
-        });
-        screen.button("Clear search", new Ui.Action() {
-            public void run() {
-                searchInput.setText("");
-                search[0] = "";
-                paint.run();
-            }
-        });
-        screen.subheading(select);
-        screen.add(box);
+
+        paintRef[0] = paint;
+        screen.add(box, 6);
         screen.placeStatus();
         screen.button("Back", new Ui.Action() {
             public void run() { act.navBack(); }
@@ -2958,9 +2953,28 @@ public final class AdminScreens {
         final int[] total = {0};
         final String[] search = {""};
         final List<JSONObject> users = new ArrayList<JSONObject>();
-        final EditText searchInput = screen.field("Search", Ui.INPUT_TEXT,
-            "Exact search only, in all fields. For example, 534 finds only 534 together. "
-                + "You can also search a country, for example Pakistan.");
+        final Ui.Action[] loadRef = new Ui.Action[1];
+        final EditText[] searchRef = new EditText[1];
+        searchRef[0] = screen.searchRow("Search",
+            "Exact search only, in all fields. For example, 534 "
+                + "finds only 534 together. You can also search "
+                + "a country, for example Pakistan.",
+            new Ui.Action() {
+                public void run() {
+                    search[0] = searchRef[0].getText().toString()
+                        .trim();
+                    page[0] = 1;
+                    if (loadRef[0] != null) loadRef[0].run();
+                }
+            },
+            new Ui.Action() {
+                public void run() {
+                    search[0] = "";
+                    page[0] = 1;
+                    if (loadRef[0] != null) loadRef[0].run();
+                }
+            });
+        final EditText searchInput = searchRef[0];
         final android.widget.LinearLayout listBox =
             new android.widget.LinearLayout(act);
         listBox.setOrientation(android.widget.LinearLayout.VERTICAL);
@@ -3027,23 +3041,8 @@ public final class AdminScreens {
                 });
             }
         };
-        screen.button("Search", new Ui.Action() {
-            public void run() {
-                search[0] = searchInput.getText().toString().trim();
-                page[0] = 1;
-                load.run();
-            }
-        });
-        screen.button("Clear search", new Ui.Action() {
-            public void run() {
-                searchInput.setText("");
-                search[0] = "";
-                page[0] = 1;
-                load.run();
-            }
-        });
-        screen.subheading("Users");
-        screen.add(listBox);
+        loadRef[0] = load;
+        screen.add(listBox, 6);
         listBox.addView(Ui.loadingText(act));
         screen.add(pageLine);
         screen.placeStatus();
@@ -3462,9 +3461,28 @@ public final class AdminScreens {
         final int[] total = {0};
         final String[] search = {""};
         final List<JSONObject> visits = new ArrayList<JSONObject>();
-        final EditText searchInput = screen.field("Search", Ui.INPUT_TEXT,
-            "Exact search only, in all fields. For example, a name, Guest, a city, "
-                + "or a country such as Pakistan.");
+        final Ui.Action[] loadRef = new Ui.Action[1];
+        final EditText[] searchRef = new EditText[1];
+        searchRef[0] = screen.searchRow("Search",
+            "Exact search only, in all fields. For example, a "
+                + "name, Guest, a city, or a country such as "
+                + "Pakistan.",
+            new Ui.Action() {
+                public void run() {
+                    search[0] = searchRef[0].getText().toString()
+                        .trim();
+                    page[0] = 1;
+                    if (loadRef[0] != null) loadRef[0].run();
+                }
+            },
+            new Ui.Action() {
+                public void run() {
+                    search[0] = "";
+                    page[0] = 1;
+                    if (loadRef[0] != null) loadRef[0].run();
+                }
+            });
+        final EditText searchInput = searchRef[0];
         final android.widget.LinearLayout listBox =
             new android.widget.LinearLayout(act);
         listBox.setOrientation(android.widget.LinearLayout.VERTICAL);
@@ -3518,23 +3536,8 @@ public final class AdminScreens {
                 });
             }
         };
-        screen.button("Search", new Ui.Action() {
-            public void run() {
-                search[0] = searchInput.getText().toString().trim();
-                page[0] = 1;
-                load.run();
-            }
-        });
-        screen.button("Clear search", new Ui.Action() {
-            public void run() {
-                searchInput.setText("");
-                search[0] = "";
-                page[0] = 1;
-                load.run();
-            }
-        });
-        screen.subheading("Visits");
-        screen.add(listBox);
+        loadRef[0] = load;
+        screen.add(listBox, 6);
         listBox.addView(Ui.loadingText(act));
         screen.add(pageLine);
         screen.placeStatus();

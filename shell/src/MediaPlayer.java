@@ -448,7 +448,45 @@ public final class MediaPlayer {
         final Ui.Screen screen = new Ui.Screen(act, "BCW Player");
         st.screen = screen;
         st.act = act;
-        // File name at the top, one swipe stop.
+        // Upper buttons at the TOP (owner 2026-12-23 23:07):
+        // Back top-left, More options top-right corner, Stop
+        // and Playlists in the first row under the header.
+        // They used to sit in the scrolling content below the
+        // name/time lines, so they appeared mid-screen.
+        Button moreTop = Ui.makeButton(act, "More player options", 0,
+            new Ui.Action() {
+                public void run() { openMoreOptions(act, st); }
+            });
+        moreTop.setText("More options");
+        moreTop.setContentDescription("More player options");
+        screen.setHeaderRight(moreTop);
+        LinearLayout topButtons = new LinearLayout(act);
+        topButtons.setOrientation(LinearLayout.HORIZONTAL);
+        Button stopTop = Ui.makeButton(act,
+            "Stop and close player", 0, new Ui.Action() {
+                public void run() {
+                    stopPlayback();
+                    act.navBack();
+                    act.announceCurrent("Player stopped.");
+                }
+            });
+        stopTop.setText("Stop and close player");
+        stopTop.setSingleLine(true);
+        stopTop.setTextSize(15);
+        LinearLayout.LayoutParams stopLp =
+            new LinearLayout.LayoutParams(0, Ui.dp(act, 54), 1.4f);
+        stopLp.rightMargin = Ui.dp(act, 6);
+        topButtons.addView(stopTop, stopLp);
+        Button playlistsTop = Ui.makeButton(act, "Playlists", 0,
+            new Ui.Action() {
+                public void run() { Playlists.openList(act); }
+            });
+        playlistsTop.setSingleLine(true);
+        playlistsTop.setTextSize(15);
+        topButtons.addView(playlistsTop,
+            new LinearLayout.LayoutParams(0, Ui.dp(act, 54), 1f));
+        screen.add(topButtons, 6);
+        // File name under the top buttons, one swipe stop.
         screen.line(st.name);
         if (hasQueue(st)) screen.line(queueWords(st));
         if (st.video) {
@@ -482,22 +520,6 @@ public final class MediaPlayer {
         screen.hint("Long press Rewind or Forward to select jump "
             + "time.");
         screen.placeStatus();
-        screen.button("Stop and close player",
-            android.R.drawable.ic_media_pause, new Ui.Action() {
-                public void run() {
-                    stopPlayback();
-                    act.navBack();
-                    act.announceCurrent("Player stopped.");
-                }
-            });
-        screen.button("More player options",
-            android.R.drawable.ic_menu_more, new Ui.Action() {
-                public void run() { openMoreOptions(act, st); }
-            });
-        screen.button("Playlists",
-            android.R.drawable.ic_menu_agenda, new Ui.Action() {
-                public void run() { Playlists.openList(act); }
-            });
         NativeTools.backButton(screen);
 
         // Fixed bottom controls in ONE line (owner refinement
@@ -1396,6 +1418,14 @@ public final class MediaPlayer {
         final Ui.Screen screen = new Ui.Screen(act, "BCW Player");
         st.screen = screen;
         st.act = act;
+        screen.button("Stop and close player",
+            android.R.drawable.ic_media_pause, new Ui.Action() {
+                public void run() {
+                    st.slideshowPlaying = false;
+                    stopPlayback();
+                    act.navBack();
+                }
+            });
         screen.line(st.name);
         if (hasQueue(st)) screen.line(queueWords(st));
         android.widget.ImageView image =
@@ -1459,14 +1489,6 @@ public final class MediaPlayer {
                 return handleTwoFinger(st, event);
             }
         });
-        screen.button("Stop and close player",
-            android.R.drawable.ic_media_pause, new Ui.Action() {
-                public void run() {
-                    st.slideshowPlaying = false;
-                    stopPlayback();
-                    act.navBack();
-                }
-            });
         NativeTools.backButton(screen);
         screen.onHide = new Runnable() {
             public void run() {
@@ -2526,6 +2548,12 @@ public final class MediaPlayer {
             }
         }
         if (st.screen == null || st.timeLine == null) return;
+        if (st.prepared) {
+            // Playing now: 'Opening ..., please wait' must go
+            // (owner screenshot 2026-12-23, recording at 0:11).
+            st.screen.clearStatusStartingWith("Opening ");
+            st.screen.clearStatusStartingWith("Trying the ");
+        }
         st.timeLine.setText(timeText(st));
         if (st.seekBar != null && !st.scrubbing) {
             int max = Math.max(1, st.durationMs / 1000);
@@ -3289,6 +3317,7 @@ public final class MediaPlayer {
             });
         stopBtn.setText("Stop");
         topRow.addView(backBtn, Ui.barParams(act, 1f));
+        topRow.addView(stopBtn, Ui.barParams(act, 1f));
         Button hideBtn = Ui.barButton(act,
             "Video controls hide after "
                 + hideSeconds(act) + " seconds. Tap to change.",
@@ -3338,8 +3367,9 @@ public final class MediaPlayer {
                 }
             });
         moreBtn.setText("More options");
+        // More options always top-right corner (owner rule
+        // 2026-12-23); Stop sits beside Back on the left.
         topRow.addView(moreBtn, Ui.barParams(act, 1f));
-        topRow.addView(stopBtn, Ui.barParams(act, 1f));
         // File name at the top in one small line while controls
         // show; it must not fill the screen.
         LinearLayout topBox = new LinearLayout(act);

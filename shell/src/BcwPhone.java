@@ -29,7 +29,10 @@ import android.telephony.SmsManager;
 import android.telephony.SubscriptionInfo;
 import android.telephony.SubscriptionManager;
 import android.telephony.TelephonyManager;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.view.View;
+import android.widget.ScrollView;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
@@ -610,6 +613,11 @@ public final class BcwPhone {
                     }
                 });
             b.setText(tab[1]);
+            b.setSingleLine(true);
+            b.setMaxLines(1);
+            b.setTextSize(15);
+            b.setPadding(Ui.dp(act, 4), Ui.dp(act, 8),
+                Ui.dp(act, 4), Ui.dp(act, 8));
             bar.addView(b, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         }
@@ -2490,17 +2498,178 @@ public final class BcwPhone {
     }
 
     // ---------- Keypad ----------
+    // Owner 2026-12-23 23:05: the dialer is a FIXED layout. The
+    // whole screen never scrolls or moves. As digits are entered,
+    // matching numbers from contacts and the call log appear in
+    // one small window above the keys; only that window's results
+    // move when swiping through them. Bottom row: Delete below
+    // star, beside it SIM 1 call, beside it SIM 2 call.
+    private static List<Contact> keypadContacts;
+    private static long keypadContactsAt;
+    private static void fillSuggestions(final MainActivity act,
+            final LinearLayout box, final EditText number,
+            String query) {
+        box.removeAllViews();
+        String q = digitsOnly(query);
+        if (q.isEmpty()) {
+            TextView hint = new TextView(act);
+            hint.setText("Matching contacts and calls will show here.");
+            hint.setTextSize(14);
+            hint.setFocusable(false);
+            hint.setImportantForAccessibility(
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            box.addView(hint);
+            return;
+        }
+        java.util.LinkedHashMap<String, String[]> found =
+            new java.util.LinkedHashMap<String, String[]>();
+        try {
+            if (keypadContacts == null
+                    || System.currentTimeMillis() - keypadContactsAt
+                        > 60000) {
+                keypadContacts = loadContacts(act);
+                keypadContactsAt = System.currentTimeMillis();
+            }
+            for (Contact c : keypadContacts) {
+                for (String num : c.numbers) {
+                    String d = digitsOnly(num);
+                    if (!d.isEmpty() && d.contains(q)
+                            && !found.containsKey(d)) {
+                        found.put(d, new String[]{c.name, num});
+                    }
+                }
+                if (found.size() >= 30) break;
+            }
+        } catch (Exception ignored) {}
+        try {
+            for (CallRow r : callLog(act, 300)) {
+                String d = digitsOnly(r.number);
+                if (!d.isEmpty() && d.contains(q)
+                        && !found.containsKey(d)) {
+                    found.put(d, new String[]{r.name, r.number});
+                }
+                if (found.size() >= 30) break;
+            }
+        } catch (Exception ignored) {}
+        if (found.isEmpty()) {
+            TextView none = new TextView(act);
+            none.setText("No matching contact or call.");
+            none.setTextSize(14);
+            none.setFocusable(false);
+            none.setImportantForAccessibility(
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            box.addView(none);
+            return;
+        }
+        for (final String[] hit : found.values()) {
+            String label = identity(act, hit[0], hit[1]);
+            Button b = Ui.makeButton(act, label, 0, new Ui.Action() {
+                public void run() {
+                    number.setText(hit[1]);
+                    number.setSelection(number.getText().length());
+                    act.announceCurrent(label);
+                }
+            });
+            b.setSingleLine(true);
+            b.setMaxLines(1);
+            b.setTextSize(16);
+            b.setMinHeight(Ui.dp(act, 52));
+            LinearLayout.LayoutParams lp =
+                new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+            lp.topMargin = Ui.dp(act, 4);
+            box.addView(b, lp);
+        }
+    }
+
+    private static void switchCallMode(MainActivity act,
+            boolean video, java.util.List<Button> simButtons,
+            java.util.List<String> simLabels, Button switchBtn) {
+        for (int i = 0; i < simButtons.size(); i++) {
+            String label = simLabels.get(i);
+            simButtons.get(i).setContentDescription(video
+                ? "Video " + label.substring(0, 1).toLowerCase(
+                    java.util.Locale.ROOT) + label.substring(1)
+                : label);
+        }
+        if (switchBtn != null) {
+            String label = video ? "Switch to audio call"
+                : "Switch to video call";
+            switchBtn.setText(label);
+            switchBtn.setContentDescription(label);
+        }
+        act.announceCurrent(video
+            ? "Video call. SIM buttons will make video calls."
+            : "Audio call. SIM buttons will make audio calls.");
+    }
+
     private static Ui.Screen keypadScreen(final MainActivity act,
             final String initial, final boolean addCall) {
         final Ui.Screen screen = new Ui.Screen(act, "BCW Phone");
+        screen.fixedLayout = true;
+        screen.root.setPadding(Ui.dp(act, 12), Ui.dp(act, 4),
+            Ui.dp(act, 12), Ui.dp(act, 4));
         if (!addCall) {
             topActions(act, screen, false, TAB_KEYPAD);
             addTabs(act, screen, TAB_KEYPAD);
         }
-        screen.subheading(addCall ? "Add call" : "Keypad");
-        final EditText number = screen.field("Phone number",
-            Ui.INPUT_PHONE);
-        if (initial != null && !initial.isEmpty()) number.setText(initial);
+        TextView heading = screen.subheadingStop(
+            addCall ? "Add call" : "Keypad");
+        heading.setTextSize(18);
+        // Number field with Clear beside it (fixed row).
+        TextView label = new TextView(act);
+        label.setText("Phone number");
+        label.setTextSize(15);
+        label.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        label.setFocusable(true);
+        screen.add(label, 6);
+        LinearLayout numberRow = new LinearLayout(act);
+        numberRow.setOrientation(LinearLayout.HORIZONTAL);
+        final EditText number = new EditText(act);
+        number.setInputType(Ui.INPUT_PHONE);
+        number.setTextSize(20);
+        number.setSingleLine(true);
+        number.setContentDescription("Phone number");
+        number.setSoundEffectsEnabled(true);
+        numberRow.addView(number, new LinearLayout.LayoutParams(0,
+            Ui.dp(act, 56), 1f));
+        Button clear = Ui.makeButton(act, "Clear number", 0,
+            new Ui.Action() {
+                public void run() { number.setText(""); }
+            });
+        clear.setText("Clear");
+        clear.setSingleLine(true);
+        clear.setTextSize(16);
+        LinearLayout.LayoutParams clearLp =
+            new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                Ui.dp(act, 56));
+        clearLp.leftMargin = Ui.dp(act, 6);
+        numberRow.addView(clear, clearLp);
+        screen.add(numberRow, 4);
+        // Small fixed window for matching contacts / call log.
+        // Only this window scrolls; the dialpad never moves.
+        ScrollView window = new ScrollView(act);
+        final LinearLayout suggestions = new LinearLayout(act);
+        suggestions.setOrientation(LinearLayout.VERTICAL);
+        window.addView(suggestions);
+        LinearLayout.LayoutParams windowLp =
+            new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                Ui.dp(act, 118));
+        windowLp.topMargin = Ui.dp(act, 6);
+        screen.root.addView(window, windowLp);
+        number.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence t, int a,
+                    int b, int c) {}
+            public void onTextChanged(CharSequence t, int a,
+                    int b, int c) {}
+            public void afterTextChanged(Editable t) {
+                fillSuggestions(act, suggestions, number,
+                    t == null ? "" : t.toString());
+            }
+        });
         String[][] keys = {
             {"1", ""}, {"2", "ABC"}, {"3", "DEF"},
             {"4", "GHI"}, {"5", "JKL"}, {"6", "MNO"},
@@ -2512,15 +2681,18 @@ public final class BcwPhone {
             line.setOrientation(LinearLayout.HORIZONTAL);
             for (int col = 0; col < 3; col++) {
                 final String[] key = keys[row * 3 + col];
-                String label = key[1].isEmpty() ? key[0]
+                String keyLabel = key[1].isEmpty() ? key[0]
                     : key[0] + ", " + key[1];
-                Button b = Ui.makeButton(act, label, 0, new Ui.Action() {
-                    public void run() {
-                        number.append(key[0]);
-                        act.announceCurrent(key[0]);
-                    }
-                });
+                Button b = Ui.makeButton(act, keyLabel, 0,
+                    new Ui.Action() {
+                        public void run() {
+                            number.append(key[0]);
+                            act.announceCurrent(key[0]);
+                        }
+                    });
                 b.setText(key[0]);
+                b.setSingleLine(true);
+                b.setTextSize(20);
                 if ("0".equals(key[0])) {
                     b.setOnLongClickListener(
                         new View.OnLongClickListener() {
@@ -2533,75 +2705,165 @@ public final class BcwPhone {
                             }
                         });
                 }
-                line.addView(b, new LinearLayout.LayoutParams(0,
-                    LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+                LinearLayout.LayoutParams lp =
+                    new LinearLayout.LayoutParams(0,
+                        Ui.dp(act, 56), 1f);
+                lp.leftMargin = Ui.dp(act, 3);
+                lp.rightMargin = Ui.dp(act, 3);
+                lp.topMargin = Ui.dp(act, 5);
+                line.addView(b, lp);
             }
-            screen.add(line, 6);
+            screen.root.addView(line,
+                new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT));
         }
-        screen.button("Delete last digit", new Ui.Action() {
-            public void run() {
-                String text = number.getText().toString();
-                if (!text.isEmpty()) {
-                    number.setText(text.substring(0, text.length() - 1));
-                    number.setSelection(number.getText().length());
+        // Audio/video switch (owner 2026-12-23 23:06): SIM
+        // buttons make audio calls; Switch to video call makes
+        // the same SIM buttons carrier SIM video calls.
+        final boolean[] videoMode = {false};
+        final java.util.List<Button> simButtons =
+            new java.util.ArrayList<Button>();
+        final java.util.List<String> simLabels =
+            new java.util.ArrayList<String>();
+        // Bottom row: Delete below star, SIM 1, SIM 2.
+        LinearLayout bottom = new LinearLayout(act);
+        bottom.setOrientation(LinearLayout.HORIZONTAL);
+        Button delete = Ui.makeButton(act, "Delete last digit", 0,
+            new Ui.Action() {
+                public void run() {
+                    String text = number.getText().toString();
+                    if (!text.isEmpty()) {
+                        number.setText(
+                            text.substring(0, text.length() - 1));
+                        number.setSelection(
+                            number.getText().length());
+                    }
                 }
-            }
-        });
-        screen.button("Clear number", new Ui.Action() {
-            public void run() { number.setText(""); }
-        });
-        // Call button below 0 (owner order).
+            });
+        delete.setText("Delete");
+        delete.setSingleLine(true);
+        delete.setTextSize(16);
+        LinearLayout.LayoutParams delLp =
+            new LinearLayout.LayoutParams(0, Ui.dp(act, 58), 1f);
+        delLp.leftMargin = Ui.dp(act, 3);
+        delLp.rightMargin = Ui.dp(act, 3);
+        delLp.topMargin = Ui.dp(act, 6);
+        bottom.addView(delete, delLp);
         List<Sim> simList = sims(act);
-        if (simList.size() > 1
-                && prefInt(act, "default_sim_calls", 0) == 0) {
+        if (simList.isEmpty()) {
+            Button call = Ui.makeButton(act, "Call", 0,
+                new Ui.Action() {
+                    public void run() {
+                        callWithSimChoice(act,
+                            number.getText().toString().trim(),
+                            videoMode[0]);
+                    }
+                });
+            call.setSingleLine(true);
+            LinearLayout.LayoutParams lp =
+                new LinearLayout.LayoutParams(0, Ui.dp(act, 58), 2f);
+            lp.leftMargin = Ui.dp(act, 3);
+            lp.rightMargin = Ui.dp(act, 3);
+            lp.topMargin = Ui.dp(act, 6);
+            bottom.addView(call, lp);
+        } else {
             for (final Sim sim : simList) {
-                screen.button("Call with SIM " + sim.slot
-                        + (sim.label.isEmpty() ? "" : ", " + sim.label),
+                String callLabel = "Call with SIM " + sim.slot
+                    + (sim.label.isEmpty() ? "" : ", " + sim.label);
+                Button call = Ui.makeButton(act, callLabel, 0,
                     new Ui.Action() {
                         public void run() {
                             placeCall(act,
                                 number.getText().toString().trim(),
-                                sim.slot, false);
+                                sim.slot, videoMode[0]);
                         }
                     });
+                call.setText("SIM " + sim.slot);
+                call.setContentDescription(callLabel);
+                simButtons.add(call);
+                simLabels.add(callLabel);
+                call.setSingleLine(true);
+                call.setTextSize(17);
+                LinearLayout.LayoutParams lp =
+                    new LinearLayout.LayoutParams(0,
+                        Ui.dp(act, 58), 1f);
+                lp.leftMargin = Ui.dp(act, 3);
+                lp.rightMargin = Ui.dp(act, 3);
+                lp.topMargin = Ui.dp(act, 6);
+                bottom.addView(call, lp);
             }
         }
-        screen.button("Call", new Ui.Action() {
-            public void run() {
-                callWithSimChoice(act,
-                    number.getText().toString().trim(), false);
-            }
-        });
-        screen.button("Video call", new Ui.Action() {
-            public void run() {
-                callWithSimChoice(act,
-                    number.getText().toString().trim(), true);
-            }
-        });
-        screen.button("Message this number", new Ui.Action() {
-            public void run() {
-                final String num = number.getText().toString().trim();
-                if (num.isEmpty()) {
-                    screen.err("Write a number first.");
-                    return;
+        screen.root.addView(bottom,
+            new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT));
+        final Button[] switchBtn = new Button[1];
+        // Settled extra actions, one compact fixed row.
+        LinearLayout extra = new LinearLayout(act);
+        extra.setOrientation(LinearLayout.HORIZONTAL);
+        String[][] extras = {
+            {"Switch to video call", "Switch to video call"},
+            {"Message this number", "Message"},
+            {"Add to contacts", "Add contact"},
+        };
+        for (final String[] item : extras) {
+            Button b = Ui.makeButton(act, item[0], 0, new Ui.Action() {
+                public void run() {
+                    final String num =
+                        number.getText().toString().trim();
+                    if ("Switch to video call".equals(item[0])) {
+                        videoMode[0] = !videoMode[0];
+                        // handled below via switchBtn reference
+                        switchCallMode(act, videoMode[0],
+                            simButtons, simLabels, switchBtn[0]);
+                    } else if (false) {
+                    } else if ("Message this number".equals(item[0])) {
+                        if (num.isEmpty()) {
+                            act.announceCurrent(
+                                "Write a number first.");
+                            return;
+                        }
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return threadScreen(act, num, "");
+                            }
+                        });
+                    } else {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return contactEditScreen(act, null,
+                                    "", num);
+                            }
+                        });
+                    }
                 }
-                act.navShow(new Ui.Factory() {
-                    public Ui.Screen create() {
-                        return threadScreen(act, num, "");
-                    }
-                });
+            });
+            b.setText(item[1]);
+            if ("Switch to video call".equals(item[0])) {
+                switchBtn[0] = b;
             }
-        });
-        screen.button("Add to contacts", new Ui.Action() {
-            public void run() {
-                final String num = number.getText().toString().trim();
-                act.navShow(new Ui.Factory() {
-                    public Ui.Screen create() {
-                        return contactEditScreen(act, null, "", num);
-                    }
-                });
-            }
-        });
+            b.setSingleLine(true);
+            b.setMaxLines(1);
+            b.setTextSize(14);
+            b.setPadding(Ui.dp(act, 4), Ui.dp(act, 6),
+                Ui.dp(act, 4), Ui.dp(act, 6));
+            LinearLayout.LayoutParams lp =
+                new LinearLayout.LayoutParams(0, Ui.dp(act, 52), 1f);
+            lp.leftMargin = Ui.dp(act, 3);
+            lp.rightMargin = Ui.dp(act, 3);
+            lp.topMargin = Ui.dp(act, 6);
+            extra.addView(b, lp);
+        }
+        screen.root.addView(extra,
+            new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT));
+        fillSuggestions(act, suggestions, number, "");
+        if (initial != null && !initial.isEmpty()) {
+            number.setText(initial);
+            number.setSelection(number.getText().length());
+        }
         return screen;
     }
     static void callWithSimChoice(final MainActivity act,
