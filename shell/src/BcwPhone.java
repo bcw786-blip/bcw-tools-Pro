@@ -121,7 +121,15 @@ public final class BcwPhone {
         public String label;        // carrier / display name
         public PhoneAccountHandle handle;
     }
+    private static List<Sim> simCache;
+    private static long simCacheAt;
     public static List<Sim> sims(Context ctx) {
+        // Cached: slot lookup runs per call-log row and must not
+        // re-query Telecom/SubscriptionManager every row.
+        if (simCache != null
+                && System.currentTimeMillis() - simCacheAt < 60000) {
+            return simCache;
+        }
         List<Sim> out = new ArrayList<Sim>();
         try {
             SubscriptionManager sm = (SubscriptionManager)
@@ -169,6 +177,8 @@ public final class BcwPhone {
                 public int compare(Sim a, Sim b) { return a.slot - b.slot; }
             });
         } catch (Exception ignored) {}
+        simCache = out;
+        simCacheAt = System.currentTimeMillis();
         return out;
     }
     /** SIM slot (1-based) for a call-log PHONE_ACCOUNT_ID, 0 unknown. */
@@ -327,8 +337,12 @@ public final class BcwPhone {
         }
         return countryNumber(ctx, number);
     }
+    private static final java.util.Map<String, String> nameCache =
+        new java.util.HashMap<String, String>();
     public static String contactNameFor(Context ctx, String number) {
         if (number == null || number.isEmpty()) return "";
+        String cached = nameCache.get(number);
+        if (cached != null) return cached;
         if (ctx.checkSelfPermission(Manifest.permission.READ_CONTACTS)
                 != PackageManager.PERMISSION_GRANTED) return "";
         Cursor c = null;
@@ -341,7 +355,9 @@ public final class BcwPhone {
                 null, null, null);
             if (c != null && c.moveToFirst()) {
                 String name = c.getString(0);
-                return name == null ? "" : name;
+                name = name == null ? "" : name;
+                nameCache.put(number, name);
+                return name;
             }
         } catch (Exception ignored) {
         } finally { if (c != null) c.close(); }
@@ -598,8 +614,11 @@ public final class BcwPhone {
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         }
         screen.bottomBar = bar;
+        // navPop, not navBack: navBack would run this onBack
+        // again and again. From inside the app this returns to
+        // the app; standalone (shortcut/default app) it leaves.
         screen.onBack = new Runnable() {
-            public void run() { act.navBack(); }
+            public void run() { act.navPop(); }
         };
     }
 
@@ -749,7 +768,7 @@ public final class BcwPhone {
         }
         String q = searching && !"\u0001".equals(query)
             ? query.toLowerCase(Locale.ROOT) : "";
-        List<CallRow> rows = callLog(act, 500);
+        List<CallRow> rows = callLog(act, 150);
         // Same person again and again, with nobody in between:
         // one row with the count, never the name repeated.
         List<CallRow> grouped = new ArrayList<CallRow>();
@@ -1633,7 +1652,7 @@ public final class BcwPhone {
         screen.onBack = new Runnable() {
             public void run() {
                 draftStorage = null;
-                act.navBack();
+                act.navPop();
             }
         };
         return screen;
@@ -2699,14 +2718,9 @@ public final class BcwPhone {
                 });
             }
         });
-        screen.button("Help Centre", new Ui.Action() {
-            public void run() {
-                act.navShow(new Ui.Factory() {
-                    public Ui.Screen create() {
-                        return helpCentreScreen(act, "");
-                    }
-                });
-            }
+        screen.button("Add BCW Phone shortcut to Home screen",
+            new Ui.Action() {
+            public void run() { addHomeShortcut(act); }
         });
         return screen;
     }
@@ -2897,6 +2911,18 @@ public final class BcwPhone {
             });
         return box;
     }
+    private static android.media.MediaPlayer previewPlayer;
+    static void previewTone(MainActivity act, String rawName) {
+        try {
+            if (previewPlayer != null) {
+                previewPlayer.stop(); previewPlayer.release();
+            }
+            int resId = act.getResources().getIdentifier(
+                rawName, "raw", act.getPackageName());
+            previewPlayer = android.media.MediaPlayer.create(act, resId);
+            if (previewPlayer != null) previewPlayer.start();
+        } catch (Exception ignored) {}
+    }
     private static Ui.Screen phoneSettingsScreen(
             final MainActivity act) {
         final Ui.Screen screen = new Ui.Screen(act, "BCW Phone settings");
@@ -2940,6 +2966,28 @@ public final class BcwPhone {
                 putPref(act, "ringtone", "bcw");
                 act.replaceCurrent(phoneSettingsScreen(act));
             }
+        });
+        screen.button("Hear BCW ringtone", new Ui.Action() {
+            public void run() { previewTone(act, "bcw_ringtone"); }
+        });
+        screen.subheading("SIM message tone");
+        String smsTone = pref(act, "sms_tone", "bcw");
+        screen.line("SIM message tone: " + ("phone".equals(smsTone)
+            ? "Phone tone" : "BCW tone"));
+        screen.button("Use BCW SIM message tone", new Ui.Action() {
+            public void run() {
+                putPref(act, "sms_tone", "bcw");
+                act.replaceCurrent(phoneSettingsScreen(act));
+            }
+        });
+        screen.button("Use phone SIM message tone", new Ui.Action() {
+            public void run() {
+                putPref(act, "sms_tone", "phone");
+                act.replaceCurrent(phoneSettingsScreen(act));
+            }
+        });
+        screen.button("Hear BCW SIM message tone", new Ui.Action() {
+            public void run() { previewTone(act, "bcw_sms_tone"); }
         });
         screen.subheading("Quick reply messages");
         screen.line("Shown when you tap Message on an incoming call. "
@@ -3409,6 +3457,15 @@ public final class BcwPhone {
         return shell(act, TAB_RECENTS, "", "");
     }
 
+    /** Pinned Home-screen shortcut opening BCW Phone directly
+     *  (standalone: Back then leaves to the phone). */
+    public static void addHomeShortcut(MainActivity act) {
+        NativeTools.addPinnedShortcut(act, "bcw-phone", "BCW Phone",
+            android.R.drawable.sym_call_outgoing,
+            new Intent(act, BcwPhoneActivity.class)
+                .setAction("com.blindcommunicationworld.BCW_PHONE_HOME"));
+    }
+
     // ---------- Help Centre ----------
     public static Ui.Screen helpCentreScreen(final MainActivity act,
             final String query) {
@@ -3518,6 +3575,18 @@ public final class BcwPhone {
             "Public Chat is for everyone, Message Admin team is "
             + "private to the Admin team. Live Voice Room has "
             + "microphone seats; request a mic to speak."},
+        {"Favourite tools and Home screen shortcuts",
+            "Favourite tools is on Home, just before Tools. Open "
+            + "it to use your favourite tools, or Manage favourite "
+            + "tools to tick the tools you want there. Holding a "
+            + "tool in the tools list also adds or removes it. In "
+            + "Tools, Add tool shortcut to Home screen puts any "
+            + "offline tool on your phone Home screen. BCW Phone "
+            + "also has this in its More options."},
+        {"Settings and Help Centre",
+            "Settings is on Home, before Account. Help Centre is "
+            + "low in Settings, in one place only. Search there "
+            + "for how any BCW feature is used."},
         {"Updating BCW",
             "When an update is ready, the app shows it and updates "
             + "inside itself. Keep the internet on until it finishes."},

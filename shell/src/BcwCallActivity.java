@@ -168,6 +168,24 @@ public class BcwCallActivity extends Activity {
     }
 
     // ---------- view helpers ----------
+    /** Full-height root, no scroll: controls anchor at the
+     *  bottom, directly above the phone navigation keys. */
+    private LinearLayout rootLayoutFixed() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(20);
+        root.setPadding(pad, pad, pad, pad);
+        setContentView(root);
+        return root;
+    }
+    private void spacer(LinearLayout root) {
+        View v = new View(this);
+        v.setImportantForAccessibility(
+            View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        v.setFocusable(false);
+        root.addView(v, new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+    }
     private LinearLayout rootLayout() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -271,7 +289,7 @@ public class BcwCallActivity extends Activity {
 
     // ---------- incoming ----------
     private void buildIncoming(final Call call) {
-        LinearLayout root = rootLayout();
+        LinearLayout root = rootLayoutFixed();
         String number = BcwCallService.numberOf(call);
         String name = BcwPhone.contactNameFor(this, number);
         int slot = BcwCallService.slotOf(this, call);
@@ -283,6 +301,7 @@ public class BcwCallActivity extends Activity {
         if (last > 0) {
             line(root, "Last call: " + BcwPhone.dateTime(last), 17, false);
         }
+        spacer(root);
         LinearLayout buttons = row(root);
         Button decline = rowButton(buttons, "Decline", new Runnable() {
             public void run() { decline(call); }
@@ -307,7 +326,7 @@ public class BcwCallActivity extends Activity {
     private long lastCallFrom(String number) {
         long latest = 0;
         long now = System.currentTimeMillis();
-        for (BcwPhone.CallRow r : BcwPhone.callLog(this, 500)) {
+        for (BcwPhone.CallRow r : BcwPhone.callLog(this, 100)) {
             if (BcwPhone.sameNumber(r.number, number)
                     && r.date < now - 60000 && r.date > latest) {
                 latest = r.date;
@@ -365,7 +384,7 @@ public class BcwCallActivity extends Activity {
         final List<Call> calls = BcwCallService.calls;
         final Call call = BcwCallService.primaryCall();
         if (call == null) { finish(); return; }
-        LinearLayout root = rootLayout();
+        LinearLayout root = rootLayoutFixed();
         String number = BcwCallService.numberOf(call);
         String name = BcwPhone.contactNameFor(this, number);
         TextView heading = line(root,
@@ -407,6 +426,9 @@ public class BcwCallActivity extends Activity {
             }
         }
         final BcwCallService service = BcwCallService.instance;
+        // Empty space above; the two settled button rows and
+        // End call sit at the bottom, above the navigation keys.
+        spacer(root);
         LinearLayout row1 = row(root);
         rowButton(row1, service != null && service.isSpeakerOn()
                 ? "Speaker on" : "Speaker", new Runnable() {
@@ -456,6 +478,15 @@ public class BcwCallActivity extends Activity {
         rowButton(row2, service != null && service.isRecording()
                 ? "Stop recording" : "Record", new Runnable() {
             public void run() {
+                if (service != null && !service.isRecording()
+                        && checkSelfPermission(
+                            android.Manifest.permission.RECORD_AUDIO)
+                        != android.content.pm.PackageManager
+                            .PERMISSION_GRANTED) {
+                    requestPermissions(new String[]{
+                        android.Manifest.permission.RECORD_AUDIO}, 71);
+                    return;
+                }
                 if (service != null) service.toggleRecording();
                 signature = "";
                 rebuild();

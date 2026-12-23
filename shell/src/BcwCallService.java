@@ -21,6 +21,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.speech.tts.TextToSpeech;
 import android.telecom.Call;
 import android.telecom.CallAudioState;
@@ -54,6 +55,7 @@ public class BcwCallService extends InCallService {
     private Runnable announceRunnable;
     private boolean quickReplyOpen;
     private CallRecorder recorder;
+    private Call ringingFor;
     private boolean recordingWanted;
 
     @Override public void onCreate() {
@@ -61,6 +63,9 @@ public class BcwCallService extends InCallService {
         instance = this;
         audioManager = (AudioManager) getSystemService(AUDIO_SERVICE);
         ensureChannel(this);
+        // Warm the announcer voice now, so it can speak with
+        // the first ring instead of after engine start-up.
+        ensureTts();
     }
     @Override public void onDestroy() {
         stopRinging();
@@ -73,13 +78,44 @@ public class BcwCallService extends InCallService {
         if (Build.VERSION.SDK_INT < 26) return;
         NotificationManager nm = (NotificationManager)
             ctx.getSystemService(Context.NOTIFICATION_SERVICE);
-        if (nm.getNotificationChannel("bcw_calls") == null) {
+        if (nm.getNotificationChannel("bcw_calls_v2") == null) {
             NotificationChannel channel = new NotificationChannel(
-                "bcw_calls", "BCW Phone calls",
+                "bcw_calls_v2", "BCW Phone calls",
                 NotificationManager.IMPORTANCE_HIGH);
+            // Silent: BCW Phone plays the one chosen ringtone
+            // itself (IN_CALL_SERVICE_RINGING). A channel sound
+            // here would be a second bell over it.
+            channel.setSound(null, null);
             channel.setDescription("Incoming and ongoing BCW Phone calls");
             channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
             nm.createNotificationChannel(channel);
+        }
+        // SIM message tones: BCW's own tone or the phone tone,
+        // chosen in BCW Phone settings. Separate channels
+        // because a channel sound cannot change after creation.
+        if (nm.getNotificationChannel("bcw_sms_bcw") == null) {
+            NotificationChannel sms = new NotificationChannel(
+                "bcw_sms_bcw", "BCW Phone SIM messages",
+                NotificationManager.IMPORTANCE_HIGH);
+            int resId = ctx.getResources().getIdentifier(
+                "bcw_sms_tone", "raw", ctx.getPackageName());
+            if (resId != 0) {
+                sms.setSound(Uri.parse("android.resource://"
+                    + ctx.getPackageName() + "/" + resId),
+                    new android.media.AudioAttributes.Builder()
+                        .setUsage(android.media.AudioAttributes
+                            .USAGE_NOTIFICATION)
+                        .setContentType(android.media.AudioAttributes
+                            .CONTENT_TYPE_SONIFICATION)
+                        .build());
+            }
+            nm.createNotificationChannel(sms);
+        }
+        if (nm.getNotificationChannel("bcw_sms_phone") == null) {
+            NotificationChannel sms = new NotificationChannel(
+                "bcw_sms_phone", "BCW Phone SIM messages, phone tone",
+                NotificationManager.IMPORTANCE_HIGH);
+            nm.createNotificationChannel(sms);
         }
         if (nm.getNotificationChannel("bcw_phone") == null) {
             NotificationChannel channel = new NotificationChannel(
@@ -174,11 +210,22 @@ public class BcwCallService extends InCallService {
     }
 
     private void onRinging(Call call) {
+        // onCallAdded and the state callback can both report the
+        // same ringing call; ring and announce only once for it.
+        if (ringingFor == call && ringPlayer != null) {
+            refreshNotification();
+            showCallUi();
+            return;
+        }
+        ringingFor = call;
         quickReplyOpen = false;
+        // Screen first, then ring and announcer together;
+        // notification last (its contact lookup must not
+        // delay the incoming screen).
+        showCallUi();
         startRinging();
         startAnnouncer(call);
         refreshNotification();
-        showCallUi();
     }
     private void showCallUi() {
         try {
@@ -196,7 +243,7 @@ public class BcwCallService extends InCallService {
             Uri uri;
             if ("bcw".equals(BcwPhone.pref(this, "ringtone", "phone"))) {
                 int resId = getResources().getIdentifier(
-                    "bcw_sound_signature_rise", "raw", getPackageName());
+                    "bcw_ringtone", "raw", getPackageName());
                 uri = resId == 0
                     ? RingtoneManager.getDefaultUri(
                         RingtoneManager.TYPE_RINGTONE)
@@ -218,6 +265,7 @@ public class BcwCallService extends InCallService {
         } catch (Exception ignored) {}
     }
     public void stopRinging() {
+        ringingFor = null;
         if (ringPlayer != null) {
             try { ringPlayer.stop(); } catch (Exception ignored) {}
             ringPlayer.release();
@@ -254,13 +302,7 @@ public class BcwCallService extends InCallService {
             BcwPhone.prefInt(this, "announcer_repeat", 3)));
         final int gapSeconds = Math.max(4, Math.min(5,
             BcwPhone.prefInt(this, "announcer_gap", 5)));
-        if (tts == null) {
-            tts = new TextToSpeech(this, new TextToSpeech.OnInitListener() {
-                public void onInit(int status) {
-                    ttsReady = status == TextToSpeech.SUCCESS;
-                }
-            });
-        }
+        ensureTts();
         announceRunnable = new Runnable() {
             int count = 0;
             public void run() {
@@ -283,7 +325,45 @@ public class BcwCallService extends InCallService {
                 handler.postDelayed(this, gapSeconds * 1000L + 3500L);
             }
         };
-        handler.postDelayed(announceRunnable, 600);
+        handler.postDelayed(announceRunnable, 150);
+    }
+    /**
+     * Announcer voice: the user's own default text-to-speech
+     * engine (their screen-reader voice setup, e.g. Eloquence
+     * for English with Google for Urdu through their switching
+     * engine), never forced to Google. Google voices are only
+     * the fallback when no default engine is set (sighted user
+     * with no screen reader/TTS choice).
+     */
+    private void ensureTts() {
+        if (tts != null) return;
+        String engine = null;
+        try {
+            engine = Settings.Secure.getString(
+                getContentResolver(), Settings.Secure.TTS_DEFAULT_SYNTH);
+        } catch (Exception ignored) {}
+        TextToSpeech.OnInitListener listener =
+            new TextToSpeech.OnInitListener() {
+            public void onInit(int status) {
+                ttsReady = status == TextToSpeech.SUCCESS;
+                if (!ttsReady && tts != null) {
+                    // Chosen engine failed: fall back to Google.
+                    try { tts.shutdown(); } catch (Exception ignored) {}
+                    tts = new TextToSpeech(BcwCallService.this,
+                        new TextToSpeech.OnInitListener() {
+                        public void onInit(int s2) {
+                            ttsReady = s2 == TextToSpeech.SUCCESS;
+                        }
+                    }, "com.google.android.tts");
+                }
+            }
+        };
+        if (engine != null && !engine.isEmpty()) {
+            tts = new TextToSpeech(this, listener, engine);
+        } else {
+            tts = new TextToSpeech(this, listener,
+                "com.google.android.tts");
+        }
     }
     private void stopAnnouncer() {
         if (announceRunnable != null) {
@@ -311,7 +391,7 @@ public class BcwCallService extends InCallService {
             open, PendingIntent.FLAG_UPDATE_CURRENT
                 | PendingIntent.FLAG_IMMUTABLE);
         Notification.Builder builder = Build.VERSION.SDK_INT >= 26
-            ? new Notification.Builder(this, "bcw_calls")
+            ? new Notification.Builder(this, "bcw_calls_v2")
             : new Notification.Builder(this);
         builder.setSmallIcon(android.R.drawable.sym_call_incoming)
             .setContentTitle(title)
@@ -319,6 +399,8 @@ public class BcwCallService extends InCallService {
             .setCategory(Notification.CATEGORY_CALL)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSound(null)
             .setContentIntent(openIntent);
         if (Build.VERSION.SDK_INT >= 21) {
             builder.setPriority(Notification.PRIORITY_HIGH);
@@ -428,6 +510,9 @@ public class BcwCallService extends InCallService {
         if (started && "speaker".equals(recorder.mode)) {
             setSpeaker(true);
         }
+        if (started && "direct".equals(recorder.mode)) {
+            watchDirectRecording(call);
+        }
         notifyPlain(this, started ? "Recording call" : "Recording failed",
             started
                 ? ("speaker".equals(recorder.mode)
@@ -435,6 +520,55 @@ public class BcwCallService extends InCallService {
                         + "the microphone and cleanup."
                     : "BCW Phone is recording this call.")
                 : "This phone did not allow recording.");
+    }
+    /**
+     * Some phones (Samsung included) let direct recording
+     * "start" but write silence. If the direct recording is
+     * still silent after a few seconds, switch to speaker +
+     * microphone so the file actually contains the voices.
+     */
+    private void watchDirectRecording(final Call call) {
+        final long startedAt = System.currentTimeMillis();
+        final int[] loudest = {0};
+        Runnable check = new Runnable() {
+            public void run() {
+                if (recorder == null
+                        || !"direct".equals(recorder.mode)) return;
+                loudest[0] = Math.max(loudest[0],
+                    recorder.maxAmplitude());
+                if (System.currentTimeMillis() - startedAt < 3500) {
+                    handler.postDelayed(this, 500);
+                    return;
+                }
+                if (loudest[0] >= 120) return; // real voice, keep
+                if (!BcwPhone.prefBool(BcwCallService.this,
+                        "record_fallback", true)) return;
+                String number = numberOf(call);
+                String name = BcwPhone.contactNameFor(
+                    BcwCallService.this, number);
+                recorder.discard();
+                recorder = new CallRecorder(BcwCallService.this,
+                    name, number,
+                    BcwPhone.pref(BcwCallService.this,
+                        "record_cleanup", "strong"), true);
+                setSpeaker(true);
+                if (recorder.startSpeakerOnly()) {
+                    notifyPlain(BcwCallService.this,
+                        "Recording with speaker",
+                        "This phone gave a silent direct "
+                            + "recording, so BCW Phone turned "
+                            + "the speaker on and is recording "
+                            + "with the microphone and cleanup.");
+                } else {
+                    recorder = null;
+                    notifyPlain(BcwCallService.this,
+                        "Recording failed",
+                        "This phone did not allow recording.");
+                }
+                BcwCallActivity.refresh();
+            }
+        };
+        handler.postDelayed(check, 500);
     }
     public void stopRecording() {
         if (recorder != null) {
@@ -483,6 +617,24 @@ public class BcwCallService extends InCallService {
             this.fallbackAllowed = fallbackAllowed;
         }
         boolean isRunning() { return running; }
+        int maxAmplitude() {
+            try {
+                return direct == null ? 0 : direct.getMaxAmplitude();
+            } catch (Exception e) { return 0; }
+        }
+        void discard() {
+            running = false;
+            if (direct != null) {
+                try { direct.stop(); } catch (Exception ignored) {}
+                releaseDirect();
+            }
+            if (file != null) file.delete();
+            mode = "";
+        }
+        boolean startSpeakerOnly() {
+            startedAt = System.currentTimeMillis();
+            return startSpeaker();
+        }
 
         boolean start() {
             startedAt = System.currentTimeMillis();
@@ -508,8 +660,16 @@ public class BcwCallService extends InCallService {
                 if (file != null) file.delete();
             }
             if (!fallbackAllowed) return false;
+            return startSpeaker();
+        }
+        private boolean startSpeaker() {
             // Speaker + microphone fallback with cleanup.
+            // Plain MIC source and no echo canceller / noise
+            // suppressor: those treat the speaker voice as echo
+            // to remove, which left silent recordings.
             try {
+                File dir = BcwPhone.recordingsDir(ctx);
+                String base = BcwPhone.recordingFileName(name, number);
                 String wavBase = base.replace(".m4a", ".wav");
                 file = new File(dir, wavBase);
                 int sampleRate = 16000;
@@ -517,36 +677,18 @@ public class BcwCallService extends InCallService {
                     AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT);
                 audioRecord = new AudioRecord(
-                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                    MediaRecorder.AudioSource.MIC,
                     sampleRate, AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT,
                     Math.max(minBuffer, sampleRate));
                 if (audioRecord.getState()
                         != AudioRecord.STATE_INITIALIZED) {
                     audioRecord = new AudioRecord(
-                        MediaRecorder.AudioSource.MIC, sampleRate,
-                        AudioFormat.CHANNEL_IN_MONO,
+                        MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                        sampleRate, AudioFormat.CHANNEL_IN_MONO,
                         AudioFormat.ENCODING_PCM_16BIT,
                         Math.max(minBuffer, sampleRate));
                 }
-                int session = audioRecord.getAudioSessionId();
-                try {
-                    if (NoiseSuppressor.isAvailable()) {
-                        NoiseSuppressor.create(session).setEnabled(true);
-                    }
-                } catch (Exception ignored) {}
-                try {
-                    if (AcousticEchoCanceler.isAvailable()) {
-                        AcousticEchoCanceler.create(session)
-                            .setEnabled(true);
-                    }
-                } catch (Exception ignored) {}
-                try {
-                    if (AutomaticGainControl.isAvailable()) {
-                        AutomaticGainControl.create(session)
-                            .setEnabled(true);
-                    }
-                } catch (Exception ignored) {}
                 mode = "speaker";
                 running = true;
                 thread = new Thread(new Runnable() {
@@ -723,9 +865,9 @@ public class BcwCallService extends InCallService {
         CleanupProcessor(String strength) {
             enabled = !"off".equals(strength);
             if ("medium".equals(strength)) {
-                alpha = 1.6; gainFloor = 0.18;
+                alpha = 1.2; gainFloor = 0.30;
             } else {
-                alpha = 2.6; gainFloor = 0.07;
+                alpha = 1.8; gainFloor = 0.22;
             }
             for (int i = 0; i < smoothedGain.length; i++) {
                 smoothedGain[i] = 1.0;
@@ -793,7 +935,10 @@ public class BcwCallService extends InCallService {
             for (int bin = 0; bin <= FRAME / 2; bin++) {
                 double power = re[bin] * re[bin] + im[bin] * im[bin];
                 if (!noiseInit) {
-                    noisePsd[bin] = power;
+                    // Never learn the "room" from a frame that
+                    // already contains voice, or the voice
+                    // itself gets subtracted away.
+                    noisePsd[bin] = frameRms < 0.02 ? power : 0;
                 } else if (frameRms < 0.02) {
                     // Quiet moment: learn the room.
                     noisePsd[bin] = noisePsd[bin] * 0.92 + power * 0.08;

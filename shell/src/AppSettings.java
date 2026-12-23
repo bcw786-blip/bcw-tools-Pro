@@ -168,6 +168,30 @@ public final class AppSettings {
             }
         });
 
+        if (!FeatureStates.isHidden(act,
+                FeatureStates.HELP_CENTRE)) {
+            screen.subheading("Help Centre");
+            final boolean helpOff = !FeatureStates.isOn(act,
+                FeatureStates.HELP_CENTRE);
+            screen.button(helpOff
+                    ? "Help Centre, coming soon"
+                    : "Help Centre. Search how every BCW feature "
+                        + "is used",
+                new Ui.Action() {
+                public void run() {
+                    if (helpOff) {
+                        screen.info(FeatureStates
+                            .comingSoonNotice("Help Centre"));
+                        return;
+                    }
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return BcwPhone.helpCentreScreen(act, "");
+                        }
+                    });
+                }
+            });
+        }
         screen.placeStatus();
         NativeTools.backButton(screen);
         return screen;

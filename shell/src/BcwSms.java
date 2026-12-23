@@ -67,8 +67,11 @@ public class BcwSms extends BroadcastReceiver {
         PendingIntent pending = PendingIntent.getActivity(ctx,
             address.hashCode(), open, PendingIntent.FLAG_UPDATE_CURRENT
                 | PendingIntent.FLAG_IMMUTABLE);
+        String channel = "phone".equals(
+                BcwPhone.pref(ctx, "sms_tone", "bcw"))
+            ? "bcw_sms_phone" : "bcw_sms_bcw";
         Notification.Builder builder = Build.VERSION.SDK_INT >= 26
-            ? new Notification.Builder(ctx, "bcw_phone")
+            ? new Notification.Builder(ctx, channel)
             : new Notification.Builder(ctx);
         builder.setSmallIcon(android.R.drawable.sym_action_chat)
             .setContentTitle(BcwPhone.identity(ctx, name, address))

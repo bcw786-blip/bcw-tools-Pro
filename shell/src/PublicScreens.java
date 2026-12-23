@@ -1736,6 +1736,18 @@ public final class PublicScreens {
         };
 
         final int toolsStart = screen.childCount();
+        screen.button("Favourite tools, "
+                + NativeTools.favouriteCount(act)
+                + ". Your favourite tools in one place",
+            new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return NativeTools.favouriteScreen(act);
+                    }
+                });
+            }
+        });
         int toolCount = NativeTools.toolCount(act);
         String toolsText = InterfaceConfig.toolsButtonText(act);
         screen.button(toolsText.isEmpty()
@@ -3601,7 +3613,8 @@ public final class PublicScreens {
             || "update".equals(section)
             || "email-change".equals(section)
             || "cricket".equals(section)
-            || "polls".equals(section);
+            || "polls".equals(section)
+            || section.startsWith("tool:");
     }
     public static Ui.Screen sectionScreen(final MainActivity act,
                                           String section,
@@ -3628,6 +3641,17 @@ public final class PublicScreens {
         if ("cricket".equals(section)) {
             return chat == null || chat.isEmpty()
                 ? Cricket.home(act) : Cricket.match(act, chat);
+        }
+        if (section.startsWith("tool:")) {
+            final String toolId = section.substring(5);
+            new android.os.Handler(
+                android.os.Looper.getMainLooper()).postDelayed(
+                new Runnable() {
+                public void run() {
+                    NativeTools.openToolById(act, toolId);
+                }
+            }, 300);
+            return NativeTools.list(act);
         }
         return home(act);
     }

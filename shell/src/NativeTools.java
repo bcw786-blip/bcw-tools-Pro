@@ -6,6 +6,9 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.net.Uri;
 import android.content.Intent;
+import android.content.pm.ShortcutInfo;
+import android.content.pm.ShortcutManager;
+import android.graphics.drawable.Icon;
 import android.graphics.Typeface;
 import android.os.Build;
 import android.os.Handler;
@@ -418,15 +421,6 @@ public final class NativeTools {
                         BcwPhone.open(a, BcwPhone.TAB_RECENTS, "", "");
                     }
                 }),
-            new ToolEntry("tool:help-centre", "Help Centre",
-                "Search how every BCW feature is used",
-                "Phone and messages",
-                android.R.drawable.ic_menu_help,
-                nativeTool(new Ui.Factory() {
-                    public Ui.Screen create() {
-                        return BcwPhone.helpCentreScreen(act, "");
-                    }
-                })),
             new ToolEntry("tool:stopwatch", "Stopwatch", "Timer with laps",
                 "Daily and Islamic", android.R.drawable.ic_lock_idle_alarm,
                 nativeTool(new Ui.Factory() {
@@ -471,8 +465,18 @@ public final class NativeTools {
         String label = off
             ? tool.name + ", coming soon. " + tool.description
             : tool.label();
-        if (box == null) screen.button(label, tool.icon, action);
-        else screen.buttonIn(box, label, tool.icon, action);
+        Button btn = box == null
+            ? screen.button(label, tool.icon, action)
+            : screen.buttonIn(box, label, tool.icon, action);
+        btn.setOnLongClickListener(new View.OnLongClickListener() {
+            public boolean onLongClick(View v) {
+                boolean now = toggleFavourite(screen.act, tool.id);
+                screen.act.announceCurrent(tool.name + (now
+                    ? " added to Favourite tools."
+                    : " removed from Favourite tools."));
+                return true;
+            }
+        });
     }
 
     /**
@@ -488,6 +492,180 @@ public final class NativeTools {
         screen.button(Lang.t(screen.act, "back"), new Ui.Action() {
             public void run() { screen.act.navBack(); }
         });
+    }
+
+    // ---------- Favourite tools ----------
+    private static java.util.List<String> favouriteIds(Context ctx) {
+        java.util.List<String> out = new java.util.ArrayList<String>();
+        for (String id : ApiClient.pref(ctx, "bcw_favourite_tools")
+                .split(",")) {
+            if (!id.trim().isEmpty()) out.add(id.trim());
+        }
+        return out;
+    }
+    public static int favouriteCount(MainActivity act) {
+        int n = 0;
+        for (ToolEntry t : visibleTools(act)) {
+            if (favouriteIds(act).contains(t.id)) n++;
+        }
+        return n;
+    }
+    static boolean toggleFavourite(Context ctx, String id) {
+        java.util.List<String> ids = favouriteIds(ctx);
+        boolean now;
+        if (ids.contains(id)) { ids.remove(id); now = false; }
+        else { ids.add(id); now = true; }
+        StringBuilder sb = new StringBuilder();
+        for (String s : ids) {
+            if (sb.length() > 0) sb.append(",");
+            sb.append(s);
+        }
+        ApiClient.putPref(ctx, "bcw_favourite_tools", sb.toString());
+        return now;
+    }
+    public static Ui.Screen favouriteScreen(final MainActivity act) {
+        final Ui.Screen screen = new Ui.Screen(act, "Favourite tools");
+        screen.hint("Your favourite tools, in one place. "
+            + "Manage favourite tools to add or remove tools. "
+            + "Holding a tool in the tools list also adds or "
+            + "removes it.");
+        langBackButton(screen);
+        java.util.List<String> ids = favouriteIds(act);
+        int shown = 0;
+        for (ToolEntry t : visibleTools(act)) {
+            if (ids.contains(t.id)) { addToolButton(screen, null, t); shown++; }
+        }
+        if (shown == 0) {
+            screen.line("No favourite tools yet. Open Manage "
+                + "favourite tools and tick the tools you use most.");
+        }
+        screen.button("Manage favourite tools", new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return manageFavouritesScreen(act);
+                    }
+                });
+            }
+        });
+        screen.button("Add tool shortcut to Home screen",
+            new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return shortcutScreen(act);
+                    }
+                });
+            }
+        });
+        langBackButton(screen);
+        return screen;
+    }
+    private static Ui.Screen manageFavouritesScreen(
+            final MainActivity act) {
+        final Ui.Screen screen =
+            new Ui.Screen(act, "Manage favourite tools");
+        screen.hint("Tick a tool to keep it in Favourite tools "
+            + "on Home. Untick to remove it.");
+        langBackButton(screen);
+        for (final ToolEntry t : visibleTools(act)) {
+            final CheckBox box = screen.check(t.name,
+                favouriteIds(act).contains(t.id));
+            box.setOnCheckedChangeListener(
+                new android.widget.CompoundButton
+                    .OnCheckedChangeListener() {
+                public void onCheckedChanged(
+                        android.widget.CompoundButton v,
+                        boolean checked) {
+                    if (checked != favouriteIds(act).contains(t.id)) {
+                        toggleFavourite(act, t.id);
+                    }
+                    act.announceCurrent(t.name + (checked
+                        ? " added to Favourite tools."
+                        : " removed from Favourite tools."));
+                }
+            });
+        }
+        langBackButton(screen);
+        return screen;
+    }
+
+    // ---------- Home screen shortcuts (offline tools) ----------
+    public static void addPinnedShortcut(MainActivity act, String id,
+            String label, int iconRes, Intent intent) {
+        try {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            if (Build.VERSION.SDK_INT >= 26) {
+                ShortcutManager sm = (ShortcutManager)
+                    act.getSystemService(Context.SHORTCUT_SERVICE);
+                if (sm != null && sm.isRequestPinShortcutSupported()) {
+                    ShortcutInfo info = new ShortcutInfo.Builder(act, id)
+                        .setShortLabel(label)
+                        .setLongLabel(label)
+                        .setIcon(Icon.createWithResource(act, iconRes))
+                        .setIntent(intent)
+                        .build();
+                    if (sm.requestPinShortcut(info, null)) {
+                        act.announceCurrent("Shortcut requested. "
+                            + "Your phone may ask you to confirm "
+                            + "adding " + label
+                            + " to the Home screen.");
+                        return;
+                    }
+                }
+            }
+            Intent legacy = new Intent(
+                "com.android.launcher.action.INSTALL_SHORTCUT");
+            legacy.putExtra(Intent.EXTRA_SHORTCUT_NAME, label);
+            legacy.putExtra(Intent.EXTRA_SHORTCUT_INTENT, intent);
+            legacy.putExtra("duplicate", false);
+            act.sendBroadcast(legacy);
+            act.announceCurrent(label
+                + " shortcut added to the Home screen.");
+        } catch (Exception e) {
+            act.announceCurrent("This phone did not allow adding "
+                + "the shortcut. You can add it from the phone "
+                + "Home screen widgets and shortcuts list.");
+        }
+    }
+    private static Ui.Screen shortcutScreen(final MainActivity act) {
+        final Ui.Screen screen =
+            new Ui.Screen(act, "Add tool shortcut to Home screen");
+        screen.hint("Tap a tool to put its shortcut on your "
+            + "phone Home screen. The shortcut opens that tool "
+            + "directly.");
+        langBackButton(screen);
+        for (final ToolEntry t : visibleTools(act)) {
+            screen.button("Add shortcut: " + t.name, t.icon,
+                new Ui.Action() {
+                public void run() {
+                    if ("tool:bcw-phone".equals(t.id)) {
+                        BcwPhone.addHomeShortcut(act);
+                        return;
+                    }
+                    Intent intent = new Intent(act,
+                        MainActivity.class);
+                    intent.setAction(Intent.ACTION_VIEW);
+                    intent.putExtra(BcwNotifications.EXTRA_SECTION,
+                        "tool:" + t.id);
+                    addPinnedShortcut(act, "bcw-" + t.id, t.name,
+                        t.icon, intent);
+                }
+            });
+        }
+        langBackButton(screen);
+        return screen;
+    }
+    public static boolean openToolById(MainActivity act, String id) {
+        for (ToolEntry t : visibleTools(act)) {
+            if (t.id.equals(id)) {
+                if (!FeatureStates.isOn(act, t.id)) return false;
+                t.opener.open(act);
+                return true;
+            }
+        }
+        return false;
     }
 
     public static Ui.Screen list(final MainActivity act) {
@@ -549,6 +727,27 @@ public final class NativeTools {
             }
         });
 
+        screen.button("Favourite tools, " + favouriteCount(act)
+                + ". Your favourite tools in one place",
+            android.R.drawable.btn_star_big_on, new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return favouriteScreen(act);
+                    }
+                });
+            }
+        });
+        screen.button("Add tool shortcut to Home screen",
+            new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return shortcutScreen(act);
+                    }
+                });
+            }
+        });
         screen.subheading(Lang.t(act, "categories"));
         screen.button(Lang.t(act, "allTools") + ", "
                 + Lang.totalTools(act, all.length)
