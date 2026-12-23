@@ -597,8 +597,9 @@ export async function me(request, env) {
   const settings = await publicSettings(env);
   // Tester on an old public version: that app's update check
   // cannot identify them, so no test update appears inside it.
-  // Tell only that member, on Home, that the download message
-  // has gone to their Gmail. Ordinary members never see this.
+  // Tell only that member, on Home, to ask the owner/Admin team
+  // for the first test update. Download links are NEVER emailed
+  // (Brevo refusal 2026-12-23). Ordinary members never see this.
   try {
     const info = await getJsonSetting(env, "apk_info_public", null);
     const client = String(request.headers.get("x-bcw-client") || "");
@@ -615,15 +616,15 @@ export async function me(request, env) {
         const notice = "BCW test update " + info.versionName
           + " is ready for you. Your installed app is an older "
           + "version, so this first test update cannot appear "
-          + "inside it. A download message has been sent to your "
-          + "Gmail; please download and install it from there. "
-          + "After that, test updates will arrive inside the app "
-          + "by themselves. آپ کے لیے BCW ٹیسٹ اپڈیٹ "
+          + "inside it. Please ask the owner or Admin team for "
+          + "this first test update. After that, test updates "
+          + "will arrive inside the app by themselves. "
+          + "آپ کے لیے BCW ٹیسٹ اپڈیٹ "
           + info.versionName + " تیار ہے۔ آپ کی موجودہ ایپ پرانا "
           + "ورژن ہے، اس لیے یہ پہلی ٹیسٹ اپڈیٹ ایپ کے اندر نہیں "
-          + "آ سکتی۔ ڈاؤن لوڈ کا پیغام آپ کی Gmail پر بھیج دیا گیا "
-          + "ہے؛ وہاں سے ڈاؤن لوڈ کر کے انسٹال کریں۔ اس کے بعد "
-          + "ٹیسٹ اپڈیٹس ایپ کے اندر خود آئیں گی۔";
+          + "آ سکتی۔ یہ پہلی ٹیسٹ اپڈیٹ مالک یا Admin ٹیم سے "
+          + "مانگیں۔ اس کے بعد ٹیسٹ اپڈیٹس ایپ کے اندر خود "
+          + "آئیں گی۔";
         settings.announcement = settings.announcement
           ? notice + "\n" + settings.announcement : notice;
       }

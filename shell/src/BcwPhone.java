@@ -1,0 +1,3525 @@
+package __PACKAGE__;
+
+import android.Manifest;
+import android.accounts.Account;
+import android.accounts.AccountManager;
+import android.app.role.RoleManager;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.ContentProviderOperation;
+import android.content.ContentUris;
+import android.content.ContentValues;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.database.Cursor;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Environment;
+import android.provider.BlockedNumberContract;
+import android.provider.CallLog;
+import android.provider.ContactsContract;
+import android.provider.MediaStore;
+import android.provider.Telephony;
+import android.telecom.PhoneAccountHandle;
+import android.telecom.TelecomManager;
+import android.telecom.VideoProfile;
+import android.telephony.PhoneNumberUtils;
+import android.telephony.SmsManager;
+import android.telephony.SubscriptionInfo;
+import android.telephony.SubscriptionManager;
+import android.telephony.TelephonyManager;
+import android.view.View;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.Date;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * BCW Phone (owner order 2026-12-23): phone dialer, contacts and
+ * SIM messages in one fully labelled tool. Recents opens first;
+ * bottom tabs Recents, Contacts, Messages, Keypad stay fixed while
+ * the middle list scrolls. Country is always spoken before the
+ * number. Call recording is only where the phone permits it, with
+ * a speaker + microphone fallback; never root or interception.
+ */
+public final class BcwPhone {
+    private BcwPhone() {}
+
+    public static final String FEATURE = "tool:bcw-phone";
+    public static final String HELP_FEATURE = "tool:help-centre";
+
+    // ---------- preferences ----------
+    static String pref(Context ctx, String key, String def) {
+        String v = ApiClient.pref(ctx, "bcw_phone_" + key);
+        return v.isEmpty() ? def : v;
+    }
+    static void putPref(Context ctx, String key, String value) {
+        ApiClient.putPref(ctx, "bcw_phone_" + key, value == null ? "" : value);
+    }
+    static boolean prefBool(Context ctx, String key, boolean def) {
+        String v = ApiClient.pref(ctx, "bcw_phone_" + key);
+        if ("1".equals(v)) return true;
+        if ("0".equals(v)) return false;
+        return def;
+    }
+    static void putBool(Context ctx, String key, boolean value) {
+        putPref(ctx, key, value ? "1" : "0");
+    }
+    static int prefInt(Context ctx, String key, int def) {
+        try { return Integer.parseInt(pref(ctx, key, "" + def)); }
+        catch (Exception e) { return def; }
+    }
+
+    public static boolean allowed(Context ctx) {
+        if (FeatureStates.isOn(ctx, FEATURE)) return true;
+        // Safety: if the member already made BCW the default phone
+        // or messages app, BCW Phone must keep working for them.
+        return isDefaultDialer(ctx) || isDefaultSms(ctx);
+    }
+    public static boolean isDefaultDialer(Context ctx) {
+        try {
+            TelecomManager tm = (TelecomManager)
+                ctx.getSystemService(Context.TELECOM_SERVICE);
+            return tm != null && ctx.getPackageName().equals(
+                tm.getDefaultDialerPackage());
+        } catch (Exception e) { return false; }
+    }
+    public static boolean isDefaultSms(Context ctx) {
+        try {
+            return ctx.getPackageName().equals(
+                Telephony.Sms.getDefaultSmsPackage(ctx));
+        } catch (Exception e) { return false; }
+    }
+
+    // ---------- SIMs ----------
+    public static final class Sim {
+        public int slot;            // 1-based
+        public int subscriptionId;
+        public String label;        // carrier / display name
+        public PhoneAccountHandle handle;
+    }
+    public static List<Sim> sims(Context ctx) {
+        List<Sim> out = new ArrayList<Sim>();
+        try {
+            SubscriptionManager sm = (SubscriptionManager)
+                ctx.getSystemService(Context.TELEPHONY_SUBSCRIPTION_SERVICE);
+            TelecomManager tm = (TelecomManager)
+                ctx.getSystemService(Context.TELECOM_SERVICE);
+            List<PhoneAccountHandle> handles = tm == null
+                ? new ArrayList<PhoneAccountHandle>()
+                : tm.getCallCapablePhoneAccounts();
+            if (sm != null && ctx.checkSelfPermission(
+                    Manifest.permission.READ_PHONE_STATE)
+                    == PackageManager.PERMISSION_GRANTED) {
+                List<SubscriptionInfo> subs = sm.getActiveSubscriptionInfoList();
+                if (subs != null) {
+                    for (SubscriptionInfo info : subs) {
+                        Sim s = new Sim();
+                        s.slot = info.getSimSlotIndex() + 1;
+                        s.subscriptionId = info.getSubscriptionId();
+                        CharSequence name = info.getDisplayName();
+                        CharSequence carrier = info.getCarrierName();
+                        s.label = name != null && name.length() > 0
+                            ? name.toString()
+                            : (carrier == null ? "" : carrier.toString());
+                        for (PhoneAccountHandle h : handles) {
+                            if (h.getId() != null && h.getId().contains(
+                                    String.valueOf(s.subscriptionId))) {
+                                s.handle = h; break;
+                            }
+                        }
+                        out.add(s);
+                    }
+                }
+            }
+            if (out.isEmpty()) {
+                for (int i = 0; i < handles.size(); i++) {
+                    Sim s = new Sim();
+                    s.slot = i + 1;
+                    s.subscriptionId = -1;
+                    s.label = "";
+                    s.handle = handles.get(i);
+                    out.add(s);
+                }
+            }
+            Collections.sort(out, new Comparator<Sim>() {
+                public int compare(Sim a, Sim b) { return a.slot - b.slot; }
+            });
+        } catch (Exception ignored) {}
+        return out;
+    }
+    /** SIM slot (1-based) for a call-log PHONE_ACCOUNT_ID, 0 unknown. */
+    public static int slotForAccountId(Context ctx, String accountId) {
+        if (accountId == null || accountId.isEmpty()) return 0;
+        for (Sim s : sims(ctx)) {
+            if (s.subscriptionId > 0 && accountId.contains(
+                    String.valueOf(s.subscriptionId))) return s.slot;
+            if (s.handle != null && accountId.equals(s.handle.getId())) {
+                return s.slot;
+            }
+        }
+        return 0;
+    }
+    public static int slotForHandle(Context ctx, PhoneAccountHandle h) {
+        if (h == null) return 0;
+        return slotForAccountId(ctx, h.getId());
+    }
+
+    // ---------- country before number ----------
+    private static final String[][] DIAL_CODES = {
+        {"1242","Bahamas"},{"1246","Barbados"},{"1264","Anguilla"},
+        {"1268","Antigua and Barbuda"},{"1284","British Virgin Islands"},
+        {"1340","US Virgin Islands"},{"1345","Cayman Islands"},
+        {"1441","Bermuda"},{"1473","Grenada"},{"1649","Turks and Caicos"},
+        {"1664","Montserrat"},{"1670","Northern Mariana Islands"},
+        {"1671","Guam"},{"1684","American Samoa"},{"1721","Sint Maarten"},
+        {"1758","Saint Lucia"},{"1767","Dominica"},
+        {"1784","Saint Vincent and the Grenadines"},{"1787","Puerto Rico"},
+        {"1809","Dominican Republic"},{"1829","Dominican Republic"},
+        {"1849","Dominican Republic"},{"1868","Trinidad and Tobago"},
+        {"1869","Saint Kitts and Nevis"},{"1876","Jamaica"},
+        {"1939","Puerto Rico"},{"20","Egypt"},{"211","South Sudan"},
+        {"212","Morocco"},{"213","Algeria"},{"216","Tunisia"},
+        {"218","Libya"},{"220","Gambia"},{"221","Senegal"},
+        {"222","Mauritania"},{"223","Mali"},{"224","Guinea"},
+        {"225","Ivory Coast"},{"226","Burkina Faso"},{"227","Niger"},
+        {"228","Togo"},{"229","Benin"},{"230","Mauritius"},
+        {"231","Liberia"},{"232","Sierra Leone"},{"233","Ghana"},
+        {"234","Nigeria"},{"235","Chad"},{"236","Central African Republic"},
+        {"237","Cameroon"},{"238","Cape Verde"},{"239","Sao Tome and Principe"},
+        {"240","Equatorial Guinea"},{"241","Gabon"},{"242","Congo"},
+        {"243","DR Congo"},{"244","Angola"},{"245","Guinea-Bissau"},
+        {"246","Diego Garcia"},{"247","Ascension Island"},{"248","Seychelles"},
+        {"249","Sudan"},{"250","Rwanda"},{"251","Ethiopia"},
+        {"252","Somalia"},{"253","Djibouti"},{"254","Kenya"},
+        {"255","Tanzania"},{"256","Uganda"},{"257","Burundi"},
+        {"258","Mozambique"},{"259","Zanzibar"},{"260","Zambia"},
+        {"261","Madagascar"},{"262","Reunion"},{"263","Zimbabwe"},
+        {"264","Namibia"},{"265","Malawi"},{"266","Lesotho"},
+        {"267","Botswana"},{"268","Eswatini"},{"269","Comoros"},
+        {"27","South Africa"},{"290","Saint Helena"},{"291","Eritrea"},
+        {"297","Aruba"},{"298","Faroe Islands"},{"299","Greenland"},
+        {"30","Greece"},{"31","Netherlands"},{"32","Belgium"},
+        {"33","France"},{"34","Spain"},{"350","Gibraltar"},
+        {"351","Portugal"},{"352","Luxembourg"},{"353","Ireland"},
+        {"354","Iceland"},{"355","Albania"},{"356","Malta"},
+        {"357","Cyprus"},{"358","Finland"},{"359","Bulgaria"},
+        {"36","Hungary"},{"370","Lithuania"},{"371","Latvia"},
+        {"372","Estonia"},{"373","Moldova"},{"374","Armenia"},
+        {"375","Belarus"},{"376","Andorra"},{"377","Monaco"},
+        {"378","San Marino"},{"380","Ukraine"},{"381","Serbia"},
+        {"382","Montenegro"},{"383","Kosovo"},{"385","Croatia"},
+        {"386","Slovenia"},{"387","Bosnia and Herzegovina"},
+        {"389","North Macedonia"},{"39","Italy"},{"40","Romania"},
+        {"41","Switzerland"},{"420","Czech Republic"},{"421","Slovakia"},
+        {"423","Liechtenstein"},{"43","Austria"},{"44","United Kingdom"},
+        {"45","Denmark"},{"46","Sweden"},{"47","Norway"},
+        {"48","Poland"},{"49","Germany"},{"500","Falkland Islands"},
+        {"501","Belize"},{"502","Guatemala"},{"503","El Salvador"},
+        {"504","Honduras"},{"505","Nicaragua"},{"506","Costa Rica"},
+        {"507","Panama"},{"508","Saint Pierre and Miquelon"},
+        {"509","Haiti"},{"51","Peru"},{"52","Mexico"},{"53","Cuba"},
+        {"54","Argentina"},{"55","Brazil"},{"56","Chile"},
+        {"57","Colombia"},{"58","Venezuela"},{"590","Guadeloupe"},
+        {"591","Bolivia"},{"592","Guyana"},{"593","Ecuador"},
+        {"594","French Guiana"},{"595","Paraguay"},{"596","Martinique"},
+        {"597","Suriname"},{"598","Uruguay"},{"599","Curacao"},
+        {"60","Malaysia"},{"61","Australia"},{"62","Indonesia"},
+        {"63","Philippines"},{"64","New Zealand"},{"65","Singapore"},
+        {"66","Thailand"},{"670","East Timor"},{"672","Norfolk Island"},
+        {"673","Brunei"},{"674","Nauru"},{"675","Papua New Guinea"},
+        {"676","Tonga"},{"677","Solomon Islands"},{"678","Vanuatu"},
+        {"679","Fiji"},{"680","Palau"},{"681","Wallis and Futuna"},
+        {"682","Cook Islands"},{"683","Niue"},{"685","Samoa"},
+        {"686","Kiribati"},{"687","New Caledonia"},{"688","Tuvalu"},
+        {"689","French Polynesia"},{"690","Tokelau"},{"691","Micronesia"},
+        {"692","Marshall Islands"},{"7","Russia or Kazakhstan"},
+        {"81","Japan"},{"82","South Korea"},{"84","Vietnam"},
+        {"850","North Korea"},{"852","Hong Kong"},{"853","Macau"},
+        {"855","Cambodia"},{"856","Laos"},{"86","China"},
+        {"880","Bangladesh"},{"886","Taiwan"},{"90","Turkey"},
+        {"91","India"},{"92","Pakistan"},{"93","Afghanistan"},
+        {"94","Sri Lanka"},{"95","Myanmar"},{"960","Maldives"},
+        {"961","Lebanon"},{"962","Jordan"},{"963","Syria"},
+        {"964","Iraq"},{"965","Kuwait"},{"966","Saudi Arabia"},
+        {"967","Yemen"},{"968","Oman"},{"970","Palestine"},
+        {"971","United Arab Emirates"},{"972","Israel"},
+        {"973","Bahrain"},{"974","Qatar"},{"975","Bhutan"},
+        {"976","Mongolia"},{"977","Nepal"},{"98","Iran"},
+        {"992","Tajikistan"},{"993","Turkmenistan"},{"994","Azerbaijan"},
+        {"995","Georgia"},{"996","Kyrgyzstan"},{"998","Uzbekistan"},
+        {"1","United States or Canada"},
+    };
+    public static String digitsOnly(String number) {
+        if (number == null) return "";
+        return number.replaceAll("[^0-9]", "");
+    }
+    /** Country name for a number, or "" when it cannot be known. */
+    public static String countryOf(Context ctx, String number) {
+        if (number == null) return "";
+        String n = number.trim();
+        String digits = digitsOnly(n);
+        if (digits.isEmpty()) return "";
+        if (n.startsWith("+") || digits.startsWith("00")) {
+            String intl = digits.startsWith("00")
+                ? digits.substring(2) : digits;
+            String best = ""; int bestLen = 0;
+            for (String[] pair : DIAL_CODES) {
+                if (intl.startsWith(pair[0])
+                        && pair[0].length() > bestLen) {
+                    best = pair[1]; bestLen = pair[0].length();
+                }
+            }
+            return best;
+        }
+        // Local number: the SIM / phone country.
+        try {
+            TelephonyManager tm = (TelephonyManager)
+                ctx.getSystemService(Context.TELEPHONY_SERVICE);
+            String iso = tm == null ? "" : tm.getSimCountryIso();
+            if (iso == null || iso.isEmpty()) {
+                iso = tm == null ? "" : tm.getNetworkCountryIso();
+            }
+            if (iso != null && !iso.isEmpty()) {
+                return new Locale("", iso.toUpperCase(Locale.ROOT))
+                    .getDisplayCountry(Locale.ENGLISH);
+            }
+        } catch (Exception ignored) {}
+        return "";
+    }
+    /** "Pakistan, +92 300 1234567" — country always before number. */
+    public static String countryNumber(Context ctx, String number) {
+        if (number == null || number.trim().isEmpty()) {
+            return "Unknown number";
+        }
+        String country = countryOf(ctx, number);
+        return country.isEmpty() ? number.trim()
+            : country + ", " + number.trim();
+    }
+    /** Saved: name, country, number. Unsaved: country, number. */
+    public static String identity(Context ctx, String name, String number) {
+        if (name != null && !name.trim().isEmpty()
+                && !name.trim().equals(number == null ? "" : number.trim())) {
+            return name.trim() + ", " + countryNumber(ctx, number);
+        }
+        return countryNumber(ctx, number);
+    }
+    public static String contactNameFor(Context ctx, String number) {
+        if (number == null || number.isEmpty()) return "";
+        if (ctx.checkSelfPermission(Manifest.permission.READ_CONTACTS)
+                != PackageManager.PERMISSION_GRANTED) return "";
+        Cursor c = null;
+        try {
+            Uri uri = Uri.withAppendedPath(
+                ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
+                Uri.encode(number));
+            c = ctx.getContentResolver().query(uri,
+                new String[]{ContactsContract.PhoneLookup.DISPLAY_NAME},
+                null, null, null);
+            if (c != null && c.moveToFirst()) {
+                String name = c.getString(0);
+                return name == null ? "" : name;
+            }
+        } catch (Exception ignored) {
+        } finally { if (c != null) c.close(); }
+        return "";
+    }
+
+    // ---------- dates / durations ----------
+    static String dateTime(long when) {
+        return new SimpleDateFormat("d MMM yyyy, h:mm a", Locale.ENGLISH)
+            .format(new Date(when));
+    }
+    static String timeOnly(long when) {
+        return new SimpleDateFormat("h:mm a", Locale.ENGLISH)
+            .format(new Date(when));
+    }
+    static String dayLabel(long when) {
+        Calendar cal = Calendar.getInstance();
+        cal.setTimeInMillis(when);
+        Calendar today = Calendar.getInstance();
+        Calendar yesterday = Calendar.getInstance();
+        yesterday.add(Calendar.DAY_OF_YEAR, -1);
+        if (sameDay(cal, today)) return "Today";
+        if (sameDay(cal, yesterday)) return "Yesterday";
+        return new SimpleDateFormat("EEEE, d MMMM yyyy", Locale.ENGLISH)
+            .format(new Date(when));
+    }
+    private static boolean sameDay(Calendar a, Calendar b) {
+        return a.get(Calendar.YEAR) == b.get(Calendar.YEAR)
+            && a.get(Calendar.DAY_OF_YEAR) == b.get(Calendar.DAY_OF_YEAR);
+    }
+    public static String durationText(long seconds) {
+        if (seconds <= 0) return "0 seconds";
+        long h = seconds / 3600, m = (seconds % 3600) / 60, s = seconds % 60;
+        StringBuilder sb = new StringBuilder();
+        if (h > 0) sb.append(h).append(h == 1 ? " hour " : " hours ");
+        if (m > 0) sb.append(m).append(m == 1 ? " minute " : " minutes ");
+        if (s > 0 || sb.length() == 0) {
+            sb.append(s).append(s == 1 ? " second" : " seconds");
+        }
+        return sb.toString().trim();
+    }
+    static String clockText(long seconds) {
+        long h = seconds / 3600, m = (seconds % 3600) / 60, s = seconds % 60;
+        return h > 0
+            ? String.format(Locale.ENGLISH, "%d:%02d:%02d", h, m, s)
+            : String.format(Locale.ENGLISH, "%d:%02d", m, s);
+    }
+
+    // ---------- placing calls / sending SMS ----------
+    public static void placeCall(final MainActivity act, String number,
+            final int slot, final boolean video) {
+        if (number == null || number.trim().isEmpty()) {
+            act.announceCurrent("Write a number first.");
+            return;
+        }
+        final String clean = number.trim();
+        act.requestNativePermission(Manifest.permission.CALL_PHONE,
+            new Runnable() {
+                public void run() {
+                    if (!act.hasPermission(Manifest.permission.CALL_PHONE)) {
+                        // No permission: hand to the phone dialer.
+                        try {
+                            act.startActivity(new Intent(Intent.ACTION_DIAL,
+                                Uri.parse("tel:" + Uri.encode(clean))));
+                        } catch (Exception e) {
+                            act.announceCurrent(
+                                "Calling is not available on this phone.");
+                        }
+                        return;
+                    }
+                    try {
+                        TelecomManager tm = (TelecomManager)
+                            act.getSystemService(Context.TELECOM_SERVICE);
+                        android.os.Bundle extras = new android.os.Bundle();
+                        if (video) {
+                            extras.putInt(
+                                TelecomManager.EXTRA_START_CALL_WITH_VIDEO_STATE,
+                                VideoProfile.STATE_BIDIRECTIONAL);
+                        }
+                        for (Sim s : sims(act)) {
+                            if (s.slot == slot && s.handle != null) {
+                                extras.putParcelable(
+                                    TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE,
+                                    s.handle);
+                            }
+                        }
+                        tm.placeCall(Uri.parse("tel:" + Uri.encode(clean)),
+                            extras);
+                    } catch (Exception e) {
+                        try {
+                            act.startActivity(new Intent(Intent.ACTION_CALL,
+                                Uri.parse("tel:" + Uri.encode(clean))));
+                        } catch (Exception e2) {
+                            act.announceCurrent("The call could not start.");
+                        }
+                    }
+                }
+            });
+    }
+
+    /** Send one SIM SMS; returns true when handed to the network. */
+    public static boolean sendSms(Context ctx, String number, String body,
+            int slot) {
+        try {
+            SmsManager sms = null;
+            if (slot > 0) {
+                for (Sim s : sims(ctx)) {
+                    if (s.slot == slot && s.subscriptionId > 0) {
+                        sms = Build.VERSION.SDK_INT >= 31
+                            ? ctx.getSystemService(SmsManager.class)
+                                .createForSubscriptionId(s.subscriptionId)
+                            : SmsManager.getSmsManagerForSubscriptionId(
+                                s.subscriptionId);
+                    }
+                }
+            }
+            if (sms == null) {
+                sms = Build.VERSION.SDK_INT >= 31
+                    ? ctx.getSystemService(SmsManager.class)
+                    : SmsManager.getDefault();
+            }
+            ArrayList<String> parts = sms.divideMessage(body);
+            sms.sendMultipartTextMessage(number, null, parts, null, null);
+            // Keep a copy in the sent box when Android allows it
+            // (only the default messages app may write there).
+            try {
+                ContentValues values = new ContentValues();
+                values.put(Telephony.Sms.ADDRESS, number);
+                values.put(Telephony.Sms.BODY, body);
+                values.put(Telephony.Sms.DATE, System.currentTimeMillis());
+                values.put(Telephony.Sms.READ, 1);
+                values.put(Telephony.Sms.TYPE,
+                    Telephony.Sms.MESSAGE_TYPE_SENT);
+                ctx.getContentResolver().insert(
+                    Telephony.Sms.Sent.CONTENT_URI, values);
+            } catch (Exception ignored) {}
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public static boolean blockNumber(Context ctx, String number) {
+        try {
+            if (!BlockedNumberContract.canCurrentUserBlockNumbers(ctx)) {
+                return false;
+            }
+            ContentValues values = new ContentValues();
+            values.put(BlockedNumberContract.BlockedNumbers.COLUMN_ORIGINAL_NUMBER,
+                number);
+            ctx.getContentResolver().insert(
+                BlockedNumberContract.BlockedNumbers.CONTENT_URI, values);
+            return true;
+        } catch (Exception e) { return false; }
+    }
+    public static boolean unblockNumber(Context ctx, String number) {
+        try {
+            return ctx.getContentResolver().delete(
+                BlockedNumberContract.BlockedNumbers.CONTENT_URI,
+                BlockedNumberContract.BlockedNumbers.COLUMN_ORIGINAL_NUMBER
+                    + "=?", new String[]{number}) > 0;
+        } catch (Exception e) { return false; }
+    }
+    public static boolean isBlocked(Context ctx, String number) {
+        try {
+            return BlockedNumberContract.isBlocked(ctx, number);
+        } catch (Exception e) { return false; }
+    }
+
+    // ---------- recordings folder ----------
+    /** Visible folder in phone storage: Music/BCW Phone recordings. */
+    public static File recordingsDir(Context ctx) {
+        File dir = new File(Environment.getExternalStoragePublicDirectory(
+            Environment.DIRECTORY_MUSIC), "BCW Phone recordings");
+        try { if (!dir.exists()) dir.mkdirs(); } catch (Exception ignored) {}
+        if (!dir.isDirectory()) {
+            dir = new File(ctx.getExternalFilesDir(
+                Environment.DIRECTORY_MUSIC), "BCW Phone recordings");
+            try { dir.mkdirs(); } catch (Exception ignored) {}
+        }
+        return dir;
+    }
+    public static String recordingFileName(String name, String number) {
+        String who = name != null && !name.trim().isEmpty()
+            ? name.trim() : (number == null ? "Unknown" : number.trim());
+        who = who.replaceAll("[^A-Za-z0-9 +\\-\\u0600-\\u06FF]", "").trim();
+        if (who.isEmpty()) who = "Unknown";
+        String stamp = new SimpleDateFormat("yyyy-MM-dd HH-mm",
+            Locale.ENGLISH).format(new Date());
+        return who + " " + stamp + ".m4a";
+    }
+
+    // ---------- shell: fixed top bar + bottom tabs ----------
+    public static final String TAB_RECENTS = "recents";
+    public static final String TAB_CONTACTS = "contacts";
+    public static final String TAB_MESSAGES = "messages";
+    public static final String TAB_KEYPAD = "keypad";
+
+    public static void open(final MainActivity act, final String tab,
+            final String number, final String body) {
+        act.navShow(new Ui.Factory() {
+            public Ui.Screen create() {
+                return shell(act, tab, number, body);
+            }
+        });
+    }
+    /** Standalone entry (default dialer / tel / sms / vcf intents). */
+    public static Ui.Screen standalone(final MainActivity act, String tab,
+            String number, String body) {
+        return shell(act, tab, number, body);
+    }
+
+    private static Ui.Screen shell(final MainActivity act, String tab,
+            String number, String body) {
+        if (!allowed(act)) {
+            Ui.Screen s = new Ui.Screen(act, "BCW Phone");
+            s.line("BCW Phone is coming soon.");
+            s.line("ہماری سوچ آپ کا مستقبل۔ BCW Phone جلد آ رہا ہے۔");
+            return s;
+        }
+        String t = tab == null ? TAB_RECENTS : tab;
+        if (TAB_CONTACTS.equals(t)) return contactsScreen(act, false, "");
+        if (TAB_MESSAGES.equals(t)) {
+            if (number != null && !number.isEmpty()) {
+                return threadScreen(act, number, body == null ? "" : body);
+            }
+            return messagesScreen(act, "");
+        }
+        if (TAB_KEYPAD.equals(t)) {
+            return keypadScreen(act, number == null ? "" : number, false);
+        }
+        return recentsScreen(act, "");
+    }
+
+    private static void addTabs(final MainActivity act, Ui.Screen screen,
+            String current) {
+        LinearLayout bar = new LinearLayout(act);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        String[][] tabs = {
+            {TAB_RECENTS, "Recents"}, {TAB_CONTACTS, "Contacts"},
+            {TAB_MESSAGES, "Messages"}, {TAB_KEYPAD, "Keypad"},
+        };
+        for (final String[] tab : tabs) {
+            boolean selected = tab[0].equals(current);
+            Button b = Ui.makeButton(act,
+                tab[1] + (selected ? ", selected" : ""), 0,
+                new Ui.Action() {
+                    public void run() {
+                        act.replaceCurrent(shell(act, tab[0], "", ""));
+                    }
+                });
+            b.setText(tab[1]);
+            bar.addView(b, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        }
+        screen.bottomBar = bar;
+        screen.onBack = new Runnable() {
+            public void run() { act.navBack(); }
+        };
+    }
+
+    private static void topActions(final MainActivity act, Ui.Screen screen,
+            boolean favourite, final String searchTab) {
+        if (favourite) {
+            Button fav = Ui.makeButton(act, "Favourite", 0, new Ui.Action() {
+                public void run() {
+                    act.replaceCurrent(contactsScreen(act, true, ""));
+                }
+            });
+            fav.setText("Favourite");
+            screen.setHeaderMiddle(fav);
+        }
+        Button search = Ui.makeButton(act, "Search", 0, new Ui.Action() {
+            public void run() {
+                if (TAB_CONTACTS.equals(searchTab)) {
+                    act.replaceCurrent(contactsScreen(act, false, "\u0001"));
+                } else if (TAB_MESSAGES.equals(searchTab)) {
+                    act.replaceCurrent(messagesScreen(act, "\u0001"));
+                } else {
+                    act.replaceCurrent(recentsScreen(act, "\u0001"));
+                }
+            }
+        });
+        search.setText("Search");
+        screen.setHeaderMiddle(search);
+        Button more = Ui.makeButton(act, "More options", 0, new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() { return moreScreen(act); }
+                });
+            }
+        });
+        more.setText("More options");
+        screen.setHeaderRight(more);
+    }
+
+    private static boolean needPermission(final MainActivity act,
+            Ui.Screen screen, final String permission, String why,
+            final Ui.Factory rebuild) {
+        if (act.hasPermission(permission)) return false;
+        screen.line(why);
+        screen.button("Allow permission", new Ui.Action() {
+            public void run() {
+                act.requestNativePermission(permission, new Runnable() {
+                    public void run() {
+                        act.replaceCurrent(rebuild.create());
+                    }
+                });
+            }
+        });
+        return true;
+    }
+
+    // ---------- Recents ----------
+    static final class CallRow {
+        long id; String number; String name; int type; long date;
+        long duration; int slot; boolean video;
+    }
+    static List<CallRow> callLog(Context ctx, int limit) {
+        List<CallRow> out = new ArrayList<CallRow>();
+        if (ctx.checkSelfPermission(Manifest.permission.READ_CALL_LOG)
+                != PackageManager.PERMISSION_GRANTED) return out;
+        Cursor c = null;
+        try {
+            String[] cols = {CallLog.Calls._ID, CallLog.Calls.NUMBER,
+                CallLog.Calls.CACHED_NAME, CallLog.Calls.TYPE,
+                CallLog.Calls.DATE, CallLog.Calls.DURATION,
+                CallLog.Calls.PHONE_ACCOUNT_ID, CallLog.Calls.FEATURES};
+            c = ctx.getContentResolver().query(CallLog.Calls.CONTENT_URI,
+                cols, null, null, CallLog.Calls.DATE + " DESC");
+            while (c != null && c.moveToNext() && out.size() < limit) {
+                CallRow r = new CallRow();
+                r.id = c.getLong(0);
+                r.number = c.getString(1) == null ? "" : c.getString(1);
+                r.name = c.getString(2) == null ? "" : c.getString(2);
+                r.type = c.getInt(3);
+                r.date = c.getLong(4);
+                r.duration = c.getLong(5);
+                r.slot = slotForAccountId(ctx, c.getString(6));
+                r.video = (c.getInt(7) & CallLog.Calls.FEATURES_VIDEO) != 0;
+                if (r.name.isEmpty()) r.name = contactNameFor(ctx, r.number);
+                out.add(r);
+            }
+        } catch (Exception ignored) {
+        } finally { if (c != null) c.close(); }
+        return out;
+    }
+    static String callTypeText(int type, boolean video) {
+        String base;
+        switch (type) {
+            case CallLog.Calls.INCOMING_TYPE: base = "Incoming call"; break;
+            case CallLog.Calls.OUTGOING_TYPE: base = "Outgoing call"; break;
+            case CallLog.Calls.MISSED_TYPE: base = "Missed call"; break;
+            case CallLog.Calls.REJECTED_TYPE: base = "Rejected call"; break;
+            case CallLog.Calls.BLOCKED_TYPE: base = "Blocked call"; break;
+            case CallLog.Calls.VOICEMAIL_TYPE: base = "Voicemail"; break;
+            default: base = "Call"; break;
+        }
+        return video ? base + ", video" : base;
+    }
+    private static String callRowLabel(Context ctx, CallRow r, int count) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(identity(ctx, r.name, r.number));
+        sb.append(". ").append(callTypeText(r.type, r.video));
+        if (count > 1) sb.append(", ").append(count).append(" calls");
+        sb.append(", ").append(dayLabel(r.date))
+          .append(", ").append(timeOnly(r.date));
+        if (r.duration > 0) {
+            sb.append(", duration ").append(durationText(r.duration));
+        }
+        if (r.slot > 0) sb.append(", SIM ").append(r.slot);
+        return sb.toString();
+    }
+
+    private static Ui.Screen recentsScreen(final MainActivity act,
+            final String query) {
+        final Ui.Screen screen = new Ui.Screen(act, "BCW Phone");
+        topActions(act, screen, false, TAB_RECENTS);
+        addTabs(act, screen, TAB_RECENTS);
+        screen.subheading("Recents");
+        if (needPermission(act, screen, Manifest.permission.READ_CALL_LOG,
+                "BCW Phone needs the call log permission to show your "
+                    + "recent calls.",
+                new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return recentsScreen(act, query);
+                    }
+                })) {
+            return screen;
+        }
+        final boolean searching = query != null && !query.isEmpty();
+        final EditText searchField;
+        if (searching) {
+            searchField = screen.field("Search recents by name or number",
+                Ui.INPUT_TEXT);
+            if (!"\u0001".equals(query)) searchField.setText(query);
+            screen.button("Search", new Ui.Action() {
+                public void run() {
+                    act.replaceCurrent(recentsScreen(act,
+                        searchField.getText().toString().trim()));
+                }
+            });
+        } else {
+            searchField = null;
+        }
+        String q = searching && !"\u0001".equals(query)
+            ? query.toLowerCase(Locale.ROOT) : "";
+        List<CallRow> rows = callLog(act, 500);
+        // Same person again and again, with nobody in between:
+        // one row with the count, never the name repeated.
+        List<CallRow> grouped = new ArrayList<CallRow>();
+        List<Integer> counts = new ArrayList<Integer>();
+        for (CallRow r : rows) {
+            if (!q.isEmpty()
+                    && !r.name.toLowerCase(Locale.ROOT).contains(q)
+                    && !digitsOnly(r.number).contains(digitsOnly(q))) {
+                continue;
+            }
+            int last = grouped.size() - 1;
+            if (last >= 0 && sameNumber(grouped.get(last).number, r.number)) {
+                counts.set(last, counts.get(last) + 1);
+            } else {
+                grouped.add(r);
+                counts.add(1);
+            }
+        }
+        if (grouped.isEmpty()) {
+            screen.line(q.isEmpty() ? "No calls yet."
+                : "No calls found for " + query + ".");
+        }
+        for (int i = 0; i < grouped.size(); i++) {
+            final CallRow r = grouped.get(i);
+            screen.button(callRowLabel(act, r, counts.get(i)),
+                new Ui.Action() {
+                    public void run() {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return historyScreen(act, r.number, r.name);
+                            }
+                        });
+                    }
+                });
+        }
+        return screen;
+    }
+    static boolean sameNumber(String a, String b) {
+        if (a == null || b == null) return false;
+        String da = digitsOnly(a), db = digitsOnly(b);
+        if (da.isEmpty() || db.isEmpty()) return a.equals(b);
+        if (da.equals(db)) return true;
+        String sa = da.length() > 9 ? da.substring(da.length() - 9) : da;
+        String sb = db.length() > 9 ? db.substring(db.length() - 9) : db;
+        return sa.equals(sb);
+    }
+
+    // ---------- per-person history ----------
+    private static Ui.Screen historyScreen(final MainActivity act,
+            final String number, final String nameIn) {
+        final String name = nameIn == null || nameIn.isEmpty()
+            ? contactNameFor(act, number) : nameIn;
+        final Ui.Screen screen = new Ui.Screen(act, "Call history");
+        screen.line(identity(act, name, number));
+        LinearLayout row = new LinearLayout(act);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        String[] labels = {"Voice call", "Video call", "Message",
+            "More options"};
+        for (final String label : labels) {
+            Button b = Ui.makeButton(act, label, 0, new Ui.Action() {
+                public void run() {
+                    if ("Voice call".equals(label)) {
+                        callWithSimChoice(act, number, false);
+                    } else if ("Video call".equals(label)) {
+                        callWithSimChoice(act, number, true);
+                    } else if ("Message".equals(label)) {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return threadScreen(act, number, "");
+                            }
+                        });
+                    } else {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return historyMoreScreen(act, number, name);
+                            }
+                        });
+                    }
+                }
+            });
+            b.setText(label);
+            row.addView(b, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        }
+        screen.add(row, 10);
+        List<CallRow> rows = new ArrayList<CallRow>();
+        for (CallRow r : callLog(act, 2000)) {
+            if (sameNumber(r.number, number)) rows.add(r);
+        }
+        if (rows.isEmpty()) screen.line("No calls with this number yet.");
+        String lastDay = "";
+        for (CallRow r : rows) {
+            String day = dayLabel(r.date);
+            if (!day.equals(lastDay)) {
+                screen.subheading(day);
+                lastDay = day;
+            }
+            StringBuilder sb = new StringBuilder();
+            sb.append(callTypeText(r.type, r.video));
+            sb.append(", ").append(timeOnly(r.date));
+            if (r.duration > 0) {
+                sb.append(", duration ").append(durationText(r.duration));
+            }
+            if (r.slot > 0) sb.append(", SIM ").append(r.slot);
+            final CallRow rowCopy = r;
+            screen.button(sb.toString(), new Ui.Action() {
+                public void run() {
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return callDetailScreen(act, rowCopy);
+                        }
+                    });
+                }
+            });
+        }
+        return screen;
+    }
+    private static Ui.Screen callDetailScreen(final MainActivity act,
+            final CallRow r) {
+        Ui.Screen screen = new Ui.Screen(act, "Call details");
+        screen.line(identity(act, r.name, r.number));
+        screen.line(callTypeText(r.type, r.video));
+        screen.line(dateTime(r.date));
+        if (r.duration > 0) {
+            screen.line("Duration: " + durationText(r.duration));
+        }
+        if (r.slot > 0) screen.line("SIM " + r.slot);
+        screen.button("Voice call", new Ui.Action() {
+            public void run() { callWithSimChoice(act, r.number, false); }
+        });
+        screen.button("Message", new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return threadScreen(act, r.number, "");
+                    }
+                });
+            }
+        });
+        screen.button("Copy number", new Ui.Action() {
+            public void run() { copyText(act, r.number, "Number copied."); }
+        });
+        return screen;
+    }
+    private static Ui.Screen historyMoreScreen(final MainActivity act,
+            final String number, final String name) {
+        final Ui.Screen screen = new Ui.Screen(act, "More options");
+        screen.line(identity(act, name, number));
+        if (name == null || name.isEmpty()) {
+            screen.button("Add to contacts", new Ui.Action() {
+                public void run() {
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return contactEditScreen(act, null, "", number);
+                        }
+                    });
+                }
+            });
+        }
+        screen.button("Copy number", new Ui.Action() {
+            public void run() { copyText(act, number, "Number copied."); }
+        });
+        final boolean blocked = isBlocked(act, number);
+        screen.button(blocked ? "Unblock this number" : "Block this number",
+            new Ui.Action() {
+                public void run() {
+                    boolean ok = blocked ? unblockNumber(act, number)
+                        : blockNumber(act, number);
+                    screen.info(ok
+                        ? (blocked ? "Number unblocked." : "Number blocked.")
+                        : "Blocking works when BCW Phone is the default "
+                            + "phone app. Set it in More options, "
+                            + "Default apps.");
+                }
+            });
+        screen.button("Clear this person's history", new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return confirmScreen(act,
+                            "Clear this person's history?",
+                            "All calls with " + identity(act, name, number)
+                                + " will be removed from Recents. Your "
+                                + "total call records will not change.",
+                            "Clear history", new Ui.Action() {
+                                public void run() {
+                                    clearPersonHistory(act, number);
+                                    act.navBack();
+                                    act.navBack();
+                                }
+                            });
+                    }
+                });
+            }
+        });
+        return screen;
+    }
+    static void copyText(MainActivity act, String text, String done) {
+        try {
+            ClipboardManager cm = (ClipboardManager)
+                act.getSystemService(Context.CLIPBOARD_SERVICE);
+            cm.setPrimaryClip(ClipData.newPlainText("BCW Phone", text));
+            act.announceCurrent(done);
+        } catch (Exception e) {
+            act.announceCurrent("Copy did not work on this phone.");
+        }
+    }
+    private static Ui.Screen confirmScreen(final MainActivity act,
+            String title, String body, String yesLabel,
+            final Ui.Action yes) {
+        Ui.Screen screen = new Ui.Screen(act, title);
+        screen.line(body);
+        screen.button(yesLabel, yes);
+        screen.button("Cancel", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        return screen;
+    }
+
+    // ---------- call records / statistics ----------
+    static final class Stats {
+        long total, missed, inCount, inDur, outCount, outDur,
+            outUnanswered, videoInDur, videoOutDur, rejected;
+        long lastDate; int lastSlot; long lastDuration;
+        void addRow(CallRow r) {
+            total++;
+            switch (r.type) {
+                case CallLog.Calls.INCOMING_TYPE:
+                    inCount++; inDur += r.duration;
+                    if (r.video) videoInDur += r.duration;
+                    break;
+                case CallLog.Calls.OUTGOING_TYPE:
+                    outCount++; outDur += r.duration;
+                    if (r.duration == 0) outUnanswered++;
+                    if (r.video) videoOutDur += r.duration;
+                    break;
+                case CallLog.Calls.MISSED_TYPE: missed++; break;
+                case CallLog.Calls.REJECTED_TYPE: rejected++; break;
+                default: break;
+            }
+            if (r.date > lastDate) {
+                lastDate = r.date; lastSlot = r.slot;
+                lastDuration = r.duration;
+            }
+        }
+        void addOffset(String csv) {
+            if (csv == null || csv.isEmpty()) return;
+            String[] p = csv.split(",");
+            long[] v = new long[10];
+            for (int i = 0; i < p.length && i < 10; i++) {
+                try { v[i] = Long.parseLong(p[i].trim()); }
+                catch (Exception ignored) {}
+            }
+            total += v[0]; missed += v[1]; inCount += v[2]; inDur += v[3];
+            outCount += v[4]; outDur += v[5]; outUnanswered += v[6];
+            videoInDur += v[7]; videoOutDur += v[8]; rejected += v[9];
+        }
+        String toCsv() {
+            return total + "," + missed + "," + inCount + "," + inDur + ","
+                + outCount + "," + outDur + "," + outUnanswered + ","
+                + videoInDur + "," + videoOutDur + "," + rejected;
+        }
+    }
+    private static Stats statsFor(Context ctx, int slot) {
+        Stats st = new Stats();
+        for (CallRow r : callLog(ctx, 10000)) {
+            if (slot == 0 || r.slot == slot) st.addRow(r);
+        }
+        st.addOffset(pref(ctx, "stats_offset_" + slot, ""));
+        return st;
+    }
+    /** Clearing one person keeps the totals: their counts move to
+     *  the saved offset before their rows are deleted. */
+    private static void clearPersonHistory(Context ctx, String number) {
+        List<CallRow> mine = new ArrayList<CallRow>();
+        for (CallRow r : callLog(ctx, 10000)) {
+            if (sameNumber(r.number, number)) mine.add(r);
+        }
+        for (int slot = 0; slot <= 2; slot++) {
+            Stats add = new Stats();
+            for (CallRow r : mine) {
+                if (slot == 0 || r.slot == slot) add.addRow(r);
+            }
+            Stats offset = new Stats();
+            offset.addOffset(pref(ctx, "stats_offset_" + slot, ""));
+            offset.total += add.total; offset.missed += add.missed;
+            offset.inCount += add.inCount; offset.inDur += add.inDur;
+            offset.outCount += add.outCount; offset.outDur += add.outDur;
+            offset.outUnanswered += add.outUnanswered;
+            offset.videoInDur += add.videoInDur;
+            offset.videoOutDur += add.videoOutDur;
+            offset.rejected += add.rejected;
+            putPref(ctx, "stats_offset_" + slot, offset.toCsv());
+        }
+        try {
+            for (CallRow r : mine) {
+                ctx.getContentResolver().delete(
+                    ContentUris.withAppendedId(
+                        CallLog.Calls.CONTENT_URI, r.id), null, null);
+            }
+        } catch (Exception ignored) {}
+    }
+    private static Ui.Screen callRecordsScreen(final MainActivity act,
+            final int slot) {
+        final Ui.Screen screen = new Ui.Screen(act, "Call records");
+        LinearLayout tabs = new LinearLayout(act);
+        tabs.setOrientation(LinearLayout.HORIZONTAL);
+        final int[] slots = {0, 1, 2};
+        final String[] names = {"All calls", "SIM 1", "SIM 2"};
+        for (int i = 0; i < 3; i++) {
+            final int s = slots[i];
+            Button b = Ui.makeButton(act,
+                names[i] + (s == slot ? ", selected" : ""), 0,
+                new Ui.Action() {
+                    public void run() {
+                        act.replaceCurrent(callRecordsScreen(act, s));
+                    }
+                });
+            b.setText(names[i]);
+            tabs.addView(b, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        }
+        Button clear = Ui.makeButton(act, "Clear call records", 0,
+            new Ui.Action() {
+                public void run() {
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return confirmScreen(act,
+                                "Clear call records?",
+                                "The whole call log and all call "
+                                    + "record totals will be cleared.",
+                                "Clear call records", new Ui.Action() {
+                                    public void run() {
+                                        try {
+                                            act.getContentResolver().delete(
+                                                CallLog.Calls.CONTENT_URI,
+                                                null, null);
+                                        } catch (Exception ignored) {}
+                                        for (int s2 = 0; s2 <= 2; s2++) {
+                                            putPref(act,
+                                                "stats_offset_" + s2, "");
+                                        }
+                                        act.navBack();
+                                        act.replaceCurrent(
+                                            callRecordsScreen(act, 0));
+                                    }
+                                });
+                        }
+                    });
+                }
+            });
+        clear.setText("Clear");
+        tabs.addView(clear, new LinearLayout.LayoutParams(0,
+            LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        screen.add(tabs, 8);
+        Stats st = statsFor(act, slot);
+        screen.line("Total calls: " + st.total);
+        screen.line("Missed calls: " + st.missed);
+        screen.line("Incoming calls: " + st.inCount
+            + ", total time " + durationText(st.inDur));
+        screen.line("Outgoing calls: " + st.outCount
+            + ", total time " + durationText(st.outDur));
+        screen.line("Outgoing calls not answered: " + st.outUnanswered);
+        screen.line("Video calls incoming time: "
+            + durationText(st.videoInDur));
+        screen.line("Video calls outgoing time: "
+            + durationText(st.videoOutDur));
+        screen.line("Rejected calls: " + st.rejected);
+        if (slot == 0) {
+            Stats s1 = statsFor(act, 1);
+            Stats s2 = statsFor(act, 2);
+            screen.line("SIM 1 total calls: " + s1.total
+                + ", time " + durationText(s1.inDur + s1.outDur));
+            screen.line("SIM 2 total calls: " + s2.total
+                + ", time " + durationText(s2.inDur + s2.outDur));
+        }
+        if (st.lastDate > 0) {
+            screen.line("Last call: " + dateTime(st.lastDate)
+                + (st.lastSlot > 0 ? ", SIM " + st.lastSlot : "")
+                + ", duration " + durationText(st.lastDuration));
+        }
+        return screen;
+    }
+
+    // ---------- Contacts ----------
+    static final class Contact {
+        long id; long rawId; String name = ""; String number = "";
+        String email = ""; boolean starred;
+        String accountName = ""; String accountType = "";
+        List<String> numbers = new ArrayList<String>();
+    }
+    static List<Contact> loadContacts(Context ctx) {
+        Map<Long, Contact> byId = new LinkedHashMap<Long, Contact>();
+        if (ctx.checkSelfPermission(Manifest.permission.READ_CONTACTS)
+                != PackageManager.PERMISSION_GRANTED) {
+            return new ArrayList<Contact>();
+        }
+        Cursor c = null;
+        try {
+            String[] cols = {
+                ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
+                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                ContactsContract.CommonDataKinds.Phone.NUMBER,
+                ContactsContract.CommonDataKinds.Phone.STARRED,
+                ContactsContract.CommonDataKinds.Phone.RAW_CONTACT_ID,
+            };
+            c = ctx.getContentResolver().query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                cols, null, null,
+                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME
+                    + " COLLATE NOCASE ASC");
+            while (c != null && c.moveToNext()) {
+                long id = c.getLong(0);
+                Contact contact = byId.get(id);
+                if (contact == null) {
+                    contact = new Contact();
+                    contact.id = id;
+                    contact.name = c.getString(1) == null ? "" : c.getString(1);
+                    contact.starred = c.getInt(3) != 0;
+                    contact.rawId = c.getLong(4);
+                    byId.put(id, contact);
+                }
+                String num = c.getString(2) == null ? "" : c.getString(2);
+                if (!num.isEmpty() && !contact.numbers.contains(num)) {
+                    contact.numbers.add(num);
+                }
+                if (contact.number.isEmpty()) contact.number = num;
+            }
+        } catch (Exception ignored) {
+        } finally { if (c != null) c.close(); }
+        // Account + email for each contact's first raw contact.
+        for (Contact contact : byId.values()) {
+            Cursor rc = null;
+            try {
+                rc = ctx.getContentResolver().query(
+                    ContactsContract.RawContacts.CONTENT_URI,
+                    new String[]{ContactsContract.RawContacts.ACCOUNT_NAME,
+                        ContactsContract.RawContacts.ACCOUNT_TYPE},
+                    ContactsContract.RawContacts._ID + "=?",
+                    new String[]{String.valueOf(contact.rawId)}, null);
+                if (rc != null && rc.moveToFirst()) {
+                    contact.accountName = rc.getString(0) == null
+                        ? "" : rc.getString(0);
+                    contact.accountType = rc.getString(1) == null
+                        ? "" : rc.getString(1);
+                }
+            } catch (Exception ignored) {
+            } finally { if (rc != null) rc.close(); }
+            Cursor ec = null;
+            try {
+                ec = ctx.getContentResolver().query(
+                    ContactsContract.CommonDataKinds.Email.CONTENT_URI,
+                    new String[]{ContactsContract.CommonDataKinds.Email.ADDRESS},
+                    ContactsContract.CommonDataKinds.Email.CONTACT_ID + "=?",
+                    new String[]{String.valueOf(contact.id)}, null);
+                if (ec != null && ec.moveToFirst()) {
+                    contact.email = ec.getString(0) == null
+                        ? "" : ec.getString(0);
+                }
+            } catch (Exception ignored) {
+            } finally { if (ec != null) ec.close(); }
+        }
+        return new ArrayList<Contact>(byId.values());
+    }
+    static String storageLabel(Contact c) {
+        if (c.accountName.isEmpty()) return "Phone storage";
+        String type = c.accountType.toLowerCase(Locale.ROOT);
+        if (type.contains("sim") || type.contains("usim")) {
+            return "SIM card, " + c.accountName;
+        }
+        return c.accountName;
+    }
+    private static boolean matchesDisplay(Context ctx, Contact c) {
+        String display = pref(ctx, "display_contacts", "all");
+        if ("all".equals(display)) return true;
+        if ("phone".equals(display)) return c.accountName.isEmpty();
+        if ("sim".equals(display)) {
+            String type = c.accountType.toLowerCase(Locale.ROOT);
+            return type.contains("sim") || type.contains("usim");
+        }
+        if (display.startsWith("account:")) {
+            return c.accountName.equals(display.substring(8));
+        }
+        return true;
+    }
+    static List<String[]> contactAccounts(Context ctx) {
+        // [accountName, accountType, count]
+        Map<String, String[]> map = new LinkedHashMap<String, String[]>();
+        Cursor c = null;
+        try {
+            c = ctx.getContentResolver().query(
+                ContactsContract.RawContacts.CONTENT_URI,
+                new String[]{ContactsContract.RawContacts.ACCOUNT_NAME,
+                    ContactsContract.RawContacts.ACCOUNT_TYPE},
+                ContactsContract.RawContacts.DELETED + "=0", null, null);
+            while (c != null && c.moveToNext()) {
+                String name = c.getString(0) == null ? "" : c.getString(0);
+                String type = c.getString(1) == null ? "" : c.getString(1);
+                String key = name + "|" + type;
+                String[] entry = map.get(key);
+                if (entry == null) {
+                    entry = new String[]{name, type, "0"};
+                    map.put(key, entry);
+                }
+                entry[2] = String.valueOf(Integer.parseInt(entry[2]) + 1);
+            }
+        } catch (Exception ignored) {
+        } finally { if (c != null) c.close(); }
+        // Gmail accounts with no contacts yet still show.
+        try {
+            AccountManager am = AccountManager.get(ctx);
+            for (Account account : am.getAccountsByType("com.google")) {
+                String key = account.name + "|com.google";
+                if (!map.containsKey(key)) {
+                    map.put(key, new String[]{account.name, "com.google", "0"});
+                }
+            }
+        } catch (Exception ignored) {}
+        return new ArrayList<String[]>(map.values());
+    }
+
+    private static Set<Long> selectedContacts = new HashSet<Long>();
+    private static boolean selectingContacts;
+
+    private static Ui.Screen contactsScreen(final MainActivity act,
+            final boolean favouritesOnly, final String query) {
+        final Ui.Screen screen = new Ui.Screen(act, "BCW Phone");
+        topActions(act, screen, true, TAB_CONTACTS);
+        addTabs(act, screen, TAB_CONTACTS);
+        screen.subheading(favouritesOnly ? "Favourite contacts" : "Contacts");
+        if (needPermission(act, screen, Manifest.permission.READ_CONTACTS,
+                "BCW Phone needs the contacts permission to show and "
+                    + "save your contacts.",
+                new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return contactsScreen(act, favouritesOnly, query);
+                    }
+                })) {
+            return screen;
+        }
+        final boolean searching = query != null && !query.isEmpty();
+        if (searching) {
+            final EditText field = screen.field(
+                "Search contacts by name or number", Ui.INPUT_TEXT);
+            if (!"\u0001".equals(query)) field.setText(query);
+            screen.button("Search", new Ui.Action() {
+                public void run() {
+                    act.replaceCurrent(contactsScreen(act, favouritesOnly,
+                        field.getText().toString().trim()));
+                }
+            });
+        }
+        screen.button("Add contact", new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return contactEditScreen(act, null, "", "");
+                    }
+                });
+            }
+        });
+        String q = searching && !"\u0001".equals(query)
+            ? query.toLowerCase(Locale.ROOT) : "";
+        final List<Contact> visible = new ArrayList<Contact>();
+        for (Contact c : loadContacts(act)) {
+            if (favouritesOnly && !c.starred) continue;
+            if (!matchesDisplay(act, c)) continue;
+            if (!q.isEmpty()
+                    && !c.name.toLowerCase(Locale.ROOT).contains(q)
+                    && !digitsOnly(c.number).contains(digitsOnly(q))) {
+                continue;
+            }
+            visible.add(c);
+        }
+        if (selectingContacts) {
+            screen.line(selectedContacts.size() + " selected. "
+                + "Tick or untick contacts, then open More options "
+                + "for selected contacts.");
+            screen.button("Select all", new Ui.Action() {
+                public void run() {
+                    for (Contact c : visible) selectedContacts.add(c.id);
+                    act.replaceCurrent(
+                        contactsScreen(act, favouritesOnly, query));
+                }
+            });
+            screen.button("More options for selected contacts",
+                new Ui.Action() {
+                    public void run() {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return selectedContactsScreen(act, visible);
+                            }
+                        });
+                    }
+                });
+            screen.button("Stop selecting", new Ui.Action() {
+                public void run() {
+                    selectingContacts = false;
+                    selectedContacts.clear();
+                    act.replaceCurrent(
+                        contactsScreen(act, favouritesOnly, query));
+                }
+            });
+        }
+        if (visible.isEmpty()) {
+            screen.line(favouritesOnly
+                ? "No favourite contacts yet. Open a contact and "
+                    + "choose Add to favourites."
+                : "No contacts to show.");
+        }
+        for (final Contact c : visible) {
+            String label = (c.name.isEmpty() ? "No name" : c.name)
+                + ", " + countryNumber(act, c.number)
+                + (c.starred ? ", favourite" : "");
+            if (selectingContacts) {
+                final CheckBox box = screen.check(label,
+                    selectedContacts.contains(c.id));
+                box.setOnCheckedChangeListener(
+                    new android.widget.CompoundButton
+                        .OnCheckedChangeListener() {
+                        public void onCheckedChanged(
+                                android.widget.CompoundButton v,
+                                boolean checked) {
+                            if (checked) selectedContacts.add(c.id);
+                            else selectedContacts.remove(c.id);
+                        }
+                    });
+            } else {
+                Button b = screen.button(label, new Ui.Action() {
+                    public void run() {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return contactDetailScreen(act, c.id);
+                            }
+                        });
+                    }
+                });
+                b.setOnLongClickListener(new View.OnLongClickListener() {
+                    public boolean onLongClick(View v) {
+                        selectingContacts = true;
+                        selectedContacts.clear();
+                        selectedContacts.add(c.id);
+                        act.replaceCurrent(
+                            contactsScreen(act, favouritesOnly, query));
+                        act.announceCurrent("Selecting contacts. "
+                            + c.name + " selected.");
+                        return true;
+                    }
+                });
+            }
+        }
+        screen.hint("Hold a contact, with TalkBack double tap and hold, "
+            + "to select it and others.");
+        return screen;
+    }
+
+    private static Contact findContact(Context ctx, long id) {
+        for (Contact c : loadContacts(ctx)) {
+            if (c.id == id) return c;
+        }
+        return null;
+    }
+    private static Ui.Screen contactDetailScreen(final MainActivity act,
+            final long contactId) {
+        final Contact c = findContact(act, contactId);
+        final Ui.Screen screen = new Ui.Screen(act, "Contact");
+        if (c == null) {
+            screen.line("This contact is no longer on the phone.");
+            return screen;
+        }
+        screen.line(c.name.isEmpty() ? "No name" : c.name);
+        for (final String number : c.numbers) {
+            screen.line(countryNumber(act, number));
+            screen.button("Voice call " + countryNumber(act, number),
+                new Ui.Action() {
+                    public void run() {
+                        callWithSimChoice(act, number, false);
+                    }
+                });
+            screen.button("Video call " + countryNumber(act, number),
+                new Ui.Action() {
+                    public void run() {
+                        callWithSimChoice(act, number, true);
+                    }
+                });
+            screen.button("Message " + countryNumber(act, number),
+                new Ui.Action() {
+                    public void run() {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return threadScreen(act, number, "");
+                            }
+                        });
+                    }
+                });
+            screen.button("Copy number " + number, new Ui.Action() {
+                public void run() { copyText(act, number, "Number copied."); }
+            });
+        }
+        if (!c.email.isEmpty()) screen.line("Email: " + c.email);
+        screen.line("Saved in: " + storageLabel(c));
+        List<String> groups = groupsOfContact(act, c.rawId);
+        if (!groups.isEmpty()) {
+            StringBuilder sb = new StringBuilder("Groups: ");
+            for (int i = 0; i < groups.size(); i++) {
+                if (i > 0) sb.append(", ");
+                sb.append(groups.get(i));
+            }
+            screen.line(sb.toString());
+        }
+        screen.button(c.starred
+                ? "Remove from favourites" : "Add to favourites",
+            new Ui.Action() {
+                public void run() {
+                    try {
+                        ContentValues values = new ContentValues();
+                        values.put(ContactsContract.Contacts.STARRED,
+                            c.starred ? 0 : 1);
+                        act.getContentResolver().update(
+                            ContentUris.withAppendedId(
+                                ContactsContract.Contacts.CONTENT_URI, c.id),
+                            values, null, null);
+                        act.replaceCurrent(contactDetailScreen(act, c.id));
+                    } catch (Exception e) {
+                        screen.err("Favourite could not be changed.");
+                    }
+                }
+            });
+        screen.button("Edit contact", new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return contactEditScreen(act, c, c.name, c.number);
+                    }
+                });
+            }
+        });
+        screen.button("Share contact", new Ui.Action() {
+            public void run() { shareContact(act, c); }
+        });
+        final boolean blocked = isBlocked(act, c.number);
+        screen.button(blocked ? "Unblock this number" : "Block this number",
+            new Ui.Action() {
+                public void run() {
+                    boolean ok = blocked ? unblockNumber(act, c.number)
+                        : blockNumber(act, c.number);
+                    screen.info(ok
+                        ? (blocked ? "Number unblocked." : "Number blocked.")
+                        : "Blocking works when BCW Phone is the default "
+                            + "phone app. Set it in More options, "
+                            + "Default apps.");
+                }
+            });
+        screen.button("Delete contact", new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return confirmScreen(act, "Delete contact?",
+                            c.name + ", " + countryNumber(act, c.number)
+                                + " will be deleted.",
+                            "Delete contact", new Ui.Action() {
+                                public void run() {
+                                    deleteContact(act, c);
+                                    act.navBack();
+                                    act.navBack();
+                                }
+                            });
+                    }
+                });
+            }
+        });
+        return screen;
+    }
+    private static void shareContact(MainActivity act, Contact c) {
+        try {
+            String vcf = toVcf(c);
+            File dir = new File(act.getCacheDir(), "shared");
+            dir.mkdirs();
+            File file = new File(dir,
+                (c.name.isEmpty() ? "contact" : c.name) + ".vcf");
+            FileOutputStream out = new FileOutputStream(file);
+            out.write(vcf.getBytes("UTF-8"));
+            out.close();
+            Intent intent = new Intent(Intent.ACTION_SEND);
+            intent.setType("text/x-vcard");
+            intent.putExtra(Intent.EXTRA_TEXT, vcf);
+            intent.putExtra(Intent.EXTRA_STREAM, Uri.fromFile(file));
+            act.startActivity(Intent.createChooser(intent, "Share contact"));
+        } catch (Exception e) {
+            copyText(act, c.name + " " + c.number, "Contact copied.");
+        }
+    }
+    static String toVcf(Contact c) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("BEGIN:VCARD\nVERSION:3.0\n");
+        sb.append("FN:").append(c.name).append("\n");
+        for (String number : c.numbers) {
+            sb.append("TEL;TYPE=CELL:").append(number).append("\n");
+        }
+        if (!c.email.isEmpty()) {
+            sb.append("EMAIL:").append(c.email).append("\n");
+        }
+        sb.append("END:VCARD\n");
+        return sb.toString();
+    }
+    private static void deleteContact(Context ctx, Contact c) {
+        try {
+            ctx.getContentResolver().delete(
+                ContentUris.withAppendedId(
+                    ContactsContract.Contacts.CONTENT_URI, c.id),
+                null, null);
+        } catch (Exception ignored) {}
+    }
+
+    // Add / edit contact. Draft survives the storage chooser.
+    private static String draftName = "", draftNumber = "", draftEmail = "";
+    private static String draftStorage = null; // "name|type", "" = phone
+    private static Ui.Screen contactEditScreen(final MainActivity act,
+            final Contact existing, String name, String number) {
+        final Ui.Screen screen = new Ui.Screen(act,
+            existing == null ? "Add contact" : "Edit contact");
+        if (draftStorage == null) {
+            draftName = name == null ? "" : name;
+            draftNumber = number == null ? "" : number;
+            draftEmail = existing == null ? "" : existing.email;
+            draftStorage = existing == null
+                ? pref(act, "default_storage", "")
+                : existing.accountName + "|" + existing.accountType;
+        }
+        final EditText nameField = screen.field("Name", Ui.INPUT_TEXT);
+        nameField.setText(draftName);
+        final EditText numberField = screen.field("Phone number",
+            Ui.INPUT_PHONE);
+        numberField.setText(draftNumber);
+        final EditText emailField = screen.field("Email, optional",
+            Ui.INPUT_EMAIL);
+        emailField.setText(draftEmail);
+        String storageText = draftStorage.isEmpty()
+            ? "Phone storage" : draftStorage.split("\\|")[0];
+        if (existing == null) {
+            screen.button("Save to: " + storageText
+                    + ". Tap to change for this contact only",
+                new Ui.Action() {
+                    public void run() {
+                        draftName = nameField.getText().toString();
+                        draftNumber = numberField.getText().toString();
+                        draftEmail = emailField.getText().toString();
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return storageChoiceScreen(act, true);
+                            }
+                        });
+                    }
+                });
+        } else {
+            screen.line("Saved in: " + storageLabel(existing));
+        }
+        screen.button(existing == null ? "Save contact" : "Save changes",
+            new Ui.Action() {
+                public void run() {
+                    String n = nameField.getText().toString().trim();
+                    String num = numberField.getText().toString().trim();
+                    String email = emailField.getText().toString().trim();
+                    if (n.isEmpty() && num.isEmpty()) {
+                        screen.err("Write a name or a number first.");
+                        return;
+                    }
+                    boolean ok = existing == null
+                        ? insertContact(act, n, num, email, draftStorage)
+                        : updateContact(act, existing, n, num, email);
+                    draftStorage = null;
+                    if (ok) {
+                        act.announceCurrent("Contact saved.");
+                        act.navBack();
+                    } else {
+                        screen.err("The contact could not be saved. "
+                            + "Check the contacts permission.");
+                    }
+                }
+            });
+        screen.onBack = new Runnable() {
+            public void run() {
+                draftStorage = null;
+                act.navBack();
+            }
+        };
+        return screen;
+    }
+    private static Ui.Screen storageChoiceScreen(final MainActivity act,
+            final boolean forDraft) {
+        Ui.Screen screen = new Ui.Screen(act, "Save contacts to");
+        screen.button("Phone storage", new Ui.Action() {
+            public void run() {
+                if (forDraft) draftStorage = "";
+                else putPref(act, "default_storage", "");
+                act.navBack();
+            }
+        });
+        for (final String[] account : contactAccounts(act)) {
+            if (account[0].isEmpty()) continue;
+            final String value = account[0] + "|" + account[1];
+            screen.button(account[0] + ", " + account[2] + " contacts",
+                new Ui.Action() {
+                    public void run() {
+                        if (forDraft) draftStorage = value;
+                        else putPref(act, "default_storage", value);
+                        act.navBack();
+                    }
+                });
+        }
+        screen.hint("Contacts saved to a Gmail account also appear in "
+            + "the phone contacts app and on other phones signed in "
+            + "to that Gmail.");
+        return screen;
+    }
+    static boolean insertContact(Context ctx, String name, String number,
+            String email, String storage) {
+        try {
+            String accountName = null, accountType = null;
+            if (storage != null && storage.contains("|")) {
+                String[] parts = storage.split("\\|", 2);
+                accountName = parts[0];
+                accountType = parts.length > 1 ? parts[1] : null;
+                if (accountName.isEmpty()) {
+                    accountName = null; accountType = null;
+                }
+            }
+            ArrayList<ContentProviderOperation> ops =
+                new ArrayList<ContentProviderOperation>();
+            ops.add(ContentProviderOperation
+                .newInsert(ContactsContract.RawContacts.CONTENT_URI)
+                .withValue(ContactsContract.RawContacts.ACCOUNT_NAME,
+                    accountName)
+                .withValue(ContactsContract.RawContacts.ACCOUNT_TYPE,
+                    accountType)
+                .build());
+            ops.add(ContentProviderOperation
+                .newInsert(ContactsContract.Data.CONTENT_URI)
+                .withValueBackReference(
+                    ContactsContract.Data.RAW_CONTACT_ID, 0)
+                .withValue(ContactsContract.Data.MIMETYPE,
+                    ContactsContract.CommonDataKinds.StructuredName
+                        .CONTENT_ITEM_TYPE)
+                .withValue(ContactsContract.CommonDataKinds
+                    .StructuredName.DISPLAY_NAME, name)
+                .build());
+            if (!number.isEmpty()) {
+                ops.add(ContentProviderOperation
+                    .newInsert(ContactsContract.Data.CONTENT_URI)
+                    .withValueBackReference(
+                        ContactsContract.Data.RAW_CONTACT_ID, 0)
+                    .withValue(ContactsContract.Data.MIMETYPE,
+                        ContactsContract.CommonDataKinds.Phone
+                            .CONTENT_ITEM_TYPE)
+                    .withValue(ContactsContract.CommonDataKinds.Phone.NUMBER,
+                        number)
+                    .withValue(ContactsContract.CommonDataKinds.Phone.TYPE,
+                        ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE)
+                    .build());
+            }
+            if (!email.isEmpty()) {
+                ops.add(ContentProviderOperation
+                    .newInsert(ContactsContract.Data.CONTENT_URI)
+                    .withValueBackReference(
+                        ContactsContract.Data.RAW_CONTACT_ID, 0)
+                    .withValue(ContactsContract.Data.MIMETYPE,
+                        ContactsContract.CommonDataKinds.Email
+                            .CONTENT_ITEM_TYPE)
+                    .withValue(ContactsContract.CommonDataKinds.Email.ADDRESS,
+                        email)
+                    .withValue(ContactsContract.CommonDataKinds.Email.TYPE,
+                        ContactsContract.CommonDataKinds.Email.TYPE_HOME)
+                    .build());
+            }
+            ctx.getContentResolver().applyBatch(
+                ContactsContract.AUTHORITY, ops);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+    private static boolean updateContact(Context ctx, Contact c,
+            String name, String number, String email) {
+        try {
+            ArrayList<ContentProviderOperation> ops =
+                new ArrayList<ContentProviderOperation>();
+            ops.add(ContentProviderOperation
+                .newUpdate(ContactsContract.Data.CONTENT_URI)
+                .withSelection(ContactsContract.Data.RAW_CONTACT_ID
+                        + "=? AND " + ContactsContract.Data.MIMETYPE + "=?",
+                    new String[]{String.valueOf(c.rawId),
+                        ContactsContract.CommonDataKinds.StructuredName
+                            .CONTENT_ITEM_TYPE})
+                .withValue(ContactsContract.CommonDataKinds
+                    .StructuredName.DISPLAY_NAME, name)
+                .build());
+            ops.add(ContentProviderOperation
+                .newUpdate(ContactsContract.Data.CONTENT_URI)
+                .withSelection(ContactsContract.Data.RAW_CONTACT_ID
+                        + "=? AND " + ContactsContract.Data.MIMETYPE + "=?",
+                    new String[]{String.valueOf(c.rawId),
+                        ContactsContract.CommonDataKinds.Phone
+                            .CONTENT_ITEM_TYPE})
+                .withValue(ContactsContract.CommonDataKinds.Phone.NUMBER,
+                    number)
+                .build());
+            ctx.getContentResolver().applyBatch(
+                ContactsContract.AUTHORITY, ops);
+            if (!email.isEmpty() && c.email.isEmpty()) {
+                ContentValues values = new ContentValues();
+                values.put(ContactsContract.Data.RAW_CONTACT_ID, c.rawId);
+                values.put(ContactsContract.Data.MIMETYPE,
+                    ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE);
+                values.put(ContactsContract.CommonDataKinds.Email.ADDRESS,
+                    email);
+                ctx.getContentResolver().insert(
+                    ContactsContract.Data.CONTENT_URI, values);
+            }
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static Ui.Screen selectedContactsScreen(
+            final MainActivity act, final List<Contact> visible) {
+        final List<Contact> chosen = new ArrayList<Contact>();
+        for (Contact c : visible) {
+            if (selectedContacts.contains(c.id)) chosen.add(c);
+        }
+        final Ui.Screen screen = new Ui.Screen(act, "Selected contacts");
+        screen.line(chosen.size() + " contacts selected.");
+        screen.button("Copy to", new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return moveCopyScreen(act, chosen, false);
+                    }
+                });
+            }
+        });
+        screen.button("Move to", new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return moveCopyScreen(act, chosen, true);
+                    }
+                });
+            }
+        });
+        screen.button("Export selected contacts", new Ui.Action() {
+            public void run() {
+                String path = exportContacts(act, chosen);
+                screen.info(path.isEmpty()
+                    ? "Export did not work on this phone."
+                    : "Exported to " + path);
+            }
+        });
+        screen.button("Delete selected contacts", new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return confirmScreen(act, "Delete contacts?",
+                            chosen.size() + " contacts will be deleted.",
+                            "Delete contacts", new Ui.Action() {
+                                public void run() {
+                                    for (Contact c : chosen) {
+                                        deleteContact(act, c);
+                                    }
+                                    selectingContacts = false;
+                                    selectedContacts.clear();
+                                    act.navBack();
+                                    act.navBack();
+                                }
+                            });
+                    }
+                });
+            }
+        });
+        return screen;
+    }
+    private static Ui.Screen moveCopyScreen(final MainActivity act,
+            final List<Contact> chosen, final boolean move) {
+        final Ui.Screen screen = new Ui.Screen(act,
+            move ? "Move contacts to" : "Copy contacts to");
+        final Ui.Action[] actions = new Ui.Action[1];
+        screen.button("Phone storage", new Ui.Action() {
+            public void run() {
+                finishMoveCopy(act, screen, chosen, move, "");
+            }
+        });
+        for (final String[] account : contactAccounts(act)) {
+            if (account[0].isEmpty()) continue;
+            final String value = account[0] + "|" + account[1];
+            screen.button(account[0], new Ui.Action() {
+                public void run() {
+                    finishMoveCopy(act, screen, chosen, move, value);
+                }
+            });
+        }
+        return screen;
+    }
+    private static void finishMoveCopy(MainActivity act, Ui.Screen screen,
+            List<Contact> chosen, boolean move, String storage) {
+        int done = 0;
+        for (Contact c : chosen) {
+            if (insertContact(act, c.name, c.number, c.email, storage)) {
+                done++;
+                if (move) deleteContact(act, c);
+            }
+        }
+        selectingContacts = false;
+        selectedContacts.clear();
+        screen.info((move ? "Moved " : "Copied ") + done + " contacts.");
+    }
+    static String exportContacts(Context ctx, List<Contact> contacts) {
+        try {
+            StringBuilder sb = new StringBuilder();
+            for (Contact c : contacts) sb.append(toVcf(c));
+            String fileName = "BCW contacts.vcf";
+            if (Build.VERSION.SDK_INT >= 29) {
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
+                values.put(MediaStore.Downloads.MIME_TYPE, "text/x-vcard");
+                Uri uri = ctx.getContentResolver().insert(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                OutputStream out = ctx.getContentResolver()
+                    .openOutputStream(uri);
+                out.write(sb.toString().getBytes("UTF-8"));
+                out.close();
+                return "Downloads, " + fileName;
+            }
+            File dir = Environment.getExternalStoragePublicDirectory(
+                Environment.DIRECTORY_DOWNLOADS);
+            dir.mkdirs();
+            File file = new File(dir, fileName);
+            FileOutputStream out = new FileOutputStream(file);
+            out.write(sb.toString().getBytes("UTF-8"));
+            out.close();
+            return file.getAbsolutePath();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+    /** Import every contact in a vcf text; returns how many saved. */
+    public static int importVcf(Context ctx, String text) {
+        int saved = 0;
+        String name = "", number = "", email = "";
+        for (String rawLine : text.split("\n")) {
+            String line = rawLine.trim();
+            String upper = line.toUpperCase(Locale.ROOT);
+            if (upper.startsWith("BEGIN:VCARD")) {
+                name = ""; number = ""; email = "";
+            } else if (upper.startsWith("FN:")) {
+                name = line.substring(3).trim();
+            } else if (upper.startsWith("FN;")) {
+                int colon = line.indexOf(':');
+                if (colon >= 0) name = line.substring(colon + 1).trim();
+            } else if (upper.startsWith("TEL")) {
+                int colon = line.indexOf(':');
+                if (colon >= 0 && number.isEmpty()) {
+                    number = line.substring(colon + 1).trim();
+                }
+            } else if (upper.startsWith("EMAIL")) {
+                int colon = line.indexOf(':');
+                if (colon >= 0) email = line.substring(colon + 1).trim();
+            } else if (upper.startsWith("END:VCARD")) {
+                if (!name.isEmpty() || !number.isEmpty()) {
+                    if (insertContact(ctx, name, number, email,
+                            pref(ctx, "default_storage", ""))) {
+                        saved++;
+                    }
+                }
+            }
+        }
+        return saved;
+    }
+    public static String readTextUri(Context ctx, Uri uri) {
+        StringBuilder sb = new StringBuilder();
+        try {
+            InputStream in = ctx.getContentResolver().openInputStream(uri);
+            BufferedReader reader = new BufferedReader(
+                new InputStreamReader(in, "UTF-8"));
+            String line;
+            while ((line = reader.readLine()) != null) {
+                sb.append(line).append("\n");
+            }
+            reader.close();
+        } catch (Exception ignored) {}
+        return sb.toString();
+    }
+
+    // ---------- groups ----------
+    static List<String[]> loadGroups(Context ctx) {
+        List<String[]> out = new ArrayList<String[]>();
+        Cursor c = null;
+        try {
+            c = ctx.getContentResolver().query(
+                ContactsContract.Groups.CONTENT_URI,
+                new String[]{ContactsContract.Groups._ID,
+                    ContactsContract.Groups.TITLE,
+                    ContactsContract.Groups.ACCOUNT_NAME,
+                    ContactsContract.Groups.ACCOUNT_TYPE},
+                ContactsContract.Groups.DELETED + "=0", null,
+                ContactsContract.Groups.TITLE + " COLLATE NOCASE ASC");
+            while (c != null && c.moveToNext()) {
+                String title = c.getString(1) == null ? "" : c.getString(1);
+                if (title.isEmpty()) continue;
+                out.add(new String[]{String.valueOf(c.getLong(0)), title,
+                    c.getString(2) == null ? "" : c.getString(2),
+                    c.getString(3) == null ? "" : c.getString(3)});
+            }
+        } catch (Exception ignored) {
+        } finally { if (c != null) c.close(); }
+        return out;
+    }
+    static List<String> groupsOfContact(Context ctx, long rawId) {
+        List<String> out = new ArrayList<String>();
+        Cursor c = null;
+        try {
+            c = ctx.getContentResolver().query(
+                ContactsContract.Data.CONTENT_URI,
+                new String[]{ContactsContract.CommonDataKinds
+                    .GroupMembership.GROUP_ROW_ID},
+                ContactsContract.Data.RAW_CONTACT_ID + "=? AND "
+                    + ContactsContract.Data.MIMETYPE + "=?",
+                new String[]{String.valueOf(rawId),
+                    ContactsContract.CommonDataKinds.GroupMembership
+                        .CONTENT_ITEM_TYPE}, null);
+            Set<Long> ids = new HashSet<Long>();
+            while (c != null && c.moveToNext()) ids.add(c.getLong(0));
+            for (String[] group : loadGroups(ctx)) {
+                if (ids.contains(Long.parseLong(group[0]))) {
+                    out.add(group[1]);
+                }
+            }
+        } catch (Exception ignored) {
+        } finally { if (c != null) c.close(); }
+        return out;
+    }
+    private static Ui.Screen groupsScreen(final MainActivity act) {
+        final Ui.Screen screen = new Ui.Screen(act, "Contact groups");
+        final EditText nameField = screen.field("New group name",
+            Ui.INPUT_TEXT);
+        screen.button("Create group", new Ui.Action() {
+            public void run() {
+                String name = nameField.getText().toString().trim();
+                if (name.isEmpty()) {
+                    screen.err("Write the group name first.");
+                    return;
+                }
+                try {
+                    String storage = pref(act, "default_storage", "");
+                    ContentValues values = new ContentValues();
+                    values.put(ContactsContract.Groups.TITLE, name);
+                    if (storage.contains("|")) {
+                        String[] parts = storage.split("\\|", 2);
+                        values.put(ContactsContract.Groups.ACCOUNT_NAME,
+                            parts[0]);
+                        values.put(ContactsContract.Groups.ACCOUNT_TYPE,
+                            parts.length > 1 ? parts[1] : "");
+                    }
+                    act.getContentResolver().insert(
+                        ContactsContract.Groups.CONTENT_URI, values);
+                    act.replaceCurrent(groupsScreen(act));
+                } catch (Exception e) {
+                    screen.err("The group could not be created.");
+                }
+            }
+        });
+        List<String[]> groups = loadGroups(act);
+        if (groups.isEmpty()) screen.line("No groups yet.");
+        for (final String[] group : groups) {
+            screen.button(group[1], new Ui.Action() {
+                public void run() {
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return groupDetailScreen(act,
+                                Long.parseLong(group[0]), group[1]);
+                        }
+                    });
+                }
+            });
+        }
+        return screen;
+    }
+    private static Ui.Screen groupDetailScreen(final MainActivity act,
+            final long groupId, final String title) {
+        final Ui.Screen screen = new Ui.Screen(act, title);
+        Set<Long> memberRawIds = new HashSet<Long>();
+        Cursor c = null;
+        try {
+            c = act.getContentResolver().query(
+                ContactsContract.Data.CONTENT_URI,
+                new String[]{ContactsContract.Data.RAW_CONTACT_ID},
+                ContactsContract.Data.MIMETYPE + "=? AND "
+                    + ContactsContract.CommonDataKinds.GroupMembership
+                        .GROUP_ROW_ID + "=?",
+                new String[]{ContactsContract.CommonDataKinds
+                    .GroupMembership.CONTENT_ITEM_TYPE,
+                    String.valueOf(groupId)}, null);
+            while (c != null && c.moveToNext()) memberRawIds.add(c.getLong(0));
+        } catch (Exception ignored) {
+        } finally { if (c != null) c.close(); }
+        List<Contact> all = loadContacts(act);
+        screen.subheading("In this group");
+        boolean any = false;
+        for (final Contact contact : all) {
+            if (!memberRawIds.contains(contact.rawId)) continue;
+            any = true;
+            screen.button(contact.name + ", "
+                    + countryNumber(act, contact.number)
+                    + ". Tap to remove from group", new Ui.Action() {
+                public void run() {
+                    try {
+                        act.getContentResolver().delete(
+                            ContactsContract.Data.CONTENT_URI,
+                            ContactsContract.Data.RAW_CONTACT_ID + "=? AND "
+                                + ContactsContract.Data.MIMETYPE + "=? AND "
+                                + ContactsContract.CommonDataKinds
+                                    .GroupMembership.GROUP_ROW_ID + "=?",
+                            new String[]{String.valueOf(contact.rawId),
+                                ContactsContract.CommonDataKinds
+                                    .GroupMembership.CONTENT_ITEM_TYPE,
+                                String.valueOf(groupId)});
+                        act.replaceCurrent(
+                            groupDetailScreen(act, groupId, title));
+                    } catch (Exception e) {
+                        screen.err("Could not remove from the group.");
+                    }
+                }
+            });
+        }
+        if (!any) screen.line("Nobody in this group yet.");
+        screen.subheading("Add to this group");
+        for (final Contact contact : all) {
+            if (memberRawIds.contains(contact.rawId)) continue;
+            screen.button("Add " + contact.name + ", "
+                    + countryNumber(act, contact.number), new Ui.Action() {
+                public void run() {
+                    try {
+                        ContentValues values = new ContentValues();
+                        values.put(ContactsContract.Data.RAW_CONTACT_ID,
+                            contact.rawId);
+                        values.put(ContactsContract.Data.MIMETYPE,
+                            ContactsContract.CommonDataKinds.GroupMembership
+                                .CONTENT_ITEM_TYPE);
+                        values.put(ContactsContract.CommonDataKinds
+                            .GroupMembership.GROUP_ROW_ID, groupId);
+                        act.getContentResolver().insert(
+                            ContactsContract.Data.CONTENT_URI, values);
+                        act.replaceCurrent(
+                            groupDetailScreen(act, groupId, title));
+                    } catch (Exception e) {
+                        screen.err("Could not add to the group. The "
+                            + "contact and group must be in the same "
+                            + "account.");
+                    }
+                }
+            });
+        }
+        return screen;
+    }
+
+    // ---------- Messages (SIM SMS) ----------
+    static final class SmsThread {
+        String address = ""; String name = ""; String body = "";
+        long date; int unread; int count;
+    }
+    static List<SmsThread> loadThreads(Context ctx) {
+        Map<String, SmsThread> byAddress =
+            new LinkedHashMap<String, SmsThread>();
+        if (ctx.checkSelfPermission(Manifest.permission.READ_SMS)
+                != PackageManager.PERMISSION_GRANTED) {
+            return new ArrayList<SmsThread>();
+        }
+        Cursor c = null;
+        try {
+            c = ctx.getContentResolver().query(
+                Telephony.Sms.CONTENT_URI,
+                new String[]{Telephony.Sms.ADDRESS, Telephony.Sms.BODY,
+                    Telephony.Sms.DATE, Telephony.Sms.READ,
+                    Telephony.Sms.TYPE},
+                null, null, Telephony.Sms.DATE + " DESC");
+            int scanned = 0;
+            while (c != null && c.moveToNext() && scanned < 3000) {
+                scanned++;
+                String address = c.getString(0) == null ? "" : c.getString(0);
+                if (address.isEmpty()) continue;
+                SmsThread thread = byAddress.get(address);
+                if (thread == null) {
+                    thread = new SmsThread();
+                    thread.address = address;
+                    thread.body = c.getString(1) == null ? "" : c.getString(1);
+                    thread.date = c.getLong(2);
+                    byAddress.put(address, thread);
+                }
+                thread.count++;
+                if (c.getInt(3) == 0
+                        && c.getInt(4) == Telephony.Sms.MESSAGE_TYPE_INBOX) {
+                    thread.unread++;
+                }
+            }
+        } catch (Exception ignored) {
+        } finally { if (c != null) c.close(); }
+        List<SmsThread> out = new ArrayList<SmsThread>(byAddress.values());
+        for (SmsThread t : out) t.name = contactNameFor(ctx, t.address);
+        return out;
+    }
+    private static Ui.Screen messagesScreen(final MainActivity act,
+            final String query) {
+        final Ui.Screen screen = new Ui.Screen(act, "BCW Phone");
+        topActions(act, screen, false, TAB_MESSAGES);
+        addTabs(act, screen, TAB_MESSAGES);
+        screen.subheading("Messages");
+        if (needPermission(act, screen, Manifest.permission.READ_SMS,
+                "BCW Phone needs the SMS permission to show your SIM "
+                    + "messages.",
+                new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return messagesScreen(act, query);
+                    }
+                })) {
+            return screen;
+        }
+        screen.button("New message", new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return newMessageScreen(act);
+                    }
+                });
+            }
+        });
+        final boolean searching = query != null && !query.isEmpty();
+        if (searching) {
+            final EditText field = screen.field(
+                "Search messages by name, number or words",
+                Ui.INPUT_TEXT);
+            if (!"\u0001".equals(query)) field.setText(query);
+            screen.button("Search", new Ui.Action() {
+                public void run() {
+                    act.replaceCurrent(messagesScreen(act,
+                        field.getText().toString().trim()));
+                }
+            });
+        }
+        String q = searching && !"\u0001".equals(query)
+            ? query.toLowerCase(Locale.ROOT) : "";
+        List<SmsThread> threads = loadThreads(act);
+        int shown = 0;
+        for (final SmsThread t : threads) {
+            if (!q.isEmpty()
+                    && !t.name.toLowerCase(Locale.ROOT).contains(q)
+                    && !t.address.toLowerCase(Locale.ROOT).contains(q)
+                    && !t.body.toLowerCase(Locale.ROOT).contains(q)) {
+                continue;
+            }
+            shown++;
+            String preview = t.body.length() > 80
+                ? t.body.substring(0, 80) + "..." : t.body;
+            String label = identity(act, t.name, t.address)
+                + (t.unread > 0 ? ". " + t.unread + " unread" : "")
+                + ". " + dayLabel(t.date) + ", " + timeOnly(t.date)
+                + ". " + preview;
+            screen.button(label, new Ui.Action() {
+                public void run() {
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return threadScreen(act, t.address, "");
+                        }
+                    });
+                }
+            });
+        }
+        if (shown == 0) {
+            screen.line(q.isEmpty() ? "No SIM messages yet."
+                : "No messages found for " + query + ".");
+        }
+        if (!isDefaultSms(act)) {
+            screen.hint("To receive new SIM messages inside BCW Phone "
+                + "and mark them read, make BCW Phone the default "
+                + "messages app in More options, Default apps.");
+        }
+        return screen;
+    }
+    private static Ui.Screen newMessageScreen(final MainActivity act) {
+        final Ui.Screen screen = new Ui.Screen(act, "New message");
+        final EditText to = screen.field("To, phone number",
+            Ui.INPUT_PHONE);
+        screen.button("Choose from contacts", new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return pickContactScreen(act, new Ui.Action() {
+                            public void run() {}
+                        }, to);
+                    }
+                });
+            }
+        });
+        final EditText body = screen.field("Message", Ui.INPUT_MULTILINE);
+        addSendSmsButton(act, screen, to, body);
+        return screen;
+    }
+    private static Ui.Screen pickContactScreen(final MainActivity act,
+            Ui.Action unused, final EditText target) {
+        Ui.Screen screen = new Ui.Screen(act, "Choose contact");
+        for (final Contact c : loadContacts(act)) {
+            screen.button(c.name + ", " + countryNumber(act, c.number),
+                new Ui.Action() {
+                    public void run() {
+                        target.setText(c.number);
+                        act.navBack();
+                    }
+                });
+        }
+        return screen;
+    }
+    private static void addSendSmsButton(final MainActivity act,
+            final Ui.Screen screen, final EditText to,
+            final EditText body) {
+        final List<Sim> simList = sims(act);
+        if (simList.size() > 1) {
+            for (final Sim sim : simList) {
+                screen.button("Send with SIM " + sim.slot
+                        + (sim.label.isEmpty() ? "" : ", " + sim.label),
+                    new Ui.Action() {
+                        public void run() {
+                            doSendSms(act, screen,
+                                to.getText().toString().trim(),
+                                body.getText().toString(), sim.slot);
+                        }
+                    });
+            }
+        }
+        screen.button("Send message", new Ui.Action() {
+            public void run() {
+                int slot = prefInt(act, "default_sim_messages", 0);
+                doSendSms(act, screen, to.getText().toString().trim(),
+                    body.getText().toString(), slot);
+            }
+        });
+    }
+    private static void doSendSms(final MainActivity act,
+            final Ui.Screen screen, final String number,
+            final String body, final int slot) {
+        if (number.isEmpty()) {
+            screen.err("Write the phone number first.");
+            return;
+        }
+        if (body.trim().isEmpty()) {
+            screen.err("Write the message first.");
+            return;
+        }
+        act.requestNativePermission(Manifest.permission.SEND_SMS,
+            new Runnable() {
+                public void run() {
+                    if (!act.hasPermission(Manifest.permission.SEND_SMS)) {
+                        screen.err("SMS permission was not allowed, so "
+                            + "the message was not sent.");
+                        return;
+                    }
+                    boolean ok = sendSms(act, number, body, slot);
+                    if (ok) {
+                        screen.ok("Message sent.");
+                        act.replaceCurrent(threadScreen(act, number, ""));
+                    } else {
+                        screen.err("The message was not sent. Check "
+                            + "balance and signal, then try again.");
+                    }
+                }
+            });
+    }
+    private static final Pattern CODE_PATTERN =
+        Pattern.compile("\\b(\\d{4,8})\\b");
+    static String verificationCode(String body) {
+        if (body == null) return "";
+        String lower = body.toLowerCase(Locale.ROOT);
+        if (!(lower.contains("code") || lower.contains("otp")
+                || lower.contains("verification")
+                || lower.contains("کوڈ"))) {
+            return "";
+        }
+        Matcher m = CODE_PATTERN.matcher(body);
+        return m.find() ? m.group(1) : "";
+    }
+    private static Ui.Screen threadScreen(final MainActivity act,
+            final String address, final String draft) {
+        final String name = contactNameFor(act, address);
+        final Ui.Screen screen = new Ui.Screen(act, "Messages");
+        screen.line(identity(act, name, address));
+        screen.button("Voice call", new Ui.Action() {
+            public void run() { callWithSimChoice(act, address, false); }
+        });
+        // Mark read where Android allows (default messages app).
+        try {
+            ContentValues values = new ContentValues();
+            values.put(Telephony.Sms.READ, 1);
+            act.getContentResolver().update(Telephony.Sms.Inbox.CONTENT_URI,
+                values, Telephony.Sms.ADDRESS + "=?",
+                new String[]{address});
+        } catch (Exception ignored) {}
+        List<String[]> messages = new ArrayList<String[]>();
+        Cursor c = null;
+        try {
+            c = act.getContentResolver().query(Telephony.Sms.CONTENT_URI,
+                new String[]{Telephony.Sms.BODY, Telephony.Sms.DATE,
+                    Telephony.Sms.TYPE},
+                Telephony.Sms.ADDRESS + "=?", new String[]{address},
+                Telephony.Sms.DATE + " ASC");
+            while (c != null && c.moveToNext()) {
+                messages.add(new String[]{
+                    c.getString(0) == null ? "" : c.getString(0),
+                    String.valueOf(c.getLong(1)),
+                    String.valueOf(c.getInt(2))});
+            }
+        } catch (Exception ignored) {
+        } finally { if (c != null) c.close(); }
+        if (messages.size() > 200) {
+            messages = messages.subList(messages.size() - 200,
+                messages.size());
+        }
+        if (messages.isEmpty()) screen.line("No messages yet.");
+        String lastDay = "";
+        for (final String[] message : messages) {
+            long date = Long.parseLong(message[1]);
+            String day = dayLabel(date);
+            if (!day.equals(lastDay)) {
+                screen.subheading(day);
+                lastDay = day;
+            }
+            boolean mine = Integer.parseInt(message[2])
+                == Telephony.Sms.MESSAGE_TYPE_SENT;
+            String label = (mine ? "You" : (name.isEmpty()
+                    ? countryNumber(act, address) : name))
+                + ", " + timeOnly(date) + ". " + message[0];
+            screen.button(label, new Ui.Action() {
+                public void run() {
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return smsDetailScreen(act, address, message[0]);
+                        }
+                    });
+                }
+            });
+            final String code = verificationCode(message[0]);
+            if (!code.isEmpty()) {
+                screen.button("Copy verification code " + code,
+                    new Ui.Action() {
+                        public void run() {
+                            copyText(act, code, "Code copied.");
+                        }
+                    });
+            }
+        }
+        final EditText body = screen.field("Write a message",
+            Ui.INPUT_MULTILINE);
+        if (draft != null && !draft.isEmpty()) body.setText(draft);
+        final EditText to = new EditText(act);
+        to.setText(address);
+        addSendSmsButton(act, screen, to, body);
+        screen.button("Delete this conversation", new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return confirmScreen(act, "Delete conversation?",
+                            "All SIM messages with "
+                                + identity(act, name, address)
+                                + " will be deleted. This works when "
+                                + "BCW Phone is the default messages app.",
+                            "Delete conversation", new Ui.Action() {
+                                public void run() {
+                                    int deleted = 0;
+                                    try {
+                                        deleted = act.getContentResolver()
+                                            .delete(Telephony.Sms.CONTENT_URI,
+                                                Telephony.Sms.ADDRESS + "=?",
+                                                new String[]{address});
+                                    } catch (Exception ignored) {}
+                                    act.navBack();
+                                    if (deleted > 0) act.navBack();
+                                    else act.announceCurrent(
+                                        "Messages could not be deleted. "
+                                        + "Make BCW Phone the default "
+                                        + "messages app first.");
+                                }
+                            });
+                    }
+                });
+            }
+        });
+        return screen;
+    }
+    private static Ui.Screen smsDetailScreen(final MainActivity act,
+            final String address, final String body) {
+        Ui.Screen screen = new Ui.Screen(act, "Message");
+        screen.line(body);
+        screen.button("Copy message", new Ui.Action() {
+            public void run() { copyText(act, body, "Message copied."); }
+        });
+        screen.button("Forward message", new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        Ui.Screen s = new Ui.Screen(act, "Forward message");
+                        final EditText to = s.field("To, phone number",
+                            Ui.INPUT_PHONE);
+                        final EditText text = s.field("Message",
+                            Ui.INPUT_MULTILINE);
+                        text.setText(body);
+                        addSendSmsButton(act, s, to, text);
+                        return s;
+                    }
+                });
+            }
+        });
+        return screen;
+    }
+
+    // ---------- Keypad ----------
+    private static Ui.Screen keypadScreen(final MainActivity act,
+            final String initial, final boolean addCall) {
+        final Ui.Screen screen = new Ui.Screen(act, "BCW Phone");
+        if (!addCall) {
+            topActions(act, screen, false, TAB_KEYPAD);
+            addTabs(act, screen, TAB_KEYPAD);
+        }
+        screen.subheading(addCall ? "Add call" : "Keypad");
+        final EditText number = screen.field("Phone number",
+            Ui.INPUT_PHONE);
+        if (initial != null && !initial.isEmpty()) number.setText(initial);
+        String[][] keys = {
+            {"1", ""}, {"2", "ABC"}, {"3", "DEF"},
+            {"4", "GHI"}, {"5", "JKL"}, {"6", "MNO"},
+            {"7", "PQRS"}, {"8", "TUV"}, {"9", "WXYZ"},
+            {"*", ""}, {"0", "plus, hold for plus"}, {"#", ""},
+        };
+        for (int row = 0; row < 4; row++) {
+            LinearLayout line = new LinearLayout(act);
+            line.setOrientation(LinearLayout.HORIZONTAL);
+            for (int col = 0; col < 3; col++) {
+                final String[] key = keys[row * 3 + col];
+                String label = key[1].isEmpty() ? key[0]
+                    : key[0] + ", " + key[1];
+                Button b = Ui.makeButton(act, label, 0, new Ui.Action() {
+                    public void run() {
+                        number.append(key[0]);
+                        act.announceCurrent(key[0]);
+                    }
+                });
+                b.setText(key[0]);
+                if ("0".equals(key[0])) {
+                    b.setOnLongClickListener(
+                        new View.OnLongClickListener() {
+                            public boolean onLongClick(View v) {
+                                if (number.getText().length() == 0) {
+                                    number.append("+");
+                                    act.announceCurrent("plus");
+                                }
+                                return true;
+                            }
+                        });
+                }
+                line.addView(b, new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            }
+            screen.add(line, 6);
+        }
+        screen.button("Delete last digit", new Ui.Action() {
+            public void run() {
+                String text = number.getText().toString();
+                if (!text.isEmpty()) {
+                    number.setText(text.substring(0, text.length() - 1));
+                    number.setSelection(number.getText().length());
+                }
+            }
+        });
+        screen.button("Clear number", new Ui.Action() {
+            public void run() { number.setText(""); }
+        });
+        // Call button below 0 (owner order).
+        List<Sim> simList = sims(act);
+        if (simList.size() > 1
+                && prefInt(act, "default_sim_calls", 0) == 0) {
+            for (final Sim sim : simList) {
+                screen.button("Call with SIM " + sim.slot
+                        + (sim.label.isEmpty() ? "" : ", " + sim.label),
+                    new Ui.Action() {
+                        public void run() {
+                            placeCall(act,
+                                number.getText().toString().trim(),
+                                sim.slot, false);
+                        }
+                    });
+            }
+        }
+        screen.button("Call", new Ui.Action() {
+            public void run() {
+                callWithSimChoice(act,
+                    number.getText().toString().trim(), false);
+            }
+        });
+        screen.button("Video call", new Ui.Action() {
+            public void run() {
+                callWithSimChoice(act,
+                    number.getText().toString().trim(), true);
+            }
+        });
+        screen.button("Message this number", new Ui.Action() {
+            public void run() {
+                final String num = number.getText().toString().trim();
+                if (num.isEmpty()) {
+                    screen.err("Write a number first.");
+                    return;
+                }
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return threadScreen(act, num, "");
+                    }
+                });
+            }
+        });
+        screen.button("Add to contacts", new Ui.Action() {
+            public void run() {
+                final String num = number.getText().toString().trim();
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return contactEditScreen(act, null, "", num);
+                    }
+                });
+            }
+        });
+        return screen;
+    }
+    static void callWithSimChoice(final MainActivity act,
+            final String number, final boolean video) {
+        if (number == null || number.trim().isEmpty()) {
+            act.announceCurrent("Write a number first.");
+            return;
+        }
+        List<Sim> simList = sims(act);
+        int preferred = prefInt(act, "default_sim_calls", 0);
+        if (simList.size() <= 1 || preferred > 0) {
+            placeCall(act, number, preferred, video);
+            return;
+        }
+        act.navShow(new Ui.Factory() {
+            public Ui.Screen create() {
+                Ui.Screen screen = new Ui.Screen(act, "Choose SIM");
+                screen.line(identity(act,
+                    contactNameFor(act, number), number));
+                for (final Sim sim : sims(act)) {
+                    screen.button("Call with SIM " + sim.slot
+                            + (sim.label.isEmpty()
+                                ? "" : ", " + sim.label),
+                        new Ui.Action() {
+                            public void run() {
+                                act.navBack();
+                                placeCall(act, number, sim.slot, video);
+                            }
+                        });
+                }
+                return screen;
+            }
+        });
+    }
+
+    // ---------- More options / settings ----------
+    private static Ui.Screen moreScreen(final MainActivity act) {
+        Ui.Screen screen = new Ui.Screen(act, "More options");
+        screen.button("Call records", new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return callRecordsScreen(act, 0);
+                    }
+                });
+            }
+        });
+        screen.button("Recordings", new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return recordingsScreen(act, "");
+                    }
+                });
+            }
+        });
+        screen.button("Contact groups", new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() { return groupsScreen(act); }
+                });
+            }
+        });
+        screen.button("Select display contacts", new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return displayContactsScreen(act);
+                    }
+                });
+            }
+        });
+        screen.button("Import contacts", new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return importScreen(act);
+                    }
+                });
+            }
+        });
+        screen.button("Export all contacts", new Ui.Action() {
+            public void run() {
+                String path = exportContacts(act, loadContacts(act));
+                act.announceCurrent(path.isEmpty()
+                    ? "Export did not work on this phone."
+                    : "Exported to " + path);
+            }
+        });
+        screen.button("Blocked numbers", new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return blockedScreen(act);
+                    }
+                });
+            }
+        });
+        screen.button("Default apps", new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return defaultAppsScreen(act);
+                    }
+                });
+            }
+        });
+        screen.button("BCW Phone settings", new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return phoneSettingsScreen(act);
+                    }
+                });
+            }
+        });
+        screen.button("Help Centre", new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return helpCentreScreen(act, "");
+                    }
+                });
+            }
+        });
+        return screen;
+    }
+    private static Ui.Screen displayContactsScreen(
+            final MainActivity act) {
+        Ui.Screen screen = new Ui.Screen(act, "Select display contacts");
+        screen.line("Choose which contacts show in Contacts. "
+            + "Your choice stays until you change it.");
+        final String[][] choices = {
+            {"all", "All contacts"}, {"phone", "Phone storage"},
+            {"sim", "SIM card contacts"},
+        };
+        for (final String[] choice : choices) {
+            screen.button(choice[1], new Ui.Action() {
+                public void run() {
+                    putPref(act, "display_contacts", choice[0]);
+                    act.navBack();
+                    act.replaceCurrent(contactsScreen(act, false, ""));
+                }
+            });
+        }
+        for (final String[] account : contactAccounts(act)) {
+            if (account[0].isEmpty()) continue;
+            screen.button(account[0] + ", " + account[2] + " contacts",
+                new Ui.Action() {
+                    public void run() {
+                        putPref(act, "display_contacts",
+                            "account:" + account[0]);
+                        act.navBack();
+                        act.replaceCurrent(contactsScreen(act, false, ""));
+                    }
+                });
+        }
+        return screen;
+    }
+    private static Ui.Screen importScreen(final MainActivity act) {
+        final Ui.Screen screen = new Ui.Screen(act, "Import contacts");
+        screen.line("Contact files, vcf, found in Downloads and "
+            + "Documents. Tap one to import its contacts into "
+            + "your default storage.");
+        List<File> files = new ArrayList<File>();
+        File[] dirs = {
+            Environment.getExternalStoragePublicDirectory(
+                Environment.DIRECTORY_DOWNLOADS),
+            Environment.getExternalStoragePublicDirectory(
+                Environment.DIRECTORY_DOCUMENTS),
+        };
+        for (File dir : dirs) {
+            try {
+                File[] found = dir.listFiles();
+                if (found == null) continue;
+                for (File f : found) {
+                    if (f.isFile() && f.getName().toLowerCase(Locale.ROOT)
+                            .endsWith(".vcf")) {
+                        files.add(f);
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
+        if (files.isEmpty()) {
+            screen.line("No vcf contact file found in Downloads or "
+                + "Documents. You can also open a vcf file with "
+                + "BCW Phone from File Manager.");
+        }
+        for (final File file : files) {
+            screen.button(file.getName(), new Ui.Action() {
+                public void run() {
+                    String text = readTextUri(act, Uri.fromFile(file));
+                    int saved = importVcf(act, text);
+                    screen.info(saved + " contacts imported.");
+                }
+            });
+        }
+        return screen;
+    }
+    private static Ui.Screen blockedScreen(final MainActivity act) {
+        final Ui.Screen screen = new Ui.Screen(act, "Blocked numbers");
+        List<String> blocked = new ArrayList<String>();
+        Cursor c = null;
+        try {
+            c = act.getContentResolver().query(
+                BlockedNumberContract.BlockedNumbers.CONTENT_URI,
+                new String[]{BlockedNumberContract.BlockedNumbers
+                    .COLUMN_ORIGINAL_NUMBER}, null, null, null);
+            while (c != null && c.moveToNext()) {
+                blocked.add(c.getString(0));
+            }
+        } catch (Exception ignored) {
+        } finally { if (c != null) c.close(); }
+        if (blocked.isEmpty()) screen.line("No blocked numbers.");
+        for (final String number : blocked) {
+            screen.button(countryNumber(act, number)
+                    + ". Tap to unblock", new Ui.Action() {
+                public void run() {
+                    unblockNumber(act, number);
+                    act.replaceCurrent(blockedScreen(act));
+                }
+            });
+        }
+        final EditText field = screen.field("Number to block",
+            Ui.INPUT_PHONE);
+        screen.button("Block this number", new Ui.Action() {
+            public void run() {
+                String number = field.getText().toString().trim();
+                if (number.isEmpty()) {
+                    screen.err("Write the number first.");
+                    return;
+                }
+                boolean ok = blockNumber(act, number);
+                if (ok) act.replaceCurrent(blockedScreen(act));
+                else screen.err("Blocking works when BCW Phone is the "
+                    + "default phone app. Set it in Default apps.");
+            }
+        });
+        return screen;
+    }
+    private static Ui.Screen defaultAppsScreen(final MainActivity act) {
+        Ui.Screen screen = new Ui.Screen(act, "Default apps");
+        screen.line("Default phone app: " + (isDefaultDialer(act)
+            ? "BCW Phone" : "another app")
+            + ". When BCW Phone is the default phone app, incoming "
+            + "calls show the BCW Answer, Message and Decline screen.");
+        screen.button("Make BCW Phone the default phone app",
+            new Ui.Action() {
+                public void run() { requestDefaultRole(act, "dialer"); }
+            });
+        screen.line("Default messages app: " + (isDefaultSms(act)
+            ? "BCW Phone" : "another app")
+            + ". When BCW Phone is the default messages app, new SIM "
+            + "messages arrive inside BCW Phone.");
+        screen.button("Make BCW Phone the default messages app",
+            new Ui.Action() {
+                public void run() { requestDefaultRole(act, "sms"); }
+            });
+        screen.line("BCW Phone also appears as a choice for phone "
+            + "links, message links and contact files, and in the "
+            + "phone Settings default apps list.");
+        return screen;
+    }
+    static void requestDefaultRole(MainActivity act, String role) {
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                RoleManager rm = (RoleManager)
+                    act.getSystemService(Context.ROLE_SERVICE);
+                String roleName = "sms".equals(role)
+                    ? RoleManager.ROLE_SMS : RoleManager.ROLE_DIALER;
+                if (rm != null && rm.isRoleAvailable(roleName)
+                        && !rm.isRoleHeld(roleName)) {
+                    act.startActivityForResult(
+                        rm.createRequestRoleIntent(roleName), 4711);
+                    return;
+                }
+                if (rm != null && rm.isRoleHeld(roleName)) {
+                    act.announceCurrent("BCW Phone is already the default.");
+                    return;
+                }
+            }
+            if ("sms".equals(role)) {
+                Intent intent = new Intent(
+                    Telephony.Sms.Intents.ACTION_CHANGE_DEFAULT);
+                intent.putExtra(Telephony.Sms.Intents.EXTRA_PACKAGE_NAME,
+                    act.getPackageName());
+                act.startActivity(intent);
+            } else {
+                Intent intent = new Intent(
+                    TelecomManager.ACTION_CHANGE_DEFAULT_DIALER);
+                intent.putExtra(
+                    TelecomManager.EXTRA_CHANGE_DEFAULT_DIALER_PACKAGE_NAME,
+                    act.getPackageName());
+                act.startActivity(intent);
+            }
+        } catch (Exception e) {
+            act.announceCurrent("Open phone Settings, Apps, Default "
+                + "apps, and choose BCW Phone there.");
+        }
+    }
+
+    private static CheckBox settingCheck(final MainActivity act,
+            Ui.Screen screen, String label, final String key,
+            boolean def) {
+        final CheckBox box = screen.check(label, prefBool(act, key, def));
+        box.setOnCheckedChangeListener(
+            new android.widget.CompoundButton.OnCheckedChangeListener() {
+                public void onCheckedChanged(
+                        android.widget.CompoundButton v, boolean checked) {
+                    putBool(act, key, checked);
+                }
+            });
+        return box;
+    }
+    private static Ui.Screen phoneSettingsScreen(
+            final MainActivity act) {
+        final Ui.Screen screen = new Ui.Screen(act, "BCW Phone settings");
+        screen.subheading("Call announcer");
+        settingCheck(act, screen, "Call announcer", "announcer", true);
+        settingCheck(act, screen,
+            "Announce SIM information, for example Incoming call SIM 1",
+            "announcer_sim", true);
+        screen.line("Announcer repeats: "
+            + prefInt(act, "announcer_repeat", 3) + " times");
+        for (final int repeat : new int[]{2, 3, 4}) {
+            screen.button("Repeat " + repeat + " times", new Ui.Action() {
+                public void run() {
+                    putPref(act, "announcer_repeat", String.valueOf(repeat));
+                    act.replaceCurrent(phoneSettingsScreen(act));
+                }
+            });
+        }
+        screen.line("Gap between announcements: "
+            + prefInt(act, "announcer_gap", 5) + " seconds");
+        for (final int gap : new int[]{4, 5}) {
+            screen.button("Gap " + gap + " seconds", new Ui.Action() {
+                public void run() {
+                    putPref(act, "announcer_gap", String.valueOf(gap));
+                    act.replaceCurrent(phoneSettingsScreen(act));
+                }
+            });
+        }
+        screen.subheading("Ringtone");
+        String ring = pref(act, "ringtone", "phone");
+        screen.line("Ringtone: " + ("bcw".equals(ring)
+            ? "BCW ringtone" : "Phone ringtone"));
+        screen.button("Use phone ringtone", new Ui.Action() {
+            public void run() {
+                putPref(act, "ringtone", "phone");
+                act.replaceCurrent(phoneSettingsScreen(act));
+            }
+        });
+        screen.button("Use BCW ringtone", new Ui.Action() {
+            public void run() {
+                putPref(act, "ringtone", "bcw");
+                act.replaceCurrent(phoneSettingsScreen(act));
+            }
+        });
+        screen.subheading("Quick reply messages");
+        screen.line("Shown when you tap Message on an incoming call. "
+            + "Choosing one sends it by SIM and ends the call.");
+        final EditText[] replies = new EditText[3];
+        for (int i = 0; i < 3; i++) {
+            replies[i] = screen.field("Quick reply " + (i + 1),
+                Ui.INPUT_TEXT);
+            replies[i].setText(quickReply(act, i));
+        }
+        screen.button("Save quick replies", new Ui.Action() {
+            public void run() {
+                for (int i = 0; i < 3; i++) {
+                    putPref(act, "quick_reply_" + i,
+                        replies[i].getText().toString().trim());
+                }
+                screen.ok("Quick replies saved.");
+            }
+        });
+        screen.subheading("Call recording");
+        screen.line("Recordings folder: Music, BCW Phone recordings, "
+            + "in phone storage.");
+        String auto = pref(act, "auto_record", "off");
+        screen.line("Automatic recording: " + auto);
+        for (final String[] choice : new String[][]{
+                {"off", "Automatic recording off"},
+                {"all", "Record every call automatically"},
+                {"unknown", "Record unknown numbers automatically"}}) {
+            screen.button(choice[1], new Ui.Action() {
+                public void run() {
+                    putPref(act, "auto_record", choice[0]);
+                    act.replaceCurrent(phoneSettingsScreen(act));
+                }
+            });
+        }
+        settingCheck(act, screen,
+            "Speaker and microphone fallback when this phone does "
+                + "not allow direct call recording",
+            "record_fallback", true);
+        String cleanup = pref(act, "record_cleanup", "strong");
+        screen.line("Recording cleanup: " + cleanup
+            + ". Strong removes more room noise and lifts the call "
+            + "voice; it cannot make a speaker recording exactly "
+            + "like a direct recording.");
+        for (final String[] choice : new String[][]{
+                {"strong", "Cleanup strong"},
+                {"medium", "Cleanup medium"},
+                {"off", "Cleanup off"}}) {
+            screen.button(choice[1], new Ui.Action() {
+                public void run() {
+                    putPref(act, "record_cleanup", choice[0]);
+                    act.replaceCurrent(phoneSettingsScreen(act));
+                }
+            });
+        }
+        screen.button("Open Recordings", new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return recordingsScreen(act, "");
+                    }
+                });
+            }
+        });
+        screen.subheading("SIM choice");
+        screen.line("Default SIM for calls: "
+            + simChoiceText(prefInt(act, "default_sim_calls", 0)));
+        for (final int slot : new int[]{0, 1, 2}) {
+            screen.button("Calls: " + simChoiceText(slot),
+                new Ui.Action() {
+                    public void run() {
+                        putPref(act, "default_sim_calls",
+                            String.valueOf(slot));
+                        act.replaceCurrent(phoneSettingsScreen(act));
+                    }
+                });
+        }
+        screen.line("Default SIM for messages: "
+            + simChoiceText(prefInt(act, "default_sim_messages", 0)));
+        for (final int slot : new int[]{0, 1, 2}) {
+            screen.button("Messages: " + simChoiceText(slot),
+                new Ui.Action() {
+                    public void run() {
+                        putPref(act, "default_sim_messages",
+                            String.valueOf(slot));
+                        act.replaceCurrent(phoneSettingsScreen(act));
+                    }
+                });
+        }
+        screen.subheading("Contacts");
+        String storage = pref(act, "default_storage", "");
+        screen.line("Default save storage: " + (storage.isEmpty()
+            ? "Phone storage" : storage.split("\\|")[0]));
+        screen.button("Change default save storage", new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return storageChoiceScreen(act, false);
+                    }
+                });
+            }
+        });
+        return screen;
+    }
+    private static String simChoiceText(int slot) {
+        return slot == 0 ? "Ask every time" : "SIM " + slot;
+    }
+    public static String quickReply(Context ctx, int index) {
+        String saved = pref(ctx, "quick_reply_" + index, "");
+        if (!saved.isEmpty()) return saved;
+        String[] defaults = {
+            "I am busy, I will call you later.",
+            "میں مصروف ہوں، بعد میں کال کروں گا۔",
+            "Please send a message, I cannot talk now.",
+        };
+        return defaults[Math.min(index, defaults.length - 1)];
+    }
+
+    // ---------- Recordings ----------
+    private static Ui.Screen recordingsScreen(final MainActivity act,
+            final String query) {
+        final Ui.Screen screen = new Ui.Screen(act, "Recordings");
+        screen.line("Folder: Music, BCW Phone recordings.");
+        final EditText field = screen.field(
+            "Search recordings by name or number", Ui.INPUT_TEXT);
+        if (query != null && !query.isEmpty()) field.setText(query);
+        screen.button("Search", new Ui.Action() {
+            public void run() {
+                act.replaceCurrent(recordingsScreen(act,
+                    field.getText().toString().trim()));
+            }
+        });
+        screen.button("Recording settings", new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return phoneSettingsScreen(act);
+                    }
+                });
+            }
+        });
+        screen.button("Favourite recordings", new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return favouriteRecordingsScreen(act);
+                    }
+                });
+            }
+        });
+        screen.button("Clear all recordings", new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return confirmScreen(act, "Clear all recordings?",
+                            "All recordings will be deleted, except "
+                                + "favourite recordings, which are "
+                                + "protected and cleared separately "
+                                + "in Favourite recordings.",
+                            "Clear all recordings", new Ui.Action() {
+                                public void run() {
+                                    clearRecordings(act, false);
+                                    act.navBack();
+                                    act.replaceCurrent(
+                                        recordingsScreen(act, ""));
+                                }
+                            });
+                    }
+                });
+            }
+        });
+        File dir = recordingsDir(act);
+        File[] found = dir.listFiles();
+        List<File> files = new ArrayList<File>();
+        if (found != null) {
+            for (File f : found) {
+                if (!f.isFile()) continue;
+                String lower = f.getName().toLowerCase(Locale.ROOT);
+                if (!(lower.endsWith(".m4a") || lower.endsWith(".mp3")
+                        || lower.endsWith(".wav") || lower.endsWith(".aac")
+                        || lower.endsWith(".amr"))) continue;
+                if (query != null && !query.isEmpty()
+                        && !lower.contains(
+                            query.toLowerCase(Locale.ROOT))) continue;
+                files.add(f);
+            }
+        }
+        Collections.sort(files, new Comparator<File>() {
+            public int compare(File a, File b) {
+                return Long.compare(b.lastModified(), a.lastModified());
+            }
+        });
+        if (files.isEmpty()) {
+            screen.line("No recordings yet. During a call, tap "
+                + "Record. Where this phone does not allow direct "
+                + "recording, BCW Phone turns the speaker on and "
+                + "records with the microphone and cleanup.");
+        }
+        String lastDay = "";
+        for (final File file : files) {
+            String day = dayLabel(file.lastModified());
+            if (!day.equals(lastDay)) {
+                screen.subheading(day);
+                lastDay = day;
+            }
+            screen.button(file.getName()
+                    + (isFavouriteRecording(act, file)
+                        ? ", favourite" : "")
+                    + ", " + timeOnly(file.lastModified()) + ", "
+                    + Math.max(1, file.length() / 1024) + " KB",
+                new Ui.Action() {
+                    public void run() {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return recordingDetailScreen(act, file);
+                            }
+                        });
+                    }
+                });
+        }
+        return screen;
+    }
+    static boolean isFavouriteRecording(Context ctx, File file) {
+        String saved = pref(ctx, "favourite_recordings", "");
+        for (String name : saved.split("\n")) {
+            if (name.equals(file.getName())) return true;
+        }
+        return false;
+    }
+    private static void setFavouriteRecording(Context ctx, File file,
+            boolean favourite) {
+        List<String> names = new ArrayList<String>();
+        for (String name : pref(ctx, "favourite_recordings", "")
+                .split("\n")) {
+            if (!name.isEmpty() && !name.equals(file.getName())) {
+                names.add(name);
+            }
+        }
+        if (favourite) names.add(file.getName());
+        StringBuilder sb = new StringBuilder();
+        for (String name : names) {
+            if (sb.length() > 0) sb.append("\n");
+            sb.append(name);
+        }
+        putPref(ctx, "favourite_recordings", sb.toString());
+    }
+    private static void clearRecordings(Context ctx,
+            boolean favouritesOnly) {
+        File[] found = recordingsDir(ctx).listFiles();
+        if (found == null) return;
+        for (File f : found) {
+            if (!f.isFile()) continue;
+            boolean favourite = isFavouriteRecording(ctx, f);
+            if (favouritesOnly == favourite) {
+                try { f.delete(); } catch (Exception ignored) {}
+                if (favourite) setFavouriteRecording(ctx, f, false);
+            }
+        }
+    }
+    private static Ui.Screen favouriteRecordingsScreen(
+            final MainActivity act) {
+        final Ui.Screen screen = new Ui.Screen(act,
+            "Favourite recordings");
+        screen.line("Favourite recordings are protected when all "
+            + "recordings are cleared. Clear them here separately.");
+        File[] found = recordingsDir(act).listFiles();
+        List<File> files = new ArrayList<File>();
+        if (found != null) {
+            for (File f : found) {
+                if (f.isFile() && isFavouriteRecording(act, f)) {
+                    files.add(f);
+                }
+            }
+        }
+        Collections.sort(files, new Comparator<File>() {
+            public int compare(File a, File b) {
+                return Long.compare(b.lastModified(), a.lastModified());
+            }
+        });
+        if (files.isEmpty()) screen.line("No favourite recordings yet.");
+        String lastDay = "";
+        for (final File file : files) {
+            String day = dayLabel(file.lastModified());
+            if (!day.equals(lastDay)) {
+                screen.subheading(day);
+                lastDay = day;
+            }
+            screen.button(file.getName() + ", favourite, "
+                    + timeOnly(file.lastModified()), new Ui.Action() {
+                public void run() {
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return recordingDetailScreen(act, file);
+                        }
+                    });
+                }
+            });
+        }
+        screen.button("Clear favourite recordings", new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return confirmScreen(act,
+                            "Clear favourite recordings?",
+                            "Only favourite recordings will be deleted.",
+                            "Clear favourite recordings", new Ui.Action() {
+                                public void run() {
+                                    clearRecordings(act, true);
+                                    act.navBack();
+                                    act.replaceCurrent(
+                                        favouriteRecordingsScreen(act));
+                                }
+                            });
+                    }
+                });
+            }
+        });
+        return screen;
+    }
+    private static Ui.Screen recordingDetailScreen(
+            final MainActivity act, final File file) {
+        final Ui.Screen screen = new Ui.Screen(act, "Recording");
+        screen.line(file.getName()
+            + (isFavouriteRecording(act, file) ? ", favourite" : ""));
+        screen.line(dateTime(file.lastModified()));
+        screen.button("Play", new Ui.Action() {
+            public void run() {
+                MediaPlayer.open(act, file, file.getName());
+            }
+        });
+        final EditText renameField = screen.field("New name",
+            Ui.INPUT_TEXT);
+        String baseName = file.getName();
+        int dot = baseName.lastIndexOf('.');
+        renameField.setText(dot > 0
+            ? baseName.substring(0, dot) : baseName);
+        screen.button("Rename", new Ui.Action() {
+            public void run() {
+                String newBase = renameField.getText().toString().trim()
+                    .replaceAll("[^A-Za-z0-9 +\\-\\u0600-\\u06FF]", "")
+                    .trim();
+                if (newBase.isEmpty()) {
+                    screen.err("Write the new name first.");
+                    return;
+                }
+                String name = file.getName();
+                int dotAt = name.lastIndexOf('.');
+                String ext = dotAt > 0 ? name.substring(dotAt) : "";
+                File renamed = new File(file.getParentFile(),
+                    newBase + ext);
+                boolean wasFavourite = isFavouriteRecording(act, file);
+                if (file.renameTo(renamed)) {
+                    if (wasFavourite) {
+                        setFavouriteRecording(act, file, false);
+                        setFavouriteRecording(act, renamed, true);
+                    }
+                    act.replaceCurrent(
+                        recordingDetailScreen(act, renamed));
+                } else {
+                    screen.err("Rename did not work.");
+                }
+            }
+        });
+        final boolean favourite = isFavouriteRecording(act, file);
+        screen.button(favourite
+                ? "Remove from Favourite" : "Add to Favourite",
+            new Ui.Action() {
+                public void run() {
+                    setFavouriteRecording(act, file, !favourite);
+                    act.replaceCurrent(
+                        recordingDetailScreen(act, file));
+                }
+            });
+        screen.button("Share recording", new Ui.Action() {
+            public void run() {
+                try {
+                    Intent intent = new Intent(Intent.ACTION_SEND);
+                    intent.setType("audio/*");
+                    intent.putExtra(Intent.EXTRA_STREAM,
+                        Uri.fromFile(file));
+                    act.startActivity(Intent.createChooser(intent,
+                        "Share recording"));
+                } catch (Exception e) {
+                    screen.err("Sharing did not work on this phone.");
+                }
+            }
+        });
+        screen.button("Delete", new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return confirmScreen(act, "Delete recording?",
+                            file.getName() + " will be deleted.",
+                            "Delete", new Ui.Action() {
+                                public void run() {
+                                    setFavouriteRecording(act, file, false);
+                                    try { file.delete(); }
+                                    catch (Exception ignored) {}
+                                    act.navBack();
+                                    act.navBack();
+                                }
+                            });
+                    }
+                });
+            }
+        });
+        return screen;
+    }
+    // ---------- incoming intents (tel / sms / contacts / vcf) ----------
+    public static Ui.Screen intentScreen(final MainActivity act,
+            Intent intent) {
+        if (intent == null) return shell(act, TAB_RECENTS, "", "");
+        String action = intent.getAction() == null ? "" : intent.getAction();
+        Uri data = intent.getData();
+        String scheme = data == null ? "" : data.getScheme();
+        String type = intent.getType() == null ? "" : intent.getType();
+        if ("tel".equals(scheme)) {
+            String number = Uri.decode(data.getSchemeSpecificPart());
+            return shell(act, TAB_KEYPAD, number, "");
+        }
+        if ("sms".equals(scheme) || "smsto".equals(scheme)
+                || "mms".equals(scheme) || "mmsto".equals(scheme)) {
+            String number = Uri.decode(data.getSchemeSpecificPart());
+            String body = intent.getStringExtra("sms_body");
+            if (body == null) body = intent.getStringExtra(Intent.EXTRA_TEXT);
+            return shell(act, TAB_MESSAGES, number,
+                body == null ? "" : body);
+        }
+        if (type.contains("vcard") || type.contains("x-vcard")
+                || (data != null && data.toString().toLowerCase(Locale.ROOT)
+                    .endsWith(".vcf"))) {
+            final Uri uri = data;
+            Ui.Screen screen = new Ui.Screen(act, "Import contact");
+            screen.line("Import the contacts in this file into "
+                + "BCW Phone?");
+            screen.button("Import contacts", new Ui.Action() {
+                public void run() {
+                    int saved = uri == null ? 0
+                        : importVcf(act, readTextUri(act, uri));
+                    act.announceCurrent(saved + " contacts imported.");
+                    act.replaceCurrent(shell(act, TAB_CONTACTS, "", ""));
+                }
+            });
+            screen.button("Cancel", new Ui.Action() {
+                public void run() { act.finish(); }
+            });
+            return screen;
+        }
+        if (Intent.ACTION_INSERT.equals(action)
+                || type.contains("contact")) {
+            String name = intent.getStringExtra("name");
+            String phone = intent.getStringExtra("phone");
+            if (phone == null) phone = intent.getStringExtra("phone_number");
+            final String finalName = name == null ? "" : name;
+            final String finalPhone = phone == null ? "" : phone;
+            if (Intent.ACTION_INSERT.equals(action)) {
+                draftStorage = null;
+                return contactEditScreen(act, null, finalName, finalPhone);
+            }
+            return shell(act, TAB_CONTACTS, "", "");
+        }
+        if (Intent.ACTION_DIAL.equals(action)
+                || Intent.ACTION_CALL.equals(action)
+                || "android.intent.action.CALL_PRIVILEGED".equals(action)) {
+            return shell(act, TAB_KEYPAD, "", "");
+        }
+        return shell(act, TAB_RECENTS, "", "");
+    }
+
+    // ---------- Help Centre ----------
+    public static Ui.Screen helpCentreScreen(final MainActivity act,
+            final String query) {
+        final Ui.Screen screen = new Ui.Screen(act, "Help Centre");
+        screen.line("Search how any BCW feature is used.");
+        final EditText field = screen.field("Search help", Ui.INPUT_TEXT);
+        if (query != null && !query.isEmpty()) field.setText(query);
+        screen.button("Search", new Ui.Action() {
+            public void run() {
+                act.replaceCurrent(helpCentreScreen(act,
+                    field.getText().toString().trim()));
+            }
+        });
+        String q = query == null ? "" : query.toLowerCase(Locale.ROOT);
+        int shown = 0;
+        for (final String[] topic : HELP_TOPICS) {
+            if (!q.isEmpty()
+                    && !topic[0].toLowerCase(Locale.ROOT).contains(q)
+                    && !topic[1].toLowerCase(Locale.ROOT).contains(q)) {
+                continue;
+            }
+            shown++;
+            screen.button(topic[0], new Ui.Action() {
+                public void run() {
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            Ui.Screen s = new Ui.Screen(act, topic[0]);
+                            s.line(topic[1]);
+                            return s;
+                        }
+                    });
+                }
+            });
+        }
+        if (shown == 0) screen.line("No help found for " + query + ".");
+        return screen;
+    }
+    private static final String[][] HELP_TOPICS = {
+        {"Voice messages",
+            "Hold the Voice message button to record, release to send. "
+            + "Swipe left while holding to cancel. Tap the button to "
+            + "lock recording, then tap Send. With TalkBack, double "
+            + "tap and hold to record, lift your finger to send."},
+        {"BCW Phone, making calls",
+            "Open Tools, BCW Phone. Recents shows your call log. "
+            + "Contacts holds your contacts, Messages holds SIM "
+            + "messages, Keypad dials a number. The Call button is "
+            + "below 0. Hold 0 for plus. Back leaves BCW Phone."},
+        {"BCW Phone, incoming calls",
+            "Make BCW Phone the default phone app in More options, "
+            + "Default apps. Then incoming calls show Decline, "
+            + "Message and Answer. Swipe order: Incoming call and "
+            + "SIM, name, country, number, then the buttons. Message "
+            + "opens quick replies; choosing one sends a SIM message "
+            + "and ends the call, and the ringtone stays low while "
+            + "you choose."},
+        {"BCW Phone, call announcer",
+            "In BCW Phone settings you can turn the call announcer "
+            + "on or off, choose whether the SIM is announced, how "
+            + "many times it repeats, 2, 3 or 4, and the gap, 4 or "
+            + "5 seconds. The ringtone goes quiet while the "
+            + "announcer and TalkBack speak."},
+        {"BCW Phone, during a call",
+            "Buttons are Speaker, Mute, Keypad, Hold, Add call and "
+            + "Record, three in a row, with End call at the bottom. "
+            + "The call time speaks once when your focus lands on "
+            + "it. With two calls, Merge calls and Swap calls appear. "
+            + "With three or more, Manage calls lists them; tapping "
+            + "a call in that list ends it."},
+        {"BCW Phone, call recording",
+            "Tap Record during a call. Where the phone allows direct "
+            + "recording, BCW Phone records the call. Where the phone "
+            + "does not allow it, the speaker turns on and BCW Phone "
+            + "records with the microphone and strong cleanup: room "
+            + "noise is reduced and the call voice is lifted. A "
+            + "speaker recording cannot be exactly like a direct "
+            + "recording. Recordings are in More options, Recordings, "
+            + "and in phone storage, Music, BCW Phone recordings."},
+        {"BCW Phone, contacts",
+            "Contacts can be saved to a Gmail account or phone "
+            + "storage, and appear in the phone contacts app too. "
+            + "Favourite is at the top of Contacts. Hold a contact "
+            + "to select it, then Select all and More options for "
+            + "Move to, Copy to, Export and Delete. Select display "
+            + "contacts chooses All, one Gmail, phone storage or SIM."},
+        {"BCW Phone, SIM messages",
+            "Messages inside BCW Phone are SIM messages, separate "
+            + "from BCW online chat. Verification codes in a message "
+            + "get a Copy verification code button. Make BCW Phone "
+            + "the default messages app so new SIM messages arrive "
+            + "inside it."},
+        {"BCW Player",
+            "Play audio, video and pictures. Bottom controls are "
+            + "Playback speed, Rewind, Play or Pause, Forward and Go "
+            + "to time. Hold Play or the time line for the position "
+            + "slider."},
+        {"File Manager",
+            "Tap a file to open it directly in the right BCW place. "
+            + "Back returns to the same file. Hold a file for more "
+            + "options like Share and Open with."},
+        {"Document Reader and Cash Reader",
+            "Document Reader reads documents page by page, offline. "
+            + "Cash Reader tells the value of Pakistani and Indian "
+            + "banknotes by camera. Neither reader has a sound off "
+            + "option, only volume."},
+        {"Chat and voice room",
+            "Public Chat is for everyone, Message Admin team is "
+            + "private to the Admin team. Live Voice Room has "
+            + "microphone seats; request a mic to speak."},
+        {"Updating BCW",
+            "When an update is ready, the app shows it and updates "
+            + "inside itself. Keep the internet on until it finishes."},
+    };
+}

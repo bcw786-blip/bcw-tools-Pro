@@ -70,13 +70,20 @@ public final class FeatureStates {
      *  outgoing share entry point with isOn(act, SHARE_OPEN_WITH)
      *  before showing BCW as a choice. */
     public static final String SHARE_OPEN_WITH = "share-open-with";
+    /** BCW Phone + Help Centre (owner order 2026-12-23): new
+     *  bundle, Off / Coming soon ordinary, open Owner/Admin and
+     *  staged testers by default. */
+    public static final String BCW_PHONE = "tool:bcw-phone";
+    public static final String HELP_CENTRE = "tool:help-centre";
 
     /** True for the new-bundle keys that start Off for ordinary
      *  members but On for update testers by default. */
     public static boolean isNewBundleKey(String key) {
         return MEDIA_PLAYER.equals(key)
             || PACKAGE_INSTALLER.equals(key)
-            || SHARE_OPEN_WITH.equals(key);
+            || SHARE_OPEN_WITH.equals(key)
+            || BCW_PHONE.equals(key)
+            || HELP_CENTRE.equals(key);
     }
 
     private static boolean isSplitChatKey(String key) {
@@ -106,6 +113,8 @@ public final class FeatureStates {
         {"tool:stopwatch", "Stopwatch", "Tools"},
         {MEDIA_PLAYER, "BCW Player", "Tools"},
         {PACKAGE_INSTALLER, "Package Installer", "Tools"},
+        {BCW_PHONE, "BCW Phone", "Tools"},
+        {HELP_CENTRE, "Help Centre", "Tools"},
         {"public-chat", "Public chat", "App features"},
         {SHARE_OPEN_WITH, "Share and Open with BCW",
             "App features"},

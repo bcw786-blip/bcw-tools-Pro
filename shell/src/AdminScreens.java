@@ -2555,6 +2555,7 @@ public final class AdminScreens {
         }
         String userCity = ApiClient.s(user, "userCity");
         addRow(rows, "City (written by user)", userCity.isEmpty() ? "Not given" : userCity);
+        if (registrationComplete(user)) {
         // Profile: admin sees every field, public or private.
         String qualification = ApiClient.s(user, "qualification");
         addRow(rows, "Qualification",
@@ -2591,6 +2592,7 @@ public final class AdminScreens {
             ? "Not given"
             : PublicScreens.dateOfBirthText(dateOfBirth));
         addRow(rows, "Profile visibility", profileVisibilityText(user));
+        }
         String gpsCity = ApiClient.s(user, "gpsCity");
         addRow(rows, "Location (from phone location)",
             gpsCity.isEmpty() ? "Not shared" : gpsCity);
@@ -2706,6 +2708,13 @@ public final class AdminScreens {
                 "Interested in voice chat rooms", "public"},
         };
         for (String[] f : fields) {
+            // Before registration is complete only the fields
+            // given at registration show (gender, city).
+            if (!registrationComplete(user)
+                    && !"gender".equals(f[0])
+                    && !"city".equals(f[0])) {
+                continue;
+            }
             String value = "city".equals(f[0])
                 ? firstNonEmpty(ApiClient.s(user, "userCity"),
                     ApiClient.s(ApiClient.obj(user, "profile"), "city"))
@@ -2762,6 +2771,16 @@ public final class AdminScreens {
     private static String statusOf(JSONObject user) {
         String s = ApiClient.s(user, "status");
         return s.isEmpty() ? "waiting" : s;
+    }
+    /** Registration complete only after approval (owner order
+     *  2026-12-23): unverified sits in verification-incomplete,
+     *  verified waits for approval, approved is a member.
+     *  Profile fields that can only be set later (occupation
+     *  and similar) must not show before registration is
+     *  complete; after approval the full profile shows. */
+    private static boolean registrationComplete(JSONObject user) {
+        String status = statusOf(user);
+        return "approved".equals(status) || "blocked".equals(status);
     }
     private static void addRow(List<String[]> rows, String key, String value) {
         if (value != null && !value.isEmpty()) rows.add(new String[]{key, value});

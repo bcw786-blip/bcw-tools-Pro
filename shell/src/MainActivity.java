@@ -47,6 +47,10 @@ import org.json.JSONObject;
  * shown on screen (TalkBack-readable) instead of the app silently closing.
  */
 public class MainActivity extends Activity {
+    /** BCW Phone standalone entry (default dialer / messages /
+     *  tel / sms / vcf intents): opens BCW Phone directly,
+     *  without login or the update gate. */
+    protected boolean standalonePhone() { return false; }
     private static final String TAG = "BCW-SHELL";
     private static final String HOST = "appassets.androidplatform.net";
     private static final int REQ_FILE = 1001;
@@ -169,6 +173,14 @@ public class MainActivity extends Activity {
             display(blocked);
             return;
         }
+        if (standalonePhone()) {
+            scrollView = new ScrollView(this);
+            scrollView.setFillViewport(true);
+            Ui.Screen phone = BcwPhone.intentScreen(this, getIntent());
+            current = new Entry(null, phone);
+            display(phone);
+            return;
+        }
         try {
             // Deferred: JobScheduler IPC must not delay first screen.
             final MainActivity self = this;
@@ -203,6 +215,10 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        if (standalonePhone()) {
+            navResetScreen(BcwPhone.intentScreen(this, intent));
+            return;
+        }
         handleInstallIntent(intent);
         String section = sectionOf(intent);
         if (!section.isEmpty()) {

@@ -88,14 +88,14 @@ public final class Changelog {
         {18, 15}, {19, 16}, {20, 17}, {21, 18}, {22, 19}, {23, 20},
         {24, 21}, {25, 22}, {26, 23}, {27, 24}, {28, 25}, {29, 26},
         {30, 27}, {31, 28}, {32, 29}, {33, 30}, {34, 31}, {35, 32},
-        {36, 33}, {37, 34}, {39, 36}, {40, 37}, {41, 38}, {42, 39}, {43, 40}, {44, 41}, {45, 42}, {46, 43}, {47, 44}, {48, 45}, {49, 46}, {50, 47}, {51, 48}, {52, 49}, {53, 50}, {54, 51}, {55, 52}, {56, 53}, {57, 54}, {58, 55}, {59, 56}, {60, 57}, {61, 58}, {62, 59}, {63, 60}, {64, 61}, {65, 62},
+        {36, 33}, {37, 34}, {39, 36}, {40, 37}, {41, 38}, {42, 39}, {43, 40}, {44, 41}, {45, 42}, {46, 43}, {47, 44}, {48, 45}, {49, 46}, {50, 47}, {51, 48}, {52, 49}, {53, 50}, {54, 51}, {55, 52}, {56, 53}, {57, 54}, {58, 55}, {59, 56}, {60, 57}, {61, 58}, {62, 59}, {63, 60}, {64, 61}, {65, 62}, {66, 63},
     };
     private static final int[][] ADMIN_SEQ = {
         {5, 1}, {6, 1}, {7, 4}, {8, 5}, {9, 6}, {10, 7}, {11, 8},
         {12, 9}, {13, 10}, {14, 11}, {15, 12}, {16, 13}, {17, 14},
         {18, 15}, {19, 16}, {20, 17}, {21, 18}, {23, 20}, {24, 23},
         {25, 25}, {26, 26}, {27, 27}, {28, 28}, {29, 29}, {30, 30},
-        {31, 31}, {32, 32}, {33, 33}, {34, 34}, {38, 35}, {39, 36}, {40, 37}, {41, 38}, {42, 39}, {43, 40}, {44, 41}, {45, 42}, {46, 43}, {47, 44}, {48, 45}, {49, 46}, {50, 47}, {51, 48}, {52, 49}, {53, 50}, {54, 51}, {55, 52}, {56, 53}, {57, 54}, {58, 55}, {59, 56}, {60, 57}, {61, 58}, {62, 59}, {63, 60}, {64, 61}, {65, 62},
+        {31, 31}, {32, 32}, {33, 33}, {34, 34}, {38, 35}, {39, 36}, {40, 37}, {41, 38}, {42, 39}, {43, 40}, {44, 41}, {45, 42}, {46, 43}, {47, 44}, {48, 45}, {49, 46}, {50, 47}, {51, 48}, {52, 49}, {53, 50}, {54, 51}, {55, 52}, {56, 53}, {57, 54}, {58, 55}, {59, 56}, {60, 57}, {61, 58}, {62, 59}, {63, 60}, {64, 61}, {65, 62}, {66, 64},
     };
 
     /**
@@ -261,6 +261,12 @@ public final class Changelog {
     static JSONArray bundled(MainActivity act) {
         JSONArray a = new JSONArray();
         try {
+            a.put(entry("2.10.5", 64, "23 Dec 2026",
+                "BCW Admin update for the BCW Phone release: Feature control now has BCW Phone and Help Centre, each with its own On, Off coming soon and Hidden choice. The Voice message button label is short now. Before a new account is approved, only registration details and phone-detected details show; later profile fields like occupation appear after approval.",
+                "BCW Phone ریلیز کے لیے BCW Admin اپڈیٹ: Feature control میں اب BCW Phone اور Help Centre ہیں، ہر ایک کا اپنا آن، آف Coming soon اور Hidden انتخاب ہے۔ Voice message بٹن کا لیبل اب چھوٹا ہے۔ نیا اکاؤنٹ منظور ہونے سے پہلے صرف رجسٹریشن کی تفصیل اور فون سے معلوم تفصیل دکھے گی؛ occupation جیسے بعد والے پروفائل خانے منظوری کے بعد آئیں گے۔"));
+            a.put(entry("2.11.0", 63, "23 Dec 2026",
+                "New BCW Phone tool: calls, contacts and SIM messages in one place. Recents opens first, with Contacts, Messages and Keypad tabs at the bottom. Incoming calls can show the BCW Answer, Message and Decline screen with a call announcer that speaks the SIM, name, country and number while the ringtone goes quiet. During a call there are Speaker, Mute, Keypad, Hold, Add call and Record buttons, and the call time speaks once when your focus lands on it. Call recordings are kept in Music, BCW Phone recordings, with favourite recordings protected when recordings are cleared. Contacts can be saved to Gmail or phone storage, grouped, selected together, moved, copied, exported and imported. A new searchable Help Centre explains how every BCW feature is used, and the Voice message button now has a short label: hold to record, release to send, swipe left to cancel, tap to lock. Home is cleaner: Language and Dark mode are in Settings only, and the name and email line at the bottom of Home is removed.",
+                "نیا BCW Phone ٹول: کال، رابطے اور SIM پیغامات ایک ہی جگہ۔ پہلے Recents کھلے گا، نیچے Contacts، Messages اور Keypad کے ٹیب ہوں گے۔ آنے والی کال پر BCW کی Answer، Message اور Decline اسکرین آ سکے گی اور کال بتانے والی آواز SIM، نام، ملک اور نمبر بتائے گی جبکہ رنگ ٹون آہستہ ہو جائے گی۔ کال کے دوران Speaker، Mute، Keypad، Hold، Add call اور Record بٹن ہوں گے، اور کال کا وقت توجہ اس پر آنے پر ایک بار بولے گا۔ کال ریکارڈنگز Music میں BCW Phone recordings میں رہیں گی، اور پسندیدہ ریکارڈنگز صاف کرتے وقت محفوظ رہیں گی۔ رابطے Gmail یا فون میں محفوظ، گروپ، اکٹھے منتخب، منتقل، نقل، برآمد اور درآمد کیے جا سکیں گے۔ نیا Help Centre تلاش کے ساتھ ہر BCW سہولت کا استعمال بتائے گا، اور Voice message بٹن کا لیبل اب چھوٹا ہوگا۔ Home صاف ہو گیا ہے: Language اور Dark mode صرف Settings میں ہیں، اور Home کے نیچے نام اور ای میل والی لائن ہٹا دی گئی ہے۔"));
             a.put(entry("2.10.4", 62, "23 Dec 2026",
                 "Email codes are sent by BCW's own system again, so registration and password help work even when the owner's phone is off. Forgot password: a temporary password is emailed automatically to your registered email, and the Admin team can also send it on WhatsApp.",
                 "ای میل کوڈ اب دوبارہ BCW کے اپنے نظام سے جائیں گے، اس لیے رجسٹریشن اور پاس ورڈ مدد مالک کا فون بند ہونے پر بھی کام کرے گی۔"));

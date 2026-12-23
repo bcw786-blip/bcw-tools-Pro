@@ -266,6 +266,9 @@ public final class NativeTools {
         new Category("Daily and Islamic",
             "Tasbih counter, stopwatch and age calculator",
             android.R.drawable.ic_menu_today),
+        new Category("Phone and messages",
+            "BCW Phone calls, contacts, SIM messages and help",
+            android.R.drawable.sym_call_outgoing),
         new Category("Device, security and permissions",
             "App permissions and strong passwords",
             android.R.drawable.ic_menu_preferences),
@@ -403,6 +406,25 @@ public final class NativeTools {
                 nativeTool(new Ui.Factory() {
                     public Ui.Screen create() {
                         return passwordGenerator(act);
+                    }
+                })),
+            new ToolEntry("tool:bcw-phone", "BCW Phone",
+                "Calls, contacts and SIM messages in one place, "
+                    + "with call announcer and recordings",
+                "Phone and messages",
+                android.R.drawable.sym_call_outgoing,
+                new Opener() {
+                    public void open(MainActivity a) {
+                        BcwPhone.open(a, BcwPhone.TAB_RECENTS, "", "");
+                    }
+                }),
+            new ToolEntry("tool:help-centre", "Help Centre",
+                "Search how every BCW feature is used",
+                "Phone and messages",
+                android.R.drawable.ic_menu_help,
+                nativeTool(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return BcwPhone.helpCentreScreen(act, "");
                     }
                 })),
             new ToolEntry("tool:stopwatch", "Stopwatch", "Timer with laps",

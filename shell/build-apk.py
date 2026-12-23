@@ -33,8 +33,8 @@ OUT_DIR = HOME / "workspace/your_files"
 # see no update prompt at all. Version names may drift apart;
 # that is fine and expected.
 VERSIONS = {
-    "public": (64, "2.10.3"),
-    "admin": (65, "2.10.4"),
+    "public": (66, "2.11.0"),
+    "admin": (66, "2.10.5"),
 }
 
 APPS = {
@@ -727,6 +727,11 @@ def build(kind):
 -keep class cz.adaptech.tesseract4android.** {{ *; }}
 -keep class ai.onnxruntime.** {{ *; }}
 -keep class {pkg}.VoiceRoomService {{ *; }}
+-keep class {pkg}.BcwPhoneActivity {{ *; }}
+-keep class {pkg}.BcwCallActivity {{ *; }}
+-keep class {pkg}.BcwCallService {{ *; }}
+-keep class {pkg}.BcwSms {{ *; }}
+-keep class {pkg}.BcwSms$RespondService {{ *; }}
 -keep class {pkg}.BcwApplication {{ *; }}
 -keep class {pkg}.PushService {{ *; }}
 -keep class com.google.firebase.iid.FirebaseInstanceIdReceiver {{ *; }}

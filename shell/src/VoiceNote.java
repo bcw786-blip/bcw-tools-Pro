@@ -285,11 +285,12 @@ public final class VoiceNote {
             }
         });
     }
+    // Short label only (owner order 2026-12-23): full
+    // instructions live in Help Centre. Holding to record
+    // speaks nothing extra, only the sounds, focus stays.
     public static final String VOICE_LABEL =
-        "Voice message. Tap to start recording, then tap "
-        + "Send voice note. Or press and hold and release "
-        + "to send; slide left while holding to cancel. "
-        + "With TalkBack, double-tap and hold, then release.";
+        "Voice message button, hold to record, release to send, "
+        + "swipe left to cancel, tap to lock";
 
     /** True while a press-and-hold recording is running: chat
      *  screens keep the compose button label unchanged then,
@@ -300,8 +301,21 @@ public final class VoiceNote {
     }
 
     private Button sendFocusButton() {
-        return attachment && externalSendBtn != null
-            ? externalSendBtn : sendBtn;
+        if (attachment && externalSendBtn != null) {
+            return externalSendBtn;
+        }
+        // In chat the internal Send button is GONE and the
+        // compose-row button IS Send voice note. Focusing the
+        // hidden button lost TalkBack focus, which then fell
+        // to the compose/caption edit box and spoke it during
+        // recording (owner report 2026-12-23).
+        return composeBtn != null ? composeBtn : sendBtn;
+    }
+
+    /** The visible record button: compose-row in chat. */
+    private Button recordFocusButton() {
+        return !attachment && composeBtn != null
+            ? composeBtn : recordBtn;
     }
 
     /**
@@ -316,7 +330,7 @@ public final class VoiceNote {
             screen.err("Voice note was too short. "
                 + "Please record it again, or send your report "
                 + "without a voice note.");
-            focusButton(recordBtn);
+            focusButton(recordFocusButton());
             return false;
         }
         if (hasAttachment()
@@ -453,7 +467,7 @@ public final class VoiceNote {
         } else {
             screen.announce(message);
         }
-        focusButton(recordBtn);
+        focusButton(recordFocusButton());
     }
 
     /** Move input + screen-reader focus to a button. */
@@ -462,9 +476,15 @@ public final class VoiceNote {
             public void run() {
                 if (btn.getVisibility() != View.VISIBLE) return;
                 btn.requestFocus();
-                btn.performAccessibilityAction(
-                    AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS,
-                    null);
+                // Already the TalkBack focus (press-and-hold):
+                // re-asserting accessibility focus would make
+                // TalkBack speak the button again mid-hold.
+                if (!btn.isAccessibilityFocused()) {
+                    btn.performAccessibilityAction(
+                        AccessibilityNodeInfo
+                            .ACTION_ACCESSIBILITY_FOCUS,
+                        null);
+                }
             }
         });
     }
@@ -489,7 +509,7 @@ public final class VoiceNote {
         // While recording: Send (focused), Cancel, Stop-and-preview.
         // After stopping / a failed send: Send stays for retry.
         sendBtn.setVisibility(View.GONE);
-        cancelBtn.setVisibility(recording || startingRecording ? View.VISIBLE : View.GONE);
+        cancelBtn.setVisibility((recording || startingRecording) && !holdMode ? View.VISIBLE : View.GONE);
         stopBtn.setVisibility(attachment && recording
             ? View.VISIBLE : View.GONE);
         previewBtn.setVisibility(attachment && hasRecording
@@ -700,10 +720,13 @@ public final class VoiceNote {
         holdMode = hold;
         holdCancelArmed = false;
         durationMs = 0;
-        statusLine.setText("Starting recording. "
-            + "Wait for the start sound to finish, then speak.");
+        if (!hold) {
+            statusLine.setText("Starting recording. "
+                + "Wait for the start sound to finish, "
+                + "then speak.");
+        }
         paint();
-        focusButton(recordBtn);
+        focusButton(recordFocusButton());
         final int generation = ++startGeneration;
         // Exact start sound first, plus guard; microphone capture
         // begins only in beginCapture, so the cue is not recorded.
@@ -729,7 +752,7 @@ public final class VoiceNote {
             paint();
             screen.err("Recording could not start. Another app may "
                 + "be using the microphone. Please try again.");
-            focusButton(recordBtn);
+            focusButton(recordFocusButton());
             return;
         }
         recorder = rec;
@@ -738,25 +761,26 @@ public final class VoiceNote {
         holdMode = hold;
         holdCancelArmed = false;
         startedAt = System.currentTimeMillis();
-        statusLine.setText("Recording voice note, 0 seconds. "
-            + limitText() + (hold
-                ? "Release to send, or slide left and release "
-                    + "to cancel."
-                : "Tap " + sendLabel()
-                    + " to stop and send, or Cancel recording to "
-                    + "discard it."));
+        if (!hold) {
+            statusLine.setText("Recording voice note, "
+                + "0 seconds. " + limitText()
+                + "Tap " + sendLabel()
+                + " to stop and send, or Cancel recording "
+                + "to discard it.");
+        }
         paint();
-        focusButton(hold ? recordBtn : sendFocusButton());
+        focusButton(hold ? recordFocusButton() : sendFocusButton());
         tick = new Runnable() {
             public void run() {
                 if (recorder == null) return;
                 long elapsed = System.currentTimeMillis() - startedAt;
-                statusLine.setText("Recording voice note, "
-                    + durationText(elapsed)
-                    + ". " + limitText() + (holdMode
-                        ? "Release to send."
-                        : "Tap " + sendLabel()
-                            + " to stop and send."));
+                if (!holdMode) {
+                    statusLine.setText("Recording voice note, "
+                        + durationText(elapsed)
+                        + ". " + limitText()
+                        + "Tap " + sendLabel()
+                        + " to stop and send.");
+                }
                 if (elapsed >= maxDurationMs()) {
                     if (holdMode) {
                         releaseHold();
@@ -830,7 +854,7 @@ public final class VoiceNote {
                     public void run() {
                         screen.err("Voice note was too short. "
                             + "Please record it again.");
-                        focusButton(recordBtn);
+                        focusButton(recordFocusButton());
                     }
                 }, 240);
             }
@@ -906,7 +930,7 @@ public final class VoiceNote {
         paint();
         if (announceResult) {
             screen.announce("Recording deleted.");
-            focusButton(recordBtn);
+            focusButton(recordFocusButton());
         }
     }
 
@@ -921,7 +945,7 @@ public final class VoiceNote {
         if (recorder != null && !stopRecording(false)) {
             screen.err("Voice note was too short. "
                 + "Please record it again.");
-            focusButton(recordBtn);
+            focusButton(recordFocusButton());
             return;
         }
         if (recordingFile == null || !recordingFile.exists()) {
@@ -987,7 +1011,7 @@ public final class VoiceNote {
                         }
                     }, 340);
                 }
-                focusButton(recordBtn);
+                focusButton(recordFocusButton());
                 if (listener != null) {
                     listener.onSent(sentMessage);
                 }
@@ -1584,8 +1608,7 @@ public final class VoiceNote {
                 if (playingButton == playBtn[0]
                         && playingPlayer != null && !playingPaused) {
                     pausePlaying();
-                    screen.announce("Voice message paused at "
-                        + progress.getText().toString());
+                    
                     return;
                 }
                 if (playingButton == playBtn[0]
@@ -1597,7 +1620,7 @@ public final class VoiceNote {
                     playBtn[0].setContentDescription("Pause");
                     startTick(playingPlayer, progress, seek,
                         playingDurationMs);
-                    screen.announce("Playing " + label + ".");
+                    
                     return;
                 }
                 stopPlaying();
@@ -1739,7 +1762,7 @@ public final class VoiceNote {
             playBtn.setContentDescription("Pause");
             setProgressText(progress, resumeAt, totalMs);
             if (onPlayed != null) onPlayed.run();
-            screen.announce("Playing " + label + ".");
+            
             startTick(player, progress, seek, totalMs);
         } catch (Exception e) {
             stopPlaying();

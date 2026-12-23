@@ -1,0 +1,879 @@
+package __PACKAGE__;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.Context;
+import android.content.Intent;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioFormat;
+import android.media.AudioManager;
+import android.media.AudioRecord;
+import android.media.MediaPlayer;
+import android.media.MediaRecorder;
+import android.media.RingtoneManager;
+import android.media.audiofx.AcousticEchoCanceler;
+import android.media.audiofx.AutomaticGainControl;
+import android.media.audiofx.NoiseSuppressor;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.speech.tts.TextToSpeech;
+import android.telecom.Call;
+import android.telecom.CallAudioState;
+import android.telecom.InCallService;
+import android.telecom.PhoneAccountHandle;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.RandomAccessFile;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * BCW Phone in-call service (default dialer). Incoming call:
+ * full screen when the phone is locked/idle, small banner below
+ * the status bar while another app is open (Android decides from
+ * the full-screen intent), call announcer over a ducked ringtone,
+ * quick-reply SIM message. Recording: direct only where the phone
+ * permits it; otherwise speaker + microphone with strong offline
+ * cleanup. No root, no exploit, no earpiece interception.
+ */
+public class BcwCallService extends InCallService {
+    public static BcwCallService instance;
+    public static final List<Call> calls = new ArrayList<Call>();
+    private static final int NOTIF_ID = 8801;
+    private TextToSpeech tts;
+    private boolean ttsReady;
+    private MediaPlayer ringPlayer;
+    private AudioManager audioManager;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private Runnable announceRunnable;
+    private boolean quickReplyOpen;
+    private CallRecorder recorder;
+    private boolean recordingWanted;
+
+    @Override public void onCreate() {
+        super.onCreate();
+        instance = this;
+        audioManager = (AudioManager) getSystemService(AUDIO_SERVICE);
+        ensureChannel(this);
+    }
+    @Override public void onDestroy() {
+        stopRinging();
+        stopAnnouncer();
+        if (tts != null) { tts.stop(); tts.shutdown(); }
+        if (instance == this) instance = null;
+        super.onDestroy();
+    }
+    public static void ensureChannel(Context ctx) {
+        if (Build.VERSION.SDK_INT < 26) return;
+        NotificationManager nm = (NotificationManager)
+            ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm.getNotificationChannel("bcw_calls") == null) {
+            NotificationChannel channel = new NotificationChannel(
+                "bcw_calls", "BCW Phone calls",
+                NotificationManager.IMPORTANCE_HIGH);
+            channel.setDescription("Incoming and ongoing BCW Phone calls");
+            channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+            nm.createNotificationChannel(channel);
+        }
+        if (nm.getNotificationChannel("bcw_phone") == null) {
+            NotificationChannel channel = new NotificationChannel(
+                "bcw_phone", "BCW Phone",
+                NotificationManager.IMPORTANCE_DEFAULT);
+            nm.createNotificationChannel(channel);
+        }
+    }
+
+    @Override public void onCallAdded(Call call) {
+        super.onCallAdded(call);
+        if (!calls.contains(call)) calls.add(call);
+        call.registerCallback(callback);
+        int state = call.getState();
+        if (state == Call.STATE_RINGING) {
+            onRinging(call);
+        } else {
+            showCallUi();
+            maybeAutoRecord(call);
+        }
+        refreshNotification();
+    }
+    @Override public void onCallRemoved(Call call) {
+        super.onCallRemoved(call);
+        call.unregisterCallback(callback);
+        calls.remove(call);
+        if (calls.isEmpty()) {
+            stopRinging();
+            stopAnnouncer();
+            stopRecording();
+            cancelNotification();
+        } else {
+            refreshNotification();
+        }
+        BcwCallActivity.refresh();
+    }
+
+    private final Call.Callback callback = new Call.Callback() {
+        @Override public void onStateChanged(Call call, int state) {
+            if (state == Call.STATE_RINGING) {
+                onRinging(call);
+            } else if (state == Call.STATE_ACTIVE
+                    || state == Call.STATE_DIALING
+                    || state == Call.STATE_CONNECTING) {
+                stopRinging();
+                stopAnnouncer();
+                showCallUi();
+                maybeAutoRecord(call);
+            } else if (state == Call.STATE_DISCONNECTED
+                    || state == Call.STATE_DISCONNECTING) {
+                stopRinging();
+                stopAnnouncer();
+            }
+            refreshNotification();
+            BcwCallActivity.refresh();
+        }
+        @Override public void onDetailsChanged(Call call,
+                Call.Details details) {
+            refreshNotification();
+            BcwCallActivity.refresh();
+        }
+    };
+
+    public static Call ringingCall() {
+        for (Call c : calls) {
+            if (c.getState() == Call.STATE_RINGING) return c;
+        }
+        return null;
+    }
+    public static Call primaryCall() {
+        Call ringing = ringingCall();
+        if (ringing != null) return ringing;
+        for (Call c : calls) {
+            if (c.getState() == Call.STATE_ACTIVE) return c;
+        }
+        return calls.isEmpty() ? null : calls.get(0);
+    }
+    public static String numberOf(Call call) {
+        try {
+            Uri handle = call.getDetails().getHandle();
+            if (handle == null) return "";
+            String ssp = handle.getSchemeSpecificPart();
+            return ssp == null ? "" : Uri.decode(ssp);
+        } catch (Exception e) { return ""; }
+    }
+    public static int slotOf(Context ctx, Call call) {
+        try {
+            PhoneAccountHandle handle =
+                call.getDetails().getAccountHandle();
+            return BcwPhone.slotForHandle(ctx, handle);
+        } catch (Exception e) { return 0; }
+    }
+
+    private void onRinging(Call call) {
+        quickReplyOpen = false;
+        startRinging();
+        startAnnouncer(call);
+        refreshNotification();
+        showCallUi();
+    }
+    private void showCallUi() {
+        try {
+            Intent intent = new Intent(this, BcwCallActivity.class);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            startActivity(intent);
+        } catch (Exception ignored) {}
+    }
+
+    // ---------- ringtone + ducking ----------
+    private void startRinging() {
+        stopRinging();
+        try {
+            Uri uri;
+            if ("bcw".equals(BcwPhone.pref(this, "ringtone", "phone"))) {
+                int resId = getResources().getIdentifier(
+                    "bcw_sound_signature_rise", "raw", getPackageName());
+                uri = resId == 0
+                    ? RingtoneManager.getDefaultUri(
+                        RingtoneManager.TYPE_RINGTONE)
+                    : Uri.parse("android.resource://" + getPackageName()
+                        + "/" + resId);
+            } else {
+                uri = RingtoneManager.getDefaultUri(
+                    RingtoneManager.TYPE_RINGTONE);
+            }
+            ringPlayer = new MediaPlayer();
+            ringPlayer.setAudioAttributes(new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build());
+            ringPlayer.setDataSource(this, uri);
+            ringPlayer.setLooping(true);
+            ringPlayer.prepare();
+            ringPlayer.start();
+        } catch (Exception ignored) {}
+    }
+    public void stopRinging() {
+        if (ringPlayer != null) {
+            try { ringPlayer.stop(); } catch (Exception ignored) {}
+            ringPlayer.release();
+            ringPlayer = null;
+        }
+    }
+    /** Ringtone very low (announcer / TalkBack / quick replies). */
+    public void duckRing(boolean duck) {
+        if (ringPlayer == null) return;
+        try {
+            float volume = duck ? 0.08f : 1f;
+            ringPlayer.setVolume(volume, volume);
+        } catch (Exception ignored) {}
+    }
+    public void setQuickReplyOpen(boolean open) {
+        quickReplyOpen = open;
+        duckRing(open);
+    }
+    public boolean isQuickReplyOpen() { return quickReplyOpen; }
+
+    // ---------- call announcer ----------
+    private void startAnnouncer(final Call call) {
+        stopAnnouncer();
+        if (!BcwPhone.prefBool(this, "announcer", true)) return;
+        final String number = numberOf(call);
+        final String name = BcwPhone.contactNameFor(this, number);
+        final int slot = slotOf(this, call);
+        final boolean announceSim =
+            BcwPhone.prefBool(this, "announcer_sim", true);
+        final String text = (announceSim && slot > 0
+                ? "Incoming call SIM " + slot + ". " : "Incoming call. ")
+            + BcwPhone.identity(this, name, number);
+        final int repeats = Math.max(2, Math.min(4,
+            BcwPhone.prefInt(this, "announcer_repeat", 3)));
+        final int gapSeconds = Math.max(4, Math.min(5,
+            BcwPhone.prefInt(this, "announcer_gap", 5)));
+        if (tts == null) {
+            tts = new TextToSpeech(this, new TextToSpeech.OnInitListener() {
+                public void onInit(int status) {
+                    ttsReady = status == TextToSpeech.SUCCESS;
+                }
+            });
+        }
+        announceRunnable = new Runnable() {
+            int count = 0;
+            public void run() {
+                if (call.getState() != Call.STATE_RINGING
+                        || count >= repeats) {
+                    duckRing(quickReplyOpen);
+                    return;
+                }
+                count++;
+                duckRing(true);
+                if (ttsReady && tts != null) {
+                    tts.speak(text, TextToSpeech.QUEUE_FLUSH, null,
+                        "bcw_call_announcer");
+                }
+                handler.postDelayed(new Runnable() {
+                    public void run() {
+                        if (!quickReplyOpen) duckRing(false);
+                    }
+                }, 3500);
+                handler.postDelayed(this, gapSeconds * 1000L + 3500L);
+            }
+        };
+        handler.postDelayed(announceRunnable, 600);
+    }
+    private void stopAnnouncer() {
+        if (announceRunnable != null) {
+            handler.removeCallbacks(announceRunnable);
+            announceRunnable = null;
+        }
+        if (tts != null) tts.stop();
+    }
+
+    // ---------- notification (banner / full screen) ----------
+    private void refreshNotification() {
+        Call call = primaryCall();
+        if (call == null) { cancelNotification(); return; }
+        String number = numberOf(call);
+        String name = BcwPhone.contactNameFor(this, number);
+        int slot = slotOf(this, call);
+        boolean ringing = call.getState() == Call.STATE_RINGING;
+        String title = ringing
+            ? "Incoming call" + (slot > 0 ? " SIM " + slot : "")
+            : "BCW Phone call";
+        String text = BcwPhone.identity(this, name, number);
+        Intent open = new Intent(this, BcwCallActivity.class);
+        open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        PendingIntent openIntent = PendingIntent.getActivity(this, 1,
+            open, PendingIntent.FLAG_UPDATE_CURRENT
+                | PendingIntent.FLAG_IMMUTABLE);
+        Notification.Builder builder = Build.VERSION.SDK_INT >= 26
+            ? new Notification.Builder(this, "bcw_calls")
+            : new Notification.Builder(this);
+        builder.setSmallIcon(android.R.drawable.sym_call_incoming)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setCategory(Notification.CATEGORY_CALL)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setOngoing(true)
+            .setContentIntent(openIntent);
+        if (Build.VERSION.SDK_INT >= 21) {
+            builder.setPriority(Notification.PRIORITY_HIGH);
+        }
+        if (ringing) {
+            builder.setFullScreenIntent(openIntent, true);
+            builder.addAction(actionIntent("Decline", "decline", 2));
+            builder.addAction(actionIntent("Message", "message", 3));
+            builder.addAction(actionIntent("Answer", "answer", 4));
+        }
+        NotificationManager nm = (NotificationManager)
+            getSystemService(Context.NOTIFICATION_SERVICE);
+        nm.notify(NOTIF_ID, builder.build());
+    }
+    private Notification.Action actionIntent(String label, String action,
+            int requestCode) {
+        Intent intent = new Intent(this, BcwCallActivity.class);
+        intent.setAction("com.blindcommunicationworld.CALL_" + action);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        PendingIntent pending = PendingIntent.getActivity(this,
+            requestCode, intent, PendingIntent.FLAG_UPDATE_CURRENT
+                | PendingIntent.FLAG_IMMUTABLE);
+        return new Notification.Action.Builder(
+            android.R.drawable.sym_call_incoming, label, pending).build();
+    }
+    private void cancelNotification() {
+        NotificationManager nm = (NotificationManager)
+            getSystemService(Context.NOTIFICATION_SERVICE);
+        nm.cancel(NOTIF_ID);
+    }
+    public static void notifyPlain(Context ctx, String title, String text) {
+        ensureChannel(ctx);
+        Notification.Builder builder = Build.VERSION.SDK_INT >= 26
+            ? new Notification.Builder(ctx, "bcw_phone")
+            : new Notification.Builder(ctx);
+        builder.setSmallIcon(android.R.drawable.sym_call_incoming)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(new Notification.BigTextStyle().bigText(text))
+            .setAutoCancel(true);
+        NotificationManager nm = (NotificationManager)
+            ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+        nm.notify((int) (System.currentTimeMillis() % 100000),
+            builder.build());
+    }
+
+    // ---------- audio route ----------
+    public boolean isSpeakerOn() {
+        CallAudioState state = getCallAudioState();
+        return state != null
+            && state.getRoute() == CallAudioState.ROUTE_SPEAKER;
+    }
+    public void setSpeaker(boolean on) {
+        try {
+            setAudioRoute(on ? CallAudioState.ROUTE_SPEAKER
+                : CallAudioState.ROUTE_EARPIECE);
+        } catch (Exception ignored) {}
+        try {
+            if (audioManager != null) audioManager.setSpeakerphoneOn(on);
+        } catch (Exception ignored) {}
+    }
+    public boolean isMuted() {
+        CallAudioState state = getCallAudioState();
+        return state != null && state.isMuted();
+    }
+    public void setMutedCall(boolean muted) {
+        try { setMuted(muted); } catch (Exception ignored) {}
+    }
+
+    // ---------- recording ----------
+    private void maybeAutoRecord(Call call) {
+        if (call.getState() != Call.STATE_ACTIVE) return;
+        String auto = BcwPhone.pref(this, "auto_record", "off");
+        if ("all".equals(auto)) {
+            startRecording(call);
+        } else if ("unknown".equals(auto)) {
+            String number = numberOf(call);
+            if (BcwPhone.contactNameFor(this, number).isEmpty()) {
+                startRecording(call);
+            }
+        }
+    }
+    public boolean isRecording() {
+        return recorder != null && recorder.isRunning();
+    }
+    public String recordingMode() {
+        return recorder == null ? "" : recorder.mode;
+    }
+    public void toggleRecording() {
+        if (isRecording()) {
+            stopRecording();
+        } else {
+            Call call = primaryCall();
+            if (call != null) startRecording(call);
+        }
+        BcwCallActivity.refresh();
+    }
+    public void startRecording(Call call) {
+        if (isRecording()) return;
+        String number = numberOf(call);
+        String name = BcwPhone.contactNameFor(this, number);
+        recorder = new CallRecorder(this, name, number,
+            BcwPhone.pref(this, "record_cleanup", "strong"),
+            BcwPhone.prefBool(this, "record_fallback", true));
+        boolean started = recorder.start();
+        recordingWanted = started;
+        if (started && "speaker".equals(recorder.mode)) {
+            setSpeaker(true);
+        }
+        notifyPlain(this, started ? "Recording call" : "Recording failed",
+            started
+                ? ("speaker".equals(recorder.mode)
+                    ? "Speaker is on and BCW Phone is recording with "
+                        + "the microphone and cleanup."
+                    : "BCW Phone is recording this call.")
+                : "This phone did not allow recording.");
+    }
+    public void stopRecording() {
+        if (recorder != null) {
+            File saved = recorder.stop();
+            recorder = null;
+            recordingWanted = false;
+            if (saved != null) {
+                notifyPlain(this, "Recording saved",
+                    saved.getName() + " in Music, BCW Phone recordings.");
+            }
+        }
+    }
+
+    /**
+     * Direct recording only where the phone permits it
+     * (VOICE_CALL). Otherwise speaker + microphone: the far voice
+     * comes from the loudspeaker and the near voice from the mic,
+     * both in one time-aligned stream, then offline cleanup:
+     * phone noise suppression / echo canceller / gain where the
+     * phone offers them, high-pass, spectral noise reduction
+     * with a tracked room-noise floor, voice-band lift, gentle
+     * compression and limiting. This is the best achievable on a
+     * phone that blocks direct recording; it is not identical
+     * to a direct recording and is never claimed to be.
+     */
+    static final class CallRecorder {
+        private final Context ctx;
+        private final String name;
+        private final String number;
+        private final String cleanup;
+        private final boolean fallbackAllowed;
+        String mode = "";
+        private MediaRecorder direct;
+        private File file;
+        private long startedAt;
+        private volatile boolean running;
+        private Thread thread;
+        private AudioRecord audioRecord;
+
+        CallRecorder(Context ctx, String name, String number,
+                String cleanup, boolean fallbackAllowed) {
+            this.ctx = ctx;
+            this.name = name;
+            this.number = number;
+            this.cleanup = cleanup;
+            this.fallbackAllowed = fallbackAllowed;
+        }
+        boolean isRunning() { return running; }
+
+        boolean start() {
+            startedAt = System.currentTimeMillis();
+            File dir = BcwPhone.recordingsDir(ctx);
+            String base = BcwPhone.recordingFileName(name, number);
+            // Direct attempt first, where the phone permits it.
+            try {
+                file = new File(dir, base);
+                direct = new MediaRecorder();
+                direct.setAudioSource(MediaRecorder.AudioSource.VOICE_CALL);
+                direct.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+                direct.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
+                direct.setAudioSamplingRate(16000);
+                direct.setAudioEncodingBitRate(64000);
+                direct.setOutputFile(file.getAbsolutePath());
+                direct.prepare();
+                direct.start();
+                mode = "direct";
+                running = true;
+                return true;
+            } catch (Exception e) {
+                releaseDirect();
+                if (file != null) file.delete();
+            }
+            if (!fallbackAllowed) return false;
+            // Speaker + microphone fallback with cleanup.
+            try {
+                String wavBase = base.replace(".m4a", ".wav");
+                file = new File(dir, wavBase);
+                int sampleRate = 16000;
+                int minBuffer = AudioRecord.getMinBufferSize(sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT);
+                audioRecord = new AudioRecord(
+                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                    sampleRate, AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    Math.max(minBuffer, sampleRate));
+                if (audioRecord.getState()
+                        != AudioRecord.STATE_INITIALIZED) {
+                    audioRecord = new AudioRecord(
+                        MediaRecorder.AudioSource.MIC, sampleRate,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                        Math.max(minBuffer, sampleRate));
+                }
+                int session = audioRecord.getAudioSessionId();
+                try {
+                    if (NoiseSuppressor.isAvailable()) {
+                        NoiseSuppressor.create(session).setEnabled(true);
+                    }
+                } catch (Exception ignored) {}
+                try {
+                    if (AcousticEchoCanceler.isAvailable()) {
+                        AcousticEchoCanceler.create(session)
+                            .setEnabled(true);
+                    }
+                } catch (Exception ignored) {}
+                try {
+                    if (AutomaticGainControl.isAvailable()) {
+                        AutomaticGainControl.create(session)
+                            .setEnabled(true);
+                    }
+                } catch (Exception ignored) {}
+                mode = "speaker";
+                running = true;
+                thread = new Thread(new Runnable() {
+                    public void run() { recordLoop(sampleRate); }
+                }, "bcw-call-recorder");
+                audioRecord.startRecording();
+                thread.start();
+                return true;
+            } catch (Exception e) {
+                running = false;
+                return false;
+            }
+        }
+
+        private void recordLoop(int sampleRate) {
+            CleanupProcessor processor = new CleanupProcessor(cleanup);
+            FileOutputStream out = null;
+            long dataBytes = 0;
+            try {
+                out = new FileOutputStream(file);
+                writeWavHeader(out, sampleRate, 0);
+                short[] buffer = new short[1024];
+                while (running) {
+                    int read = audioRecord.read(buffer, 0, buffer.length);
+                    if (read <= 0) continue;
+                    float[] samples = new float[read];
+                    for (int i = 0; i < read; i++) {
+                        samples[i] = buffer[i] / 32768f;
+                    }
+                    float[] cleaned = processor.process(samples);
+                    byte[] bytes = new byte[cleaned.length * 2];
+                    for (int i = 0; i < cleaned.length; i++) {
+                        int value = Math.max(-32768, Math.min(32767,
+                            Math.round(cleaned[i] * 32767f)));
+                        bytes[i * 2] = (byte) (value & 0xff);
+                        bytes[i * 2 + 1] = (byte) ((value >> 8) & 0xff);
+                    }
+                    out.write(bytes);
+                    dataBytes += bytes.length;
+                }
+                float[] tail = processor.flush();
+                byte[] bytes = new byte[tail.length * 2];
+                for (int i = 0; i < tail.length; i++) {
+                    int value = Math.max(-32768, Math.min(32767,
+                        Math.round(tail[i] * 32767f)));
+                    bytes[i * 2] = (byte) (value & 0xff);
+                    bytes[i * 2 + 1] = (byte) ((value >> 8) & 0xff);
+                }
+                out.write(bytes);
+                dataBytes += bytes.length;
+            } catch (Exception ignored) {
+            } finally {
+                try { if (out != null) out.close(); }
+                catch (Exception ignored) {}
+                patchWavHeader(file, sampleRate, dataBytes);
+            }
+        }
+        private void writeWavHeader(FileOutputStream out, int sampleRate,
+                long dataBytes) throws Exception {
+            byte[] header = new byte[44];
+            putAscii(header, 0, "RIFF");
+            putInt(header, 4, (int) (36 + dataBytes));
+            putAscii(header, 8, "WAVEfmt ");
+            putInt(header, 16, 16);
+            putShort(header, 20, 1);
+            putShort(header, 22, 1);
+            putInt(header, 24, sampleRate);
+            putInt(header, 28, sampleRate * 2);
+            putShort(header, 32, 2);
+            putShort(header, 34, 16);
+            putAscii(header, 36, "data");
+            putInt(header, 40, (int) dataBytes);
+            out.write(header);
+        }
+        private void patchWavHeader(File file, int sampleRate,
+                long dataBytes) {
+            try {
+                RandomAccessFile raf = new RandomAccessFile(file, "rw");
+                byte[] size = new byte[4];
+                putInt(size, 0, (int) (36 + dataBytes));
+                raf.seek(4); raf.write(size);
+                putInt(size, 0, (int) dataBytes);
+                raf.seek(40); raf.write(size);
+                raf.close();
+            } catch (Exception ignored) {}
+        }
+        private static void putAscii(byte[] b, int off, String s) {
+            for (int i = 0; i < s.length(); i++) b[off + i] = (byte) s.charAt(i);
+        }
+        private static void putInt(byte[] b, int off, int v) {
+            b[off] = (byte) (v & 0xff);
+            b[off + 1] = (byte) ((v >> 8) & 0xff);
+            b[off + 2] = (byte) ((v >> 16) & 0xff);
+            b[off + 3] = (byte) ((v >> 24) & 0xff);
+        }
+        private static void putShort(byte[] b, int off, int v) {
+            b[off] = (byte) (v & 0xff);
+            b[off + 1] = (byte) ((v >> 8) & 0xff);
+        }
+
+        File stop() {
+            running = false;
+            if (direct != null) {
+                try { direct.stop(); } catch (Exception ignored) {}
+                releaseDirect();
+            }
+            if (audioRecord != null) {
+                try { audioRecord.stop(); } catch (Exception ignored) {}
+                audioRecord.release();
+                audioRecord = null;
+            }
+            if (thread != null) {
+                try { thread.join(2000); } catch (Exception ignored) {}
+                thread = null;
+            }
+            if (file == null || !file.exists() || file.length() < 200) {
+                if (file != null) file.delete();
+                return null;
+            }
+            // Final name: saved contact = name + date + time;
+            // unsaved = number + date + time + duration.
+            long seconds = Math.max(1,
+                (System.currentTimeMillis() - startedAt) / 1000);
+            String ext = file.getName().endsWith(".wav") ? ".wav" : ".m4a";
+            String stamp = new java.text.SimpleDateFormat(
+                "yyyy-MM-dd HH-mm", Locale.ENGLISH)
+                .format(new java.util.Date(startedAt));
+            String who = name != null && !name.trim().isEmpty()
+                ? name.trim() : number;
+            who = who.replaceAll("[^A-Za-z0-9 +\\-\\u0600-\\u06FF]", "")
+                .trim();
+            if (who.isEmpty()) who = "Unknown";
+            String finalName = who + " " + stamp
+                + (name == null || name.trim().isEmpty()
+                    ? " " + BcwPhone.durationText(seconds) : "")
+                + ext;
+            File renamed = new File(file.getParentFile(), finalName);
+            if (!renamed.equals(file) && file.renameTo(renamed)) {
+                file = renamed;
+            }
+            return file;
+        }
+        private void releaseDirect() {
+            if (direct != null) {
+                try { direct.release(); } catch (Exception ignored) {}
+                direct = null;
+            }
+        }
+    }
+
+    /**
+     * Offline cleanup for speaker recordings: high-pass to cut
+     * handling/rumble, spectral subtraction against a tracked
+     * room-noise floor (voice kept, environment pushed down,
+     * like voice over music), voice-band presence lift, slow
+     * automatic gain so both voices sit at a clear level, and a
+     * soft limiter. Strong/medium/off from settings.
+     */
+    static final class CleanupProcessor {
+        private static final int FRAME = 512;
+        private static final int HOP = 256;
+        private final double alpha;
+        private final double gainFloor;
+        private final boolean enabled;
+        private float hpPrevIn, hpPrevOut;
+        private final float[] inBuffer = new float[FRAME];
+        private int inFilled;
+        private final float[] overlap = new float[FRAME];
+        private final double[] noisePsd = new double[FRAME / 2 + 1];
+        private final double[] smoothedGain = new double[FRAME / 2 + 1];
+        private double gain = 1.0;
+        private boolean noiseInit;
+
+        CleanupProcessor(String strength) {
+            enabled = !"off".equals(strength);
+            if ("medium".equals(strength)) {
+                alpha = 1.6; gainFloor = 0.18;
+            } else {
+                alpha = 2.6; gainFloor = 0.07;
+            }
+            for (int i = 0; i < smoothedGain.length; i++) {
+                smoothedGain[i] = 1.0;
+            }
+        }
+        float[] process(float[] samples) {
+            if (!enabled) return samples;
+            List<Float> out = new ArrayList<Float>();
+            for (float sample : samples) {
+                // One-pole high-pass around 110 Hz at 16 kHz.
+                float hp = 0.957f * (hpPrevOut + sample - hpPrevIn);
+                hpPrevIn = sample;
+                hpPrevOut = hp;
+                inBuffer[inFilled++] = hp;
+                if (inFilled == FRAME) {
+                    float[] frameOut = processFrame(inBuffer);
+                    for (int i = 0; i < HOP; i++) out.add(frameOut[i]);
+                    System.arraycopy(inBuffer, HOP, inBuffer, 0,
+                        FRAME - HOP);
+                    inFilled = FRAME - HOP;
+                }
+            }
+            float[] result = new float[out.size()];
+            for (int i = 0; i < out.size(); i++) result[i] = out.get(i);
+            return applyGain(result);
+        }
+        float[] flush() {
+            if (!enabled) return new float[0];
+            float[] frameOut = processFrame(inBuffer);
+            float[] result = new float[HOP];
+            System.arraycopy(frameOut, 0, result, 0, HOP);
+            return applyGain(result);
+        }
+        private float[] applyGain(float[] samples) {
+            if (samples.length == 0) return samples;
+            double sum = 0;
+            for (float s : samples) sum += s * s;
+            double rms = Math.sqrt(sum / samples.length);
+            if (rms > 0.004) {
+                double target = 0.22 / rms;
+                target = Math.max(0.5, Math.min(4.0, target));
+                gain += (target - gain) * 0.08;
+            }
+            float[] out = new float[samples.length];
+            for (int i = 0; i < samples.length; i++) {
+                double v = samples[i] * gain;
+                // Soft limiter.
+                v = Math.tanh(v * 1.4) / Math.tanh(1.4);
+                out[i] = (float) Math.max(-0.98, Math.min(0.98, v));
+            }
+            return out;
+        }
+        private float[] processFrame(float[] frame) {
+            double[] re = new double[FRAME];
+            double[] im = new double[FRAME];
+            double energy = 0;
+            for (int i = 0; i < FRAME; i++) {
+                double window = 0.5 - 0.5 * Math.cos(
+                    2 * Math.PI * i / (FRAME - 1));
+                re[i] = frame[i] * window;
+                energy += frame[i] * frame[i];
+            }
+            fft(re, im, false);
+            double frameRms = Math.sqrt(energy / FRAME);
+            for (int bin = 0; bin <= FRAME / 2; bin++) {
+                double power = re[bin] * re[bin] + im[bin] * im[bin];
+                if (!noiseInit) {
+                    noisePsd[bin] = power;
+                } else if (frameRms < 0.02) {
+                    // Quiet moment: learn the room.
+                    noisePsd[bin] = noisePsd[bin] * 0.92 + power * 0.08;
+                } else {
+                    // Slow minimum tracking during speech.
+                    noisePsd[bin] = Math.min(noisePsd[bin] * 1.002,
+                        noisePsd[bin] * 0.995 + power * 0.005);
+                }
+                double gainBin;
+                if (power <= 0) {
+                    gainBin = gainFloor;
+                } else {
+                    gainBin = Math.max(gainFloor,
+                        1.0 - alpha * noisePsd[bin] / power);
+                }
+                // Voice band presence lift (300 Hz - 3.4 kHz at
+                // 16 kHz, bins 10..109), cut rumble and hiss ends.
+                if (bin < 4) gainBin *= 0.25;
+                else if (bin >= 10 && bin <= 109) {
+                    gainBin = Math.min(1.35, gainBin * 1.18);
+                } else if (bin > 180) gainBin *= 0.55;
+                smoothedGain[bin] += (gainBin - smoothedGain[bin]) * 0.45;
+                double g = smoothedGain[bin];
+                re[bin] *= g; im[bin] *= g;
+                if (bin > 0 && bin < FRAME / 2) {
+                    re[FRAME - bin] *= g;
+                    im[FRAME - bin] *= g;
+                }
+            }
+            noiseInit = true;
+            fft(re, im, true);
+            float[] out = new float[FRAME];
+            for (int i = 0; i < FRAME; i++) {
+                double window = 0.5 - 0.5 * Math.cos(
+                    2 * Math.PI * i / (FRAME - 1));
+                out[i] = (float) (re[i] * window + overlap[i]);
+            }
+            System.arraycopy(out, HOP, overlap, 0, FRAME - HOP);
+            for (int i = FRAME - HOP; i < FRAME; i++) overlap[i] = 0;
+            // Hann overlap-add at 50% sums to 1; scale is right.
+            float[] hop = new float[FRAME];
+            System.arraycopy(out, 0, hop, 0, FRAME);
+            return hop;
+        }
+        private static void fft(double[] re, double[] im, boolean inverse) {
+            int n = re.length;
+            for (int i = 1, j = 0; i < n; i++) {
+                int bit = n >> 1;
+                for (; (j & bit) != 0; bit >>= 1) j ^= bit;
+                j ^= bit;
+                if (i < j) {
+                    double t = re[i]; re[i] = re[j]; re[j] = t;
+                    t = im[i]; im[i] = im[j]; im[j] = t;
+                }
+            }
+            for (int len = 2; len <= n; len <<= 1) {
+                double angle = 2 * Math.PI / len * (inverse ? 1 : -1);
+                double wRe = Math.cos(angle), wIm = Math.sin(angle);
+                for (int i = 0; i < n; i += len) {
+                    double curRe = 1, curIm = 0;
+                    for (int j = 0; j < len / 2; j++) {
+                        int a = i + j, b = i + j + len / 2;
+                        double tRe = re[b] * curRe - im[b] * curIm;
+                        double tIm = re[b] * curIm + im[b] * curRe;
+                        re[b] = re[a] - tRe;
+                        im[b] = im[a] - tIm;
+                        re[a] += tRe;
+                        im[a] += tIm;
+                        double nextRe = curRe * wRe - curIm * wIm;
+                        curIm = curRe * wIm + curIm * wRe;
+                        curRe = nextRe;
+                    }
+                }
+            }
+            if (inverse) {
+                for (int i = 0; i < n; i++) {
+                    re[i] /= n;
+                    im[i] /= n;
+                }
+            }
+        }
+    }
+}

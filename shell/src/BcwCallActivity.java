@@ -1,0 +1,666 @@
+package __PACKAGE__;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.telecom.Call;
+import android.telecom.TelecomManager;
+import android.telecom.VideoProfile;
+import android.view.View;
+import android.view.WindowManager;
+import android.view.accessibility.AccessibilityEvent;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import java.util.List;
+
+/**
+ * BCW Phone incoming-call and in-call screen. Swipe order is the
+ * owner's settled order: Incoming call SIM, name, country, number,
+ * last call (full screen only), Decline, Message, Answer. In call:
+ * identity, call time (speaks once when focus lands on it, never
+ * every second), Speaker Mute Keypad / Hold Add call Record rows
+ * of three, Merge Swap End when there are two calls, Manage calls
+ * for three or more.
+ */
+public class BcwCallActivity extends Activity {
+    private static BcwCallActivity instance;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private TextView timerView;
+    private long connectedAt;
+    private String signature = "";
+    private boolean showingQuickReplies;
+    private boolean showingKeypad;
+    private boolean showingAddCall;
+    private boolean showingManage;
+    private final Runnable timerTick = new Runnable() {
+        public void run() {
+            if (timerView != null && connectedAt > 0) {
+                long seconds =
+                    (System.currentTimeMillis() - connectedAt) / 1000;
+                timerView.setText(BcwPhone.clockText(seconds));
+            }
+            handler.postDelayed(this, 1000);
+        }
+    };
+
+    public static void refresh() {
+        if (instance != null) {
+            instance.handler.post(new Runnable() {
+                public void run() { instance.rebuildIfChanged(); }
+            });
+        }
+    }
+
+    @Override protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        instance = this;
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+            | WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+            | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            | WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD);
+        handleAction(getIntent());
+        rebuild();
+        handler.post(timerTick);
+    }
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleAction(intent);
+        signature = "";
+        rebuild();
+    }
+    @Override protected void onDestroy() {
+        handler.removeCallbacks(timerTick);
+        if (instance == this) instance = null;
+        super.onDestroy();
+    }
+    @Override public void onBackPressed() {
+        if (showingQuickReplies || showingKeypad || showingAddCall
+                || showingManage) {
+            showingQuickReplies = false;
+            showingKeypad = false;
+            showingAddCall = false;
+            showingManage = false;
+            if (BcwCallService.instance != null) {
+                BcwCallService.instance.setQuickReplyOpen(false);
+            }
+            signature = "";
+            rebuild();
+            return;
+        }
+        // Back does not end the call; it leaves the call screen.
+        moveTaskToBack(true);
+    }
+    private void handleAction(Intent intent) {
+        if (intent == null || intent.getAction() == null) return;
+        String action = intent.getAction();
+        Call ringing = BcwCallService.ringingCall();
+        if (ringing == null) return;
+        if (action.endsWith("CALL_answer")) {
+            answer(ringing);
+        } else if (action.endsWith("CALL_decline")) {
+            decline(ringing);
+        } else if (action.endsWith("CALL_message")) {
+            showingQuickReplies = true;
+        }
+    }
+    private void answer(Call call) {
+        try {
+            call.answer(VideoProfile.STATE_AUDIO_ONLY);
+        } catch (Exception ignored) {}
+        signature = "";
+        rebuild();
+    }
+    private void decline(Call call) {
+        try { call.reject(false, null); } catch (Exception ignored) {}
+        signature = "";
+        rebuild();
+    }
+
+    private String currentSignature() {
+        StringBuilder sb = new StringBuilder();
+        for (Call c : BcwCallService.calls) {
+            sb.append(BcwCallService.numberOf(c)).append(':')
+                .append(c.getState()).append(';');
+        }
+        sb.append(showingQuickReplies).append(showingKeypad)
+            .append(showingAddCall).append(showingManage);
+        BcwCallService service = BcwCallService.instance;
+        if (service != null) {
+            sb.append(service.isSpeakerOn()).append(service.isMuted())
+                .append(service.isRecording());
+        }
+        return sb.toString();
+    }
+    private void rebuildIfChanged() {
+        if (!currentSignature().equals(signature)) rebuild();
+        if (BcwCallService.calls.isEmpty()) finish();
+    }
+
+    private void rebuild() {
+        signature = currentSignature();
+        List<Call> calls = BcwCallService.calls;
+        if (calls.isEmpty()) {
+            finish();
+            return;
+        }
+        Call ringing = BcwCallService.ringingCall();
+        if (ringing != null && showingQuickReplies) {
+            buildQuickReplies(ringing);
+        } else if (ringing != null) {
+            buildIncoming(ringing);
+        } else if (showingKeypad) {
+            buildKeypad();
+        } else if (showingAddCall) {
+            buildAddCall();
+        } else if (showingManage) {
+            buildManageCalls();
+        } else {
+            buildInCall();
+        }
+    }
+
+    // ---------- view helpers ----------
+    private LinearLayout rootLayout() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(20);
+        root.setPadding(pad, pad, pad, pad);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(root);
+        setContentView(scroll);
+        return root;
+    }
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+    private TextView line(LinearLayout root, String text, int size,
+            boolean heading) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextSize(size);
+        tv.setFocusable(true);
+        tv.setImportantForAccessibility(
+            View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        if (heading && android.os.Build.VERSION.SDK_INT >= 28) {
+            tv.setAccessibilityHeading(true);
+        }
+        duckOnAccessibilityFocus(tv);
+        root.addView(tv, new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT));
+        return tv;
+    }
+    private Button button(LinearLayout parent, String label,
+            final Runnable action) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setContentDescription(label);
+        b.setTextSize(18);
+        b.setMinHeight(dp(64));
+        b.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { action.run(); }
+        });
+        duckOnAccessibilityFocus(b);
+        parent.addView(b, new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT));
+        return b;
+    }
+    private LinearLayout row(LinearLayout root) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        root.addView(row, new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT));
+        return row;
+    }
+    private Button rowButton(LinearLayout row, String label,
+            final Runnable action) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setContentDescription(label);
+        b.setTextSize(17);
+        b.setMinHeight(dp(72));
+        b.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { action.run(); }
+        });
+        duckOnAccessibilityFocus(b);
+        row.addView(b, new LinearLayout.LayoutParams(0,
+            LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        return b;
+    }
+    /** Ringtone goes quiet while TalkBack speaks on this screen. */
+    private void duckOnAccessibilityFocus(View view) {
+        view.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override public boolean performAccessibilityAction(View host,
+                    int action, Bundle args) {
+                boolean result =
+                    super.performAccessibilityAction(host, action, args);
+                if (action == android.view.accessibility
+                        .AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS
+                        && BcwCallService.instance != null
+                        && !BcwCallService.instance.isQuickReplyOpen()) {
+                    BcwCallService.instance.duckRing(true);
+                    handler.postDelayed(new Runnable() {
+                        public void run() {
+                            if (BcwCallService.instance != null
+                                    && !BcwCallService.instance
+                                        .isQuickReplyOpen()) {
+                                BcwCallService.instance.duckRing(false);
+                            }
+                        }
+                    }, 2500);
+                }
+                return result;
+            }
+        });
+    }
+    private void focusFirst(View view) {
+        view.requestFocus();
+        view.sendAccessibilityEvent(
+            AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED);
+    }
+
+    // ---------- incoming ----------
+    private void buildIncoming(final Call call) {
+        LinearLayout root = rootLayout();
+        String number = BcwCallService.numberOf(call);
+        String name = BcwPhone.contactNameFor(this, number);
+        int slot = BcwCallService.slotOf(this, call);
+        TextView heading = line(root,
+            "Incoming call" + (slot > 0 ? " SIM " + slot : ""), 24, true);
+        line(root, BcwPhone.identity(this, name, number), 22, false);
+        // Previous call from this caller, full screen only.
+        long last = lastCallFrom(number);
+        if (last > 0) {
+            line(root, "Last call: " + BcwPhone.dateTime(last), 17, false);
+        }
+        LinearLayout buttons = row(root);
+        Button decline = rowButton(buttons, "Decline", new Runnable() {
+            public void run() { decline(call); }
+        });
+        decline.setTextColor(Color.RED);
+        rowButton(buttons, "Message", new Runnable() {
+            public void run() {
+                showingQuickReplies = true;
+                if (BcwCallService.instance != null) {
+                    BcwCallService.instance.setQuickReplyOpen(true);
+                }
+                signature = "";
+                rebuild();
+            }
+        });
+        Button answer = rowButton(buttons, "Answer", new Runnable() {
+            public void run() { answer(call); }
+        });
+        answer.setTextColor(Color.rgb(0, 130, 0));
+        focusFirst(heading);
+    }
+    private long lastCallFrom(String number) {
+        long latest = 0;
+        long now = System.currentTimeMillis();
+        for (BcwPhone.CallRow r : BcwPhone.callLog(this, 500)) {
+            if (BcwPhone.sameNumber(r.number, number)
+                    && r.date < now - 60000 && r.date > latest) {
+                latest = r.date;
+            }
+        }
+        return latest;
+    }
+    private void buildQuickReplies(final Call call) {
+        if (BcwCallService.instance != null) {
+            BcwCallService.instance.setQuickReplyOpen(true);
+        }
+        LinearLayout root = rootLayout();
+        String number = BcwCallService.numberOf(call);
+        TextView heading = line(root, "Reply by message", 22, true);
+        line(root, BcwPhone.identity(this,
+            BcwPhone.contactNameFor(this, number), number), 18, false);
+        for (int i = 0; i < 3; i++) {
+            final String reply = BcwPhone.quickReply(this, i);
+            button(root, reply, new Runnable() {
+                public void run() {
+                    int slot = BcwCallService.slotOf(
+                        BcwCallActivity.this, call);
+                    boolean sent = BcwPhone.sendSms(
+                        BcwCallActivity.this,
+                        BcwCallService.numberOf(call), reply, slot);
+                    if (!sent) {
+                        BcwCallService.notifyPlain(BcwCallActivity.this,
+                            "Message not sent",
+                            "The quick reply was not sent. Check "
+                                + "balance and signal.");
+                    }
+                    showingQuickReplies = false;
+                    if (BcwCallService.instance != null) {
+                        BcwCallService.instance.setQuickReplyOpen(false);
+                    }
+                    decline(call);
+                }
+            });
+        }
+        button(root, "Back to incoming call", new Runnable() {
+            public void run() {
+                showingQuickReplies = false;
+                if (BcwCallService.instance != null) {
+                    BcwCallService.instance.setQuickReplyOpen(false);
+                }
+                signature = "";
+                rebuild();
+            }
+        });
+        focusFirst(heading);
+    }
+
+    // ---------- in call ----------
+    private void buildInCall() {
+        final List<Call> calls = BcwCallService.calls;
+        final Call call = BcwCallService.primaryCall();
+        if (call == null) { finish(); return; }
+        LinearLayout root = rootLayout();
+        String number = BcwCallService.numberOf(call);
+        String name = BcwPhone.contactNameFor(this, number);
+        TextView heading = line(root,
+            BcwPhone.identity(this, name, number), 22, true);
+        if (call.getDetails().getConnectTimeMillis() > 0) {
+            connectedAt = call.getDetails().getConnectTimeMillis();
+        } else if (connectedAt == 0) {
+            connectedAt = System.currentTimeMillis();
+        }
+        timerView = line(root, BcwPhone.clockText(
+            Math.max(0, (System.currentTimeMillis() - connectedAt) / 1000)),
+            18, false);
+        // Call time speaks once when focus lands on it; the digits
+        // keep changing silently, never announcing every second.
+        timerView.setAccessibilityDelegate(
+            new View.AccessibilityDelegate() {
+                @Override public boolean performAccessibilityAction(
+                        View host, int action, Bundle args) {
+                    boolean result = super.performAccessibilityAction(
+                        host, action, args);
+                    if (action == android.view.accessibility
+                            .AccessibilityNodeInfo
+                            .ACTION_ACCESSIBILITY_FOCUS) {
+                        long seconds = Math.max(0,
+                            (System.currentTimeMillis() - connectedAt)
+                                / 1000);
+                        host.setContentDescription("Call time "
+                            + BcwPhone.durationText(seconds));
+                    }
+                    return result;
+                }
+            });
+        if (calls.size() > 1) {
+            for (Call c : calls) {
+                String n = BcwCallService.numberOf(c);
+                line(root, BcwPhone.identity(this,
+                        BcwPhone.contactNameFor(this, n), n)
+                    + ", " + stateText(c.getState()), 16, false);
+            }
+        }
+        final BcwCallService service = BcwCallService.instance;
+        LinearLayout row1 = row(root);
+        rowButton(row1, service != null && service.isSpeakerOn()
+                ? "Speaker on" : "Speaker", new Runnable() {
+            public void run() {
+                if (service != null) {
+                    service.setSpeaker(!service.isSpeakerOn());
+                }
+                signature = "";
+                rebuild();
+            }
+        });
+        rowButton(row1, service != null && service.isMuted()
+                ? "Mute on" : "Mute", new Runnable() {
+            public void run() {
+                if (service != null) {
+                    service.setMutedCall(!service.isMuted());
+                }
+                signature = "";
+                rebuild();
+            }
+        });
+        rowButton(row1, "Keypad", new Runnable() {
+            public void run() {
+                showingKeypad = true;
+                signature = "";
+                rebuild();
+            }
+        });
+        final boolean held = call.getState() == Call.STATE_HOLDING;
+        LinearLayout row2 = row(root);
+        rowButton(row2, held ? "Unhold" : "Hold", new Runnable() {
+            public void run() {
+                try {
+                    if (held) call.unhold(); else call.hold();
+                } catch (Exception ignored) {}
+                signature = "";
+                rebuild();
+            }
+        });
+        rowButton(row2, "Add call", new Runnable() {
+            public void run() {
+                showingAddCall = true;
+                signature = "";
+                rebuild();
+            }
+        });
+        rowButton(row2, service != null && service.isRecording()
+                ? "Stop recording" : "Record", new Runnable() {
+            public void run() {
+                if (service != null) service.toggleRecording();
+                signature = "";
+                rebuild();
+            }
+        });
+        if (calls.size() >= 3) {
+            button(root, "Manage calls", new Runnable() {
+                public void run() {
+                    showingManage = true;
+                    signature = "";
+                    rebuild();
+                }
+            });
+        }
+        if (calls.size() > 1) {
+            LinearLayout row3 = row(root);
+            rowButton(row3, "Merge calls", new Runnable() {
+                public void run() { mergeCalls(); }
+            });
+            rowButton(row3, "Swap calls", new Runnable() {
+                public void run() { swapCalls(); }
+            });
+            Button end = rowButton(row3, "End call", new Runnable() {
+                public void run() { endCall(call); }
+            });
+            end.setTextColor(Color.RED);
+        } else {
+            Button end = button(root, "End call", new Runnable() {
+                public void run() { endCall(call); }
+            });
+            end.setTextColor(Color.RED);
+        }
+        focusFirst(heading);
+    }
+    private String stateText(int state) {
+        switch (state) {
+            case Call.STATE_ACTIVE: return "active";
+            case Call.STATE_HOLDING: return "on hold";
+            case Call.STATE_DIALING: return "dialling";
+            case Call.STATE_RINGING: return "ringing";
+            case Call.STATE_CONNECTING: return "connecting";
+            default: return "call";
+        }
+    }
+    private void endCall(Call call) {
+        try { call.disconnect(); } catch (Exception ignored) {}
+        signature = "";
+        rebuild();
+    }
+    private void mergeCalls() {
+        List<Call> calls = BcwCallService.calls;
+        try {
+            Call active = null;
+            for (Call c : calls) {
+                if (c.getState() == Call.STATE_ACTIVE) active = c;
+            }
+            if (active == null && !calls.isEmpty()) active = calls.get(0);
+            for (Call c : calls) {
+                if (c != active) {
+                    active.conference(c);
+                    break;
+                }
+            }
+        } catch (Exception ignored) {}
+        signature = "";
+        rebuild();
+    }
+    private void swapCalls() {
+        List<Call> calls = BcwCallService.calls;
+        if (calls.size() >= 3) {
+            showingManage = true;
+            signature = "";
+            rebuild();
+            return;
+        }
+        try {
+            for (Call c : calls) {
+                if (c.getState() == Call.STATE_ACTIVE) c.hold();
+                else if (c.getState() == Call.STATE_HOLDING) c.unhold();
+            }
+        } catch (Exception ignored) {}
+        signature = "";
+        rebuild();
+    }
+    private void buildManageCalls() {
+        LinearLayout root = rootLayout();
+        TextView heading = line(root, "Manage calls", 22, true);
+        line(root, "Tap a call to end it. With Swap, tap a call "
+            + "here to make it active.", 16, false);
+        for (final Call c : BcwCallService.calls) {
+            String number = BcwCallService.numberOf(c);
+            String label = BcwPhone.identity(this,
+                    BcwPhone.contactNameFor(this, number), number)
+                + ", " + stateText(c.getState());
+            button(root, label + ". Tap to end this call",
+                new Runnable() {
+                    public void run() { endCall(c); }
+                });
+            if (c.getState() == Call.STATE_HOLDING) {
+                button(root, "Make active: " + label, new Runnable() {
+                    public void run() {
+                        try {
+                            for (Call other : BcwCallService.calls) {
+                                if (other != c && other.getState()
+                                        == Call.STATE_ACTIVE) {
+                                    other.hold();
+                                }
+                            }
+                            c.unhold();
+                        } catch (Exception ignored) {}
+                        showingManage = false;
+                        signature = "";
+                        rebuild();
+                    }
+                });
+            }
+        }
+        button(root, "Back to call", new Runnable() {
+            public void run() {
+                showingManage = false;
+                signature = "";
+                rebuild();
+            }
+        });
+        focusFirst(heading);
+    }
+    private void buildKeypad() {
+        LinearLayout root = rootLayout();
+        TextView heading = line(root, "Keypad", 22, true);
+        final Call call = BcwCallService.primaryCall();
+        String[] keys = {"1","2","3","4","5","6","7","8","9","*","0","#"};
+        for (int r = 0; r < 4; r++) {
+            LinearLayout line = row(root);
+            for (int col = 0; col < 3; col++) {
+                final String key = keys[r * 3 + col];
+                rowButton(line, key, new Runnable() {
+                    public void run() {
+                        if (call != null) {
+                            try {
+                                call.playDtmfTone(key.charAt(0));
+                                handler.postDelayed(new Runnable() {
+                                    public void run() {
+                                        try { call.stopDtmfTone(); }
+                                        catch (Exception ignored) {}
+                                    }
+                                }, 200);
+                            } catch (Exception ignored) {}
+                        }
+                    }
+                });
+            }
+        }
+        button(root, "Close keypad", new Runnable() {
+            public void run() {
+                showingKeypad = false;
+                signature = "";
+                rebuild();
+            }
+        });
+        focusFirst(heading);
+    }
+    private void buildAddCall() {
+        LinearLayout root = rootLayout();
+        TextView heading = line(root, "Add call", 22, true);
+        final EditText number = new EditText(this);
+        number.setHint("Phone number");
+        number.setContentDescription("Phone number");
+        number.setInputType(android.text.InputType.TYPE_CLASS_PHONE);
+        number.setTextSize(20);
+        root.addView(number, new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT));
+        String[] keys = {"1","2","3","4","5","6","7","8","9","*","0","#"};
+        for (int r = 0; r < 4; r++) {
+            LinearLayout line = row(root);
+            for (int col = 0; col < 3; col++) {
+                final String key = keys[r * 3 + col];
+                rowButton(line, key, new Runnable() {
+                    public void run() { number.append(key); }
+                });
+            }
+        }
+        // Call button below 0 (owner order).
+        button(root, "Call", new Runnable() {
+            public void run() {
+                String num = number.getText().toString().trim();
+                if (num.isEmpty()) return;
+                try {
+                    TelecomManager tm = (TelecomManager)
+                        getSystemService(TELECOM_SERVICE);
+                    tm.placeCall(Uri.parse("tel:" + Uri.encode(num)),
+                        new Bundle());
+                } catch (Exception ignored) {}
+                showingAddCall = false;
+                signature = "";
+                rebuild();
+            }
+        });
+        button(root, "Back to call", new Runnable() {
+            public void run() {
+                showingAddCall = false;
+                signature = "";
+                rebuild();
+            }
+        });
+        focusFirst(heading);
+    }
+}

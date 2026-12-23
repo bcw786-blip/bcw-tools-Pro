@@ -1845,11 +1845,9 @@ public final class PublicScreens {
         }
 
         final int communityEnd = screen.childCount();
+        // Language and Dark mode live in Settings only
+        // (owner order 2026-12-23); Home keeps no duplicates.
         final int languageStart = screen.childCount();
-        Lang.addButton(screen, new Ui.Factory() {
-            public Ui.Screen create() { return home(act, offline); }
-        });
-
         final int languageEnd = screen.childCount();
         final int videosStart = screen.childCount();
         final boolean videosHidden =
@@ -1959,12 +1957,6 @@ public final class PublicScreens {
         screen.button(Lang.t(act, "whatsNew"), new Ui.Action() {
             public void run() { Changelog.open(act); }
         });
-        String name = ApiClient.pref(act, "bcw_user_name");
-        String email = ApiClient.pref(act, "bcw_user_email");
-        if (!name.isEmpty() || !email.isEmpty()) {
-            screen.line(Lang.t(act, "loggedInAs") + ": " + name
-                + (email.isEmpty() ? "" : ", " + email));
-        }
         if (InterfaceConfig.showHomeHints(act)) {
             screen.hint(Lang.t(act, "accountHint"));
         }

@@ -1,7 +1,12 @@
 var __defProp = Object.defineProperty;
 var __getOwnPropNames = Object.getOwnPropertyNames;
-var __esm = (fn, res) => function __init() {
-  return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
+var __esm = (fn, res, err) => function __init() {
+  if (err) throw err[0];
+  try {
+    return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
+  } catch (e) {
+    throw err = [e], e;
+  }
 };
 var __export = (target, all2) => {
   for (var name in all2)
@@ -413,6 +418,37 @@ function normalizeWhatsapp(value) {
   if (!digits) return "";
   return (raw.startsWith("+") || raw.startsWith("00") ? "+" : "") + digits.replace(/^00/, "");
 }
+function correctWhatsapp(value, countryCode = "") {
+  const raw = String(value ?? "").trim();
+  let digits = raw.replace(/\D/g, "");
+  const dial = DIAL_BY_COUNTRY[String(countryCode || "").toUpperCase()] || "";
+  const bad2 = (warning) => ({ number: "", digits: "", valid: false, warning });
+  if (!digits) return bad2("WhatsApp number is empty.");
+  if (raw.startsWith("+") || digits.startsWith("00")) {
+    digits = digits.replace(/^00/, "");
+    if (dial && digits.startsWith(dial + "0")) digits = dial + digits.slice(dial.length + 1);
+    if (digits.length < 10 || digits.length > 15) return bad2("WhatsApp number length looks wrong: +" + digits + ". Check it before opening WhatsApp.");
+    return { number: "+" + digits, digits, valid: true, warning: "" };
+  }
+  if (dial && digits.startsWith(dial) && digits.length >= dial.length + 9 && digits.length <= dial.length + 11) {
+    let d = digits;
+    if (d.startsWith(dial + "0")) d = dial + d.slice(dial.length + 1);
+    return { number: "+" + d, digits: d, valid: true, warning: "" };
+  }
+  if (digits.startsWith("0")) {
+    if (!dial) return bad2("WhatsApp number starts with 0 but the member country is not known, so the country code cannot be added safely.");
+    const sub = digits.slice(1);
+    if (sub.length < 9 || sub.length > 11) return bad2("WhatsApp number length looks wrong: " + raw + ". Check it before opening WhatsApp.");
+    const d = dial + sub;
+    return { number: "+" + d, digits: d, valid: true, warning: "" };
+  }
+  if (dial && digits.length >= 9 && digits.length <= 11) {
+    const d = dial + digits;
+    return { number: "+" + d, digits: d, valid: true, warning: "" };
+  }
+  if (digits.length >= 11 && digits.length <= 15) return { number: "+" + digits, digits, valid: true, warning: "" };
+  return bad2("WhatsApp number looks incomplete or ambiguous: " + raw + ". Check it before opening WhatsApp.");
+}
 function isValidWhatsapp(whatsapp) {
   const digits = whatsapp.replace(/\D/g, "");
   return digits.length >= 10 && digits.length <= 15;
@@ -473,8 +509,8 @@ function toBase64Url(bytes) {
   return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 function fromBase64Url(str) {
-  const b64 = str.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - str.length % 4) % 4);
-  const bin = atob(b64);
+  const b642 = str.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - str.length % 4) % 4);
+  const bin = atob(b642);
   return Uint8Array.from(bin, (c) => c.charCodeAt(0));
 }
 function randomToken(bytes = 32) {
@@ -606,7 +642,7 @@ function gpsFields(body) {
     gpsLng: ok2 ? Math.round(lng * 100) / 100 : null
   };
 }
-var ApiError, enc, PBKDF2_ITERATIONS;
+var ApiError, DIAL_BY_COUNTRY, enc, PBKDF2_ITERATIONS;
 var init_util = __esm({
   "src/util.js"() {
     init_country();
@@ -618,6 +654,7 @@ var init_util = __esm({
         this.extra = extra;
       }
     };
+    DIAL_BY_COUNTRY = { PK: "92", IN: "91", BD: "880", AF: "93", NP: "977", LK: "94", AE: "971", SA: "966", QA: "974", KW: "965", OM: "968", BH: "973", GB: "44", US: "1", CA: "1" };
     enc = new TextEncoder();
     PBKDF2_ITERATIONS = 1e5;
   }
@@ -1676,12 +1713,18 @@ var init_db = __esm({
       // the enforcement point; there is no server action to gate.
       "tool:media-player",
       "tool:package-installer",
-      "share-open-with"
+      "share-open-with",
+      // BCW Phone + Help Centre (owner order 2026-12-23): new
+      // bundle, Off / Coming soon ordinary, tester default On.
+      "tool:bcw-phone",
+      "tool:help-centre"
     ];
     NEW_BUNDLE_FEATURE_KEYS = [
       "tool:media-player",
       "tool:package-installer",
-      "share-open-with"
+      "share-open-with",
+      "tool:bcw-phone",
+      "tool:help-centre"
     ];
     SPLIT_FEATURE_KEYS = [
       "chat-files-public",
@@ -1722,398 +1765,221 @@ var init_db = __esm({
 });
 
 // src/email.js
-function bytesToBase64(bytes) {
-  let binary = "";
-  for (const b of bytes) binary += String.fromCharCode(b);
-  return btoa(binary);
-}
-function base64ToBytes(base64) {
-  const binary = atob(base64);
-  return Uint8Array.from(binary, (c) => c.charCodeAt(0));
-}
 async function encryptionKey(env) {
-  if (!env.CODE_PEPPER) {
-    throw new ApiError(
-      503,
-      "email_key_storage_not_configured",
-      "Email key storage is not configured on the server yet."
-    );
-  }
-  const material = await crypto.subtle.importKey(
-    "raw",
-    encoder.encode(String(env.CODE_PEPPER)),
-    "HKDF",
-    false,
-    ["deriveKey"]
-  );
-  return crypto.subtle.deriveKey(
-    {
-      name: "HKDF",
-      hash: "SHA-256",
-      salt: encoder.encode("bcw-tools-pro"),
-      info: encoder.encode("brevo-api-key-encryption-v1")
-    },
-    material,
-    { name: "AES-GCM", length: 256 },
-    false,
-    ["encrypt", "decrypt"]
-  );
+  if (!env.CODE_PEPPER) throw new ApiError(503, "email_key_storage_not_configured", "Email key storage is not configured on the server yet.");
+  const material = await crypto.subtle.importKey("raw", encoder.encode(String(env.CODE_PEPPER)), "HKDF", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt: encoder.encode("bcw-tools-pro"), info: encoder.encode("email-secret-encryption-v2") }, material, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
 }
-async function saveBrevoApiKey(env, apiKey) {
-  const key = String(apiKey || "").trim();
-  if (!/^xkeysib-[A-Za-z0-9_-]{16,}$/.test(key)) {
-    throw new ApiError(
-      400,
-      "brevo_key_invalid",
-      "That does not look like a Brevo API key. Paste the full key from Brevo and try again."
-    );
-  }
+async function saveSecret(env, setting, value) {
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const ciphertext = await crypto.subtle.encrypt(
-    { name: "AES-GCM", iv },
-    await encryptionKey(env),
-    encoder.encode(key)
-  );
-  await setSetting(env, BREVO_KEY_SETTING, JSON.stringify({
-    v: 1,
-    alg: "AES-GCM",
-    iv: bytesToBase64(iv),
-    data: bytesToBase64(new Uint8Array(ciphertext))
-  }));
-  return emailStatus(env);
+  const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await encryptionKey(env), encoder.encode(value));
+  await setSetting(env, setting, JSON.stringify({ v: 2, alg: "AES-GCM", iv: b64(iv), data: b64(new Uint8Array(data)) }));
 }
-async function storedBrevoApiKey(env) {
-  const raw = await getSetting(env, BREVO_KEY_SETTING, null);
+async function readSecret(env, setting) {
+  const raw = await getSetting(env, setting, null).catch(() => null);
   if (!raw) return "";
   try {
-    const stored = JSON.parse(raw);
-    const plaintext = await crypto.subtle.decrypt(
-      { name: "AES-GCM", iv: base64ToBytes(stored.iv) },
-      await encryptionKey(env),
-      base64ToBytes(stored.data)
-    );
-    return decoder.decode(plaintext);
+    const s = JSON.parse(raw);
+    return decoder.decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(s.iv) }, await encryptionKey(env), unb64(s.data)));
   } catch {
-    console.error("brevo_key_decrypt_failed");
+    console.error("email_secret_decrypt_failed");
     return "";
   }
 }
-async function resolveBrevoApiKey(env) {
-  const stored = await storedBrevoApiKey(env).catch(() => "");
-  if (stored) return { key: stored, source: "admin_app" };
-  if (env.BREVO_API_KEY) return { key: env.BREVO_API_KEY, source: "worker_secret" };
-  return { key: "", source: "" };
+async function saveGmailAppPassword(env, value) {
+  const key = String(value || "").replace(/\s+/g, "");
+  if (!/^[A-Za-z0-9]{16}$/.test(key)) throw new ApiError(400, "gmail_app_password_invalid", "That does not look like a Gmail App Password. It is 16 letters. Create it at https://myaccount.google.com/apppasswords and paste it here.");
+  await saveSecret(env, GMAIL_KEY_SETTING, key);
+  return emailStatus(env);
+}
+async function saveEmailProvider(env, provider) {
+  const id = String(provider || "").trim().toLowerCase();
+  const found = EMAIL_PROVIDERS.find((p) => p.id === id);
+  if (!found) throw new ApiError(400, "email_provider_invalid", "Choose a known email provider.");
+  if (!found.available) throw new ApiError(400, "email_provider_unavailable", found.label + " is not available yet. Gmail is the working choice now.");
+  await setSetting(env, PROVIDER_SETTING, id);
+  return emailStatus(env);
 }
 async function senderEmail(env) {
-  const saved = await getSetting(env, SENDER_SETTING, null).catch(() => null);
-  return String(saved || env.BREVO_SENDER_EMAIL || env.ADMIN_EMAIL || "").trim().toLowerCase();
+  const saved = await getSetting(env, SENDER_SETTING, null).catch(() => null) || await getSetting(env, "brevo_sender_email", null).catch(() => null);
+  return String(saved || env.ADMIN_EMAIL || "bcw786@gmail.com").trim().toLowerCase();
 }
 async function saveSenderEmail(env, email) {
   const value = String(email || "").trim().toLowerCase();
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) {
-    throw new ApiError(
-      400,
-      "sender_email_invalid",
-      "Enter a valid sender email address."
-    );
-  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) throw new ApiError(400, "sender_email_invalid", "Enter a valid sender email address.");
   await setSetting(env, SENDER_SETTING, value);
   return emailStatus(env);
 }
+async function saveSenderName(env, name) {
+  const value = String(name || "").trim().slice(0, 60) || "BCW Tools Pro";
+  await setSetting(env, SENDER_NAME_SETTING, value);
+  return emailStatus(env);
+}
 async function emailStatus(env) {
-  const { key, source } = await resolveBrevoApiKey(env);
+  const provider = String(await getSetting(env, PROVIDER_SETTING, "gmail").catch(() => "gmail") || "gmail");
+  const key = provider === "gmail" ? await readSecret(env, GMAIL_KEY_SETTING) : "";
+  const senderName = String(await getSetting(env, SENDER_NAME_SETTING, "BCW Tools Pro").catch(() => "BCW Tools Pro") || "BCW Tools Pro");
+  const autoPasswordHelp = String(await getSetting(env, "email_auto_password_help", "1").catch(() => "1")) !== "0";
+  const whatsappButton = String(await getSetting(env, "email_whatsapp_button", "1").catch(() => "1")) !== "0";
   return {
     configured: Boolean(key),
-    provider: "brevo",
-    // Where the key came from ("admin_app" = saved in BCW Admin). The key
-    // itself is never included.
-    keySource: source,
-    senderName: "BCW",
+    provider,
+    providers: EMAIL_PROVIDERS,
+    autoPasswordHelp,
+    whatsappButton,
+    keySource: key ? "admin_app" : "",
+    senderName,
     senderEmail: await senderEmail(env)
   };
 }
-async function brevoRequest(key, path, { method = "GET", body } = {}) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 1e4);
+async function logEmail(env, to, subject, statusLabel) {
   try {
-    const response = await fetch(`https://api.brevo.com/v3${path}`, {
-      method,
-      signal: controller.signal,
-      headers: {
-        "content-type": "application/json",
-        accept: "application/json",
-        "api-key": key
-      },
-      body: body ? JSON.stringify(body) : void 0
+    const raw = await getSetting(env, LOG_SETTING, "[]").catch(() => "[]");
+    let list = [];
+    try {
+      list = JSON.parse(raw) || [];
+    } catch {
+    }
+    list.unshift({
+      recipient: to,
+      subject: maskSubject(subject),
+      status: statusLabel,
+      statusLabel,
+      date: (/* @__PURE__ */ new Date()).toISOString(),
+      timePkt: new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Karachi", day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit", hour12: true }).format(/* @__PURE__ */ new Date()) + " PKT"
     });
-    const data = await response.json().catch(() => ({}));
-    return { status: response.status, ok: response.ok, data };
+    await setSetting(env, LOG_SETTING, JSON.stringify(list.slice(0, 20)));
   } catch {
-    return { status: 0, ok: false, data: {}, networkError: true };
-  } finally {
-    clearTimeout(timer);
   }
 }
-function brevoErrorDetail(data) {
-  const code = String(data && data.code || "").slice(0, 60);
-  const message = String(data && data.message || "").replace(/xkeysib-[A-Za-z0-9_-]+/g, "[key]").slice(0, 300);
-  if (code && message) return `${code}: ${message}`;
-  return message || code || "";
+function mime({ fromName, from, to, subject, text, html }) {
+  const boundary = "bcw-" + crypto.randomUUID();
+  const clean = (v) => String(v || "").replace(/[\r\n]+/g, " ").trim();
+  const body = [
+    `From: ${clean(fromName)} <${from}>`,
+    `To: <${to}>`,
+    `Reply-To: <${from}>`,
+    `Subject: ${clean(subject)}`,
+    `Date: ${(/* @__PURE__ */ new Date()).toUTCString()}`,
+    `Message-ID: <${crypto.randomUUID()}@bcw786.gmail.com>`,
+    "MIME-Version: 1.0",
+    `Content-Type: multipart/alternative; boundary="${boundary}"`,
+    "",
+    `--${boundary}`,
+    'Content-Type: text/plain; charset="UTF-8"',
+    "Content-Transfer-Encoding: 8bit",
+    "",
+    text || "",
+    `--${boundary}`,
+    'Content-Type: text/html; charset="UTF-8"',
+    "Content-Transfer-Encoding: 8bit",
+    "",
+    html || text || "",
+    `--${boundary}--`,
+    ""
+  ].join("\r\n");
+  return body.replace(/\r\n\./g, "\r\n..");
+}
+async function gmailSend(env, status, { to, subject, text, html }) {
+  const password = await readSecret(env, GMAIL_KEY_SETTING);
+  if (!password) throw new ApiError(503, "email_not_configured", "Email sending is not set up yet. The owner must save the Gmail App Password in BCW Admin Email settings.");
+  const { connect } = await import("cloudflare:sockets");
+  const socket = connect({ hostname: "smtp.gmail.com", port: 465 }, { secureTransport: "on", allowHalfOpen: false });
+  const writer = socket.writable.getWriter();
+  const reader = socket.readable.getReader();
+  let buf = "";
+  const readReply = async () => {
+    const deadline = Date.now() + 15e3;
+    while (Date.now() < deadline) {
+      const lines = buf.split("\r\n");
+      for (let i = 0; i < lines.length - 1; i++) if (/^\d{3} /.test(lines[i])) {
+        const line = lines[i];
+        buf = lines.slice(i + 1).join("\r\n");
+        return line;
+      }
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+    }
+    throw new Error("smtp_timeout");
+  };
+  const cmd = async (line, expect) => {
+    if (line !== null) await writer.write(encoder.encode(line + "\r\n"));
+    const r = await readReply();
+    if (!expect.includes(r.slice(0, 3))) throw new Error("smtp_" + r.slice(0, 3));
+    return r;
+  };
+  try {
+    await cmd(null, ["220"]);
+    await cmd("EHLO bcw-tools-pro", ["250"]);
+    await cmd("AUTH LOGIN", ["334"]);
+    await cmd(btoa(status.senderEmail), ["334"]);
+    await cmd(btoa(password), ["235"]);
+    await cmd(`MAIL FROM:<${status.senderEmail}>`, ["250"]);
+    await cmd(`RCPT TO:<${to}>`, ["250", "251"]);
+    await cmd("DATA", ["354"]);
+    await writer.write(encoder.encode(mime({ fromName: status.senderName, from: status.senderEmail, to, subject, text, html }) + "\r\n.\r\n"));
+    const done = await readReply();
+    if (!done.startsWith("250")) throw new Error("smtp_" + done.slice(0, 3));
+    try {
+      await cmd("QUIT", ["221"]);
+    } catch {
+    }
+    return { ok: true, accepted: true, provider: "gmail", messageId: null };
+  } catch (e) {
+    const code = String(e && e.message || "");
+    console.error("gmail_send_failed", code.slice(0, 40));
+    if (code === "smtp_535" || code === "smtp_534") throw new ApiError(502, "email_send_failed", "Gmail did not accept the App Password. Make a new App Password at https://myaccount.google.com/apppasswords , save it in Email settings, then send a test email again.");
+    throw new ApiError(502, "email_send_failed", "Email could not be sent right now. Open Email settings and tap Check email delivery.");
+  } finally {
+    try {
+      writer.releaseLock();
+    } catch {
+    }
+    try {
+      reader.releaseLock();
+    } catch {
+    }
+    try {
+      await socket.close();
+    } catch {
+    }
+  }
 }
 async function sendEmail(env, { to, subject, text, html }) {
   const status = await emailStatus(env);
-  const { key } = await resolveBrevoApiKey(env);
-  if (!key) {
-    throw new ApiError(
-      503,
-      "email_not_configured",
-      "Email sending is not set up yet. Please contact the BCW admin team."
-    );
+  if (status.provider !== "gmail") throw new ApiError(503, "email_not_configured", "Email provider is not ready yet.");
+  try {
+    const r = await gmailSend(env, status, { to, subject, text, html });
+    await logEmail(env, to, subject, "Accepted by Gmail");
+    return r;
+  } catch (e) {
+    await logEmail(env, to, subject, "Failed");
+    throw e;
   }
-  if (!status.senderEmail) {
-    throw new ApiError(
-      503,
-      "email_not_configured",
-      "Email sending is not set up yet. Please contact the BCW admin team."
-    );
-  }
-  const { status: httpStatus, ok: ok2, data, networkError } = await brevoRequest(
-    key,
-    "/smtp/email",
-    {
-      method: "POST",
-      body: {
-        sender: { name: "BCW Tools Pro", email: status.senderEmail },
-        replyTo: { name: "BCW Tools Pro", email: status.senderEmail },
-        to: [{ email: to }],
-        subject,
-        textContent: text,
-        htmlContent: html
-      }
-    }
-  );
-  if (networkError) {
-    throw new ApiError(
-      502,
-      "email_send_failed",
-      "Email could not be sent right now. Please try again in a few minutes."
-    );
-  }
-  if (!ok2) {
-    const detail = brevoErrorDetail(data);
-    console.error("brevo_send_failed", httpStatus, detail);
-    throw new ApiError(
-      502,
-      "email_send_failed",
-      `The email could not be sent (error ${httpStatus}). Open Email settings and tap Check email delivery for the reason.`,
-      { brevoStatus: httpStatus, brevoError: detail }
-    );
-  }
-  return { ok: true, accepted: true, brevoStatus: httpStatus, messageId: data.messageId || null };
 }
 async function emailDiagnostics(env) {
   const status = await emailStatus(env);
-  const { key } = await resolveBrevoApiKey(env);
-  const lines = [];
-  const result = {
-    keySaved: Boolean(key),
+  let recent = [];
+  try {
+    recent = JSON.parse(await getSetting(env, LOG_SETTING, "[]") || "[]");
+  } catch {
+  }
+  recent = (Array.isArray(recent) ? recent : []).slice(0, 20).map((e) => ({ ...e, subject: maskSubject(e.subject) }));
+  const lines = [
+    status.configured ? "Gmail App Password is saved. Codes are sent by the server from " + status.senderEmail + ", even when your phone is off." : "No Gmail App Password is saved yet. Codes cannot be sent until you save it.",
+    "Email is only for registration codes, password help and your test email. App download links are never sent by email."
+  ];
+  return {
+    keySaved: status.configured,
     keySource: status.keySource,
     senderEmail: status.senderEmail,
-    brevoReachable: false,
-    accountOk: false,
-    // The owner was instructed to create a RESTRICTED Brevo key (Transactional
-    // email only). Such a key correctly gets HTTP 403 permission_denied on
-    // /account, /senders etc. That is the safe, expected setup — NOT a wrong
-    // or expired key — and diagnostics must say so, never advise a new key.
-    keyRestricted: false,
-    senderCheckable: false,
-    senderFound: false,
-    senderActive: false,
-    senders: [],
-    recentEvents: [],
+    provider: status.provider,
+    recentEmails: recent,
+    recentEvents: recent,
     lines,
-    nextStep: ""
+    nextStep: status.configured ? "Send a test email, wait one minute, and check Inbox and Spam. Accepted by Gmail is not the same as seen in Inbox." : "Turn on 2-Step Verification, create an App Password at https://myaccount.google.com/apppasswords , paste it above and tap Save."
   };
-  if (!key) {
-    lines.push("No Brevo API key is saved yet.");
-    result.nextStep = "Paste your Brevo API key above and tap Save.";
-    return result;
-  }
-  lines.push("Brevo API key is saved.");
-  const adminEmail2 = (env.ADMIN_EMAIL || status.senderEmail || "").toLowerCase();
-  const isRestricted = (r) => r.status === 403 && String(r.data && r.data.code || "").toLowerCase().includes("permission_denied");
-  const [account, senders, events, emails] = await Promise.all([
-    brevoRequest(key, "/account"),
-    brevoRequest(key, "/senders"),
-    brevoRequest(
-      key,
-      `/smtp/statistics/events?limit=50&days=7`
-    ),
-    brevoRequest(
-      key,
-      `/smtp/emails?limit=50&days=7`
-    )
-  ]);
-  result.brevoReachable = [account, senders, events, emails].some((r) => r.status !== 0);
-  if (!result.brevoReachable) {
-    lines.push("The server could not reach Brevo right now.");
-    result.nextStep = "Check again in a few minutes.";
-    return result;
-  }
-  if (account.ok) {
-    result.accountOk = true;
-    const plans = Array.isArray(account.data.plan) ? account.data.plan : [];
-    const planText = plans.map((p) => `${p.type || "plan"}${p.credits !== void 0 ? `, ${p.credits} credits left` : ""}`).join("; ");
-    lines.push(`Brevo account is reachable and the key works${planText ? ` (${planText})` : ""}.`);
-  } else if (isRestricted(account)) {
-    result.keyRestricted = true;
-    lines.push("Key is saved and restricted to sending only. That is correct and safe; you do not need a new key.");
-  } else if (account.status === 401) {
-    const detail = brevoErrorDetail(account.data);
-    lines.push(`Brevo did not accept the saved API key (HTTP 401)${detail ? `: ${detail}` : ""}.`);
-    result.nextStep = "The key may be wrong, expired or deleted. Generate a new API key in Brevo, paste it above and tap Save.";
-    return result;
-  } else {
-    lines.push(`Brevo account details could not be read (HTTP ${account.status}). This alone does not mean the key is wrong.`);
-  }
-  const senderList = senders.ok && Array.isArray(senders.data.senders) ? senders.data.senders : [];
-  result.senders = senderList.map((s) => ({
-    name: String(s.name || ""),
-    email: String(s.email || ""),
-    active: Boolean(s.active)
-  }));
-  const mine = result.senders.find(
-    (s) => s.email.toLowerCase() === String(status.senderEmail).toLowerCase()
-  );
-  result.senderFound = Boolean(mine);
-  result.senderActive = Boolean(mine && mine.active);
-  result.senderCheckable = senders.ok;
-  if (!senders.ok && isRestricted(senders)) {
-    result.keyRestricted = true;
-    lines.push(`Sender: ${status.senderEmail}. Its verification cannot be checked with this restricted key; that is expected.`);
-  } else if (!senders.ok) {
-    lines.push(`Could not read the sender list from Brevo (HTTP ${senders.status}).`);
-  } else if (!mine) {
-    lines.push(`Sender ${status.senderEmail} is NOT in Brevo's sender list, so it is not verified. Brevo can accept an email and then not deliver it for this reason.`);
-  } else if (!mine.active) {
-    lines.push(`Sender ${status.senderEmail} is in Brevo but NOT active yet. Its verification is still pending.`);
-  } else {
-    lines.push(`Sender ${status.senderEmail} is verified and active in Brevo.`);
-  }
-  const STATUS_LABELS = {
-    delivered: "Delivered",
-    opened: "Opened",
-    clicks: "Opened",
-    requests: "Accepted by Brevo, not delivered yet",
-    accepted: "Accepted by Brevo, not delivered yet",
-    blocked: "Blocked",
-    hardBounces: "Bounced (address refused)",
-    softBounces: "Bounced (temporary)",
-    spam: "Marked as spam",
-    invalid: "Invalid address",
-    error: "Error",
-    deferred: "Delayed",
-    unsubscribed: "Unsubscribed"
-  };
-  const STATUS_RANK = {
-    spam: 9,
-    blocked: 8,
-    hardBounces: 8,
-    invalid: 8,
-    error: 7,
-    softBounces: 6,
-    opened: 5,
-    clicks: 5,
-    delivered: 4,
-    deferred: 3,
-    requests: 2,
-    accepted: 2,
-    unsubscribed: 1
-  };
-  const pktTime = (iso) => {
-    const d = new Date(iso);
-    if (isNaN(d)) return String(iso || "");
-    return new Intl.DateTimeFormat("en-GB", {
-      timeZone: "Asia/Karachi",
-      day: "numeric",
-      month: "short",
-      year: "numeric",
-      hour: "numeric",
-      minute: "2-digit",
-      hour12: true
-    }).format(d) + " PKT";
-  };
-  const rawEvents = [];
-  if (events.ok && Array.isArray(events.data.events)) {
-    for (const e of events.data.events) rawEvents.push({
-      recipient: String(e.email || ""),
-      date: String(e.date || ""),
-      event: String(e.event || ""),
-      subject: String(e.subject || ""),
-      reason: String(e.reason || "").slice(0, 200),
-      messageId: String(e.messageId || e["message-id"] || "")
-    });
-  }
-  if (!rawEvents.length && emails.ok && Array.isArray(emails.data.transactionalEmails)) {
-    for (const e of emails.data.transactionalEmails) rawEvents.push({
-      recipient: String(e.email || ""),
-      date: String(e.date || ""),
-      event: "accepted",
-      subject: String(e.subject || ""),
-      reason: "",
-      messageId: String(e.messageId || "")
-    });
-  }
-  const grouped = /* @__PURE__ */ new Map();
-  for (const e of rawEvents) {
-    const hour = e.date.slice(0, 13);
-    const key2 = e.messageId || `${e.recipient}|${e.subject}|${hour}`;
-    const prev = grouped.get(key2);
-    if (!prev) {
-      grouped.set(key2, { ...e });
-      continue;
-    }
-    if ((STATUS_RANK[e.event] || 0) >= (STATUS_RANK[prev.event] || 0)) {
-      prev.event = e.event;
-      if (e.reason) prev.reason = e.reason;
-    }
-    if (e.date > prev.date) prev.date = e.date;
-  }
-  result.recentEmails = [...grouped.values()].sort((a, b) => a.date < b.date ? 1 : -1).slice(0, 20).map((e) => ({
-    recipient: e.recipient,
-    subject: e.subject,
-    status: e.event,
-    statusLabel: STATUS_LABELS[e.event] || e.event || "Unknown",
-    date: e.date,
-    timePkt: pktTime(e.date),
-    reason: e.reason
-  }));
-  result.recentEvents = result.recentEmails;
-  if (!events.ok && !result.recentEmails.length) {
-    if (isRestricted(events)) {
-      result.keyRestricted = true;
-      lines.push("Recent delivery results cannot be read with this restricted key.");
-    } else {
-      lines.push(`Could not read recent email events from Brevo (HTTP ${events.status}).`);
-    }
-  } else if (!result.recentEmails.length) {
-    lines.push("Brevo has no email events in the last 7 days.");
-  }
-  const latest = result.recentEmails[0];
-  if (result.senderCheckable && (!result.senderFound || !result.senderActive)) {
-    result.nextStep = `Sender verification is one-time only, not every time. Verify the sender once in Brevo: open https://app.brevo.com/settings/senders , add ${status.senderEmail} as a sender if it is not there, then open the verification email Brevo sends to that Gmail inbox (check Spam too) and tap its confirmation link. Then come back here and tap Check email delivery again.`;
-  } else if (latest && ["blocked", "hardBounces", "softBounces", "spam", "invalid", "error"].includes(latest.status)) {
-    result.nextStep = `Latest email to ${latest.recipient}: ${latest.statusLabel}${latest.reason ? ` (${latest.reason})` : ""}. Ask that person to check Spam and mark BCW mail as not spam, then send a new code.`;
-  } else if (latest && ["delivered", "opened", "clicks"].includes(latest.status)) {
-    result.nextStep = "Latest email was delivered. If the person cannot see it, ask them to check Spam, Promotions and All Mail, and search for BCW.";
-  } else if (latest && ["requests", "accepted"].includes(latest.status)) {
-    result.nextStep = "Brevo accepted the latest email but has not delivered it yet. Wait a few minutes, then check again. If it stays like this, the Brevo account may still need activation for sending.";
-  } else if (!result.senderCheckable) {
-    result.nextStep = `Do not make a new key. First check Gmail Spam, Promotions and All Mail for BCW test email. If it is not there, the likely reason is the sender is not verified in Brevo yet. Verification is one-time only: open https://app.brevo.com/settings/senders and confirm ${status.senderEmail} is listed as a sender and active; if Brevo sent a verification email to that Gmail inbox, tap its confirmation link once, and all future mail will work. Then send a test email again.`;
-  } else {
-    result.nextStep = "Send a test email, wait one minute, then tap Check email delivery again.";
-  }
-  return result;
 }
 function codeEmail({ heading, intro, code, expiry = "15 minutes" }) {
   const text = `${heading}
@@ -2166,6 +2032,15 @@ function sendPasswordResetCode(env, to, code) {
     })
   });
 }
+function sendTemporaryPassword(env, to, temp) {
+  const text = "Assalam-o-Alaikum,\n\nYour BCW Tools Pro temporary password is: " + temp + "\n\nLog in with it within 24 hours. You must set a new password before your account opens. It works only once. If you did not ask for password help, ignore this email and tell the Admin team.\n\n\u0622\u067E \u06A9\u0627 \u0639\u0627\u0631\u0636\u06CC \u067E\u0627\u0633 \u0648\u0631\u0688 \u0627\u0648\u067E\u0631 \u062F\u06CC\u0627 \u06AF\u06CC\u0627 \u06C1\u06D2\u06D4 24 \u06AF\u06BE\u0646\u0679\u06D2 \u06A9\u06D2 \u0627\u0646\u062F\u0631 \u0627\u0633 \u0633\u06D2 \u0644\u0627\u06AF \u0627\u0646 \u06A9\u0631\u06CC\u06BA\u060C \u067E\u06BE\u0631 \u0646\u06CC\u0627 \u067E\u0627\u0633 \u0648\u0631\u0688 \u0628\u0646\u0627\u0626\u06CC\u06BA\u06D4\n\nBCW";
+  return sendEmail(env, {
+    to,
+    subject: "BCW Tools Pro temporary password",
+    text,
+    html: '<div style="font-family:Arial,sans-serif;font-size:18px;line-height:1.5"><h1 style="font-size:22px">BCW Tools Pro temporary password</h1><p>Your temporary password is:</p><p style="font-size:32px;font-weight:bold;letter-spacing:3px">' + temp + "</p><p>Log in within 24 hours and set a new password. It works only once.</p><p>BCW</p></div>"
+  });
+}
 function sendTestEmail(env, to) {
   return sendEmail(env, {
     to,
@@ -2174,15 +2049,29 @@ function sendTestEmail(env, to) {
     html: `<div style="font-family:Arial,sans-serif;font-size:18px;line-height:1.5"><h1 style="font-size:22px">BCW test email</h1><p>This is a test email from BCW Tools Pro. Email sending is working.</p><p>BCW</p></div>`
   });
 }
-var BREVO_KEY_SETTING, encoder, decoder, SENDER_SETTING;
+var EMAIL_PROVIDERS, PROVIDER_SETTING, GMAIL_KEY_SETTING, SENDER_SETTING, SENDER_NAME_SETTING, LOG_SETTING, encoder, decoder, b64, unb64, maskSubject;
 var init_email = __esm({
   "src/email.js"() {
     init_util();
     init_db();
-    BREVO_KEY_SETTING = "brevo_api_key_encrypted";
+    EMAIL_PROVIDERS = [
+      { id: "gmail", label: "Gmail (bcw786@gmail.com)", available: true },
+      { id: "resend", label: "Resend (needs own domain, later)", available: false }
+    ];
+    PROVIDER_SETTING = "email_provider";
+    GMAIL_KEY_SETTING = "gmail_app_password_encrypted";
+    SENDER_SETTING = "email_sender_email";
+    SENDER_NAME_SETTING = "email_sender_name";
+    LOG_SETTING = "email_recent_log";
     encoder = new TextEncoder();
     decoder = new TextDecoder();
-    SENDER_SETTING = "brevo_sender_email";
+    b64 = (bytes) => {
+      let b = "";
+      for (const x of bytes) b += String.fromCharCode(x);
+      return btoa(b);
+    };
+    unb64 = (v) => Uint8Array.from(atob(v), (c) => c.charCodeAt(0));
+    maskSubject = (v) => String(v || "").replace(/:\s*\d{4,8}\b/g, ": ******").replace(/\b\d{6}\b/g, "******");
   }
 });
 
@@ -3162,6 +3051,52 @@ var init_changelog = __esm({
   "src/changelog.js"() {
     CHANGELOG = [
       {
+        version: "2.10.5",
+        versionCode: 66,
+        seq: 64,
+        date: "23 Dec 2026",
+        changes: "BCW Admin update for the BCW Phone release: Feature control now has BCW Phone and Help Centre, each with its own On, Off coming soon and Hidden choice. The Voice message button label is short now. Before a new account is approved, only registration details and phone-detected details show; later profile fields like occupation appear after approval.",
+        changesUr: "BCW Phone \u0631\u06CC\u0644\u06CC\u0632 \u06A9\u06D2 \u0644\u06CC\u06D2 BCW Admin \u0627\u067E\u0688\u06CC\u0679: Feature control \u0645\u06CC\u06BA \u0627\u0628 BCW Phone \u0627\u0648\u0631 Help Centre \u06C1\u06CC\u06BA\u060C \u06C1\u0631 \u0627\u06CC\u06A9 \u06A9\u0627 \u0627\u067E\u0646\u0627 \u0622\u0646\u060C \u0622\u0641 Coming soon \u0627\u0648\u0631 Hidden \u0627\u0646\u062A\u062E\u0627\u0628 \u06C1\u06D2\u06D4 Voice message \u0628\u0679\u0646 \u06A9\u0627 \u0644\u06CC\u0628\u0644 \u0627\u0628 \u0686\u06BE\u0648\u0679\u0627 \u06C1\u06D2\u06D4 \u0646\u06CC\u0627 \u0627\u06A9\u0627\u0624\u0646\u0679 \u0645\u0646\u0638\u0648\u0631 \u06C1\u0648\u0646\u06D2 \u0633\u06D2 \u067E\u06C1\u0644\u06D2 \u0635\u0631\u0641 \u0631\u062C\u0633\u0679\u0631\u06CC\u0634\u0646 \u06A9\u06CC \u062A\u0641\u0635\u06CC\u0644 \u0627\u0648\u0631 \u0641\u0648\u0646 \u0633\u06D2 \u0645\u0639\u0644\u0648\u0645 \u062A\u0641\u0635\u06CC\u0644 \u062F\u06A9\u06BE\u06D2 \u06AF\u06CC\u061B occupation \u062C\u06CC\u0633\u06D2 \u0628\u0639\u062F \u0648\u0627\u0644\u06D2 \u067E\u0631\u0648\u0641\u0627\u0626\u0644 \u062E\u0627\u0646\u06D2 \u0645\u0646\u0638\u0648\u0631\u06CC \u06A9\u06D2 \u0628\u0639\u062F \u0622\u0626\u06CC\u06BA \u06AF\u06D2\u06D4",
+        testerChanges: "Admin tester update: BCW Admin update for the BCW Phone release: Feature control now has BCW Phone and Help Centre, each with its own On, Off coming soon and Hidden choice. The Voice message button label is short now. BCW Phone itself is in the public app for testers; Admin only controls it.",
+        testerChangesUr: "\u0627\u06CC\u0688\u0645\u0646 \u0679\u06CC\u0633\u0679\u0631 \u0627\u067E\u0688\u06CC\u0679: BCW Phone \u0631\u06CC\u0644\u06CC\u0632 \u06A9\u06D2 \u0644\u06CC\u06D2 BCW Admin \u0627\u067E\u0688\u06CC\u0679: Feature control \u0645\u06CC\u06BA \u0627\u0628 BCW Phone \u0627\u0648\u0631 Help Centre \u06C1\u06CC\u06BA\u060C \u06C1\u0631 \u0627\u06CC\u06A9 \u06A9\u0627 \u0627\u067E\u0646\u0627 \u0622\u0646\u060C \u0622\u0641 Coming soon \u0627\u0648\u0631 Hidden \u0627\u0646\u062A\u062E\u0627\u0628 \u06C1\u06D2\u06D4 Voice message \u0628\u0679\u0646 \u06A9\u0627 \u0644\u06CC\u0628\u0644 \u0627\u0628 \u0686\u06BE\u0648\u0679\u0627 \u06C1\u06D2\u06D4 \u0646\u06CC\u0627 \u0627\u06A9\u0627\u0624\u0646\u0679 \u0645\u0646\u0638\u0648\u0631 \u06C1\u0648\u0646\u06D2 \u0633\u06D2 \u067E\u06C1\u0644\u06D2 \u0635\u0631\u0641 \u0631\u062C\u0633\u0679\u0631\u06CC\u0634\u0646 \u06A9\u06CC \u062A\u0641\u0635\u06CC\u0644 \u0627\u0648\u0631 \u0641\u0648\u0646 \u0633\u06D2 \u0645\u0639\u0644\u0648\u0645 \u062A\u0641\u0635\u06CC\u0644 \u062F\u06A9\u06BE\u06D2 \u06AF\u06CC\u061B occupation \u062C\u06CC\u0633\u06D2 \u0628\u0639\u062F \u0648\u0627\u0644\u06D2 \u067E\u0631\u0648\u0641\u0627\u0626\u0644 \u062E\u0627\u0646\u06D2 \u0645\u0646\u0638\u0648\u0631\u06CC \u06A9\u06D2 \u0628\u0639\u062F \u0622\u0626\u06CC\u06BA \u06AF\u06D2\u06D4",
+        parts: [{ text: "BCW Admin update for the BCW Phone release: Feature control now has BCW Phone and Help Centre, each with its own On, Off coming soon and Hidden choice. The Voice message button label is short now. Before a new account is approved, only registration details and phone-detected details show; later profile fields like occupation appear after approval.", textUr: "BCW Phone \u0631\u06CC\u0644\u06CC\u0632 \u06A9\u06D2 \u0644\u06CC\u06D2 BCW Admin \u0627\u067E\u0688\u06CC\u0679: Feature control \u0645\u06CC\u06BA \u0627\u0628 BCW Phone \u0627\u0648\u0631 Help Centre \u06C1\u06CC\u06BA\u060C \u06C1\u0631 \u0627\u06CC\u06A9 \u06A9\u0627 \u0627\u067E\u0646\u0627 \u0622\u0646\u060C \u0622\u0641 Coming soon \u0627\u0648\u0631 Hidden \u0627\u0646\u062A\u062E\u0627\u0628 \u06C1\u06D2\u06D4 Voice message \u0628\u0679\u0646 \u06A9\u0627 \u0644\u06CC\u0628\u0644 \u0627\u0628 \u0686\u06BE\u0648\u0679\u0627 \u06C1\u06D2\u06D4 \u0646\u06CC\u0627 \u0627\u06A9\u0627\u0624\u0646\u0679 \u0645\u0646\u0638\u0648\u0631 \u06C1\u0648\u0646\u06D2 \u0633\u06D2 \u067E\u06C1\u0644\u06D2 \u0635\u0631\u0641 \u0631\u062C\u0633\u0679\u0631\u06CC\u0634\u0646 \u06A9\u06CC \u062A\u0641\u0635\u06CC\u0644 \u0627\u0648\u0631 \u0641\u0648\u0646 \u0633\u06D2 \u0645\u0639\u0644\u0648\u0645 \u062A\u0641\u0635\u06CC\u0644 \u062F\u06A9\u06BE\u06D2 \u06AF\u06CC\u061B occupation \u062C\u06CC\u0633\u06D2 \u0628\u0639\u062F \u0648\u0627\u0644\u06D2 \u067E\u0631\u0648\u0641\u0627\u0626\u0644 \u062E\u0627\u0646\u06D2 \u0645\u0646\u0638\u0648\u0631\u06CC \u06A9\u06D2 \u0628\u0639\u062F \u0622\u0626\u06CC\u06BA \u06AF\u06D2\u06D4", testerText: "Admin tester update: BCW Admin update for the BCW Phone release: Feature control now has BCW Phone and Help Centre, each with its own On, Off coming soon and Hidden choice. The Voice message button label is short now. BCW Phone itself is in the public app for testers; Admin only controls it.", testerTextUr: "\u0627\u06CC\u0688\u0645\u0646 \u0679\u06CC\u0633\u0679\u0631 \u0627\u067E\u0688\u06CC\u0679: BCW Phone \u0631\u06CC\u0644\u06CC\u0632 \u06A9\u06D2 \u0644\u06CC\u06D2 BCW Admin \u0627\u067E\u0688\u06CC\u0679: Feature control \u0645\u06CC\u06BA \u0627\u0628 BCW Phone \u0627\u0648\u0631 Help Centre \u06C1\u06CC\u06BA\u060C \u06C1\u0631 \u0627\u06CC\u06A9 \u06A9\u0627 \u0627\u067E\u0646\u0627 \u0622\u0646\u060C \u0622\u0641 Coming soon \u0627\u0648\u0631 Hidden \u0627\u0646\u062A\u062E\u0627\u0628 \u06C1\u06D2\u06D4 Voice message \u0628\u0679\u0646 \u06A9\u0627 \u0644\u06CC\u0628\u0644 \u0627\u0628 \u0686\u06BE\u0648\u0679\u0627 \u06C1\u06D2\u06D4 \u0646\u06CC\u0627 \u0627\u06A9\u0627\u0624\u0646\u0679 \u0645\u0646\u0638\u0648\u0631 \u06C1\u0648\u0646\u06D2 \u0633\u06D2 \u067E\u06C1\u0644\u06D2 \u0635\u0631\u0641 \u0631\u062C\u0633\u0679\u0631\u06CC\u0634\u0646 \u06A9\u06CC \u062A\u0641\u0635\u06CC\u0644 \u0627\u0648\u0631 \u0641\u0648\u0646 \u0633\u06D2 \u0645\u0639\u0644\u0648\u0645 \u062A\u0641\u0635\u06CC\u0644 \u062F\u06A9\u06BE\u06D2 \u06AF\u06CC\u061B occupation \u062C\u06CC\u0633\u06D2 \u0628\u0639\u062F \u0648\u0627\u0644\u06D2 \u067E\u0631\u0648\u0641\u0627\u0626\u0644 \u062E\u0627\u0646\u06D2 \u0645\u0646\u0638\u0648\u0631\u06CC \u06A9\u06D2 \u0628\u0639\u062F \u0622\u0626\u06CC\u06BA \u06AF\u06D2\u06D4" }]
+      },
+      {
+        version: "2.11.0",
+        versionCode: 66,
+        seq: 63,
+        date: "23 Dec 2026",
+        changes: "New BCW Phone tool: calls, contacts and SIM messages in one place. Recents opens first, with Contacts, Messages and Keypad tabs at the bottom. Incoming calls can show the BCW Answer, Message and Decline screen with a call announcer that speaks the SIM, name, country and number while the ringtone goes quiet. During a call there are Speaker, Mute, Keypad, Hold, Add call and Record buttons, and the call time speaks once when your focus lands on it. Call recordings are kept in Music, BCW Phone recordings, with favourite recordings protected when recordings are cleared. Contacts can be saved to Gmail or phone storage, grouped, selected together, moved, copied, exported and imported. A new searchable Help Centre explains how every BCW feature is used, and the Voice message button now has a short label: hold to record, release to send, swipe left to cancel, tap to lock. Home is cleaner: Language and Dark mode are in Settings only, and the name and email line at the bottom of Home is removed.",
+        changesUr: "\u0646\u06CC\u0627 BCW Phone \u0679\u0648\u0644: \u06A9\u0627\u0644\u060C \u0631\u0627\u0628\u0637\u06D2 \u0627\u0648\u0631 SIM \u067E\u06CC\u063A\u0627\u0645\u0627\u062A \u0627\u06CC\u06A9 \u06C1\u06CC \u062C\u06AF\u06C1\u06D4 \u067E\u06C1\u0644\u06D2 Recents \u06A9\u06BE\u0644\u06D2 \u06AF\u0627\u060C \u0646\u06CC\u0686\u06D2 Contacts\u060C Messages \u0627\u0648\u0631 Keypad \u06A9\u06D2 \u0679\u06CC\u0628 \u06C1\u0648\u06BA \u06AF\u06D2\u06D4 \u0622\u0646\u06D2 \u0648\u0627\u0644\u06CC \u06A9\u0627\u0644 \u067E\u0631 BCW \u06A9\u06CC Answer\u060C Message \u0627\u0648\u0631 Decline \u0627\u0633\u06A9\u0631\u06CC\u0646 \u0622 \u0633\u06A9\u06D2 \u06AF\u06CC \u0627\u0648\u0631 \u06A9\u0627\u0644 \u0628\u062A\u0627\u0646\u06D2 \u0648\u0627\u0644\u06CC \u0622\u0648\u0627\u0632 SIM\u060C \u0646\u0627\u0645\u060C \u0645\u0644\u06A9 \u0627\u0648\u0631 \u0646\u0645\u0628\u0631 \u0628\u062A\u0627\u0626\u06D2 \u06AF\u06CC \u062C\u0628\u06A9\u06C1 \u0631\u0646\u06AF \u0679\u0648\u0646 \u0622\u06C1\u0633\u062A\u06C1 \u06C1\u0648 \u062C\u0627\u0626\u06D2 \u06AF\u06CC\u06D4 \u06A9\u0627\u0644 \u06A9\u06D2 \u062F\u0648\u0631\u0627\u0646 Speaker\u060C Mute\u060C Keypad\u060C Hold\u060C Add call \u0627\u0648\u0631 Record \u0628\u0679\u0646 \u06C1\u0648\u06BA \u06AF\u06D2\u060C \u0627\u0648\u0631 \u06A9\u0627\u0644 \u06A9\u0627 \u0648\u0642\u062A \u062A\u0648\u062C\u06C1 \u0627\u0633 \u067E\u0631 \u0622\u0646\u06D2 \u067E\u0631 \u0627\u06CC\u06A9 \u0628\u0627\u0631 \u0628\u0648\u0644\u06D2 \u06AF\u0627\u06D4 \u06A9\u0627\u0644 \u0631\u06CC\u06A9\u0627\u0631\u0688\u0646\u06AF\u0632 Music \u0645\u06CC\u06BA BCW Phone recordings \u0645\u06CC\u06BA \u0631\u06C1\u06CC\u06BA \u06AF\u06CC\u060C \u0627\u0648\u0631 \u067E\u0633\u0646\u062F\u06CC\u062F\u06C1 \u0631\u06CC\u06A9\u0627\u0631\u0688\u0646\u06AF\u0632 \u0635\u0627\u0641 \u06A9\u0631\u062A\u06D2 \u0648\u0642\u062A \u0645\u062D\u0641\u0648\u0638 \u0631\u06C1\u06CC\u06BA \u06AF\u06CC\u06D4 \u0631\u0627\u0628\u0637\u06D2 Gmail \u06CC\u0627 \u0641\u0648\u0646 \u0645\u06CC\u06BA \u0645\u062D\u0641\u0648\u0638\u060C \u06AF\u0631\u0648\u067E\u060C \u0627\u06A9\u0679\u06BE\u06D2 \u0645\u0646\u062A\u062E\u0628\u060C \u0645\u0646\u062A\u0642\u0644\u060C \u0646\u0642\u0644\u060C \u0628\u0631\u0622\u0645\u062F \u0627\u0648\u0631 \u062F\u0631\u0622\u0645\u062F \u06A9\u06CC\u06D2 \u062C\u0627 \u0633\u06A9\u06CC\u06BA \u06AF\u06D2\u06D4 \u0646\u06CC\u0627 Help Centre \u062A\u0644\u0627\u0634 \u06A9\u06D2 \u0633\u0627\u062A\u06BE \u06C1\u0631 BCW \u0633\u06C1\u0648\u0644\u062A \u06A9\u0627 \u0627\u0633\u062A\u0639\u0645\u0627\u0644 \u0628\u062A\u0627\u0626\u06D2 \u06AF\u0627\u060C \u0627\u0648\u0631 Voice message \u0628\u0679\u0646 \u06A9\u0627 \u0644\u06CC\u0628\u0644 \u0627\u0628 \u0686\u06BE\u0648\u0679\u0627 \u06C1\u0648\u06AF\u0627\u06D4 Home \u0635\u0627\u0641 \u06C1\u0648 \u06AF\u06CC\u0627 \u06C1\u06D2: Language \u0627\u0648\u0631 Dark mode \u0635\u0631\u0641 Settings \u0645\u06CC\u06BA \u06C1\u06CC\u06BA\u060C \u0627\u0648\u0631 Home \u06A9\u06D2 \u0646\u06CC\u0686\u06D2 \u0646\u0627\u0645 \u0627\u0648\u0631 \u0627\u06CC \u0645\u06CC\u0644 \u0648\u0627\u0644\u06CC \u0644\u0627\u0626\u0646 \u06C1\u0679\u0627 \u062F\u06CC \u06AF\u0626\u06CC \u06C1\u06D2\u06D4",
+        testerChanges: "Tester update: New BCW Phone tool: calls, contacts and SIM messages in one place. Recents opens first, with Contacts, Messages and Keypad tabs at the bottom. Incoming calls can show the BCW Answer, Message and Decline screen with a call announcer that speaks the SIM, name, country and number while the ringtone goes quiet. During a call there are Speaker, Mute, Keypad, Hold, Add call and Record buttons, and the call time speaks once when your focus lands on it. Call recordings are kept in Music, BCW Phone recordings, with favourite recordings protected when recordings are cleared. Contacts can be saved to Gmail or phone storage, grouped, selected together, moved, copied, exported and imported. A new searchable Help Centre explains how every BCW feature is used, and the Voice message button now has a short label: hold to record, release to send, swipe left to cancel, tap to lock. Please test Recents, Contacts, Messages and Keypad; making BCW Phone the default phone and messages app; incoming call swipe order, announcer, ringtone going quiet, quick reply message; in-call buttons, call time speaking once, Add call, Merge, Swap and Manage calls; recording on a phone that allows it and speaker recording with cleanup on a phone that does not; recordings naming, favourite, rename, delete and clear; contacts Gmail and phone storage, groups, select, move, copy, export and import; SIM message sending and verification code copy; Help Centre search; and the short Voice message button label with no extra speaking while holding.",
+        testerChangesUr: "\u0679\u06CC\u0633\u0679\u0631 \u0627\u067E\u0688\u06CC\u0679: \u0646\u06CC\u0627 BCW Phone \u0679\u0648\u0644: \u06A9\u0627\u0644\u060C \u0631\u0627\u0628\u0637\u06D2 \u0627\u0648\u0631 SIM \u067E\u06CC\u063A\u0627\u0645\u0627\u062A \u0627\u06CC\u06A9 \u06C1\u06CC \u062C\u06AF\u06C1\u06D4 \u067E\u06C1\u0644\u06D2 Recents \u06A9\u06BE\u0644\u06D2 \u06AF\u0627\u060C \u0646\u06CC\u0686\u06D2 Contacts\u060C Messages \u0627\u0648\u0631 Keypad \u06A9\u06D2 \u0679\u06CC\u0628 \u06C1\u0648\u06BA \u06AF\u06D2\u06D4 \u0622\u0646\u06D2 \u0648\u0627\u0644\u06CC \u06A9\u0627\u0644 \u067E\u0631 BCW \u06A9\u06CC Answer\u060C Message \u0627\u0648\u0631 Decline \u0627\u0633\u06A9\u0631\u06CC\u0646 \u0622 \u0633\u06A9\u06D2 \u06AF\u06CC \u0627\u0648\u0631 \u06A9\u0627\u0644 \u0628\u062A\u0627\u0646\u06D2 \u0648\u0627\u0644\u06CC \u0622\u0648\u0627\u0632 SIM\u060C \u0646\u0627\u0645\u060C \u0645\u0644\u06A9 \u0627\u0648\u0631 \u0646\u0645\u0628\u0631 \u0628\u062A\u0627\u0626\u06D2 \u06AF\u06CC \u062C\u0628\u06A9\u06C1 \u0631\u0646\u06AF \u0679\u0648\u0646 \u0622\u06C1\u0633\u062A\u06C1 \u06C1\u0648 \u062C\u0627\u0626\u06D2 \u06AF\u06CC\u06D4 \u06A9\u0627\u0644 \u06A9\u06D2 \u062F\u0648\u0631\u0627\u0646 Speaker\u060C Mute\u060C Keypad\u060C Hold\u060C Add call \u0627\u0648\u0631 Record \u0628\u0679\u0646 \u06C1\u0648\u06BA \u06AF\u06D2\u060C \u0627\u0648\u0631 \u06A9\u0627\u0644 \u06A9\u0627 \u0648\u0642\u062A \u062A\u0648\u062C\u06C1 \u0627\u0633 \u067E\u0631 \u0622\u0646\u06D2 \u067E\u0631 \u0627\u06CC\u06A9 \u0628\u0627\u0631 \u0628\u0648\u0644\u06D2 \u06AF\u0627\u06D4 \u06A9\u0627\u0644 \u0631\u06CC\u06A9\u0627\u0631\u0688\u0646\u06AF\u0632 Music \u0645\u06CC\u06BA BCW Phone recordings \u0645\u06CC\u06BA \u0631\u06C1\u06CC\u06BA \u06AF\u06CC\u060C \u0627\u0648\u0631 \u067E\u0633\u0646\u062F\u06CC\u062F\u06C1 \u0631\u06CC\u06A9\u0627\u0631\u0688\u0646\u06AF\u0632 \u0635\u0627\u0641 \u06A9\u0631\u062A\u06D2 \u0648\u0642\u062A \u0645\u062D\u0641\u0648\u0638 \u0631\u06C1\u06CC\u06BA \u06AF\u06CC\u06D4 \u0631\u0627\u0628\u0637\u06D2 Gmail \u06CC\u0627 \u0641\u0648\u0646 \u0645\u06CC\u06BA \u0645\u062D\u0641\u0648\u0638\u060C \u06AF\u0631\u0648\u067E\u060C \u0627\u06A9\u0679\u06BE\u06D2 \u0645\u0646\u062A\u062E\u0628\u060C \u0645\u0646\u062A\u0642\u0644\u060C \u0646\u0642\u0644\u060C \u0628\u0631\u0622\u0645\u062F \u0627\u0648\u0631 \u062F\u0631\u0622\u0645\u062F \u06A9\u06CC\u06D2 \u062C\u0627 \u0633\u06A9\u06CC\u06BA \u06AF\u06D2\u06D4 \u0646\u06CC\u0627 Help Centre \u062A\u0644\u0627\u0634 \u06A9\u06D2 \u0633\u0627\u062A\u06BE \u06C1\u0631 BCW \u0633\u06C1\u0648\u0644\u062A \u06A9\u0627 \u0627\u0633\u062A\u0639\u0645\u0627\u0644 \u0628\u062A\u0627\u0626\u06D2 \u06AF\u0627\u060C \u0627\u0648\u0631 Voice message \u0628\u0679\u0646 \u06A9\u0627 \u0644\u06CC\u0628\u0644 \u0627\u0628 \u0686\u06BE\u0648\u0679\u0627 \u06C1\u0648\u06AF\u0627\u06D4 Home \u0635\u0627\u0641 \u06C1\u0648 \u06AF\u06CC\u0627 \u06C1\u06D2: Language \u0627\u0648\u0631 Dark mode \u0635\u0631\u0641 Settings \u0645\u06CC\u06BA \u06C1\u06CC\u06BA\u060C \u0627\u0648\u0631 Home \u06A9\u06D2 \u0646\u06CC\u0686\u06D2 \u0646\u0627\u0645 \u0627\u0648\u0631 \u0627\u06CC \u0645\u06CC\u0644 \u0648\u0627\u0644\u06CC \u0644\u0627\u0626\u0646 \u06C1\u0679\u0627 \u062F\u06CC \u06AF\u0626\u06CC \u06C1\u06D2\u06D4",
+        parts: [
+          { feature: "tool:bcw-phone", text: "New BCW Phone tool: calls, contacts and SIM messages in one place. Recents opens first, with Contacts, Messages and Keypad tabs at the bottom. Incoming calls can show the BCW Answer, Message and Decline screen with a call announcer that speaks the SIM, name, country and number while the ringtone goes quiet. During a call there are Speaker, Mute, Keypad, Hold, Add call and Record buttons, and the call time speaks once when your focus lands on it. Call recordings are kept in Music, BCW Phone recordings, with favourite recordings protected when recordings are cleared. Contacts can be saved to Gmail or phone storage, grouped, selected together, moved, copied, exported and imported. A new searchable Help Centre explains how every BCW feature is used, and the Voice message button now has a short label: hold to record, release to send, swipe left to cancel, tap to lock. Home is cleaner: Language and Dark mode are in Settings only, and the name and email line at the bottom of Home is removed.", textUr: "\u0646\u06CC\u0627 BCW Phone \u0679\u0648\u0644: \u06A9\u0627\u0644\u060C \u0631\u0627\u0628\u0637\u06D2 \u0627\u0648\u0631 SIM \u067E\u06CC\u063A\u0627\u0645\u0627\u062A \u0627\u06CC\u06A9 \u06C1\u06CC \u062C\u06AF\u06C1\u06D4 \u067E\u06C1\u0644\u06D2 Recents \u06A9\u06BE\u0644\u06D2 \u06AF\u0627\u060C \u0646\u06CC\u0686\u06D2 Contacts\u060C Messages \u0627\u0648\u0631 Keypad \u06A9\u06D2 \u0679\u06CC\u0628 \u06C1\u0648\u06BA \u06AF\u06D2\u06D4 \u0622\u0646\u06D2 \u0648\u0627\u0644\u06CC \u06A9\u0627\u0644 \u067E\u0631 BCW \u06A9\u06CC Answer\u060C Message \u0627\u0648\u0631 Decline \u0627\u0633\u06A9\u0631\u06CC\u0646 \u0622 \u0633\u06A9\u06D2 \u06AF\u06CC \u0627\u0648\u0631 \u06A9\u0627\u0644 \u0628\u062A\u0627\u0646\u06D2 \u0648\u0627\u0644\u06CC \u0622\u0648\u0627\u0632 SIM\u060C \u0646\u0627\u0645\u060C \u0645\u0644\u06A9 \u0627\u0648\u0631 \u0646\u0645\u0628\u0631 \u0628\u062A\u0627\u0626\u06D2 \u06AF\u06CC \u062C\u0628\u06A9\u06C1 \u0631\u0646\u06AF \u0679\u0648\u0646 \u0622\u06C1\u0633\u062A\u06C1 \u06C1\u0648 \u062C\u0627\u0626\u06D2 \u06AF\u06CC\u06D4 \u06A9\u0627\u0644 \u06A9\u06D2 \u062F\u0648\u0631\u0627\u0646 Speaker\u060C Mute\u060C Keypad\u060C Hold\u060C Add call \u0627\u0648\u0631 Record \u0628\u0679\u0646 \u06C1\u0648\u06BA \u06AF\u06D2\u060C \u0627\u0648\u0631 \u06A9\u0627\u0644 \u06A9\u0627 \u0648\u0642\u062A \u062A\u0648\u062C\u06C1 \u0627\u0633 \u067E\u0631 \u0622\u0646\u06D2 \u067E\u0631 \u0627\u06CC\u06A9 \u0628\u0627\u0631 \u0628\u0648\u0644\u06D2 \u06AF\u0627\u06D4 \u06A9\u0627\u0644 \u0631\u06CC\u06A9\u0627\u0631\u0688\u0646\u06AF\u0632 Music \u0645\u06CC\u06BA BCW Phone recordings \u0645\u06CC\u06BA \u0631\u06C1\u06CC\u06BA \u06AF\u06CC\u060C \u0627\u0648\u0631 \u067E\u0633\u0646\u062F\u06CC\u062F\u06C1 \u0631\u06CC\u06A9\u0627\u0631\u0688\u0646\u06AF\u0632 \u0635\u0627\u0641 \u06A9\u0631\u062A\u06D2 \u0648\u0642\u062A \u0645\u062D\u0641\u0648\u0638 \u0631\u06C1\u06CC\u06BA \u06AF\u06CC\u06D4 \u0631\u0627\u0628\u0637\u06D2 Gmail \u06CC\u0627 \u0641\u0648\u0646 \u0645\u06CC\u06BA \u0645\u062D\u0641\u0648\u0638\u060C \u06AF\u0631\u0648\u067E\u060C \u0627\u06A9\u0679\u06BE\u06D2 \u0645\u0646\u062A\u062E\u0628\u060C \u0645\u0646\u062A\u0642\u0644\u060C \u0646\u0642\u0644\u060C \u0628\u0631\u0622\u0645\u062F \u0627\u0648\u0631 \u062F\u0631\u0622\u0645\u062F \u06A9\u06CC\u06D2 \u062C\u0627 \u0633\u06A9\u06CC\u06BA \u06AF\u06D2\u06D4 \u0646\u06CC\u0627 Help Centre \u062A\u0644\u0627\u0634 \u06A9\u06D2 \u0633\u0627\u062A\u06BE \u06C1\u0631 BCW \u0633\u06C1\u0648\u0644\u062A \u06A9\u0627 \u0627\u0633\u062A\u0639\u0645\u0627\u0644 \u0628\u062A\u0627\u0626\u06D2 \u06AF\u0627\u060C \u0627\u0648\u0631 Voice message \u0628\u0679\u0646 \u06A9\u0627 \u0644\u06CC\u0628\u0644 \u0627\u0628 \u0686\u06BE\u0648\u0679\u0627 \u06C1\u0648\u06AF\u0627\u06D4 Home \u0635\u0627\u0641 \u06C1\u0648 \u06AF\u06CC\u0627 \u06C1\u06D2: Language \u0627\u0648\u0631 Dark mode \u0635\u0631\u0641 Settings \u0645\u06CC\u06BA \u06C1\u06CC\u06BA\u060C \u0627\u0648\u0631 Home \u06A9\u06D2 \u0646\u06CC\u0686\u06D2 \u0646\u0627\u0645 \u0627\u0648\u0631 \u0627\u06CC \u0645\u06CC\u0644 \u0648\u0627\u0644\u06CC \u0644\u0627\u0626\u0646 \u06C1\u0679\u0627 \u062F\u06CC \u06AF\u0626\u06CC \u06C1\u06D2\u06D4", testerText: "Tester update: New BCW Phone tool: calls, contacts and SIM messages in one place. Recents opens first, with Contacts, Messages and Keypad tabs at the bottom. Incoming calls can show the BCW Answer, Message and Decline screen with a call announcer that speaks the SIM, name, country and number while the ringtone goes quiet. During a call there are Speaker, Mute, Keypad, Hold, Add call and Record buttons, and the call time speaks once when your focus lands on it. Call recordings are kept in Music, BCW Phone recordings, with favourite recordings protected when recordings are cleared. Contacts can be saved to Gmail or phone storage, grouped, selected together, moved, copied, exported and imported. A new searchable Help Centre explains how every BCW feature is used, and the Voice message button now has a short label: hold to record, release to send, swipe left to cancel, tap to lock. Please test Recents, Contacts, Messages and Keypad; making BCW Phone the default phone and messages app; incoming call swipe order, announcer, ringtone going quiet, quick reply message; in-call buttons, call time speaking once, Add call, Merge, Swap and Manage calls; recording on a phone that allows it and speaker recording with cleanup on a phone that does not; recordings naming, favourite, rename, delete and clear; contacts Gmail and phone storage, groups, select, move, copy, export and import; SIM message sending and verification code copy; Help Centre search; and the short Voice message button label with no extra speaking while holding.", testerTextUr: "\u0679\u06CC\u0633\u0679\u0631 \u0627\u067E\u0688\u06CC\u0679: \u0646\u06CC\u0627 BCW Phone \u0679\u0648\u0644: \u06A9\u0627\u0644\u060C \u0631\u0627\u0628\u0637\u06D2 \u0627\u0648\u0631 SIM \u067E\u06CC\u063A\u0627\u0645\u0627\u062A \u0627\u06CC\u06A9 \u06C1\u06CC \u062C\u06AF\u06C1\u06D4 \u067E\u06C1\u0644\u06D2 Recents \u06A9\u06BE\u0644\u06D2 \u06AF\u0627\u060C \u0646\u06CC\u0686\u06D2 Contacts\u060C Messages \u0627\u0648\u0631 Keypad \u06A9\u06D2 \u0679\u06CC\u0628 \u06C1\u0648\u06BA \u06AF\u06D2\u06D4 \u0622\u0646\u06D2 \u0648\u0627\u0644\u06CC \u06A9\u0627\u0644 \u067E\u0631 BCW \u06A9\u06CC Answer\u060C Message \u0627\u0648\u0631 Decline \u0627\u0633\u06A9\u0631\u06CC\u0646 \u0622 \u0633\u06A9\u06D2 \u06AF\u06CC \u0627\u0648\u0631 \u06A9\u0627\u0644 \u0628\u062A\u0627\u0646\u06D2 \u0648\u0627\u0644\u06CC \u0622\u0648\u0627\u0632 SIM\u060C \u0646\u0627\u0645\u060C \u0645\u0644\u06A9 \u0627\u0648\u0631 \u0646\u0645\u0628\u0631 \u0628\u062A\u0627\u0626\u06D2 \u06AF\u06CC \u062C\u0628\u06A9\u06C1 \u0631\u0646\u06AF \u0679\u0648\u0646 \u0622\u06C1\u0633\u062A\u06C1 \u06C1\u0648 \u062C\u0627\u0626\u06D2 \u06AF\u06CC\u06D4 \u06A9\u0627\u0644 \u06A9\u06D2 \u062F\u0648\u0631\u0627\u0646 Speaker\u060C Mute\u060C Keypad\u060C Hold\u060C Add call \u0627\u0648\u0631 Record \u0628\u0679\u0646 \u06C1\u0648\u06BA \u06AF\u06D2\u060C \u0627\u0648\u0631 \u06A9\u0627\u0644 \u06A9\u0627 \u0648\u0642\u062A \u062A\u0648\u062C\u06C1 \u0627\u0633 \u067E\u0631 \u0622\u0646\u06D2 \u067E\u0631 \u0627\u06CC\u06A9 \u0628\u0627\u0631 \u0628\u0648\u0644\u06D2 \u06AF\u0627\u06D4 \u06A9\u0627\u0644 \u0631\u06CC\u06A9\u0627\u0631\u0688\u0646\u06AF\u0632 Music \u0645\u06CC\u06BA BCW Phone recordings \u0645\u06CC\u06BA \u0631\u06C1\u06CC\u06BA \u06AF\u06CC\u060C \u0627\u0648\u0631 \u067E\u0633\u0646\u062F\u06CC\u062F\u06C1 \u0631\u06CC\u06A9\u0627\u0631\u0688\u0646\u06AF\u0632 \u0635\u0627\u0641 \u06A9\u0631\u062A\u06D2 \u0648\u0642\u062A \u0645\u062D\u0641\u0648\u0638 \u0631\u06C1\u06CC\u06BA \u06AF\u06CC\u06D4 \u0631\u0627\u0628\u0637\u06D2 Gmail \u06CC\u0627 \u0641\u0648\u0646 \u0645\u06CC\u06BA \u0645\u062D\u0641\u0648\u0638\u060C \u06AF\u0631\u0648\u067E\u060C \u0627\u06A9\u0679\u06BE\u06D2 \u0645\u0646\u062A\u062E\u0628\u060C \u0645\u0646\u062A\u0642\u0644\u060C \u0646\u0642\u0644\u060C \u0628\u0631\u0622\u0645\u062F \u0627\u0648\u0631 \u062F\u0631\u0622\u0645\u062F \u06A9\u06CC\u06D2 \u062C\u0627 \u0633\u06A9\u06CC\u06BA \u06AF\u06D2\u06D4 \u0646\u06CC\u0627 Help Centre \u062A\u0644\u0627\u0634 \u06A9\u06D2 \u0633\u0627\u062A\u06BE \u06C1\u0631 BCW \u0633\u06C1\u0648\u0644\u062A \u06A9\u0627 \u0627\u0633\u062A\u0639\u0645\u0627\u0644 \u0628\u062A\u0627\u0626\u06D2 \u06AF\u0627\u060C \u0627\u0648\u0631 Voice message \u0628\u0679\u0646 \u06A9\u0627 \u0644\u06CC\u0628\u0644 \u0627\u0628 \u0686\u06BE\u0648\u0679\u0627 \u06C1\u0648\u06AF\u0627\u06D4 Home \u0635\u0627\u0641 \u06C1\u0648 \u06AF\u06CC\u0627 \u06C1\u06D2: Language \u0627\u0648\u0631 Dark mode \u0635\u0631\u0641 Settings \u0645\u06CC\u06BA \u06C1\u06CC\u06BA\u060C \u0627\u0648\u0631 Home \u06A9\u06D2 \u0646\u06CC\u0686\u06D2 \u0646\u0627\u0645 \u0627\u0648\u0631 \u0627\u06CC \u0645\u06CC\u0644 \u0648\u0627\u0644\u06CC \u0644\u0627\u0626\u0646 \u06C1\u0679\u0627 \u062F\u06CC \u06AF\u0626\u06CC \u06C1\u06D2\u06D4" }
+        ]
+      },
+      {
+        version: "2.10.4",
+        versionCode: 65,
+        seq: 62,
+        date: "23 Dec 2026",
+        changes: "Email codes are sent by BCW's own system again, so registration and password help work even when the owner's phone is off. Forgot password: a temporary password is emailed automatically to your registered email, and the Admin team can also send it on WhatsApp.",
+        changesUr: "\u0627\u06CC \u0645\u06CC\u0644 \u06A9\u0648\u0688 \u0627\u0628 \u062F\u0648\u0628\u0627\u0631\u06C1 BCW \u06A9\u06D2 \u0627\u067E\u0646\u06D2 \u0646\u0638\u0627\u0645 \u0633\u06D2 \u062C\u0627\u0626\u06CC\u06BA \u06AF\u06D2\u060C \u0627\u0633 \u0644\u06CC\u06D2 \u0631\u062C\u0633\u0679\u0631\u06CC\u0634\u0646 \u0627\u0648\u0631 \u067E\u0627\u0633 \u0648\u0631\u0688 \u0645\u062F\u062F \u0645\u0627\u0644\u06A9 \u06A9\u0627 \u0641\u0648\u0646 \u0628\u0646\u062F \u06C1\u0648\u0646\u06D2 \u067E\u0631 \u0628\u06BE\u06CC \u06A9\u0627\u0645 \u06A9\u0631\u06D2 \u06AF\u06CC\u06D4",
+        testerChanges: "Admin tester update: Email settings now use Gmail. Owner saves the Gmail App Password himself; codes are sent by the server from bcw786@gmail.com even when his phone is off. Tester notices are push only; app download links are never emailed.",
+        testerChangesUr: "\u0627\u06CC\u0688\u0645\u0646 \u0679\u06CC\u0633\u0679\u0631 \u0627\u067E\u0688\u06CC\u0679: \u0627\u06CC \u0645\u06CC\u0644 \u062A\u0631\u062A\u06CC\u0628\u0627\u062A \u0627\u0628 Gmail \u0627\u0633\u062A\u0639\u0645\u0627\u0644 \u06A9\u0631\u062A\u06CC \u06C1\u06CC\u06BA\u06D4 \u0645\u0627\u0644\u06A9 Gmail App Password \u062E\u0648\u062F \u0645\u062D\u0641\u0648\u0638 \u06A9\u0631\u06D2 \u06AF\u0627\u061B \u06A9\u0648\u0688 \u0633\u0631\u0648\u0631 \u0633\u06D2 bcw786@gmail.com \u0633\u06D2 \u062C\u0627\u0626\u06CC\u06BA \u06AF\u06D2\u060C \u0641\u0648\u0646 \u0628\u0646\u062F \u06C1\u0648\u0646\u06D2 \u067E\u0631 \u0628\u06BE\u06CC\u06D4 \u0679\u06CC\u0633\u0679\u0631 \u0627\u0637\u0644\u0627\u0639 \u0635\u0631\u0641 push \u0633\u06D2 \u06C1\u0648\u06AF\u06CC\u061B \u0627\u06CC\u067E \u0688\u0627\u0624\u0646 \u0644\u0648\u0688 \u0644\u0646\u06A9 \u0627\u06CC \u0645\u06CC\u0644 \u0645\u06CC\u06BA \u06A9\u0628\u06BE\u06CC \u0646\u06C1\u06CC\u06BA \u062C\u0627\u0626\u06D2 \u06AF\u0627\u06D4",
+        parts: [{ text: "Email codes are sent by BCW's own system again, so registration and password help work even when the owner's phone is off. Forgot password: a temporary password is emailed automatically to your registered email, and the Admin team can also send it on WhatsApp.", textUr: "\u0627\u06CC \u0645\u06CC\u0644 \u06A9\u0648\u0688 \u0627\u0628 \u062F\u0648\u0628\u0627\u0631\u06C1 BCW \u06A9\u06D2 \u0627\u067E\u0646\u06D2 \u0646\u0638\u0627\u0645 \u0633\u06D2 \u062C\u0627\u0626\u06CC\u06BA \u06AF\u06D2\u060C \u0627\u0633 \u0644\u06CC\u06D2 \u0631\u062C\u0633\u0679\u0631\u06CC\u0634\u0646 \u0627\u0648\u0631 \u067E\u0627\u0633 \u0648\u0631\u0688 \u0645\u062F\u062F \u0645\u0627\u0644\u06A9 \u06A9\u0627 \u0641\u0648\u0646 \u0628\u0646\u062F \u06C1\u0648\u0646\u06D2 \u067E\u0631 \u0628\u06BE\u06CC \u06A9\u0627\u0645 \u06A9\u0631\u06D2 \u06AF\u06CC\u06D4", testerText: "Admin tester update: Email settings now use Gmail. Owner saves the Gmail App Password himself; codes are sent by the server from bcw786@gmail.com even when his phone is off. Tester notices are push only; app download links are never emailed.", testerTextUr: "\u0627\u06CC\u0688\u0645\u0646 \u0679\u06CC\u0633\u0679\u0631 \u0627\u067E\u0688\u06CC\u0679: \u0627\u06CC \u0645\u06CC\u0644 \u062A\u0631\u062A\u06CC\u0628\u0627\u062A \u0627\u0628 Gmail \u0627\u0633\u062A\u0639\u0645\u0627\u0644 \u06A9\u0631\u062A\u06CC \u06C1\u06CC\u06BA\u06D4 \u0645\u0627\u0644\u06A9 Gmail App Password \u062E\u0648\u062F \u0645\u062D\u0641\u0648\u0638 \u06A9\u0631\u06D2 \u06AF\u0627\u061B \u06A9\u0648\u0688 \u0633\u0631\u0648\u0631 \u0633\u06D2 bcw786@gmail.com \u0633\u06D2 \u062C\u0627\u0626\u06CC\u06BA \u06AF\u06D2\u060C \u0641\u0648\u0646 \u0628\u0646\u062F \u06C1\u0648\u0646\u06D2 \u067E\u0631 \u0628\u06BE\u06CC\u06D4 \u0679\u06CC\u0633\u0679\u0631 \u0627\u0637\u0644\u0627\u0639 \u0635\u0631\u0641 push \u0633\u06D2 \u06C1\u0648\u06AF\u06CC\u061B \u0627\u06CC\u067E \u0688\u0627\u0624\u0646 \u0644\u0648\u0688 \u0644\u0646\u06A9 \u0627\u06CC \u0645\u06CC\u0644 \u0645\u06CC\u06BA \u06A9\u0628\u06BE\u06CC \u0646\u06C1\u06CC\u06BA \u062C\u0627\u0626\u06D2 \u06AF\u0627\u06D4" }]
+      },
+      {
+        version: "2.10.3",
+        versionCode: 64,
+        seq: 61,
+        date: "23 Dec 2026",
+        changes: "Voice message and attached audio Play fixed: tapping Play no longer repeats the sender name or extra words; at most you hear Pause. Holding the Voice button to record is quiet like WhatsApp: only the start sound, then you speak, release for the end sound, then the sent sound; the writing or caption box is no longer spoken during the hold.",
+        changesUr: "\u0648\u0627\u0626\u0633 \u067E\u06CC\u063A\u0627\u0645 \u0627\u0648\u0631 \u0644\u06AF\u06CC \u06C1\u0648\u0626\u06CC \u0622\u0688\u06CC\u0648 \u06A9\u0627 Play \u062F\u0631\u0633\u062A \u06C1\u0648 \u06AF\u06CC\u0627: Play \u062F\u0628\u0627\u0646\u06D2 \u067E\u0631 \u0627\u0628 \u0628\u06BE\u06CC\u062C\u0646\u06D2 \u0648\u0627\u0644\u06D2 \u06A9\u0627 \u0646\u0627\u0645 \u06CC\u0627 \u0627\u0636\u0627\u0641\u06CC \u0628\u0627\u062A\u06CC\u06BA \u0646\u06C1\u06CC\u06BA \u062F\u06C1\u0631\u0627\u0626\u06CC \u062C\u0627\u0626\u06CC\u06BA \u06AF\u06CC\u061B \u0632\u06CC\u0627\u062F\u06C1 \u0633\u06D2 \u0632\u06CC\u0627\u062F\u06C1 \u0628\u0633 Pause \u0633\u0646\u0627\u0626\u06CC \u062F\u06D2 \u06AF\u0627\u06D4 Voice \u0628\u0679\u0646 \u062F\u0628\u0627 \u06A9\u0631 \u0631\u06A9\u06BE \u06A9\u0631 \u0631\u06CC\u06A9\u0627\u0631\u0688 \u06A9\u0631\u0646\u0627 \u0648\u0627\u0679\u0633 \u0627\u06CC\u067E \u06A9\u06CC \u0637\u0631\u062D \u062E\u0627\u0645\u0648\u0634 \u06C1\u0648\u06AF\u0627: \u0628\u0633 \u0634\u0631\u0648\u0639 \u06A9\u06CC \u0622\u0648\u0627\u0632\u060C \u067E\u06BE\u0631 \u0622\u067E \u0628\u0648\u0644\u06CC\u06BA\u060C \u0686\u06BE\u0648\u0691\u0646\u06D2 \u067E\u0631 \u062E\u062A\u0645 \u06C1\u0648\u0646\u06D2 \u06A9\u06CC \u0622\u0648\u0627\u0632\u060C \u067E\u06BE\u0631 \u0628\u06BE\u06CC\u062C\u0646\u06D2 \u06A9\u06CC \u0622\u0648\u0627\u0632\u061B \u062F\u0628\u0627 \u06A9\u0631 \u0631\u06A9\u06BE\u0646\u06D2 \u06A9\u06D2 \u062F\u0648\u0631\u0627\u0646 \u0644\u06A9\u06BE\u0646\u06D2 \u06CC\u0627 \u06A9\u06CC\u067E\u0634\u0646 \u0648\u0627\u0644\u0627 \u062E\u0627\u0646\u06C1 \u0646\u06C1\u06CC\u06BA \u0628\u0648\u0644\u0627 \u062C\u0627\u0626\u06D2 \u06AF\u0627\u06D4",
+        testerChanges: "Tester update: Voice message and attached audio Play fixed: tapping Play no longer repeats the sender name or extra words; at most you hear Pause. Holding the Voice button to record is quiet like WhatsApp: only the start sound, then you speak, release for the end sound, then the sent sound; the writing or caption box is no longer spoken during the hold.",
+        testerChangesUr: "\u0679\u06CC\u0633\u0679\u0631 \u0627\u067E\u0688\u06CC\u0679: \u0648\u0627\u0626\u0633 \u067E\u06CC\u063A\u0627\u0645 \u0627\u0648\u0631 \u0644\u06AF\u06CC \u06C1\u0648\u0626\u06CC \u0622\u0688\u06CC\u0648 \u06A9\u0627 Play \u062F\u0631\u0633\u062A \u06C1\u0648 \u06AF\u06CC\u0627: Play \u062F\u0628\u0627\u0646\u06D2 \u067E\u0631 \u0627\u0628 \u0628\u06BE\u06CC\u062C\u0646\u06D2 \u0648\u0627\u0644\u06D2 \u06A9\u0627 \u0646\u0627\u0645 \u06CC\u0627 \u0627\u0636\u0627\u0641\u06CC \u0628\u0627\u062A\u06CC\u06BA \u0646\u06C1\u06CC\u06BA \u062F\u06C1\u0631\u0627\u0626\u06CC \u062C\u0627\u0626\u06CC\u06BA \u06AF\u06CC\u061B \u0632\u06CC\u0627\u062F\u06C1 \u0633\u06D2 \u0632\u06CC\u0627\u062F\u06C1 \u0628\u0633 Pause \u0633\u0646\u0627\u0626\u06CC \u062F\u06D2 \u06AF\u0627\u06D4 Voice \u0628\u0679\u0646 \u062F\u0628\u0627 \u06A9\u0631 \u0631\u06A9\u06BE \u06A9\u0631 \u0631\u06CC\u06A9\u0627\u0631\u0688 \u06A9\u0631\u0646\u0627 \u0648\u0627\u0679\u0633 \u0627\u06CC\u067E \u06A9\u06CC \u0637\u0631\u062D \u062E\u0627\u0645\u0648\u0634 \u06C1\u0648\u06AF\u0627: \u0628\u0633 \u0634\u0631\u0648\u0639 \u06A9\u06CC \u0622\u0648\u0627\u0632\u060C \u067E\u06BE\u0631 \u0622\u067E \u0628\u0648\u0644\u06CC\u06BA\u060C \u0686\u06BE\u0648\u0691\u0646\u06D2 \u067E\u0631 \u062E\u062A\u0645 \u06C1\u0648\u0646\u06D2 \u06A9\u06CC \u0622\u0648\u0627\u0632\u060C \u067E\u06BE\u0631 \u0628\u06BE\u06CC\u062C\u0646\u06D2 \u06A9\u06CC \u0622\u0648\u0627\u0632\u061B \u062F\u0628\u0627 \u06A9\u0631 \u0631\u06A9\u06BE\u0646\u06D2 \u06A9\u06D2 \u062F\u0648\u0631\u0627\u0646 \u0644\u06A9\u06BE\u0646\u06D2 \u06CC\u0627 \u06A9\u06CC\u067E\u0634\u0646 \u0648\u0627\u0644\u0627 \u062E\u0627\u0646\u06C1 \u0646\u06C1\u06CC\u06BA \u0628\u0648\u0644\u0627 \u062C\u0627\u0626\u06D2 \u06AF\u0627\u06D4",
+        parts: [{ text: "Voice message and attached audio Play fixed: tapping Play no longer repeats the sender name or extra words; at most you hear Pause. Holding the Voice button to record is quiet like WhatsApp: only the start sound, then you speak, release for the end sound, then the sent sound; the writing or caption box is no longer spoken during the hold.", textUr: "\u0648\u0627\u0626\u0633 \u067E\u06CC\u063A\u0627\u0645 \u0627\u0648\u0631 \u0644\u06AF\u06CC \u06C1\u0648\u0626\u06CC \u0622\u0688\u06CC\u0648 \u06A9\u0627 Play \u062F\u0631\u0633\u062A \u06C1\u0648 \u06AF\u06CC\u0627: Play \u062F\u0628\u0627\u0646\u06D2 \u067E\u0631 \u0627\u0628 \u0628\u06BE\u06CC\u062C\u0646\u06D2 \u0648\u0627\u0644\u06D2 \u06A9\u0627 \u0646\u0627\u0645 \u06CC\u0627 \u0627\u0636\u0627\u0641\u06CC \u0628\u0627\u062A\u06CC\u06BA \u0646\u06C1\u06CC\u06BA \u062F\u06C1\u0631\u0627\u0626\u06CC \u062C\u0627\u0626\u06CC\u06BA \u06AF\u06CC\u061B \u0632\u06CC\u0627\u062F\u06C1 \u0633\u06D2 \u0632\u06CC\u0627\u062F\u06C1 \u0628\u0633 Pause \u0633\u0646\u0627\u0626\u06CC \u062F\u06D2 \u06AF\u0627\u06D4 Voice \u0628\u0679\u0646 \u062F\u0628\u0627 \u06A9\u0631 \u0631\u06A9\u06BE \u06A9\u0631 \u0631\u06CC\u06A9\u0627\u0631\u0688 \u06A9\u0631\u0646\u0627 \u0648\u0627\u0679\u0633 \u0627\u06CC\u067E \u06A9\u06CC \u0637\u0631\u062D \u062E\u0627\u0645\u0648\u0634 \u06C1\u0648\u06AF\u0627: \u0628\u0633 \u0634\u0631\u0648\u0639 \u06A9\u06CC \u0622\u0648\u0627\u0632\u060C \u067E\u06BE\u0631 \u0622\u067E \u0628\u0648\u0644\u06CC\u06BA\u060C \u0686\u06BE\u0648\u0691\u0646\u06D2 \u067E\u0631 \u062E\u062A\u0645 \u06C1\u0648\u0646\u06D2 \u06A9\u06CC \u0622\u0648\u0627\u0632\u060C \u067E\u06BE\u0631 \u0628\u06BE\u06CC\u062C\u0646\u06D2 \u06A9\u06CC \u0622\u0648\u0627\u0632\u061B \u062F\u0628\u0627 \u06A9\u0631 \u0631\u06A9\u06BE\u0646\u06D2 \u06A9\u06D2 \u062F\u0648\u0631\u0627\u0646 \u0644\u06A9\u06BE\u0646\u06D2 \u06CC\u0627 \u06A9\u06CC\u067E\u0634\u0646 \u0648\u0627\u0644\u0627 \u062E\u0627\u0646\u06C1 \u0646\u06C1\u06CC\u06BA \u0628\u0648\u0644\u0627 \u062C\u0627\u0626\u06D2 \u06AF\u0627\u06D4", testerText: "Tester update: Voice message and attached audio Play fixed: tapping Play no longer repeats the sender name or extra words; at most you hear Pause. Holding the Voice button to record is quiet like WhatsApp: only the start sound, then you speak, release for the end sound, then the sent sound; the writing or caption box is no longer spoken during the hold.", testerTextUr: "\u0679\u06CC\u0633\u0679\u0631 \u0627\u067E\u0688\u06CC\u0679: \u0648\u0627\u0626\u0633 \u067E\u06CC\u063A\u0627\u0645 \u0627\u0648\u0631 \u0644\u06AF\u06CC \u06C1\u0648\u0626\u06CC \u0622\u0688\u06CC\u0648 \u06A9\u0627 Play \u062F\u0631\u0633\u062A \u06C1\u0648 \u06AF\u06CC\u0627: Play \u062F\u0628\u0627\u0646\u06D2 \u067E\u0631 \u0627\u0628 \u0628\u06BE\u06CC\u062C\u0646\u06D2 \u0648\u0627\u0644\u06D2 \u06A9\u0627 \u0646\u0627\u0645 \u06CC\u0627 \u0627\u0636\u0627\u0641\u06CC \u0628\u0627\u062A\u06CC\u06BA \u0646\u06C1\u06CC\u06BA \u062F\u06C1\u0631\u0627\u0626\u06CC \u062C\u0627\u0626\u06CC\u06BA \u06AF\u06CC\u061B \u0632\u06CC\u0627\u062F\u06C1 \u0633\u06D2 \u0632\u06CC\u0627\u062F\u06C1 \u0628\u0633 Pause \u0633\u0646\u0627\u0626\u06CC \u062F\u06D2 \u06AF\u0627\u06D4 Voice \u0628\u0679\u0646 \u062F\u0628\u0627 \u06A9\u0631 \u0631\u06A9\u06BE \u06A9\u0631 \u0631\u06CC\u06A9\u0627\u0631\u0688 \u06A9\u0631\u0646\u0627 \u0648\u0627\u0679\u0633 \u0627\u06CC\u067E \u06A9\u06CC \u0637\u0631\u062D \u062E\u0627\u0645\u0648\u0634 \u06C1\u0648\u06AF\u0627: \u0628\u0633 \u0634\u0631\u0648\u0639 \u06A9\u06CC \u0622\u0648\u0627\u0632\u060C \u067E\u06BE\u0631 \u0622\u067E \u0628\u0648\u0644\u06CC\u06BA\u060C \u0686\u06BE\u0648\u0691\u0646\u06D2 \u067E\u0631 \u062E\u062A\u0645 \u06C1\u0648\u0646\u06D2 \u06A9\u06CC \u0622\u0648\u0627\u0632\u060C \u067E\u06BE\u0631 \u0628\u06BE\u06CC\u062C\u0646\u06D2 \u06A9\u06CC \u0622\u0648\u0627\u0632\u061B \u062F\u0628\u0627 \u06A9\u0631 \u0631\u06A9\u06BE\u0646\u06D2 \u06A9\u06D2 \u062F\u0648\u0631\u0627\u0646 \u0644\u06A9\u06BE\u0646\u06D2 \u06CC\u0627 \u06A9\u06CC\u067E\u0634\u0646 \u0648\u0627\u0644\u0627 \u062E\u0627\u0646\u06C1 \u0646\u06C1\u06CC\u06BA \u0628\u0648\u0644\u0627 \u062C\u0627\u0626\u06D2 \u06AF\u0627\u06D4" }]
+      },
+      {
         version: "2.10.2",
         versionCode: 63,
         seq: 60,
@@ -3740,12 +3675,14 @@ var init_changelog = __esm({
       }
     ];
     INSTALLED_SEQ = {
-      public: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33, 37: 34, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56, 60: 57, 61: 58, 62: 59, 63: 60 },
-      admin: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 23: 20, 24: 23, 25: 25, 26: 26, 27: 27, 28: 28, 29: 29, 30: 30, 31: 31, 32: 32, 33: 33, 34: 34, 38: 35, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56, 60: 57, 61: 58, 62: 59, 63: 60 }
+      public: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33, 37: 34, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56, 60: 57, 61: 58, 62: 59, 63: 60, 64: 61, 65: 62, 66: 63 },
+      admin: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 23: 20, 24: 23, 25: 25, 26: 26, 27: 27, 28: 28, 29: 29, 30: 30, 31: 31, 32: 32, 33: 33, 34: 34, 38: 35, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56, 60: 57, 61: 58, 62: 59, 63: 60, 64: 61, 65: 62, 66: 64 }
     };
     FEATURE_NOTE_NAMES = {
       "tool:document-reader": ["Document Reader", "Document Reader"],
       "tool:cash-reader": ["Cash Reader", "Cash Reader"],
+      "tool:bcw-phone": ["BCW Phone", "BCW Phone"],
+      "tool:help-centre": ["Help Centre", "Help Centre"],
       "live-voice-room": ["Live Voice Room", "Live Voice Room"],
       "live-blind-cricket": [
         "Live Blind Cricket Matches",
@@ -6110,8 +6047,8 @@ async function assertAndCountAttachDaily(env, userId, sizeBytes, privileged) {
     sizeBytes
   );
 }
-function b64ToBytes(b64) {
-  const bin = atob(b64);
+function b64ToBytes(b642) {
+  const bin = atob(b642);
   const out2 = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out2[i] = bin.charCodeAt(i);
   return out2;
@@ -6124,14 +6061,14 @@ function bytesToB64(bytes) {
   }
   return btoa(bin);
 }
-async function storeAttachment(env, id, bytes, mime) {
+async function storeAttachment(env, id, bytes, mime2) {
   if (env.BCW_FILES) {
     const key = `attachments/${id}`;
     try {
       await env.BCW_FILES.put(
         key,
         bytes,
-        { httpMetadata: { contentType: mime } }
+        { httpMetadata: { contentType: mime2 } }
       );
       return { key, base64: null };
     } catch {
@@ -7038,8 +6975,8 @@ __export(chat_exports, {
   setSeenSeq: () => setSeenSeq,
   unreadReportCount: () => unreadReportCount
 });
-function b64ToBytes2(b64) {
-  const bin = atob(b64);
+function b64ToBytes2(b642) {
+  const bin = atob(b642);
   const out2 = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out2[i] = bin.charCodeAt(i);
   return out2;
@@ -7073,10 +7010,10 @@ async function readVoiceUpload(request, unlimited = false) {
     const maxBytes = ADMIN_VOICE_MAX_BYTES;
     if (durationMs > maxDur + 2e3) throw new ApiError(400, "voice_too_long", "Voice note is longer than the 1 hour technical limit. Please send it in two parts.");
     if (bytes.length > maxBytes) throw new ApiError(400, "voice_too_large", "Voice note is larger than the technical storage limit. Please send it in two parts.");
-    let mime = type.split(";")[0].trim();
-    if (mime === "audio/x-m4a" || mime === "audio/m4a") mime = "audio/mp4";
-    if (!VOICE_MIME_TYPES.includes(mime)) throw new ApiError(400, "voice_type_invalid", "Voice note format is not supported.");
-    return { audioBytes: bytes, mime, durationMs, sizeBytes: bytes.length, caption: "" };
+    let mime2 = type.split(";")[0].trim();
+    if (mime2 === "audio/x-m4a" || mime2 === "audio/m4a") mime2 = "audio/mp4";
+    if (!VOICE_MIME_TYPES.includes(mime2)) throw new ApiError(400, "voice_type_invalid", "Voice note format is not supported.");
+    return { audioBytes: bytes, mime: mime2, durationMs, sizeBytes: bytes.length, caption: "" };
   }
   return cleanVoice(await readBody(request, 24e6), true);
 }
@@ -8475,18 +8412,18 @@ function cleanVoice(body, unlimited = false) {
       "Voice note is longer than the 1 hour technical limit. Please send it in two parts."
     );
   }
-  let mime = cleanString(
+  let mime2 = cleanString(
     pick(body, "mimeType", "audioMime", "mime") ?? "audio/mp4",
     60
   ).toLowerCase();
-  if (!VOICE_MIME_TYPES.includes(mime)) {
+  if (!VOICE_MIME_TYPES.includes(mime2)) {
     throw new ApiError(
       400,
       "voice_type_invalid",
       "Voice note format is not supported. Please record it in the app."
     );
   }
-  if (mime === "audio/x-m4a" || mime === "audio/m4a") mime = "audio/mp4";
+  if (mime2 === "audio/x-m4a" || mime2 === "audio/m4a") mime2 = "audio/mp4";
   if (!/^[A-Za-z0-9+/]+={0,2}$/.test(audioBase64) || audioBase64.length % 4 !== 0) {
     throw new ApiError(
       400,
@@ -8515,7 +8452,7 @@ function cleanVoice(body, unlimited = false) {
       );
     }
   }
-  return { audioBase64, mime, durationMs, sizeBytes, caption };
+  return { audioBase64, mime: mime2, durationMs, sizeBytes, caption };
 }
 async function cleanupOldVoiceAudio(env, userId) {
   const last = voiceCleanupAt.get(userId) || 0;
@@ -19530,8 +19467,8 @@ function extOf(name) {
   const dot = String(name || "").lastIndexOf(".");
   return dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
 }
-function b64ToBytes3(b64) {
-  const bin = atob(b64);
+function b64ToBytes3(b642) {
+  const bin = atob(b642);
   const out2 = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out2[i] = bin.charCodeAt(i);
   return out2;
@@ -20869,6 +20806,7 @@ function sanitizePermissions(input, actor, current) {
     for (const k of PERMISSION_KEYS) if (!mine[k]) out2[k] = false;
     out2.cricketApprove = current ? Boolean(effectivePermissions(current).cricketApprove) : false;
     out2.passwordHelp = current ? Boolean(effectivePermissions(current).passwordHelp) : false;
+    out2.passwordHelpWhatsapp = current ? Boolean(effectivePermissions(current).passwordHelpWhatsapp) : false;
     for (const k of [
       "unblockUsers",
       "deleteUsers",
@@ -22812,12 +22750,12 @@ async function adminSetSettings(request, env, ctx) {
     "featureTesterAccess",
     "extraControls"
   ].some((k) => body[k] !== void 0);
-  const brevoKeyEarly = pick(body, "brevoApiKey", "brevo_api_key");
-  if (typeof brevoKeyEarly === "string" && brevoKeyEarly.trim() && !hasPermission(actor, "emailSettings")) {
+  const emailSecretEarly = pick(body, "gmailAppPassword", "gmail_app_password", "brevoApiKey", "brevo_api_key");
+  if ((typeof emailSecretEarly === "string" && emailSecretEarly.trim() || body.emailProvider !== void 0 || body.senderEmail !== void 0) && actor.role !== "owner") {
     throw new ApiError(
       403,
-      "permission_denied",
-      "You do not have permission for email settings. Ask the owner."
+      "owner_only",
+      "Only the owner can change email sending settings."
     );
   }
   if (body.announcement !== void 0) {
@@ -22997,10 +22935,10 @@ async function adminSetSettings(request, env, ctx) {
       clientIp(request)
     );
   }
-  const brevoKey = pick(body, "brevoApiKey", "brevo_api_key");
-  if (typeof brevoKey === "string" && brevoKey.trim()) {
-    await saveBrevoApiKey(env, brevoKey);
-    await logSecurityEvent(env, "brevo_key_saved", "", clientIp(request));
+  const gmailKey = pick(body, "gmailAppPassword", "gmail_app_password");
+  if (typeof gmailKey === "string" && gmailKey.trim()) {
+    await saveGmailAppPassword(env, gmailKey);
+    await logSecurityEvent(env, "email_key_saved", "", clientIp(request));
   }
   if (body.announcement !== void 0 || body.announcementTitle !== void 0 || body.announcementBody !== void 0 || body.emailVerificationEnabled !== void 0) {
     await logSecurityEvent(
@@ -23039,34 +22977,31 @@ async function adminSetSettings(request, env, ctx) {
 async function adminGetEmailSettings(request, env) {
   await requireOwner(request, env);
   const email = await emailStatus(env);
-  return ok({
-    email,
-    message: email.configured ? "Email verification is on. The key is saved. Now send a test email; it will go to your admin email." : "Email is not set up yet. Paste your Brevo API key and tap Save."
-  });
+  return ok({ email, message: email.configured ? "Gmail email is set up. Codes are sent by the server from " + email.senderEmail + ", even when your phone is off. Now send a test email; it will go to your admin email." : "Email is not set up yet. Create a Gmail App Password, paste it here and tap Save. Codes will then be sent by the server, even when your phone is off." });
 }
 async function adminSaveEmailSettings(request, env) {
   await requireOwner(request, env);
   await rateLimit(env, `admin-email-settings:${clientIp(request)}`, 20, 3600);
   const body = await readBody(request);
-  const brevoKey = pick(body, "brevoApiKey", "brevo_api_key", "apiKey", "key");
+  const provider = pick(body, "emailProvider", "provider");
+  if (typeof provider === "string" && provider.trim()) await saveEmailProvider(env, provider);
   const sender = pick(body, "senderEmail", "sender_email");
   if (typeof sender === "string" && sender.trim()) {
     await saveSenderEmail(env, sender);
-    await logSecurityEvent(env, "brevo_sender_saved", "", clientIp(request));
+    await logSecurityEvent(env, "email_sender_saved", "", clientIp(request));
   }
-  if (typeof brevoKey !== "string" || !brevoKey.trim()) {
+  const senderName = pick(body, "senderName", "sender_name");
+  if (typeof senderName === "string" && senderName.trim()) await saveSenderName(env, senderName);
+  if (body.autoPasswordHelp !== void 0) await setSetting(env, "email_auto_password_help", body.autoPasswordHelp ? "1" : "0");
+  if (body.whatsappButton !== void 0) await setSetting(env, "email_whatsapp_button", body.whatsappButton ? "1" : "0");
+  const key = pick(body, "gmailAppPassword", "gmail_app_password", "appPassword");
+  if (typeof key !== "string" || !key.trim()) {
     const email2 = await emailStatus(env);
-    return ok({
-      email: email2,
-      message: email2.configured ? `Saved. Mail will be sent from ${email2.senderEmail}. The saved key was kept.` : "Paste your Brevo API key first, then tap Save."
-    });
+    return ok({ email: email2, message: email2.configured ? `Saved. Mail will be sent from ${email2.senderEmail}. The saved App Password was kept.` : "Paste your Gmail App Password first, then tap Save." });
   }
-  const email = await saveBrevoApiKey(env, brevoKey);
-  await logSecurityEvent(env, "brevo_key_saved", "", clientIp(request));
-  return ok({
-    email,
-    message: `The key is saved. Mail will be sent from ${email.senderEmail}. Now send a test email; it will go to your admin email.`
-  });
+  const email = await saveGmailAppPassword(env, key);
+  await logSecurityEvent(env, "email_key_saved", "", clientIp(request));
+  return ok({ email, message: `The App Password is saved. Mail will be sent from ${email.senderEmail}, even when your phone is off. Now send a test email; it will go to your admin email.` });
 }
 async function adminTestEmail(request, env) {
   await requireOwner(request, env);
@@ -23075,11 +23010,7 @@ async function adminTestEmail(request, env) {
   const to = normalizeEmail(pick(body, "to", "email") || adminEmail(env));
   if (!isValidEmail(to)) throw new ApiError(400, "email_invalid", "Enter a valid email address.");
   if (adminEmail(env) && to !== adminEmail(env)) {
-    throw new ApiError(
-      403,
-      "test_email_owner_only",
-      "Test email can only be sent to the owner admin email."
-    );
+    throw new ApiError(403, "test_email_owner_only", "Test email can only be sent to the owner admin email.");
   }
   const result = await sendTestEmail(env, to);
   return ok({
@@ -23087,8 +23018,7 @@ async function adminTestEmail(request, env) {
     accepted: true,
     to,
     messageId: result.messageId,
-    brevoStatus: result.brevoStatus,
-    message: `Brevo accepted the test email for ${to}. Accepted is not the same as delivered. Wait one minute, check the inbox and Spam, then tap Check email delivery to see what Brevo did with it.`
+    message: `Gmail accepted the test email for ${to}. Accepted is not the same as seen in Inbox. Wait one minute, check Inbox and Spam.`
   });
 }
 async function adminEmailDiagnostics(request, env) {
@@ -23100,7 +23030,7 @@ async function adminEmailDiagnostics(request, env) {
       checkedAt: nowIso(),
       senderEmail: diagnostics.senderEmail,
       keySaved: diagnostics.keySaved,
-      keyRestricted: diagnostics.keyRestricted,
+      provider: diagnostics.provider,
       lines: diagnostics.lines,
       nextStep: diagnostics.nextStep,
       recentEmails: (diagnostics.recentEmails || []).slice(0, 20)
@@ -23232,53 +23162,19 @@ async function testerIds(env) {
 async function isUpdateTester(env, userId) {
   return (await testerIds(env)).includes(String(userId));
 }
-async function emailTesterFirstUpdate(env, user, info) {
-  const version = info?.versionName || "";
-  const link = "https://bcw-tools-pro-api.bcw786.workers.dev/api/app/apk-file?app=public";
-  const text = [
-    "Assalam-o-Alaikum " + (user.name || "") + ",",
-    "",
-    "You are now a BCW update tester. Test version " + version + " of BCW Tools Pro is ready for you.",
-    "",
-    "Your installed app is an older version, so this first test update cannot appear inside it. Please download it from this BCW link:",
-    link,
-    "",
-    "Open the downloaded file and tap Install. If the phone asks, allow installing from your browser. Install it over your present BCW Tools Pro; your account and data stay as they are. After this one install, later test updates will arrive inside the app by themselves.",
-    "",
-    "\u0622\u067E \u0627\u0628 BCW \u0627\u067E\u0688\u06CC\u0679 \u0679\u06CC\u0633\u0679\u0631 \u06C1\u06CC\u06BA\u06D4 \u0679\u06CC\u0633\u0679 \u0648\u0631\u0698\u0646 " + version + " \u0622\u067E \u06A9\u06D2 \u0644\u06CC\u06D2 \u062A\u06CC\u0627\u0631 \u06C1\u06D2\u06D4 \u0622\u067E \u06A9\u06CC \u0645\u0648\u062C\u0648\u062F\u06C1 \u0627\u06CC\u067E \u067E\u0631\u0627\u0646\u0627 \u0648\u0631\u0698\u0646 \u06C1\u06D2\u060C \u0627\u0633 \u0644\u06CC\u06D2 \u06CC\u06C1 \u067E\u06C1\u0644\u06CC \u0679\u06CC\u0633\u0679 \u0627\u067E\u0688\u06CC\u0679 \u0627\u06CC\u067E \u06A9\u06D2 \u0627\u0646\u062F\u0631 \u0646\u06C1\u06CC\u06BA \u0622 \u0633\u06A9\u062A\u06CC\u06D4 \u0627\u0648\u067E\u0631 \u062F\u06CC\u06D2 \u06AF\u0626\u06D2 BCW \u0644\u0646\u06A9 \u0633\u06D2 \u0688\u0627\u0624\u0646 \u0644\u0648\u0688 \u06A9\u0631\u06CC\u06BA\u060C \u0688\u0627\u0624\u0646 \u0644\u0648\u0688 \u0634\u062F\u06C1 \u0641\u0627\u0626\u0644 \u06A9\u06BE\u0648\u0644 \u06A9\u0631 Install \u062F\u0628\u0627\u0626\u06CC\u06BA\u06D4 \u0627\u06AF\u0631 \u0641\u0648\u0646 \u067E\u0648\u0686\u06BE\u06D2 \u062A\u0648 \u0628\u0631\u0627\u0624\u0632\u0631 \u0633\u06D2 \u0627\u0646\u0633\u0679\u0627\u0644 \u06A9\u06CC \u0627\u062C\u0627\u0632\u062A \u062F\u06CC\u06BA\u06D4 \u0645\u0648\u062C\u0648\u062F\u06C1 BCW Tools Pro \u06A9\u06D2 \u0627\u0648\u067E\u0631 \u06C1\u06CC \u0627\u0646\u0633\u0679\u0627\u0644 \u06A9\u0631\u06CC\u06BA\u061B \u0622\u067E \u06A9\u0627 \u0627\u06A9\u0627\u0624\u0646\u0679 \u0627\u0648\u0631 \u0688\u06CC\u0679\u0627 \u0648\u06CC\u0633\u0627 \u06C1\u06CC \u0631\u06C1\u06D2 \u06AF\u0627\u06D4 \u0627\u0633 \u0627\u06CC\u06A9 \u0627\u0646\u0633\u0679\u0627\u0644 \u06A9\u06D2 \u0628\u0639\u062F \u0627\u06AF\u0644\u06CC \u0679\u06CC\u0633\u0679 \u0627\u067E\u0688\u06CC\u0679\u0633 \u0627\u06CC\u067E \u06A9\u06D2 \u0627\u0646\u062F\u0631 \u062E\u0648\u062F \u0622\u0626\u06CC\u06BA \u06AF\u06CC\u06D4",
-    "",
-    "Blind Communication World"
-  ].join("\n");
-  try {
-    await sendEmail(env, {
-      to: user.email,
-      subject: "BCW test update " + version + " for you",
-      text,
-      html: "<p>" + text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/\n/g, "<br>") + "</p>"
-    });
-    return { sent: true };
-  } catch (e) {
-    return { sent: false, error: String(e?.message || e).slice(0, 200) };
-  }
-}
 async function notifyAllTesters(env, info) {
   const ids = await testerIds(env);
-  let pushed = 0, emailed = 0;
+  let pushed = 0;
   for (const id of ids.slice(0, 50)) {
     const user = await getUserById(env, id);
-    if (!user || !user.email) continue;
+    if (!user) continue;
     try {
-      await notifyTestUpdateToUser(
-        env,
-        { userId: id, version: info?.versionName || "" }
-      );
+      await notifyTestUpdateToUser(env, { userId: id, version: info?.versionName || "" });
       pushed++;
     } catch {
     }
-    const r = await emailTesterFirstUpdate(env, user, info);
-    if (r.sent) emailed++;
   }
-  return { testers: ids.length, pushed, emailed };
+  return { testers: ids.length, pushed, emailed: 0 };
 }
 async function adminListTesters(request, env, url) {
   await requireOwner(request, env);
@@ -23349,7 +23245,7 @@ async function adminSetTester(request, env) {
         env,
         { userId, version: info.versionName || "" }
       );
-      email = await emailTesterFirstUpdate(env, user, info);
+      email = null;
     }
   }
   return ok({
@@ -23422,6 +23318,7 @@ var init_admin = __esm({
       // password. Default OFF; owner always. Only the Owner may
       // give or take this right (see sanitizePermissions).
       "passwordHelp",
+      "passwordHelpWhatsapp",
       // Account safety (owner order 2026-12-21): unblocking,
       // deleting a member account and approving a Gmail change
       // are separate dangerous rights. All default OFF, owner
@@ -23493,8 +23390,8 @@ var init_admin = __esm({
       "allow_vpn_changed",
       "announcement_settings_changed",
       "extra_controls_changed",
-      "brevo_key_saved",
-      "brevo_sender_saved",
+      "email_key_saved",
+      "email_sender_saved",
       "chat_admin_reply",
       "chat_admin_voice_reply",
       "chat_message_deleted",
@@ -23574,8 +23471,8 @@ var init_admin = __esm({
       allow_vpn_changed: "VPN allowance changed",
       announcement_settings_changed: "Announcement settings changed",
       extra_controls_changed: "Extra controls changed",
-      brevo_key_saved: "Email sending key saved",
-      brevo_sender_saved: "Email sender saved",
+      email_key_saved: "Email sending key saved",
+      email_sender_saved: "Email sender saved",
       chat_admin_reply: "Admin replied to a member",
       chat_admin_voice_reply: "Admin sent a voice reply to a member",
       chat_message_deleted: "Public chat message deleted",
@@ -23814,7 +23711,44 @@ async function requestPasswordHelp(request, env, ctx) {
         target: "approvals"
       }));
     }
-    if (!existing) {
+    if (!existing && !newEmail && (await emailStatus(env)).autoPasswordHelp) {
+      const temp = generateTempPassword();
+      const reqId = crypto.randomUUID();
+      await run(
+        env,
+        `INSERT INTO password_help_requests
+           (id, user_id, identifier, status, temp_hash,
+            temp_expires_at, created_at, decided_by, decided_at, new_email)
+         VALUES (?, ?, ?, 'approved', ?, ?, ?, 'automatic-email', ?, '')`,
+        reqId,
+        user.id,
+        identifier,
+        await hashPassword(normalizeTemp(temp)),
+        addMinutesIso(24 * 60),
+        nowIso(),
+        nowIso()
+      );
+      try {
+        await sendTemporaryPassword(env, user.email, temp);
+        await logSecurityEvent(
+          env,
+          "password_help_approved",
+          `Temporary password emailed automatically for ${user.email}`,
+          clientIp(request),
+          user.id
+        );
+      } catch {
+        await run(env, `UPDATE password_help_requests
+          SET status='pending', temp_hash=NULL, temp_expires_at=NULL,
+              decided_by=NULL, decided_at=NULL WHERE id=?`, reqId);
+        await schedulePush(ctx, notifyAdminApproval(env, {
+          permissionKey: "passwordHelp",
+          title: "Password help request",
+          message: `${user.name} asked the Admin team for password help. Email could not be sent automatically.`,
+          target: "approvals"
+        }));
+      }
+    } else if (!existing) {
       await run(
         env,
         `INSERT INTO password_help_requests
@@ -23922,7 +23856,7 @@ async function adminPasswordHelpApprove(request, env, id, ctx) {
   await ensurePasswordHelpTable(env);
   const row = await first(
     env,
-    `SELECT r.*, u.name, u.email FROM password_help_requests r
+    `SELECT r.*, u.name, u.email, u.whatsapp, u.last_country FROM password_help_requests r
        JOIN users u ON u.id = r.user_id WHERE r.id = ?`,
     id
   );
@@ -23984,12 +23918,26 @@ async function adminPasswordHelpApprove(request, env, id, ctx) {
       };
     }
   }
+  const correctedWa = correctWhatsapp(row.whatsapp || "", row.last_country || "");
+  const waAllowed = (admin.role === "owner" || hasPermission(admin, "passwordHelpWhatsapp")) && (await emailStatus(env)).whatsappButton;
+  let emailed = false;
+  try {
+    await sendTemporaryPassword(env, row.email, temp);
+    emailed = true;
+  } catch {
+  }
+  const messageText = "Assalam-o-Alaikum " + (row.name || "") + ", your BCW Tools Pro temporary password is: " + temp + ". Log in with it within 24 hours and set a new password. It works only once. \u0622\u067E \u06A9\u0627 \u0639\u0627\u0631\u0636\u06CC \u067E\u0627\u0633 \u0648\u0631\u0688 \u06CC\u06C1\u06CC \u06C1\u06D2\u060C 24 \u06AF\u06BE\u0646\u0679\u06D2 \u06A9\u06D2 \u0627\u0646\u062F\u0631 \u0644\u0627\u06AF \u0627\u0646 \u06A9\u0631 \u06A9\u06D2 \u0646\u06CC\u0627 \u067E\u0627\u0633 \u0648\u0631\u0688 \u0628\u0646\u0627\u0626\u06CC\u06BA\u06D4";
   return ok({
     emailChange,
+    emailed,
     temporaryPassword: temp,
+    whatsapp: waAllowed && correctedWa.valid ? correctedWa.number : "",
+    whatsappValid: waAllowed && correctedWa.valid,
+    whatsappWarning: !waAllowed ? "WhatsApp send is off or you do not have the Password help WhatsApp right. Ask the owner." : correctedWa.warning,
+    messageText: waAllowed ? messageText : "",
     expiresAt: expires,
     name: row.name,
-    message: "Tell this temporary password to the member yourself. It is shown only once, works once, and expires in 24 hours. When they log in with it, they must set a new password before the account opens."
+    message: (emailed ? "Temporary password also sent automatically to the member's registered email. " : "Email could not be sent automatically. ") + "You can also send it on WhatsApp with the button below. It is shown only once, works once, and expires in 24 hours."
   });
 }
 async function adminPasswordHelpReject(request, env, id) {
@@ -24128,8 +24076,9 @@ var init_passwordhelp = __esm({
     init_push();
     init_accounts();
     init_admin();
+    init_email();
     tableReady2 = false;
-    GENERIC_MESSAGE = "If this account exists, your password help request has been sent to the Admin team. They will contact you. \u0627\u06AF\u0631 \u06CC\u06C1 \u0627\u06A9\u0627\u0624\u0646\u0679 \u0645\u0648\u062C\u0648\u062F \u06C1\u06D2 \u062A\u0648 \u0622\u067E \u06A9\u06CC \u067E\u0627\u0633 \u0648\u0631\u0688 \u0645\u062F\u062F \u06A9\u06CC \u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0627\u06CC\u0688\u0645\u0646 \u0679\u06CC\u0645 \u06A9\u0648 \u0628\u06BE\u06CC\u062C \u062F\u06CC \u06AF\u0626\u06CC \u06C1\u06D2\u06D4 \u0648\u06C1 \u0622\u067E \u0633\u06D2 \u0631\u0627\u0628\u0637\u06C1 \u06A9\u0631\u06CC\u06BA \u06AF\u06D2\u06D4";
+    GENERIC_MESSAGE = "If this account exists, a temporary password has been sent to its registered email. Check Inbox and Spam. If it does not arrive, the Admin team can also help you. \u0627\u06AF\u0631 \u06CC\u06C1 \u0627\u06A9\u0627\u0624\u0646\u0679 \u0645\u0648\u062C\u0648\u062F \u06C1\u06D2 \u062A\u0648 \u0639\u0627\u0631\u0636\u06CC \u067E\u0627\u0633 \u0648\u0631\u0688 \u0627\u0633 \u06A9\u06D2 \u0631\u062C\u0633\u0679\u0631\u0688 \u0627\u06CC \u0645\u06CC\u0644 \u067E\u0631 \u0628\u06BE\u06CC\u062C \u062F\u06CC\u0627 \u06AF\u06CC\u0627 \u06C1\u06D2\u06D4 Inbox \u0627\u0648\u0631 Spam \u062F\u06CC\u06A9\u06BE\u06CC\u06BA\u06D4";
   }
 });
 
@@ -24286,7 +24235,9 @@ async function register(request, env) {
   const body = await readBody(request);
   const name = cleanString(pick(body, "name", "fullName", "full_name"), 120);
   const email = normalizeEmail(pick(body, "email"));
-  const whatsapp = normalizeWhatsapp(pick(body, "whatsapp", "whatsApp", "phone"));
+  const locEarly = locationFields(request);
+  const correctedWa = correctWhatsapp(pick(body, "whatsapp", "whatsApp", "phone"), locEarly.country);
+  const whatsapp = correctedWa.valid ? correctedWa.number : normalizeWhatsapp(pick(body, "whatsapp", "whatsApp", "phone"));
   const gender = normalizeGender(pick(body, "gender"));
   const password = pick(body, "password");
   const device = deviceFields(body);
@@ -24306,7 +24257,7 @@ async function register(request, env) {
   if (!gender) {
     throw new ApiError(400, "gender_required", GENDER_REQUIRED_MESSAGE);
   }
-  if (!isValidWhatsapp(whatsapp)) {
+  if (!correctedWa.valid || !isValidWhatsapp(whatsapp)) {
     throw new ApiError(
       400,
       "whatsapp_invalid",
@@ -24735,7 +24686,7 @@ async function me(request, env) {
       const next = t.slice(1).map(Number);
       const older = cur[0] !== next[0] ? cur[0] < next[0] : cur[1] !== next[1] ? cur[1] < next[1] : cur[2] < next[2];
       if (older && (isTester || adminRole)) {
-        const notice = "BCW test update " + info.versionName + " is ready for you. Your installed app is an older version, so this first test update cannot appear inside it. A download message has been sent to your Gmail; please download and install it from there. After that, test updates will arrive inside the app by themselves. \u0622\u067E \u06A9\u06D2 \u0644\u06CC\u06D2 BCW \u0679\u06CC\u0633\u0679 \u0627\u067E\u0688\u06CC\u0679 " + info.versionName + " \u062A\u06CC\u0627\u0631 \u06C1\u06D2\u06D4 \u0622\u067E \u06A9\u06CC \u0645\u0648\u062C\u0648\u062F\u06C1 \u0627\u06CC\u067E \u067E\u0631\u0627\u0646\u0627 \u0648\u0631\u0698\u0646 \u06C1\u06D2\u060C \u0627\u0633 \u0644\u06CC\u06D2 \u06CC\u06C1 \u067E\u06C1\u0644\u06CC \u0679\u06CC\u0633\u0679 \u0627\u067E\u0688\u06CC\u0679 \u0627\u06CC\u067E \u06A9\u06D2 \u0627\u0646\u062F\u0631 \u0646\u06C1\u06CC\u06BA \u0622 \u0633\u06A9\u062A\u06CC\u06D4 \u0688\u0627\u0624\u0646 \u0644\u0648\u0688 \u06A9\u0627 \u067E\u06CC\u063A\u0627\u0645 \u0622\u067E \u06A9\u06CC Gmail \u067E\u0631 \u0628\u06BE\u06CC\u062C \u062F\u06CC\u0627 \u06AF\u06CC\u0627 \u06C1\u06D2\u061B \u0648\u06C1\u0627\u06BA \u0633\u06D2 \u0688\u0627\u0624\u0646 \u0644\u0648\u0688 \u06A9\u0631 \u06A9\u06D2 \u0627\u0646\u0633\u0679\u0627\u0644 \u06A9\u0631\u06CC\u06BA\u06D4 \u0627\u0633 \u06A9\u06D2 \u0628\u0639\u062F \u0679\u06CC\u0633\u0679 \u0627\u067E\u0688\u06CC\u0679\u0633 \u0627\u06CC\u067E \u06A9\u06D2 \u0627\u0646\u062F\u0631 \u062E\u0648\u062F \u0622\u0626\u06CC\u06BA \u06AF\u06CC\u06D4";
+        const notice = "BCW test update " + info.versionName + " is ready for you. Your installed app is an older version, so this first test update cannot appear inside it. Please ask the owner or Admin team for this first test update. After that, test updates will arrive inside the app by themselves. \u0622\u067E \u06A9\u06D2 \u0644\u06CC\u06D2 BCW \u0679\u06CC\u0633\u0679 \u0627\u067E\u0688\u06CC\u0679 " + info.versionName + " \u062A\u06CC\u0627\u0631 \u06C1\u06D2\u06D4 \u0622\u067E \u06A9\u06CC \u0645\u0648\u062C\u0648\u062F\u06C1 \u0627\u06CC\u067E \u067E\u0631\u0627\u0646\u0627 \u0648\u0631\u0698\u0646 \u06C1\u06D2\u060C \u0627\u0633 \u0644\u06CC\u06D2 \u06CC\u06C1 \u067E\u06C1\u0644\u06CC \u0679\u06CC\u0633\u0679 \u0627\u067E\u0688\u06CC\u0679 \u0627\u06CC\u067E \u06A9\u06D2 \u0627\u0646\u062F\u0631 \u0646\u06C1\u06CC\u06BA \u0622 \u0633\u06A9\u062A\u06CC\u06D4 \u06CC\u06C1 \u067E\u06C1\u0644\u06CC \u0679\u06CC\u0633\u0679 \u0627\u067E\u0688\u06CC\u0679 \u0645\u0627\u0644\u06A9 \u06CC\u0627 Admin \u0679\u06CC\u0645 \u0633\u06D2 \u0645\u0627\u0646\u06AF\u06CC\u06BA\u06D4 \u0627\u0633 \u06A9\u06D2 \u0628\u0639\u062F \u0679\u06CC\u0633\u0679 \u0627\u067E\u0688\u06CC\u0679\u0633 \u0627\u06CC\u067E \u06A9\u06D2 \u0627\u0646\u062F\u0631 \u062E\u0648\u062F \u0622\u0626\u06CC\u06BA \u06AF\u06CC\u06D4";
         settings.announcement = settings.announcement ? notice + "\n" + settings.announcement : notice;
       }
     }
@@ -26083,7 +26034,7 @@ el('logout').addEventListener('click', function () {
     say(d.message);
   }).catch(fail);
 });
-<\/script>
+</script>
 </body>
 </html>
 `;
@@ -26360,7 +26311,7 @@ var TEMPLATES = {
     content: "# New project\n\nWrite what this feature does, what access it needs, and how to test it.\n"
   }],
   web: [
-    { path: "index.html", content: '<!DOCTYPE html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>My feature</title>\n<link rel="stylesheet" href="style.css">\n</head>\n<body>\n<h1>My feature</h1>\n<p id="message">Hello.</p>\n<button id="go" type="button">Press me</button>\n<script src="app.js"><\/script>\n</body>\n</html>\n' },
+    { path: "index.html", content: '<!DOCTYPE html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>My feature</title>\n<link rel="stylesheet" href="style.css">\n</head>\n<body>\n<h1>My feature</h1>\n<p id="message">Hello.</p>\n<button id="go" type="button">Press me</button>\n<script src="app.js"></script>\n</body>\n</html>\n' },
     { path: "style.css", content: "body { font-family: sans-serif; margin: 24px; }\nbutton { font-size: 20px; padding: 14px 22px; }\n" },
     { path: "app.js", content: "document.getElementById('go').addEventListener('click', function () {\n  var m = document.getElementById('message');\n  m.textContent = 'Button pressed at ' + new Date().toLocaleTimeString();\n  console.log('Button pressed');\n});\n" }
   ],
@@ -27026,13 +26977,13 @@ async function appBundle(env, request) {
 }
 async function appBundleFile(env, request) {
   const app = otaApp(request);
-  const b64 = await getSetting(
+  const b642 = await getSetting(
     env,
     app === "admin" ? "ota_bundle_admin_b64" : "ota_bundle_public_b64",
     null
   );
-  if (!b64) throw new ApiError(404, "bundle_not_published", "No update bundle is published yet.");
-  const bin = atob(b64);
+  if (!b642) throw new ApiError(404, "bundle_not_published", "No update bundle is published yet.");
+  const bin = atob(b642);
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   return new Response(bytes, {
@@ -27181,7 +27132,7 @@ async function appApkFile(env, request) {
     if (Number(info.size) > 0) headers["content-length"] = String(info.size);
     return new Response(stream, { headers });
   }
-  let b64 = null;
+  let b642 = null;
   const chunks = Number(await getSetting(env, `apk_chunks_${app}`, 0)) || 0;
   if (chunks > 0) {
     const parts = [];
@@ -27194,18 +27145,18 @@ async function appApkFile(env, request) {
       );
       parts.push(part);
     }
-    b64 = parts.join("");
+    b642 = parts.join("");
   } else {
-    b64 = await getSetting(
+    b642 = await getSetting(
       env,
       app === "admin" ? "apk_b64_admin" : "apk_b64_public",
       null
     );
   }
-  if (!b64) throw new ApiError(404, "apk_not_published", "No APK update is published yet.");
+  if (!b642) throw new ApiError(404, "apk_not_published", "No APK update is published yet.");
   let bytes;
   try {
-    const bin = atob(String(b64).replace(/\s+/g, ""));
+    const bin = atob(String(b642).replace(/\s+/g, ""));
     bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   } catch {

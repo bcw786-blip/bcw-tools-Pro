@@ -628,10 +628,13 @@ export const FEATURE_KEYS = [
   // the enforcement point; there is no server action to gate.
   "tool:media-player", "tool:package-installer",
   "share-open-with",
+  // BCW Phone + Help Centre (owner order 2026-12-23): new
+  // bundle, Off / Coming soon ordinary, tester default On.
+  "tool:bcw-phone", "tool:help-centre",
 ];
 export const NEW_BUNDLE_FEATURE_KEYS = [
   "tool:media-player", "tool:package-installer",
-  "share-open-with",
+  "share-open-with", "tool:bcw-phone", "tool:help-centre",
 ];
 export const SPLIT_FEATURE_KEYS = [
   "chat-files-public", "chat-files-voiceroom",

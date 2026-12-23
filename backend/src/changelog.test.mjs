@@ -235,11 +235,11 @@ const docNote = featureOpeningNote("tool:document-reader", 0);
 assert.ok(/Document Reader problems fixed/.test(docNote.text));
 assert.equal(featureOpeningNote("tool:calculator", 0), null);
 
-// --- v2.10.4 entry: active, staged testers-only ---
+// --- v2.10.5 entry: active, staged testers-only ---
 const NEXT_CHANGELOG_ENTRY = CHANGELOG[0];
-assert.equal(NEXT_CHANGELOG_ENTRY.version, "2.10.4");
-assert.ok(versions(changelogFor("tester")).includes("2.10.4"),
-  "2.10.4 served to testers");
+assert.equal(NEXT_CHANGELOG_ENTRY.version, "2.10.5");
+assert.ok(versions(changelogFor("tester")).includes("2.10.5"),
+  "2.10.5 served to testers");
 assert.equal(NEXT_CHANGELOG_ENTRY.parts.map((p) => p.text)
   .join(" "), NEXT_CHANGELOG_ENTRY.changes,
   "next parts join EN");
