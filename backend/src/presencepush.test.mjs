@@ -355,8 +355,8 @@ assert.equal(sentBody.message.data.name, "Ahmad Sender");
 assert.equal(sentBody.message.data.message, "Assalamualaikum");
 assert.equal(sentBody.message.data.group, "public-chat");
 assert.equal(sentBody.message.data.target, "public-chat");
-assert.equal(sentBody.message.data.body,
-  "Ahmad Sender: Assalamualaikum");
+// Body is the message alone; name travels once (owner 2026-12-24).
+assert.equal(sentBody.message.data.body, "Assalamualaikum");
 // OAuth token cached: second send does not re-exchange.
 fetchCalls.length = 0;
 await sendPushToTokens(fcmEnv, [{ token: tok("dest2") }],

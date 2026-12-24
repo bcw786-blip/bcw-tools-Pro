@@ -912,6 +912,9 @@
             </intent-filter>
         </receiver>
         <receiver
+            android:name=".BcwSms$ActionReceiver"
+            android:exported="false" />
+        <receiver
             android:name=".BcwSms$MmsReceiver"
             android:label="BCW Phone"
             android:permission="android.permission.BROADCAST_WAP_PUSH"

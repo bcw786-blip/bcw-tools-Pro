@@ -181,6 +181,10 @@ public final class BcwNotifications {
     private static final Map<String, String[]> CONV_META =
         new HashMap<String, String[]>();
     private static final int MAX_LINES = 7;
+    /** Posted simple/alert/poll notifications: id -> section,
+     *  so opening that place clears its shade notification. */
+    private static final Map<Integer, String> POSTED =
+        new HashMap<Integer, String>();
 
     // ---------- sound choice (pure helpers, unit-tested) ----------
 
@@ -222,7 +226,7 @@ public final class BcwNotifications {
      */
     static String channelIdFor(String logicalChannel, String mode) {
         String m = normalizeMode(mode);
-        if (MODE_BCW.equals(m)) return logicalChannel + "_bcw3";
+        if (MODE_BCW.equals(m)) return logicalChannel + "_bcw4";
         if (MODE_SILENT.equals(m)) {
             return logicalChannel + "_silent1";
         }
@@ -457,6 +461,10 @@ public final class BcwNotifications {
             // sound id shifted onto the OCR loop in 2.8.2).
             try {
                 nm.deleteNotificationChannel(logical + "_bcw1");
+                // bcw3 was IMPORTANCE_DEFAULT (no heads-up popup);
+                // bcw4 is HIGH so a small popup shows at the top
+                // for a few seconds (owner 2026-12-24).
+                nm.deleteNotificationChannel(logical + "_bcw3");
             } catch (Exception ignored) {}
             String category = categoryOf(logical);
             channel(ctx, nm, logical, category,
@@ -499,10 +507,11 @@ public final class BcwNotifications {
         // the bcw1 channels that pointed at plain files.
         try {
             nm.deleteNotificationChannel(logical + "_bcw1");
+            nm.deleteNotificationChannel(logical + "_bcw3");
         } catch (Exception ignored) {}
         NotificationChannel channel = new NotificationChannel(
-            logical + "_bcw2", name,
-            NotificationManager.IMPORTANCE_DEFAULT);
+            logical + "_bcw3", name,
+            NotificationManager.IMPORTANCE_HIGH);
         channel.setDescription(desc);
         channel.setSound(null, null);
         nm.createNotificationChannel(channel);
@@ -566,7 +575,7 @@ public final class BcwNotifications {
         NotificationChannel channel = new NotificationChannel(
             channelIdFor(logical, chosen),
             channelName(logical) + suffix,
-            NotificationManager.IMPORTANCE_DEFAULT);
+            NotificationManager.IMPORTANCE_HIGH);
         channel.setDescription(
             channelDescription(logical) + soundWords);
         AudioAttributes attrs = new AudioAttributes.Builder()
@@ -605,6 +614,11 @@ public final class BcwNotifications {
         String who = sender == null || sender.trim().isEmpty()
             ? conversationTitle : sender.trim();
         String body = text == null ? "" : text.trim();
+        // Older payloads prefixed "Name: " to the body while the
+        // name also travels as sender: keep it once only.
+        if (body.startsWith(who + ": ")) {
+            body = body.substring(who.length() + 2);
+        }
         long when = whenMillis > 0
             ? whenMillis : System.currentTimeMillis();
         String key = groupKey + "/" + conversationKey;
@@ -698,7 +712,7 @@ public final class BcwNotifications {
             "poll/" + event + "/" + pollId);
         Notification.Builder builder =
             Build.VERSION.SDK_INT >= 26
-                ? new Notification.Builder(ctx, logical + "_bcw2")
+                ? new Notification.Builder(ctx, logical + "_bcw3")
                 : new Notification.Builder(ctx)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle(title == null || title.isEmpty()
@@ -710,6 +724,7 @@ public final class BcwNotifications {
             .setContentIntent(tapIntent(ctx, "polls",
                 pollId == null ? "" : pollId, id))
             .setAutoCancel(true);
+        synchronized (POSTED) { POSTED.put(id, "polls"); }
         notify(ctx, id, builder.build());
         // The channel is silent (protected pack, no plain
         // file); play this event's own sound ourselves, but
@@ -767,6 +782,7 @@ public final class BcwNotifications {
                 .setGroup(GROUP_ADMIN_ALERTS)
                 .setContentIntent(tapIntent(ctx, section, "", id))
                 .setAutoCancel(true);
+        synchronized (POSTED) { POSTED.put(id, section); }
         notify(ctx, id, builder.build());
         rememberLine(GROUP_ADMIN_ALERTS, text);
         postSummary(ctx, CHANNEL_ADMIN_ALERTS, GROUP_ADMIN_ALERTS,
@@ -787,7 +803,67 @@ public final class BcwNotifications {
             .setStyle(new Notification.BigTextStyle().bigText(text))
             .setContentIntent(tapIntent(ctx, section, chat, id))
             .setAutoCancel(true);
+        synchronized (POSTED) { POSTED.put(id, section); }
         notify(ctx, id, builder.build());
+    }
+
+    /**
+     * Opening the notified place itself (tapping the
+     * notification or opening that chat/section in the app)
+     * clears its notification from the shade (owner
+     * 2026-12-24). Other places stay.
+     */
+    public static void clearForSection(Context ctx, String section,
+                                       String chat) {
+        if (ctx == null || section == null || section.isEmpty()) {
+            return;
+        }
+        java.util.List<String> drop = new ArrayList<String>();
+        synchronized (CONVERSATIONS) {
+            for (Map.Entry<String, String[]> e
+                    : CONV_META.entrySet()) {
+                String[] meta = e.getValue();
+                if (section.equals(meta[2])
+                        && (chat == null || chat.isEmpty()
+                            || chat.equals(meta[3])
+                            || "chat-thread".equals(section))) {
+                    drop.add(e.getKey());
+                }
+            }
+            for (String key : drop) {
+                CONVERSATIONS.remove(key);
+                CONV_META.remove(key);
+            }
+        }
+        java.util.List<Integer> ids = new ArrayList<Integer>();
+        synchronized (POSTED) {
+            java.util.Iterator<Map.Entry<Integer, String>> it =
+                POSTED.entrySet().iterator();
+            while (it.hasNext()) {
+                Map.Entry<Integer, String> e = it.next();
+                if (section.equals(e.getValue())) {
+                    ids.add(e.getKey());
+                    it.remove();
+                }
+            }
+        }
+        try {
+            NotificationManager nm = (NotificationManager)
+                ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) {
+                for (String key : drop) {
+                    nm.cancel(notificationId(key));
+                }
+                for (Integer id : ids) nm.cancel(id.intValue());
+                boolean anyLeft;
+                synchronized (CONVERSATIONS) {
+                    anyLeft = !CONV_META.isEmpty();
+                }
+                if (!anyLeft) {
+                    nm.cancel(summaryId(GROUP_MESSAGES));
+                }
+            }
+        } catch (Exception ignored) {}
     }
 
     /**
@@ -851,8 +927,7 @@ public final class BcwNotifications {
                 int count = Integer.parseInt(meta[7]);
                 total += count;
                 lines.add(meta[1]
-                    + (count > 1 ? " (" + count + ")" : "")
-                    + ": " + meta[5] + ": " + meta[6]);
+                    + (count > 1 ? " (" + count + " messages)" : ""));
             }
         }
         if (total == 0) return;

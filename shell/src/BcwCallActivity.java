@@ -343,7 +343,7 @@ public class BcwCallActivity extends Activity {
         TextView heading = line(root, "Reply by message", 22, true);
         line(root, BcwPhone.identity(this,
             BcwPhone.contactNameFor(this, number), number), 18, false);
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < BcwPhone.QUICK_REPLY_COUNT; i++) {
             final String reply = BcwPhone.quickReply(this, i);
             button(root, reply, new Runnable() {
                 public void run() {

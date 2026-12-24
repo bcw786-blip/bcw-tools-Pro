@@ -2308,9 +2308,15 @@ export async function adminChatVoiceAudio(request, env, userId,
 
 export async function adminChatDeleteThreadMessage(request, env,
                                                    userId, messageId) {
-  const admin = await requireChatAdmin(request, env);
+  // Rights (owner 2026-12-24): an official broadcast message is
+  // deleted everywhere only by a Send-to-all (chatBroadcast)
+  // right holder, Owner initially; any other single inbox
+  // message needs the chat delete (chatModeration) right.
+  // Owner always passes.
+  await ensureChatTables(env);
   const row = await first(env,
-    "SELECT id, audio_key, ((audio_base64 IS NOT NULL AND audio_base64 != '') "
+    "SELECT id, audio_key, attach_key, broadcast_id, "
+    + "((audio_base64 IS NOT NULL AND audio_base64 != '') "
     + "OR (audio_key IS NOT NULL AND audio_key != '')) "
     + "AS has_audio FROM admin_thread_messages "
     + "WHERE id = ? AND user_id = ?",
@@ -2318,22 +2324,71 @@ export async function adminChatDeleteThreadMessage(request, env,
   if (!row) {
     throw new ApiError(404, "message_not_found", "Message not found.");
   }
-  const shared = row.audio_key ? await first(env,
-    `SELECT COUNT(*) AS n FROM admin_thread_messages
-      WHERE audio_key = ? AND id != ?`, row.audio_key, messageId)
-    : null;
-  if (!shared || Number(shared.n) === 0) {
-    await deleteVoiceObjects(env, [row.audio_key]);
+  const broadcastId = row.broadcast_id || "";
+  const admin = broadcastId
+    ? await requirePermission(request, env, "chatBroadcast")
+    : await requirePermission(request, env, "chatModeration");
+  let deleted = 1;
+  if (broadcastId) {
+    const copies = await all(env,
+      "SELECT id, audio_key, attach_key FROM admin_thread_messages "
+      + "WHERE broadcast_id = ?", broadcastId);
+    deleted = copies.length;
+    const audioKeys = [...new Set(copies.map((r) => r.audio_key)
+      .filter(Boolean))];
+    const attachKeys = [...new Set(copies.map((r) => r.attach_key)
+      .filter(Boolean))];
+    await run(env,
+      "DELETE FROM admin_thread_messages WHERE broadcast_id = ?",
+      broadcastId);
+    for (const key of audioKeys) {
+      const shared = await first(env,
+        "SELECT COUNT(*) AS n FROM admin_thread_messages "
+        + "WHERE audio_key = ?", key);
+      if (!shared || Number(shared.n) === 0) {
+        await deleteVoiceObjects(env, [key]);
+      }
+    }
+    for (const key of attachKeys) {
+      const shared = await first(env,
+        "SELECT COUNT(*) AS n FROM admin_thread_messages "
+        + "WHERE attach_key = ?", key);
+      if (!shared || Number(shared.n) === 0) {
+        await deleteAttachmentObject(env, { attach_key: key });
+      }
+    }
+  } else {
+    const shared = row.audio_key ? await first(env,
+      `SELECT COUNT(*) AS n FROM admin_thread_messages
+        WHERE audio_key = ? AND id != ?`, row.audio_key, messageId)
+      : null;
+    if (!shared || Number(shared.n) === 0) {
+      await deleteVoiceObjects(env, [row.audio_key]);
+    }
+    if (row.attach_key) {
+      const sharedAttach = await first(env,
+        `SELECT COUNT(*) AS n FROM admin_thread_messages
+          WHERE attach_key = ? AND id != ?`,
+        row.attach_key, messageId);
+      if (!sharedAttach || Number(sharedAttach.n) === 0) {
+        await deleteAttachmentObject(env, row);
+      }
+    }
+    await run(env, "DELETE FROM admin_thread_messages WHERE id = ?",
+      messageId);
   }
-  await run(env, "DELETE FROM admin_thread_messages WHERE id = ?",
-    messageId);
   const member = await getUserById(env, userId).catch(() => null);
   await logSecurityEvent(env, "chat_thread_message_deleted",
-    `A message in ${member?.name || "a member"}'s thread `
-    + `was deleted by ${admin.email}`, "", userId);
+    broadcastId
+      ? `An official message was deleted for all users by ${admin.email}`
+      : `A message in ${member?.name || "a member"}'s thread `
+        + `was deleted by ${admin.email}`, "", userId);
   return ok({
-    deleted: true, audioDeleted: Boolean(row.has_audio),
-    message: "Message deleted.",
+    deleted: true, deletedCount: deleted,
+    audioDeleted: Boolean(row.has_audio),
+    message: broadcastId
+      ? "Official message deleted for all users."
+      : "Message deleted.",
   });
 }
 

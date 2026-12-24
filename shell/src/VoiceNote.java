@@ -252,6 +252,9 @@ public final class VoiceNote {
     /** The report screen's Send button: focus target + sender. */
     public void setExternalSendButton(Button btn) {
         externalSendBtn = btn;
+        // Cancel recording is the swipe immediately after Send
+        // (owner phone test 2026-12-24).
+        Ui.traversalAfter(cancelBtn, btn);
     }
 
     /** Single compose-row button (owner 2026-12-20): empty box =
@@ -272,6 +275,27 @@ public final class VoiceNote {
     /** The ONE compose button also carries press-and-hold. */
     public void bindComposeButton(Button btn) {
         composeBtn = btn;
+        // Cancel recording must sit in the fixed bottom bar,
+        // immediately after Send (owner phone test
+        // 2026-12-24): it used to live in the scrolling
+        // message list, so swiping forward from Send never
+        // reached it in any chat. Visible only while a tap
+        // recording runs (paint), so the bar is unchanged
+        // the rest of the time.
+        if (cancelBtn.getParent() instanceof android.view.ViewGroup
+                && btn.getParent() instanceof LinearLayout) {
+            LinearLayout row = (LinearLayout) btn.getParent();
+            ((android.view.ViewGroup) cancelBtn.getParent())
+                .removeView(cancelBtn);
+            cancelBtn.setText("Cancel");
+            cancelBtn.setContentDescription("Cancel recording");
+            cancelBtn.setSingleLine(true);
+            cancelBtn.setMaxLines(1);
+            cancelBtn.setTextSize(16);
+            row.addView(cancelBtn, row.indexOfChild(btn) + 1,
+                Ui.barParams(act, 0.9f));
+            Ui.traversalAfter(cancelBtn, btn);
+        }
         btn.setLongClickable(true);
         btn.setOnLongClickListener(new View.OnLongClickListener() {
             public boolean onLongClick(View v) {
@@ -1014,6 +1038,19 @@ public final class VoiceNote {
             public void onError(ApiClient.ApiException e) {
                 sending = false;
                 lastSendWasHold = false;
+                if (ApiClient.isPending(e)) {
+                    // Recording is saved in the pending outbox
+                    // and will send by itself; free the button
+                    // for a new recording. No sent sound until
+                    // it actually sends (onOk above, only while
+                    // still in this chat).
+                    deleteRecording(false);
+                    screen.announce("No internet. Your voice "
+                        + "message is saved and will send by "
+                        + "itself when internet returns.");
+                    focusButton(recordFocusButton());
+                    return;
+                }
                 paint();
                 focusButton(sendBtn);
                 String msg = e.status == 0

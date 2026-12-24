@@ -3122,8 +3122,13 @@ public final class BcwPhone {
     // Swipe forward goes to newer messages then the edit box;
     // swipe back goes to older. Open focus: first unread
     // message, otherwise the edit box at the latest message.
+    /** SIM conversation currently open: no popup/notification
+     *  for its new messages while inside it (owner 2026-12-24). */
+    public static volatile String openSmsAddress = "";
     private static Ui.Screen threadScreen(final MainActivity act,
             final String address, final String draft) {
+        openSmsAddress = address;
+        BcwSms.clearForAddress(act, address);
         final String name = contactNameFor(act, address);
         final Ui.Screen screen = new Ui.Screen(act,
             identity(act, name, address));
@@ -3377,6 +3382,16 @@ public final class BcwPhone {
             act.scrollToBottom();
             Ui.focusView(body);
         }
+        screen.onHide = new Runnable() {
+            public void run() {
+                if (address.equals(openSmsAddress)) {
+                    openSmsAddress = "";
+                }
+            }
+        };
+        screen.onResume = new Runnable() {
+            public void run() { openSmsAddress = address; }
+        };
         return screen;
     }
     /** One-message facilities (owner 2026-12-24): copy code,
@@ -4533,15 +4548,15 @@ public final class BcwPhone {
         screen.subheading("Quick reply messages");
         screen.line("Shown when you tap Message on an incoming call. "
             + "Choosing one sends it by SIM and ends the call.");
-        final EditText[] replies = new EditText[3];
-        for (int i = 0; i < 3; i++) {
+        final EditText[] replies = new EditText[QUICK_REPLY_COUNT];
+        for (int i = 0; i < QUICK_REPLY_COUNT; i++) {
             replies[i] = screen.field("Quick reply " + (i + 1),
                 Ui.INPUT_TEXT);
             replies[i].setText(quickReply(act, i));
         }
         screen.button("Save quick replies", new Ui.Action() {
             public void run() {
-                for (int i = 0; i < 3; i++) {
+                for (int i = 0; i < QUICK_REPLY_COUNT; i++) {
                     putPref(act, "quick_reply_" + i,
                         replies[i].getText().toString().trim());
                 }
@@ -4645,15 +4660,29 @@ public final class BcwPhone {
     private static String simChoiceText(int slot) {
         return slot == 0 ? "Ask every time" : "SIM " + slot;
     }
+    public static final int QUICK_REPLY_COUNT = 6;
+    private static final String[] QUICK_REPLY_DEFAULTS = {
+        "I am busy, I will call you later.",
+        "Please send a message, I cannot talk now.",
+        "I am in a meeting, I will call you back soon.",
+        "Sorry, I cannot answer right now. Please call later.",
+        "I am travelling, I will call you when I reach.",
+        "Please call me after some time, thank you.",
+    };
+    /** English only (owner 2026-12-24): a saved Urdu-script
+     *  reply is replaced by the English default. */
     public static String quickReply(Context ctx, int index) {
         String saved = pref(ctx, "quick_reply_" + index, "");
-        if (!saved.isEmpty()) return saved;
-        String[] defaults = {
-            "I am busy, I will call you later.",
-            "میں مصروف ہوں، بعد میں کال کروں گا۔",
-            "Please send a message, I cannot talk now.",
-        };
-        return defaults[Math.min(index, defaults.length - 1)];
+        if (!saved.isEmpty() && !hasUrduScript(saved)) return saved;
+        return QUICK_REPLY_DEFAULTS[Math.min(index,
+            QUICK_REPLY_DEFAULTS.length - 1)];
+    }
+    private static boolean hasUrduScript(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c >= 0x0600 && c <= 0x06FF) return true;
+        }
+        return false;
     }
 
     // ---------- Recordings ----------

@@ -163,9 +163,12 @@ public final class Polls {
                         new ApiClient.Callback() {
                             public void onOk(JSONObject data) {
                                 screen.busy(createBtn[0], false);
-                                playPollSound(act,
-                                    "bcw_poll_create");
-                                screen.ok("Poll created.");
+                                if (act.isCurrent(screen)
+                                        && act.isForeground()) {
+                                    playPollSound(act,
+                                        "bcw_poll_create");
+                                    screen.ok("Poll created.");
+                                }
                                 if (sent != null) {
                                     sent.onSent(ApiClient.obj(
                                         data, "message"));
@@ -175,8 +178,16 @@ public final class Polls {
                             public void onError(
                                     ApiClient.ApiException e) {
                                 screen.busy(createBtn[0], false);
-                                screen.err("Poll not created. "
-                                    + e.getMessage());
+                                if (ApiClient.isPending(e)) {
+                                    screen.announce("No internet. "
+                                        + "Your poll is saved and "
+                                        + "will send by itself when "
+                                        + "internet returns.");
+                                    act.navBack();
+                                } else {
+                                    screen.err("Poll not created. "
+                                        + e.getMessage());
+                                }
                             }
                         });
                 }

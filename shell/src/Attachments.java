@@ -725,8 +725,6 @@ public final class Attachments {
                     playBtn[0].setContentDescription(
                         "Play audio. Hold for position "
                         + "slider and Open in Player.");
-                    screen.announce("Audio paused at "
-                        + progress.getText().toString());
                     return;
                 }
                 if (inlineButton == playBtn[0]
@@ -740,7 +738,7 @@ public final class Attachments {
                         "Pause audio");
                     startInlineTick(inlinePlayer, progress,
                         seek, inlineDurationMs);
-                    screen.announce("Playing audio.");
+                    
                     return;
                 }
                 VoiceNote.stopPlaying();
@@ -904,7 +902,7 @@ public final class Attachments {
             playBtn.setText("Pause audio");
             playBtn.setContentDescription("Pause audio");
             setInlineProgress(progress, resumeAt, total);
-            screen.announce("Playing audio.");
+            
             startInlineTick(player, progress, seek, total);
         } catch (Exception e) {
             stopInlineAudio();
@@ -1056,8 +1054,15 @@ public final class Attachments {
                             }
                             public void onError(
                                     ApiClient.ApiException e) {
-                                screen.err("File not sent. "
-                                    + e.getMessage());
+                                if (ApiClient.isPending(e)) {
+                                    screen.announce("No internet. "
+                                        + "Your file is saved and "
+                                        + "will send by itself when "
+                                        + "internet returns.");
+                                } else {
+                                    screen.err("File not sent. "
+                                        + e.getMessage());
+                                }
                             }
                         });
                 } catch (final Exception e) {
@@ -1192,8 +1197,15 @@ public final class Attachments {
                         }
                         public void onError(
                                 ApiClient.ApiException e) {
-                            screen.err("Contact not sent. "
-                                + e.getMessage());
+                            if (ApiClient.isPending(e)) {
+                                screen.announce("No internet. "
+                                    + "Your contact is saved and "
+                                    + "will send by itself when "
+                                    + "internet returns.");
+                            } else {
+                                screen.err("Contact not sent. "
+                                    + e.getMessage());
+                            }
                         }
                     });
             }

@@ -948,8 +948,43 @@ export default {
         const match = path.match(pattern);
         // ctx carries waitUntil so push sends finish after the
         // response instead of delaying it (push.js schedulePush).
-        if (match) return withCors(
-          await handler(request, env, url, match, ctx), request, env);
+        if (match) {
+          // Pending-outbox dedupe (owner 2026-12-24): a chat
+          // message retried after a lost response carries the
+          // same client message id; return the first response
+          // instead of posting the message twice.
+          const clientMsgId = request.method === "POST"
+            ? String(request.headers.get("x-bcw-client-msg-id") || "")
+            : "";
+          if (clientMsgId) {
+            try {
+              await run(env, `CREATE TABLE IF NOT EXISTS
+                client_msg_dedupe (id TEXT PRIMARY KEY,
+                status INTEGER, body TEXT,
+                created_at TEXT DEFAULT (datetime('now')))`);
+              const seen = await first(env,
+                "SELECT status, body FROM client_msg_dedupe WHERE id = ?",
+                clientMsgId);
+              if (seen && seen.body) {
+                return withCors(new Response(seen.body, {
+                  status: seen.status || 200,
+                  headers: { "content-type": "application/json" },
+                }), request, env);
+              }
+            } catch { /* dedupe must never break sending */ }
+          }
+          const response = await handler(request, env, url, match, ctx);
+          if (clientMsgId && response.status < 300) {
+            try {
+              const text = await response.clone().text();
+              await run(env,
+                `INSERT OR REPLACE INTO client_msg_dedupe
+                 (id, status, body) VALUES (?, ?, ?)`,
+                clientMsgId, response.status, text);
+            } catch { /* as above */ }
+          }
+          return withCors(response, request, env);
+        }
       }
       const pathKnown = routes.some(([, pattern]) => pattern.test(path));
       throw new ApiError(

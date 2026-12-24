@@ -279,6 +279,7 @@ public class MainActivity extends Activity {
         }
         pendingSection = "";
         pendingChat = "";
+        BcwNotifications.clearForSection(this, section, chat);
         handler.postDelayed(new Runnable() {
             public void run() {
                 if (isFinishing() || updateGate) return;
@@ -523,6 +524,7 @@ public class MainActivity extends Activity {
         // Returning from Settings / a permission dialog: if storage
         // was just allowed, the blocking gate lets boot proceed.
         if (!ApiClient.isAdmin()) StorageGate.onActivityResume(this);
+        ApiClient.flushOutbox(this);
     }
     @Override
     protected void onPause() {

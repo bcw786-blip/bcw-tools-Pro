@@ -2646,6 +2646,16 @@ public final class PublicScreens {
                                     publicChatNotifBtn[0]);
                             }
                             paintPendingProfile(pendingLine, data);
+                            if (ApiClient.obj(data,
+                                    "pendingRequest").length() > 0
+                                    || ApiClient.obj(ApiClient.obj(
+                                        data, "profile"),
+                                        "pendingRequest")
+                                        .length() > 0) {
+                                saveBtn[0].setText("Request sent "
+                                    + "for approval, please wait");
+                                saveBtn[0].setEnabled(false);
+                            }
                             ApiClient.putPref(act,
                                 "bcw_presence_visibility",
                                 presenceVisibility[0]);
@@ -2672,6 +2682,28 @@ public final class PublicScreens {
             }
         });
         saveBtn[0].setEnabled(false);
+        // After Save the button reads "Request sent for
+        // approval, please wait" and stays disabled; editing
+        // any field brings Send back so the same pending
+        // request can be updated (owner 2026-12-24).
+        final android.text.TextWatcher profileEdited =
+            new android.text.TextWatcher() {
+                public void beforeTextChanged(CharSequence s,
+                        int a, int b, int c) {}
+                public void onTextChanged(CharSequence s,
+                        int a, int b, int c) {}
+                public void afterTextChanged(
+                        android.text.Editable s) {
+                    if (loaded[0] && !saveBtn[0].isEnabled()) {
+                        saveBtn[0].setText(
+                            Lang.t(act, "sendProfile"));
+                        saveBtn[0].setEnabled(true);
+                    }
+                }
+            };
+        for (EditText f : fields.values()) {
+            f.addTextChangedListener(profileEdited);
+        }
         final Button[] retryBtn = new Button[1];
         final Runnable[] load = new Runnable[1];
         retryBtn[0] = screen.button(Lang.t(act, "loadProfileAgain"),
@@ -2701,7 +2733,18 @@ public final class PublicScreens {
                             }
                             paintPendingProfile(pendingLine, data);
                             loaded[0] = true;
-                            saveBtn[0].setEnabled(true);
+                            if (ApiClient.obj(data,
+                                    "pendingRequest").length() > 0
+                                    || ApiClient.obj(ApiClient.obj(
+                                        data, "profile"),
+                                        "pendingRequest")
+                                        .length() > 0) {
+                                saveBtn[0].setText("Request sent "
+                                    + "for approval, please wait");
+                                saveBtn[0].setEnabled(false);
+                            } else {
+                                saveBtn[0].setEnabled(true);
+                            }
                             screen.info("");
                         }
                         public void onError(ApiClient.ApiException e) {
@@ -2874,6 +2917,22 @@ public final class PublicScreens {
                 + "profile approval request. "
                 + "\u0622\u067e \u06a9\u0627 \u0646\u0627\u0645 \u0627\u06cc\u0688\u0645\u0646 \u06a9\u06cc \u0645\u0646\u0638\u0648\u0631\u06cc \u06a9\u06d2 \u0628\u0639\u062f \u06c1\u06cc \u0628\u062f\u0644\u06d2 \u06af\u0627\u06d4");
         final Button[] nameBtn = new Button[1];
+        newName.addTextChangedListener(
+            new android.text.TextWatcher() {
+                public void beforeTextChanged(CharSequence s,
+                        int a, int b, int c) {}
+                public void onTextChanged(CharSequence s,
+                        int a, int b, int c) {}
+                public void afterTextChanged(
+                        android.text.Editable s) {
+                    if (nameBtn[0] != null
+                            && !nameBtn[0].isEnabled()) {
+                        nameBtn[0].setText(
+                            Lang.t(act, "sendNameChange"));
+                        nameBtn[0].setEnabled(true);
+                    }
+                }
+            });
         nameBtn[0] = screen.button(Lang.t(act, "sendNameChange"),
                 new Ui.Action() {
             public void run() {
@@ -2888,6 +2947,9 @@ public final class PublicScreens {
                     new ApiClient.Callback() {
                         public void onOk(JSONObject data) {
                             screen.busy(nameBtn[0], false);
+                            nameBtn[0].setText("Request sent "
+                                + "for approval, please wait");
+                            nameBtn[0].setEnabled(false);
                             nameStatus.setText(
                                 "Profile approval pending for name "
                                 + "change. Waiting for admin approval "
@@ -2923,6 +2985,9 @@ public final class PublicScreens {
                     if (status.isEmpty()) {
                         nameStatus.setText("Name change: no profile approval request sent.");
                     } else if (status.equals("pending")) {
+                        nameBtn[0].setText("Request sent "
+                            + "for approval, please wait");
+                        nameBtn[0].setEnabled(false);
                         nameStatus.setText(
                             "Profile approval pending for name change. "
                             + "Waiting for admin approval to become "
@@ -3745,6 +3810,7 @@ public final class PublicScreens {
     }
 
     public static Ui.Screen publicChat(MainActivity act) {
+        BcwNotifications.clearForSection(act, "public-chat", "public");
         return chatRoom(act, "Public chat",
             "All approved members can read and write here. "
                 + "Your registration name is shown. Long press a "
@@ -3756,6 +3822,8 @@ public final class PublicScreens {
             "Write a public message", "/api/chat/public", true);
     }
     public static Ui.Screen adminThread(MainActivity act) {
+        BcwNotifications.clearForSection(act, "admin-thread",
+            "admin-team");
         return chatRoom(act, "Message Admin team",
             "Only you and the admin team can read this. You can write "
                 + "or send a voice note. Replies will appear here. "
@@ -4464,6 +4532,14 @@ public final class PublicScreens {
                 }
             }
             public void onError(ApiClient.ApiException e) {
+                if (ApiClient.isPending(e)) {
+                    pending.setText("You: Waiting to send: "
+                        + text);
+                    screen.announce("No internet. Your message "
+                        + "is saved and will send by itself "
+                        + "when internet returns.");
+                    return;
+                }
                 pending.setText("You: Message not sent: " + text);
                 final Button[] retry = new Button[1];
                 retry[0] = Ui.makeButton(act,

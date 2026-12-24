@@ -473,10 +473,10 @@ export function pushDataPayload(input = {}) {
   if (!data.group) data.group = data.kind;
   if (!data.target) data.target = "home";
   if (!data.title) data.title = data.name || "BCW Tools Pro";
-  if (!data.body) {
-    data.body = data.name && data.message
-      ? `${data.name}: ${data.message}` : (data.message || "");
-  }
+  // Body is the message alone: the sender name travels once in
+  // name/title. Prefixing it here made notifications read the
+  // name two or three times (owner 2026-12-24).
+  if (!data.body) data.body = data.message || "";
   return data;
 }
 

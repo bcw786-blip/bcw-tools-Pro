@@ -3968,6 +3968,7 @@ public final class AdminScreens {
     }
 
     public static Ui.Screen chatThreads(final MainActivity act) {
+        BcwNotifications.clearForSection(act, "chat", "");
         final Ui.Screen screen = new Ui.Screen(act, "Admin team messages");
         // Fixed Back top-left and More options top-right (owner
         // order 2026-12-22): Clear chats keeps the inbox name
@@ -4252,7 +4253,15 @@ public final class AdminScreens {
                                                 .ApiException e) {
                                         sendBtn[0]
                                             .setEnabled(true);
-                                        if (!handle401(act, e)) {
+                                        if (ApiClient.isPending(e)) {
+                                            screen.announce(
+                                                "No internet. Your "
+                                                + "official message "
+                                                + "is saved and will "
+                                                + "send to all users "
+                                                + "by itself when "
+                                                + "internet returns.");
+                                        } else if (!handle401(act, e)) {
                                             screen.err(
                                                 e.getMessage());
                                         }
@@ -4371,6 +4380,7 @@ public final class AdminScreens {
             final android.widget.TextView line =
                 Ui.lineText(act, ChatOptions.hint(label));
             final String bodyText = ApiClient.s(m, "body");
+            final View[] feedHolder = new View[1];
             ChatOptions.attach(line, new Ui.Action() {
                 public void run() {
                     java.util.ArrayList<String> labels =
@@ -4414,6 +4424,56 @@ public final class AdminScreens {
                             ChatOptions.copy(act, screen, bodyText);
                         }
                     });
+                    // Single-message delete (owner 2026-12-24):
+                    // official only with Send-to-all right,
+                    // other inbox messages with delete right.
+                    final boolean official =
+                        ApiClient.b(m, "broadcast");
+                    if (official
+                            ? ApiClient.can(act, "chatBroadcast")
+                            : ApiClient.can(act,
+                                "chatModeration")) {
+                        labels.add(official
+                            ? "Delete official message for all users"
+                            : "Delete message for everyone");
+                        actions.add(new Ui.Action() {
+                            public void run() {
+                                ChatOptions.confirmDelete(act,
+                                    official
+                                        ? "Delete official message "
+                                            + "for all users?"
+                                        : "Delete message for "
+                                            + "everyone?",
+                                    "It will be deleted "
+                                        + (official
+                                            ? "from every user's "
+                                                + "Message Admin "
+                                                + "team inbox, "
+                                            : "")
+                                        + "including from hosting. "
+                                        + "This cannot be undone.",
+                                    "Delete",
+                                    new Ui.Action() {
+                                        public void run() {
+                                            ChatOptions
+                                                .deleteMessage(act,
+                                                    screen,
+                                                    "/api/admin/chat"
+                                                        + "/threads/"
+                                                        + ApiClient.enc(
+                                                            ApiClient.s(m,
+                                                                "userId"))
+                                                        + "/messages/"
+                                                        + ApiClient.enc(
+                                                            ApiClient.s(m,
+                                                                "id"))
+                                                        + "/delete",
+                                                    feedHolder[0]);
+                                        }
+                                    });
+                            }
+                        });
+                    }
                     ChatOptions.show(act, "Message options",
                         labels.toArray(new String[0]),
                         actions.toArray(new Ui.Action[0]));
@@ -4442,6 +4502,7 @@ public final class AdminScreens {
                     voiceDurationMs, null);
                 feedView = block;
             }
+            feedHolder[0] = feedView;
             state.messageViews.add(feedView);
             screen.insertAt(screen.root.indexOfChild(anchor),
                 feedView);
@@ -4589,14 +4650,23 @@ public final class AdminScreens {
                     public void onOk(JSONObject data) {
                         sendBtn[0].setEnabled(true);
                         compose.setText("");
-                        SentSound.play(act);
-                        screen.announce("Reply sent to "
-                            + memberName + " only.");
-                        act.navBack();
+                        if (act.isCurrent(screen)
+                                && act.isForeground()) {
+                            SentSound.play(act);
+                            screen.announce("Reply sent to "
+                                + memberName + " only.");
+                            act.navBack();
+                        }
                     }
                     public void onError(ApiClient.ApiException e) {
                         sendBtn[0].setEnabled(true);
-                        if (!handle401(act, e)) {
+                        if (ApiClient.isPending(e)) {
+                            compose.setText("");
+                            screen.announce("No internet. Your "
+                                + "reply is saved and will send "
+                                + "by itself when internet "
+                                + "returns.");
+                        } else if (!handle401(act, e)) {
                             screen.err(e.getMessage());
                         }
                     }
@@ -5421,22 +5491,29 @@ public final class AdminScreens {
             + ApiClient.enc(userId) + "/messages/"
             + ApiClient.enc(messageId) + "/delete";
         final View[] viewHolder = new View[1];
+        final boolean officialMsg = ApiClient.b(m, "broadcast");
+        final boolean canDeleteMsg = officialMsg
+            ? ApiClient.can(act, "chatBroadcast")
+            : ApiClient.can(act, "chatModeration");
         ChatOptions.attach(line, new Ui.Action() {
             public void run() {
-                ChatOptions.show(act, "Message options",
-                    new String[] {
-                        "Copy message",
-                        voice ? "Delete voice note for everyone"
-                            : "Delete message for everyone",
-                    },
-                    new Ui.Action[] {
-                        new Ui.Action() {
-                            public void run() {
-                                ChatOptions.copy(act, screen,
-                                    copyText);
-                            }
-                        },
-                        new Ui.Action() {
+                java.util.ArrayList<String> optLabels =
+                    new java.util.ArrayList<String>();
+                java.util.ArrayList<Ui.Action> optActions =
+                    new java.util.ArrayList<Ui.Action>();
+                optLabels.add("Copy message");
+                optActions.add(new Ui.Action() {
+                    public void run() {
+                        ChatOptions.copy(act, screen, copyText);
+                    }
+                });
+                if (canDeleteMsg) {
+                    optLabels.add(officialMsg
+                        ? "Delete official message for all users"
+                        : voice
+                            ? "Delete voice note for everyone"
+                            : "Delete message for everyone");
+                    optActions.add(new Ui.Action() {
                             public void run() {
                                 ChatOptions.confirmDelete(act,
                                     voice
@@ -5458,8 +5535,11 @@ public final class AdminScreens {
                                         }
                                     });
                             }
-                        },
                     });
+                }
+                ChatOptions.show(act, "Message options",
+                    optLabels.toArray(new String[0]),
+                    optActions.toArray(new Ui.Action[0]));
             }
         });
         if (Attachments.hasAttachment(m)) {
@@ -5545,6 +5625,14 @@ public final class AdminScreens {
                     }
                 }
                 public void onError(ApiClient.ApiException e) {
+                    if (ApiClient.isPending(e)) {
+                        pending.setText("You: Waiting to send: "
+                            + text);
+                        screen.announce("No internet. Your "
+                            + "message is saved and will send "
+                            + "by itself when internet returns.");
+                        return;
+                    }
                     pending.setText("You: Message not sent: " + text);
                     final Button[] retry = new Button[1];
                     retry[0] = Ui.makeButton(act,
@@ -5738,6 +5826,7 @@ public final class AdminScreens {
     }
 
     public static Ui.Screen publicChatModeration(final MainActivity act) {
+        BcwNotifications.clearForSection(act, "public-chat-moderation", "");
         // Same chat environment as the public app (owner order
         // 2026-12-22): fixed Back, online count and More options
         // at the top, messages scrolling in the middle, writing
@@ -5995,7 +6084,12 @@ public final class AdminScreens {
                     }
                     public void onError(ApiClient.ApiException e) {
                         sendBtn[0].setEnabled(true);
-                        if (!handle401(act, e)) {
+                        if (ApiClient.isPending(e)) {
+                            screen.announce("No internet. Your "
+                                + "message is saved and will "
+                                + "send by itself when internet "
+                                + "returns.");
+                        } else if (!handle401(act, e)) {
                             screen.err(e.getMessage());
                         }
                     }

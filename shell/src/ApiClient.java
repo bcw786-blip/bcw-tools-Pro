@@ -17,6 +17,9 @@ import javax.crypto.spec.GCMParameterSpec;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
@@ -505,18 +508,279 @@ public final class ApiClient {
             }
         });
     }
-    public static void post(MainActivity act, String path, JSONObject body, Callback cb) {
-        call(act, "POST", path, body == null ? new JSONObject() : body, true, cb);
+
+    // ---------- pending outbox (owner 2026-12-24) ----------
+    // Any chat message (text, voice, file/contact attach, poll,
+    // official broadcast) that cannot reach the server is kept
+    // on the phone and sent by itself when internet returns,
+    // like a download resuming. Every attempt carries the same
+    // X-BCW-Client-Msg-Id and the server remembers it, so a
+    // retry after a lost response can never post twice.
+    public static boolean isPending(ApiException e) {
+        return e != null && "pending_outbox".equals(e.code);
+    }
+    private static boolean isMessageSend(String path) {
+        if (path == null) return false;
+        return path.equals("/api/chat/public")
+            || path.equals("/api/chat/admin-thread")
+            || path.equals("/api/chat/public/polls")
+            || path.equals("/api/admin/chat/public/polls")
+            || path.equals("/api/admin/chat/feed/send")
+            || path.equals("/api/admin/chat/public/send")
+            || path.equals("/api/voice-room/chat")
+            || path.equals("/api/admin/voice-room/chat")
+            || path.matches("/api/admin/chat/threads/[^/]+/reply")
+            || path.endsWith("/voice")
+            || path.endsWith("/attach");
+    }
+    private static final java.util.Map<String, Callback>
+        outboxDone = new ConcurrentHashMap<String, Callback>();
+    private static volatile boolean outboxRunning;
+    private static File outboxDir(Context ctx) {
+        File d = new File(ctx.getFilesDir(), "bcw-outbox");
+        if (!d.exists()) d.mkdirs();
+        return d;
+    }
+    private static String newMsgId() {
+        return java.util.UUID.randomUUID().toString();
+    }
+    private static void queueOutbox(Context ctx, String id,
+            String path, String kind, String body,
+            byte[] bytes, String contentType,
+            Map<String,String> headers) {
+        try {
+            JSONObject meta = new JSONObject();
+            meta.put("id", id); meta.put("path", path);
+            meta.put("kind", kind);
+            meta.put("body", body == null ? "" : body);
+            meta.put("contentType",
+                contentType == null ? "" : contentType);
+            JSONObject h = new JSONObject();
+            if (headers != null) {
+                for (Map.Entry<String,String> e
+                        : headers.entrySet()) {
+                    h.put(e.getKey(), e.getValue());
+                }
+            }
+            meta.put("headers", h);
+            meta.put("at", System.currentTimeMillis());
+            File dir = outboxDir(ctx);
+            if (bytes != null) {
+                FileOutputStream out = new FileOutputStream(
+                    new File(dir, id + ".bin"));
+                out.write(bytes); out.close();
+            }
+            FileOutputStream out = new FileOutputStream(
+                new File(dir, id + ".json"));
+            out.write(meta.toString()
+                .getBytes(StandardCharsets.UTF_8));
+            out.close();
+        } catch (Exception ignored) {}
+    }
+    private static ApiException pendingError() {
+        return new ApiException(-1, "pending_outbox",
+            "No internet. Your message is saved on this phone "
+            + "and will send by itself when internet returns.",
+            null);
+    }
+    /** Send saved messages, oldest first; safe to call often. */
+    public static void flushOutbox(final MainActivity act) {
+        if (act == null || outboxRunning) return;
+        File[] files = outboxDir(act).listFiles();
+        boolean any = false;
+        if (files != null) {
+            for (File f : files) {
+                if (f.getName().endsWith(".json")) any = true;
+            }
+        }
+        if (!any) return;
+        outboxRunning = true;
+        new Thread(new Runnable() { public void run() {
+            try {
+                while (true) {
+                    java.util.List<File> metas =
+                        new java.util.ArrayList<File>();
+                    File[] fs = outboxDir(act).listFiles();
+                    if (fs != null) {
+                        for (File f : fs) {
+                            if (f.getName().endsWith(".json")) {
+                                metas.add(f);
+                            }
+                        }
+                    }
+                    if (metas.isEmpty()) break;
+                    java.util.Collections.sort(metas,
+                        new java.util.Comparator<File>() {
+                        public int compare(File a, File b) {
+                            return Long.compare(a.lastModified(),
+                                b.lastModified());
+                        }});
+                    boolean progressed = false;
+                    for (File metaFile : metas) {
+                        try {
+                            String raw = new String(
+                                readFileBytes(metaFile),
+                                StandardCharsets.UTF_8);
+                            JSONObject meta = new JSONObject(raw);
+                            String id = meta.optString("id");
+                            String path = meta.optString("path");
+                            Map<String,String> headers =
+                                new HashMap<String,String>();
+                            JSONObject h =
+                                meta.optJSONObject("headers");
+                            if (h != null) {
+                                java.util.Iterator<String> keys =
+                                    h.keys();
+                                while (keys.hasNext()) {
+                                    String k = keys.next();
+                                    headers.put(k,
+                                        h.optString(k));
+                                }
+                            }
+                            headers.put("X-BCW-Client-Msg-Id", id);
+                            JSONObject data;
+                            if ("bytes".equals(
+                                    meta.optString("kind"))) {
+                                byte[] bytes = readFileBytes(
+                                    new File(outboxDir(act),
+                                        id + ".bin"));
+                                data = requestRaw(act, "POST",
+                                    path, bytes,
+                                    meta.optString("contentType"),
+                                    headers, token(act), 60000);
+                            } else {
+                                data = requestRaw(act, "POST",
+                                    path,
+                                    meta.optString("body")
+                                        .getBytes(
+                                            StandardCharsets.UTF_8),
+                                    "application/json", headers,
+                                    token(act), 20000);
+                            }
+                            metaFile.delete();
+                            new File(outboxDir(act),
+                                id + ".bin").delete();
+                            progressed = true;
+                            final Callback done =
+                                outboxDone.remove(id);
+                            if (done != null) {
+                                final JSONObject result = data;
+                                act.runOnUiThread(new Runnable() {
+                                    public void run() {
+                                        if (!act.isFinishing()) {
+                                            done.onOk(result);
+                                        }
+                                    }});
+                            }
+                        } catch (ApiException e) {
+                            if (e.status == 0 || e.status == 429
+                                    || e.status >= 500) {
+                                // Still offline / server busy:
+                                // keep everything, try later.
+                                try { Thread.sleep(20000); }
+                                catch (Exception ignored) {}
+                                progressed = true;
+                                break;
+                            }
+                            // Server refused it for good (blocked,
+                            // muted, too large): drop, do not
+                            // retry forever.
+                            String name = metaFile.getName();
+                            metaFile.delete();
+                            new File(outboxDir(act),
+                                name.replace(".json", ".bin"))
+                                .delete();
+                            progressed = true;
+                        } catch (Exception e) {
+                            metaFile.delete();
+                            progressed = true;
+                        }
+                    }
+                    if (!progressed) break;
+                }
+            } finally { outboxRunning = false; }
+        }}, "bcw-outbox").start();
+    }
+    private static byte[] readFileBytes(File f) throws Exception {
+        FileInputStream in = new FileInputStream(f);
+        try {
+            ByteArrayOutputStream out =
+                new ByteArrayOutputStream();
+            byte[] buf = new byte[8192]; int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            return out.toByteArray();
+        } finally { in.close(); }
+    }
+
+    public static void post(final MainActivity act,
+            final String path, JSONObject body, final Callback cb) {
+        final JSONObject payload =
+            body == null ? new JSONObject() : body;
+        if (!isMessageSend(path)) {
+            call(act, "POST", path, payload, true, cb);
+            return;
+        }
+        final String id = newMsgId();
+        new Thread(new Runnable() { public void run() {
+            try {
+                Map<String,String> headers =
+                    new HashMap<String,String>();
+                headers.put("X-BCW-Client-Msg-Id", id);
+                final JSONObject data = requestRaw(act, "POST",
+                    path, payload.toString()
+                        .getBytes(StandardCharsets.UTF_8),
+                    "application/json", headers, token(act), 20000);
+                act.runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (!act.isFinishing()) cb.onOk(data);
+                    }});
+            } catch (final ApiException e) {
+                if (e.status == 0) {
+                    queueOutbox(act, id, path, "json",
+                        payload.toString(), null,
+                        "application/json", null);
+                    outboxDone.put(id, cb);
+                    flushOutbox(act);
+                    act.runOnUiThread(new Runnable() {
+                        public void run() {
+                            if (!act.isFinishing()) {
+                                cb.onError(pendingError());
+                            }
+                        }});
+                } else {
+                    act.runOnUiThread(new Runnable() {
+                        public void run() {
+                            if (!act.isFinishing()) cb.onError(e);
+                        }});
+                }
+            }
+        }}, "bcw-api").start();
     }
     /** Direct binary upload (voice note file, no base64 enlargement). */
     public static void postBytes(final MainActivity act, final String path,
             final byte[] bytes, final String contentType,
             final Map<String,String> headers, final Callback cb) {
         new Thread(new Runnable(){public void run(){
-            try{final JSONObject data=requestBytes(act,path,bytes,contentType,headers);
+            final String msgId = isMessageSend(path)
+                ? newMsgId() : null;
+            final Map<String,String> hdrs = headers == null
+                ? new HashMap<String,String>()
+                : new HashMap<String,String>(headers);
+            if (msgId != null) {
+                hdrs.put("X-BCW-Client-Msg-Id", msgId);
+            }
+            try{final JSONObject data=requestBytes(act,path,bytes,contentType,hdrs);
                 act.runOnUiThread(new Runnable(){public void run(){if(!act.isFinishing())cb.onOk(data);}});
             }catch(final ApiException e){
-                act.runOnUiThread(new Runnable(){public void run(){if(!act.isFinishing())cb.onError(e);}});
+                if (e.status == 0 && msgId != null) {
+                    queueOutbox(act, msgId, path, "bytes", null,
+                        bytes, contentType, headers);
+                    outboxDone.put(msgId, cb);
+                    flushOutbox(act);
+                    act.runOnUiThread(new Runnable(){public void run(){if(!act.isFinishing())cb.onError(pendingError());}});
+                } else {
+                    act.runOnUiThread(new Runnable(){public void run(){if(!act.isFinishing())cb.onError(e);}});
+                }
             }
         }},"bcw-api-bytes").start();
     }

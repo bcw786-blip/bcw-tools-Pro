@@ -121,10 +121,14 @@ async function status(promise) {
   catch (e) { if (!e.status) console.error(e); return e.status || 500; }
 }
 
-// 1. Defaults: every right and every individual control OFF.
-assert.ok(PERMISSION_KEYS.every((k) => DEFAULT_PERMISSIONS[k] === false));
+// 1. Defaults: every right OFF except Chat reply, which the
+// owner set default On for all Admins (2026-12-24); Send to
+// all users stays Off. Individual controls all OFF.
+assert.ok(PERMISSION_KEYS.every((k) =>
+  DEFAULT_PERMISSIONS[k] === (k === "chatReply")));
 const fresh = sanitizePermissions(null, { role: "owner" });
-assert.ok(PERMISSION_KEYS.every((k) => fresh[k] === false));
+assert.ok(PERMISSION_KEYS.every((k) =>
+  fresh[k] === (k === "chatReply")));
 const freshExtra = sanitizeExtraControlRights(null, { role: "owner" });
 assert.ok(EXTRA_CONTROL_KEYS.every((k) => freshExtra[k] === false));
 
@@ -221,7 +225,8 @@ assert.equal(await status(adminProfileApprovals(req(tok.profile), env)),
 assert.equal(await status(adminProfileApprovals(req(tok.broadOnly), env)),
   403);
 assert.equal(await status(adminChatThreads(req(tok.reply), env)), 200);
-assert.equal(await status(adminChatThreads(req(tok.reports), env)), 403);
+// Chat reply default On (owner 2026-12-24): threads open.
+assert.equal(await status(adminChatThreads(req(tok.reports), env)), 200);
 assert.equal(await status(adminReports(req(tok.reports), env)), 200);
 assert.equal(await status(adminReports(req(tok.reply), env)), 403);
 assert.equal(await status(adminReports(req(tok.broadOnly), env)), 403);

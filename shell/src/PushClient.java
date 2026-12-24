@@ -539,11 +539,17 @@ public interface ChatPushHandler {
                 || type.contains("approval")
                 || type.contains("report")
                 || type.contains("submission"))) {
+            // Same stable id per section: a repeated Save
+            // updates the same pending notification instead of
+            // stacking a new one (owner 2026-12-24).
+            String alertText = body.isEmpty() ? title
+                : title.isEmpty() || body.startsWith(title)
+                    ? body : title + ": " + body;
             BcwNotifications.showAdminAlert(ctx,
                 BcwNotifications.notificationId(
-                    "admin-alert/" + section + "/" + type),
+                    "admin-alert/" + section),
                 section.isEmpty() ? "chat" : section,
-                body.isEmpty() ? title : body);
+                alertText);
             return;
         }
         BcwNotifications.showSimple(ctx,

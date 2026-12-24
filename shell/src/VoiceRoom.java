@@ -2035,8 +2035,16 @@ public final class VoiceRoom {
                         }
                     }
                     public void onError(ApiClient.ApiException e) {
-                        screen.err("Message not sent. "
-                            + e.getMessage());
+                        if (ApiClient.isPending(e)) {
+                            chatField.setText("");
+                            screen.announce("No internet. Your "
+                                + "message is saved and will "
+                                + "send by itself when internet "
+                                + "returns.");
+                        } else {
+                            screen.err("Message not sent. "
+                                + e.getMessage());
+                        }
                     }
                 });
         }
