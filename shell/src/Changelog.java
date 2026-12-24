@@ -88,14 +88,14 @@ public final class Changelog {
         {18, 15}, {19, 16}, {20, 17}, {21, 18}, {22, 19}, {23, 20},
         {24, 21}, {25, 22}, {26, 23}, {27, 24}, {28, 25}, {29, 26},
         {30, 27}, {31, 28}, {32, 29}, {33, 30}, {34, 31}, {35, 32},
-        {36, 33}, {37, 34}, {39, 36}, {40, 37}, {41, 38}, {42, 39}, {43, 40}, {44, 41}, {45, 42}, {46, 43}, {47, 44}, {48, 45}, {49, 46}, {50, 47}, {51, 48}, {52, 49}, {53, 50}, {54, 51}, {55, 52}, {56, 53}, {57, 54}, {58, 55}, {59, 56}, {60, 57}, {61, 58}, {62, 59}, {63, 60}, {64, 61}, {65, 62}, {66, 63}, {67, 65}, {68, 67},
+        {36, 33}, {37, 34}, {39, 36}, {40, 37}, {41, 38}, {42, 39}, {43, 40}, {44, 41}, {45, 42}, {46, 43}, {47, 44}, {48, 45}, {49, 46}, {50, 47}, {51, 48}, {52, 49}, {53, 50}, {54, 51}, {55, 52}, {56, 53}, {57, 54}, {58, 55}, {59, 56}, {60, 57}, {61, 58}, {62, 59}, {63, 60}, {64, 61}, {65, 62}, {66, 63}, {67, 65}, {68, 67}, {69, 69},
     };
     private static final int[][] ADMIN_SEQ = {
         {5, 1}, {6, 1}, {7, 4}, {8, 5}, {9, 6}, {10, 7}, {11, 8},
         {12, 9}, {13, 10}, {14, 11}, {15, 12}, {16, 13}, {17, 14},
         {18, 15}, {19, 16}, {20, 17}, {21, 18}, {23, 20}, {24, 23},
         {25, 25}, {26, 26}, {27, 27}, {28, 28}, {29, 29}, {30, 30},
-        {31, 31}, {32, 32}, {33, 33}, {34, 34}, {38, 35}, {39, 36}, {40, 37}, {41, 38}, {42, 39}, {43, 40}, {44, 41}, {45, 42}, {46, 43}, {47, 44}, {48, 45}, {49, 46}, {50, 47}, {51, 48}, {52, 49}, {53, 50}, {54, 51}, {55, 52}, {56, 53}, {57, 54}, {58, 55}, {59, 56}, {60, 57}, {61, 58}, {62, 59}, {63, 60}, {64, 61}, {65, 62}, {66, 64}, {67, 66}, {68, 68},
+        {31, 31}, {32, 32}, {33, 33}, {34, 34}, {38, 35}, {39, 36}, {40, 37}, {41, 38}, {42, 39}, {43, 40}, {44, 41}, {45, 42}, {46, 43}, {47, 44}, {48, 45}, {49, 46}, {50, 47}, {51, 48}, {52, 49}, {53, 50}, {54, 51}, {55, 52}, {56, 53}, {57, 54}, {58, 55}, {59, 56}, {60, 57}, {61, 58}, {62, 59}, {63, 60}, {64, 61}, {65, 62}, {66, 64}, {67, 66}, {68, 68}, {69, 70},
     };
 
     /**
@@ -261,6 +261,12 @@ public final class Changelog {
     static JSONArray bundled(MainActivity act) {
         JSONArray a = new JSONArray();
         try {
+            a.put(entry("2.10.8", 70, "24 Dec 2026",
+                "BCW Admin home is cleaner and faster to use: Back is at the top left, More options is in the top-right corner, and Language, Dark mode, Settings, What's new, the app version and Log out are inside More options. The notifications explanation before the main items is removed, so the main sections come first.",
+                "BCW Admin کا Home صاف اور تیز ہو گیا ہے: Back اوپر بائیں طرف ہے، More options اوپر دائیں کونے میں ہے، اور Language، Dark mode، Settings، What's new، ایپ کا ورژن اور Log out More options کے اندر ہیں۔ اہم حصوں سے پہلے والی notifications کی وضاحت ہٹ گئی ہے، اس لیے اہم حصے پہلے آتے ہیں۔"));
+            a.put(entry("2.11.3", 69, "24 Dec 2026",
+                "BCW Phone is fast now: pressing a Keypad digit no longer freezes the screen, the digit speaks at once, and matching contacts and calls update smoothly as you type. Call records opens at once and the totals count behind the screen. Home is cleaner: Settings sits above Latest videos, and the Account heading, app version and Log out are removed from Home; Log out and the app version are inside Settings, under About. If a phone blocks call recording during a call, BCW Phone now says so plainly and does not save a silent recording.",
+                "BCW Phone اب تیز ہے: Keypad کا ہندسہ دبانے سے اسکرین نہیں رکے گی، ہندسہ فوراً بولے گا، اور ملتے جلتے رابطے اور کالیں لکھتے ساتھ ہی آسانی سے بدلتی رہیں گی۔ Call records فوراً کھلے گا اور مجموعہ پیچھے گنا جائے گا۔ Home صاف ہو گیا ہے: Settings اب Latest videos سے اوپر ہے، اور Account کی سرخی، ایپ کا ورژن اور Log out Home سے ہٹ گئے ہیں؛ Log out اور ایپ کا ورژن Settings کے اندر About میں ہیں۔ اگر فون کال کے دوران ریکارڈنگ روکے تو BCW Phone اب صاف بتا دے گا اور خاموش ریکارڈنگ محفوظ نہیں کرے گا۔"));
             a.put(entry("2.10.7", 68, "23 Dec 2026",
                 "BCW Admin layout fixed: the long Notifications text at the top is now one short line, so Waiting for approval, Submit your development and Users come sooner, in the same order. In user lists the search area is one compact row at the top, so the list starts near the top and many more users are visible at once.",
                 "BCW Admin کی ترتیب درست ہو گئی: اوپر Notifications کی لمبی عبارت اب ایک مختصر سطر ہے، اس لیے Waiting for approval، Submit your development اور Users جلد آتے ہیں، اسی ترتیب میں۔ صارفین کی فہرستوں میں تلاش کا حصہ اوپر ایک مختصر قطار ہے، اس لیے فہرست اوپر سے شروع ہوتی ہے اور ایک ساتھ بہت زیادہ صارفین دکھتے ہیں۔"));

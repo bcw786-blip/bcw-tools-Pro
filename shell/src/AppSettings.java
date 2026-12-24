@@ -136,6 +136,7 @@ public final class AppSettings {
                 + "check player, to keep this app light. "
                 + "For the full BCW Player, use the BCW "
                 + "Tools Pro app.");
+            addAbout(act, screen, false);
             screen.placeStatus();
             NativeTools.backButton(screen);
             return screen;
@@ -191,9 +192,28 @@ public final class AppSettings {
                 }
             });
         }
+        addAbout(act, screen, true);
         screen.placeStatus();
         NativeTools.backButton(screen);
         return screen;
+    }
+
+    /** About at the end of Settings: app version (never on
+     *  Home), What's new, and Log out last by merit
+     *  (owner 2026-12-24). */
+    private static void addAbout(final MainActivity act,
+            Ui.Screen screen, boolean withLogout) {
+        screen.subheading("About");
+        screen.line("BCW Tools Pro version "
+            + ApiClient.installedVersionName(act));
+        screen.button(Changelog.BUTTON_LABEL, new Ui.Action() {
+            public void run() { Changelog.open(act); }
+        });
+        if (withLogout) {
+            screen.button(Lang.t(act, "logout"), new Ui.Action() {
+                public void run() { PublicScreens.logout(act); }
+            });
+        }
     }
 
     private static String publicChatLabel(boolean on) {

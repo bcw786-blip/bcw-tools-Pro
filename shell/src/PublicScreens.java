@@ -1501,6 +1501,16 @@ public final class PublicScreens {
         return screen;
     }
 
+    /** Log out lives inside Settings (owner 2026-12-24). */
+    public static void logout(final MainActivity act) {
+        ApiClient.setToken(act, "");
+        ApiClient.putPref(act, "bcw_user_status", "");
+        ApiClient.putPref(act, "bcw_user_gender", "");
+        act.navReset(new Ui.Factory() {
+            public Ui.Screen create() { return login(act); }
+        });
+        act.announceCurrent(Lang.t(act, "loggedOut"));
+    }
     public static Ui.Screen home(final MainActivity act) {
         return home(act, false);
     }
@@ -1866,6 +1876,18 @@ public final class PublicScreens {
             FeatureStates.isHidden(act, "latest-videos");
         final boolean videosComingSoon =
             !FeatureStates.isOn(act, "latest-videos");
+        // Owner 2026-12-24: Settings above Latest videos; Home
+        // as clean as possible (no Account heading, no version,
+        // no profile disclaimer, no Log out on Home).
+        screen.button("Settings", new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return Attachments.settingsScreen(act);
+                    }
+                });
+            }
+        });
         if (!videosHidden) {
         screen.subheading(Lang.t(act, "latestVideos"));
         if (videosComingSoon) {
@@ -1952,37 +1974,6 @@ public final class PublicScreens {
             chatStart, toolsStart, toolsEnd, joinStart, joinEnd,
             communityStart, communityEnd, languageStart, languageEnd,
             videosStart, videosEnd);
-        screen.button("Settings", new Ui.Action() {
-            public void run() {
-                act.navShow(new Ui.Factory() {
-                    public Ui.Screen create() {
-                        return Attachments.settingsScreen(act);
-                    }
-                });
-            }
-        });
-        screen.subheading(Lang.t(act, "account"));
-        if (InterfaceConfig.showVersionOnHome(act)) {
-            screen.line(Lang.t(act, "version") + " "
-                + ApiClient.installedVersionName(act));
-        }
-        screen.button(Lang.t(act, "whatsNew"), new Ui.Action() {
-            public void run() { Changelog.open(act); }
-        });
-        if (InterfaceConfig.showHomeHints(act)) {
-            screen.hint(Lang.t(act, "accountHint"));
-        }
-        screen.button(Lang.t(act, "logout"), new Ui.Action() {
-            public void run() {
-                ApiClient.setToken(act, "");
-                ApiClient.putPref(act, "bcw_user_status", "");
-                ApiClient.putPref(act, "bcw_user_gender", "");
-                act.navReset(new Ui.Factory() {
-                    public Ui.Screen create() { return login(act); }
-                });
-                act.announceCurrent(Lang.t(act, "loggedOut"));
-            }
-        });
         return screen;
     }
     /** Move whole Home sections to the cached interface order.

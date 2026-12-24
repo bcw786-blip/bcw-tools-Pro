@@ -395,6 +395,21 @@ public final class AdminScreens {
         // once the dashboard is up (Back returns to the dashboard).
         act.openPendingAdminSectionLater();
         final Ui.Screen screen = new Ui.Screen(act, "BCW Admin");
+        // Owner 2026-12-24: Back top-left (Ui.Screen), More
+        // options top-right corner; Language, Dark mode, Log
+        // out and app version live inside More options.
+        Button more = Ui.makeButton(act, "More options", 0,
+            new Ui.Action() {
+                public void run() {
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return adminMoreOptions(act);
+                        }
+                    });
+                }
+            });
+        more.setText("More options");
+        screen.setHeaderRight(more);
         final android.widget.LinearLayout body = new android.widget.LinearLayout(act);
         body.setOrientation(android.widget.LinearLayout.VERTICAL);
         screen.add(body);
@@ -462,19 +477,52 @@ public final class AdminScreens {
         });
     }
 
+    /** Admin More options (owner 2026-12-24): Language, Dark
+     *  mode, Settings, What's new, signed-in identity, app
+     *  version, Log out last. */
+    private static Ui.Screen adminMoreOptions(
+            final MainActivity act) {
+        Ui.Screen screen = new Ui.Screen(act, "More options");
+        Lang.addButton(screen, new Ui.Factory() {
+            public Ui.Screen create() { return adminMoreOptions(act); }
+        });
+        screen.button("Settings", new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return Attachments.settingsScreen(act);
+                    }
+                });
+            }
+        });
+        screen.button(Changelog.BUTTON_LABEL, new Ui.Action() {
+            public void run() { Changelog.open(act); }
+        });
+        String email = ApiClient.pref(act, "bcw_admin_email");
+        boolean owner = "owner".equals(
+            ApiClient.pref(act, "bcw_admin_role"));
+        if (!email.isEmpty()) {
+            screen.line("Signed in as: " + email + ", "
+                + (owner ? "owner" : "team admin"));
+        }
+        screen.line("BCW Admin version "
+            + ApiClient.installedVersionName(act));
+        screen.button("Admin log out", new Ui.Action() {
+            public void run() {
+                clearAdmin(act);
+                act.navReset(new Ui.Factory() {
+                    public Ui.Screen create() { return login(act); }
+                });
+                act.announceCurrent("Logged out.");
+            }
+        });
+        return screen;
+    }
+
     private static void paintDashboard(final MainActivity act, final Ui.Screen screen,
                                        android.widget.LinearLayout body,
                                        JSONObject stats) {
         body.removeAllViews();
-        String email = ApiClient.pref(act, "bcw_admin_email");
-        boolean owner = "owner".equals(ApiClient.pref(act, "bcw_admin_role"));
-        if (!email.isEmpty()) {
-            addLine(act, body, "Signed in as: " + email + ", "
-                + (owner ? "owner" : "team admin"));
-        }
-        // Members online in the public app (owner order
-        // 2026-12-22), like public Home. Public-app presence
-        // only; individual names are in Users.
         if (stats.has("membersOnline")) {
             int online = stats.optInt("membersOnline", 0);
             addButton(act, body, online
@@ -489,23 +537,10 @@ public final class AdminScreens {
             });
         }
         act.maybeAskNotifications();
-        addSub(act, body, "Notifications");
-        // Wording must match this phone's real state: with push
-        // active on this phone notifications arrive straight away
-        // and the periodic check has stood down; without it the
-        // 15-minute periodic check is still the fallback.
-        if (PushClient.isPushActive(act)) {
-            addLine(act, body, "Notifications arrive straight "
-                + "away on this phone. Tapping one opens that "
-                + "section.");
-        } else {
-            addLine(act, body, "BCW Admin checks about every 15 "
-                + "minutes for notifications. Tapping one opens "
-                + "that section.");
-        }
-        // Allow notifications and Notification sounds moved
-        // to Settings (owner order 2026-12-22 night), same
-        // saved choices there; no duplication here.
+        // Notifications explanation removed from Admin home
+        // (owner 2026-12-24: unnecessary disclaimer wasting
+        // space before the main items; choices are in
+        // Settings, signed-in identity is in More options).
         JSONObject cats = ApiClient.obj(stats, "categories");
         // Counts on screen = seen: seed the alert baseline from them.
         AdminNotify.seedBaseline(act,
@@ -742,37 +777,6 @@ public final class AdminScreens {
         });
         addButton(act, body, "Open full admin, web version", new Ui.Action() {
             public void run() { act.openWebAdmin(); }
-        });
-        addSub(act, body, "Account");
-        addLine(act, body, "Version " + ApiClient.installedVersionName(act));
-        addButton(act, body, Ui.dark(act) ? "Light mode" : "Dark mode",
-            new Ui.Action() {
-                public void run() {
-                    Ui.toggleTheme(act, new Ui.Factory() {
-                        public Ui.Screen create() { return dashboard(act); }
-                    });
-                }
-            });
-        addButton(act, body, "Settings", new Ui.Action() {
-            public void run() {
-                act.navShow(new Ui.Factory() {
-                    public Ui.Screen create() {
-                        return Attachments.settingsScreen(act);
-                    }
-                });
-            }
-        });
-        addButton(act, body, Changelog.BUTTON_LABEL, new Ui.Action() {
-            public void run() { Changelog.open(act); }
-        });
-        addButton(act, body, "Admin log out", new Ui.Action() {
-            public void run() {
-                clearAdmin(act);
-                act.navReset(new Ui.Factory() {
-                    public Ui.Screen create() { return login(act); }
-                });
-                act.announceCurrent("Logged out.");
-            }
         });
         screen.placeStatus();
     }

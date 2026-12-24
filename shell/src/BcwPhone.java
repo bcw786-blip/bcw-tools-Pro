@@ -73,6 +73,11 @@ public final class BcwPhone {
 
     public static final String FEATURE = "tool:bcw-phone";
     public static final String HELP_FEATURE = "tool:help-centre";
+    // Heavy phone-data work (call log, contacts) never runs on
+    // the UI thread (owner phone test 2026-12-24: Call records
+    // and dialpad digits froze the screen and TalkBack).
+    static final java.util.concurrent.ExecutorService BG =
+        java.util.concurrent.Executors.newSingleThreadExecutor();
 
     // ---------- preferences ----------
     static String pref(Context ctx, String key, String def) {
@@ -288,7 +293,12 @@ public final class BcwPhone {
     };
     public static String digitsOnly(String number) {
         if (number == null) return "";
-        return number.replaceAll("[^0-9]", "");
+        StringBuilder sb = new StringBuilder(number.length());
+        for (int i = 0; i < number.length(); i++) {
+            char ch = number.charAt(i);
+            if (ch >= '0' && ch <= '9') sb.append(ch);
+        }
+        return sb.toString();
     }
     /** Country name for a number, or "" when it cannot be known. */
     public static String countryOf(Context ctx, String number) {
@@ -364,6 +374,9 @@ public final class BcwPhone {
             }
         } catch (Exception ignored) {
         } finally { if (c != null) c.close(); }
+        // Cache misses too: unsaved numbers were re-queried on
+        // every pass (proven dialpad/records freeze cause).
+        nameCache.put(number, "");
         return "";
     }
 
@@ -688,6 +701,10 @@ public final class BcwPhone {
         long duration; int slot; boolean video;
     }
     static List<CallRow> callLog(Context ctx, int limit) {
+        return callLog(ctx, limit, true);
+    }
+    static List<CallRow> callLog(Context ctx, int limit,
+            boolean resolveNames) {
         List<CallRow> out = new ArrayList<CallRow>();
         if (ctx.checkSelfPermission(Manifest.permission.READ_CALL_LOG)
                 != PackageManager.PERMISSION_GRANTED) return out;
@@ -709,7 +726,9 @@ public final class BcwPhone {
                 r.duration = c.getLong(5);
                 r.slot = slotForAccountId(ctx, c.getString(6));
                 r.video = (c.getInt(7) & CallLog.Calls.FEATURES_VIDEO) != 0;
-                if (r.name.isEmpty()) r.name = contactNameFor(ctx, r.number);
+                if (resolveNames && r.name.isEmpty()) {
+                    r.name = contactNameFor(ctx, r.number);
+                }
                 out.add(r);
             }
         } catch (Exception ignored) {
@@ -746,6 +765,7 @@ public final class BcwPhone {
     private static Ui.Screen recentsScreen(final MainActivity act,
             final String query) {
         final Ui.Screen screen = new Ui.Screen(act, "BCW Phone");
+        preloadKeypadIndex(act);
         topActions(act, screen, false, TAB_RECENTS);
         addTabs(act, screen, TAB_RECENTS);
         screen.subheading("Recents");
@@ -1040,13 +1060,23 @@ public final class BcwPhone {
                 + videoInDur + "," + videoOutDur + "," + rejected;
         }
     }
-    private static Stats statsFor(Context ctx, int slot) {
-        Stats st = new Stats();
-        for (CallRow r : callLog(ctx, 10000)) {
-            if (slot == 0 || r.slot == slot) st.addRow(r);
+    private static Stats[] statsCache;
+    private static long statsCacheAt;
+    /** All/SIM1/SIM2 in ONE background pass, no name lookups
+     *  (statistics never use names). Was: three 10,000-row scans
+     *  on the UI thread, each row possibly a contacts query. */
+    private static Stats[] statsAll(Context ctx) {
+        Stats[] all = {new Stats(), new Stats(), new Stats()};
+        for (CallRow r : callLog(ctx, 10000, false)) {
+            all[0].addRow(r);
+            if (r.slot == 1 || r.slot == 2) all[r.slot].addRow(r);
         }
-        st.addOffset(pref(ctx, "stats_offset_" + slot, ""));
-        return st;
+        for (int slot = 0; slot <= 2; slot++) {
+            all[slot].addOffset(pref(ctx, "stats_offset_" + slot, ""));
+        }
+        statsCache = all;
+        statsCacheAt = System.currentTimeMillis();
+        return all;
     }
     /** Clearing one person keeps the totals: their counts move to
      *  the saved offset before their rows are deleted. */
@@ -1079,6 +1109,46 @@ public final class BcwPhone {
             }
         } catch (Exception ignored) {}
     }
+    private static void paintStats(MainActivity act,
+            LinearLayout box, Stats[] all, int slot) {
+        box.removeAllViews();
+        Stats st = all[slot];
+        String[] lines = {
+            "Total calls: " + st.total,
+            "Missed calls: " + st.missed,
+            "Incoming calls: " + st.inCount + ", total time "
+                + durationText(st.inDur),
+            "Outgoing calls: " + st.outCount + ", total time "
+                + durationText(st.outDur),
+            "Outgoing calls not answered: " + st.outUnanswered,
+            "Video calls incoming time: "
+                + durationText(st.videoInDur),
+            "Video calls outgoing time: "
+                + durationText(st.videoOutDur),
+            "Rejected calls: " + st.rejected,
+        };
+        for (String line : lines) {
+            TextView tv = Ui.lineText(act, line);
+            box.addView(tv, Ui.matchWrapParams(act, 8));
+        }
+        if (slot == 0) {
+            TextView s1 = Ui.lineText(act, "SIM 1 total calls: "
+                + all[1].total + ", time "
+                + durationText(all[1].inDur + all[1].outDur));
+            box.addView(s1, Ui.matchWrapParams(act, 8));
+            TextView s2 = Ui.lineText(act, "SIM 2 total calls: "
+                + all[2].total + ", time "
+                + durationText(all[2].inDur + all[2].outDur));
+            box.addView(s2, Ui.matchWrapParams(act, 8));
+        }
+        if (st.lastDate > 0) {
+            TextView last = Ui.lineText(act, "Last call: "
+                + dateTime(st.lastDate)
+                + (st.lastSlot > 0 ? ", SIM " + st.lastSlot : "")
+                + ", duration " + durationText(st.lastDuration));
+            box.addView(last, Ui.matchWrapParams(act, 8));
+        }
+    }
     private static Ui.Screen callRecordsScreen(final MainActivity act,
             final int slot) {
         final Ui.Screen screen = new Ui.Screen(act, "Call records");
@@ -1110,18 +1180,31 @@ public final class BcwPhone {
                                     + "record totals will be cleared.",
                                 "Clear call records", new Ui.Action() {
                                     public void run() {
-                                        try {
-                                            act.getContentResolver().delete(
-                                                CallLog.Calls.CONTENT_URI,
-                                                null, null);
-                                        } catch (Exception ignored) {}
-                                        for (int s2 = 0; s2 <= 2; s2++) {
-                                            putPref(act,
-                                                "stats_offset_" + s2, "");
-                                        }
-                                        act.navBack();
-                                        act.replaceCurrent(
-                                            callRecordsScreen(act, 0));
+                                        BG.execute(new Runnable() {
+                                            public void run() {
+                                                try {
+                                                    act.getContentResolver()
+                                                        .delete(CallLog.Calls
+                                                            .CONTENT_URI,
+                                                            null, null);
+                                                } catch (Exception ignored) {}
+                                                for (int s2 = 0; s2 <= 2; s2++) {
+                                                    putPref(act,
+                                                        "stats_offset_"
+                                                            + s2, "");
+                                                }
+                                                statsCache = null;
+                                                act.runOnUiThread(
+                                                    new Runnable() {
+                                                    public void run() {
+                                                        act.navBack();
+                                                        act.replaceCurrent(
+                                                            callRecordsScreen(
+                                                                act, 0));
+                                                    }
+                                                });
+                                            }
+                                        });
                                     }
                                 });
                         }
@@ -1132,31 +1215,30 @@ public final class BcwPhone {
         tabs.addView(clear, new LinearLayout.LayoutParams(0,
             LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         screen.add(tabs, 8);
-        Stats st = statsFor(act, slot);
-        screen.line("Total calls: " + st.total);
-        screen.line("Missed calls: " + st.missed);
-        screen.line("Incoming calls: " + st.inCount
-            + ", total time " + durationText(st.inDur));
-        screen.line("Outgoing calls: " + st.outCount
-            + ", total time " + durationText(st.outDur));
-        screen.line("Outgoing calls not answered: " + st.outUnanswered);
-        screen.line("Video calls incoming time: "
-            + durationText(st.videoInDur));
-        screen.line("Video calls outgoing time: "
-            + durationText(st.videoOutDur));
-        screen.line("Rejected calls: " + st.rejected);
-        if (slot == 0) {
-            Stats s1 = statsFor(act, 1);
-            Stats s2 = statsFor(act, 2);
-            screen.line("SIM 1 total calls: " + s1.total
-                + ", time " + durationText(s1.inDur + s1.outDur));
-            screen.line("SIM 2 total calls: " + s2.total
-                + ", time " + durationText(s2.inDur + s2.outDur));
-        }
-        if (st.lastDate > 0) {
-            screen.line("Last call: " + dateTime(st.lastDate)
-                + (st.lastSlot > 0 ? ", SIM " + st.lastSlot : "")
-                + ", duration " + durationText(st.lastDuration));
+        final LinearLayout statsBox = new LinearLayout(act);
+        statsBox.setOrientation(LinearLayout.VERTICAL);
+        screen.add(statsBox, 4);
+        final Stats[] cached = statsCache;
+        if (cached != null
+                && System.currentTimeMillis() - statsCacheAt < 30000) {
+            paintStats(act, statsBox, cached, slot);
+        } else {
+            TextView loading = new TextView(act);
+            loading.setText("Counting calls, please wait.");
+            loading.setTextSize(16);
+            statsBox.addView(loading);
+            BG.execute(new Runnable() {
+                public void run() {
+                    final Stats[] all = statsAll(act);
+                    act.runOnUiThread(new Runnable() {
+                        public void run() {
+                            if (act.isCurrent(screen)) {
+                                paintStats(act, statsBox, all, slot);
+                            }
+                        }
+                    });
+                }
+            });
         }
         return screen;
     }
@@ -2504,83 +2586,142 @@ public final class BcwPhone {
     // one small window above the keys; only that window's results
     // move when swiping through them. Bottom row: Delete below
     // star, beside it SIM 1 call, beside it SIM 2 call.
-    private static List<Contact> keypadContacts;
-    private static long keypadContactsAt;
+    // Preloaded matching index: {name, number, digits, label}.
+    // Built in the background when BCW Phone/keypad opens, so a
+    // digit press only filters memory (owner 2026-12-24: digit
+    // press froze screen + TalkBack because every keystroke ran
+    // contacts + 300-row call-log queries on the UI thread).
+    private static volatile List<String[]> keypadIndex;
+    private static volatile long keypadIndexAt;
+    private static volatile boolean keypadIndexLoading;
+    private static int suggestionGeneration;
+
+    static void preloadKeypadIndex(final Context ctx) {
+        if (keypadIndexLoading) return;
+        if (keypadIndex != null
+                && System.currentTimeMillis() - keypadIndexAt < 60000) {
+            return;
+        }
+        keypadIndexLoading = true;
+        final Context app = ctx.getApplicationContext();
+        BG.execute(new Runnable() {
+            public void run() {
+                try {
+                    List<String[]> index = new ArrayList<String[]>();
+                    java.util.HashSet<String> seen =
+                        new java.util.HashSet<String>();
+                    try {
+                        for (Contact c : loadContacts(app)) {
+                            for (String num : c.numbers) {
+                                String d = digitsOnly(num);
+                                if (!d.isEmpty() && seen.add(d)) {
+                                    index.add(new String[]{c.name, num,
+                                        d, identity(app, c.name, num)});
+                                }
+                            }
+                        }
+                    } catch (Exception ignored) {}
+                    try {
+                        for (CallRow r : callLog(app, 300, false)) {
+                            String d = digitsOnly(r.number);
+                            if (!d.isEmpty() && seen.add(d)) {
+                                index.add(new String[]{r.name, r.number,
+                                    d, identity(app, r.name, r.number)});
+                            }
+                        }
+                    } catch (Exception ignored) {}
+                    keypadIndex = index;
+                    keypadIndexAt = System.currentTimeMillis();
+                } finally {
+                    keypadIndexLoading = false;
+                }
+            }
+        });
+    }
+
     private static void fillSuggestions(final MainActivity act,
             final LinearLayout box, final EditText number,
-            String query) {
-        box.removeAllViews();
-        String q = digitsOnly(query);
+            final String query) {
+        final int generation = ++suggestionGeneration;
+        final String q = digitsOnly(query);
         if (q.isEmpty()) {
-            TextView hint = new TextView(act);
-            hint.setText("Matching contacts and calls will show here.");
-            hint.setTextSize(14);
-            hint.setFocusable(false);
-            hint.setImportantForAccessibility(
-                View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            box.addView(hint);
+            paintSuggestionHint(act, box,
+                "Matching contacts and calls will show here.");
             return;
         }
-        java.util.LinkedHashMap<String, String[]> found =
-            new java.util.LinkedHashMap<String, String[]>();
-        try {
-            if (keypadContacts == null
-                    || System.currentTimeMillis() - keypadContactsAt
-                        > 60000) {
-                keypadContacts = loadContacts(act);
-                keypadContactsAt = System.currentTimeMillis();
-            }
-            for (Contact c : keypadContacts) {
-                for (String num : c.numbers) {
-                    String d = digitsOnly(num);
-                    if (!d.isEmpty() && d.contains(q)
-                            && !found.containsKey(d)) {
-                        found.put(d, new String[]{c.name, num});
+        preloadKeypadIndex(act);
+        // Filter off the UI thread; stale generations dropped, so
+        // fast typing coalesces and TalkBack never queues behind
+        // a query. Results paint only when ready.
+        BG.execute(new Runnable() {
+            public void run() {
+                List<String[]> index = keypadIndex;
+                int waited = 0;
+                while (index == null && waited < 40) {
+                    try { Thread.sleep(50); }
+                    catch (Exception ignored) {}
+                    index = keypadIndex;
+                    waited++;
+                }
+                final List<String[]> hits = new ArrayList<String[]>();
+                if (index != null) {
+                    for (String[] e : index) {
+                        if (e[2].contains(q)) {
+                            hits.add(e);
+                            if (hits.size() >= 30) break;
+                        }
                     }
                 }
-                if (found.size() >= 30) break;
+                act.runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (generation != suggestionGeneration) return;
+                        if (!q.equals(digitsOnly(
+                                number.getText().toString()))) return;
+                        box.removeAllViews();
+                        if (hits.isEmpty()) {
+                            paintSuggestionHint(act, box,
+                                "No matching contact or call.");
+                            return;
+                        }
+                        for (final String[] hit : hits) {
+                            final String label = hit[3];
+                            Button b = Ui.makeButton(act, label, 0,
+                                new Ui.Action() {
+                                public void run() {
+                                    number.setText(hit[1]);
+                                    number.setSelection(
+                                        number.getText().length());
+                                    act.announceCurrent(label);
+                                }
+                            });
+                            b.setSingleLine(true);
+                            b.setMaxLines(1);
+                            b.setTextSize(16);
+                            b.setMinHeight(Ui.dp(act, 52));
+                            LinearLayout.LayoutParams lp =
+                                new LinearLayout.LayoutParams(
+                                    LinearLayout.LayoutParams
+                                        .MATCH_PARENT,
+                                    LinearLayout.LayoutParams
+                                        .WRAP_CONTENT);
+                            lp.topMargin = Ui.dp(act, 4);
+                            box.addView(b, lp);
+                        }
+                    }
+                });
             }
-        } catch (Exception ignored) {}
-        try {
-            for (CallRow r : callLog(act, 300)) {
-                String d = digitsOnly(r.number);
-                if (!d.isEmpty() && d.contains(q)
-                        && !found.containsKey(d)) {
-                    found.put(d, new String[]{r.name, r.number});
-                }
-                if (found.size() >= 30) break;
-            }
-        } catch (Exception ignored) {}
-        if (found.isEmpty()) {
-            TextView none = new TextView(act);
-            none.setText("No matching contact or call.");
-            none.setTextSize(14);
-            none.setFocusable(false);
-            none.setImportantForAccessibility(
-                View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            box.addView(none);
-            return;
-        }
-        for (final String[] hit : found.values()) {
-            String label = identity(act, hit[0], hit[1]);
-            Button b = Ui.makeButton(act, label, 0, new Ui.Action() {
-                public void run() {
-                    number.setText(hit[1]);
-                    number.setSelection(number.getText().length());
-                    act.announceCurrent(label);
-                }
-            });
-            b.setSingleLine(true);
-            b.setMaxLines(1);
-            b.setTextSize(16);
-            b.setMinHeight(Ui.dp(act, 52));
-            LinearLayout.LayoutParams lp =
-                new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT);
-            lp.topMargin = Ui.dp(act, 4);
-            box.addView(b, lp);
-        }
+        });
+    }
+    private static void paintSuggestionHint(MainActivity act,
+            LinearLayout box, String text) {
+        box.removeAllViews();
+        TextView hint = new TextView(act);
+        hint.setText(text);
+        hint.setTextSize(14);
+        hint.setFocusable(false);
+        hint.setImportantForAccessibility(
+            View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        box.addView(hint);
     }
 
     private static void switchCallMode(MainActivity act,
@@ -2660,6 +2801,9 @@ public final class BcwPhone {
                 Ui.dp(act, 118));
         windowLp.topMargin = Ui.dp(act, 6);
         screen.root.addView(window, windowLp);
+        preloadKeypadIndex(act);
+        paintSuggestionHint(act, suggestions,
+            "Matching contacts and calls will show here.");
         number.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence t, int a,
                     int b, int c) {}
@@ -2687,7 +2831,7 @@ public final class BcwPhone {
                     new Ui.Action() {
                         public void run() {
                             number.append(key[0]);
-                            act.announceCurrent(key[0]);
+                            screen.announce(key[0]);
                         }
                     });
                 b.setText(key[0]);
@@ -2699,7 +2843,7 @@ public final class BcwPhone {
                             public boolean onLongClick(View v) {
                                 if (number.getText().length() == 0) {
                                     number.append("+");
-                                    act.announceCurrent("plus");
+                                    screen.announce("plus");
                                 }
                                 return true;
                             }

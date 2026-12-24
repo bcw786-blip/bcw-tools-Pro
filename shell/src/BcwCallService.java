@@ -586,8 +586,23 @@ public class BcwCallService extends InCallService {
                     : " Microphone level was heard through the "
                         + recorder.sourceName + ".")
                 : "";
+            boolean silent = recorder.allSourcesSilent
+                || ("speaker".equals(recorder.mode)
+                    && recorder.peakLevel < 0.0015);
             File saved = recorder.stop();
             recorder = null;
+            if (silent) {
+                if (saved != null) saved.delete();
+                notifyPlain(this, "Recording not possible",
+                    "This phone blocks recording during a call: "
+                        + "the microphone stayed silent on every "
+                        + "source, so no silent file was saved. "
+                        + "Only the phone company's own recorder, "
+                        + "where the phone provides one, can "
+                        + "record this call.");
+                BcwCallActivity.refresh();
+                return;
+            }
             recordingWanted = false;
             if (saved != null) {
                 String level = recorderLevelWords;
@@ -625,6 +640,7 @@ public class BcwCallService extends InCallService {
         private AudioRecord audioRecord;
         volatile double peakLevel;
         volatile String sourceName = "";
+        volatile boolean allSourcesSilent;
 
         CallRecorder(Context ctx, String name, String number,
                 String cleanup, boolean fallbackAllowed) {
@@ -687,14 +703,27 @@ public class BcwCallService extends InCallService {
         // may still receive room audio. The record loop
         // measures the real level and switches source when a
         // source stays silent, instead of writing silence.
+        // Android 10+ silences the microphone during a carrier
+        // call for ordinary apps on many phones (Samsung
+        // measured peak 0, owner test 2026-12-24 still silent
+        // in v2.11.2). No source order can defeat that wall;
+        // these are every lawful source, tried in turn, and if
+        // all stay silent the app now says so plainly instead
+        // of saving a silent file as if it worked.
         private static final int[] MIC_SOURCES = {
+            MediaRecorder.AudioSource.UNPROCESSED,
             MediaRecorder.AudioSource.MIC,
             MediaRecorder.AudioSource.VOICE_COMMUNICATION,
             MediaRecorder.AudioSource.CAMCORDER,
             MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.VOICE_CALL,
         };
         private static String sourceLabel(int source) {
             switch (source) {
+                case MediaRecorder.AudioSource.UNPROCESSED:
+                    return "raw microphone";
+                case MediaRecorder.AudioSource.VOICE_CALL:
+                    return "call audio";
                 case MediaRecorder.AudioSource.MIC:
                     return "microphone";
                 case MediaRecorder.AudioSource.VOICE_COMMUNICATION:
@@ -812,7 +841,18 @@ public class BcwCallService extends InCallService {
                     // 2026-12-23: speaker on, file made, neither
                     // voice in it).
                     if (System.currentTimeMillis() - windowStart
-                            > 2500) {
+                            > 1500) {
+                        if (windowPeak < 0.0015
+                                && sourceIndex + 1
+                                    >= MIC_SOURCES.length
+                                && peakLevel < 0.0015) {
+                            // Every lawful source silent: this
+                            // phone blocks recording during a
+                            // call. Stop; do not save silence.
+                            allSourcesSilent = true;
+                            running = false;
+                            break;
+                        }
                         if (windowPeak < 0.0015
                                 && sourceIndex + 1
                                     < MIC_SOURCES.length) {
@@ -864,6 +904,18 @@ public class BcwCallService extends InCallService {
                 try { if (out != null) out.close(); }
                 catch (Exception ignored) {}
                 patchWavHeader(file, sampleRate, dataBytes);
+            }
+            if (allSourcesSilent
+                    && ctx instanceof BcwCallService) {
+                final BcwCallService svc = (BcwCallService) ctx;
+                svc.handler.post(new Runnable() {
+                    public void run() {
+                        if (svc.recorder != null
+                                && svc.recorder.allSourcesSilent) {
+                            svc.stopRecording();
+                        }
+                    }
+                });
             }
         }
         private void writeWavHeader(FileOutputStream out, int sampleRate,
