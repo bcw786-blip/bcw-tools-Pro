@@ -67,7 +67,7 @@ import { ensurePresenceColumns } from "./presence.js";
 export const PUSH_APPS = ["public", "admin"];
 export const PUSH_PREFERENCE_KEYS = [
   "publicChat", "adminThread", "adminAlerts", "approvals", "updates",
-  "polls", "pollCreated", "pollVote", "pollEnded",
+  "polls", "pollCreated", "pollVote", "pollEnded", "personalMessages",
 ];
 const PREF_COLUMNS = {
   publicChat: "public_chat",
@@ -79,6 +79,7 @@ const PREF_COLUMNS = {
   pollCreated: "poll_created",
   pollVote: "poll_vote",
   pollEnded: "poll_ended",
+  personalMessages: "personal_messages",
 };
 export const PUSH_MAX_TOKENS_PER_ACCOUNT = 10;
 export const PUSH_MAX_RECIPIENTS = 5000;
@@ -118,6 +119,7 @@ export async function ensurePushTables(env) {
     poll_created INTEGER NOT NULL DEFAULT 1,
     poll_vote INTEGER NOT NULL DEFAULT 1,
     poll_ended INTEGER NOT NULL DEFAULT 1,
+    personal_messages INTEGER NOT NULL DEFAULT 1,
     updated_at TEXT NOT NULL,
     PRIMARY KEY (owner_type, owner_id, app)
   )`);
@@ -138,6 +140,10 @@ export async function ensurePushTables(env) {
         + " = polls");
     } catch { /* column already there */ }
   }
+  try {
+    await run(env, "ALTER TABLE push_preferences "
+      + "ADD COLUMN personal_messages INTEGER NOT NULL DEFAULT 1");
+  } catch { /* column already there */ }
   pushTablesReady = true;
 }
 
@@ -239,7 +245,8 @@ export async function getPushPreferences(env, ownerType, ownerId, app) {
   const out = defaultPushPreferences();
   if (row) {
     for (const key of PUSH_PREFERENCE_KEYS) {
-      out[key] = Boolean(row[PREF_COLUMNS[key]]);
+      out[key] = row[PREF_COLUMNS[key]] === undefined
+        ? true : Boolean(row[PREF_COLUMNS[key]]);
     }
     // Legacy single choice for older apps: on only when all
     // three poll events are on.
@@ -280,8 +287,8 @@ export async function setPushPreferences(env, ownerType, ownerId, app, input) {
     `INSERT INTO push_preferences
        (owner_type, owner_id, app, public_chat, admin_thread,
         admin_alerts, approvals, updates, polls, poll_created,
-        poll_vote, poll_ended, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        poll_vote, poll_ended, personal_messages, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(owner_type, owner_id, app) DO UPDATE SET
        public_chat = excluded.public_chat,
        admin_thread = excluded.admin_thread,
@@ -292,6 +299,7 @@ export async function setPushPreferences(env, ownerType, ownerId, app, input) {
        poll_created = excluded.poll_created,
        poll_vote = excluded.poll_vote,
        poll_ended = excluded.poll_ended,
+       personal_messages = excluded.personal_messages,
        updated_at = excluded.updated_at`,
     ownerType, ownerId, app,
     current.publicChat ? 1 : 0, current.adminThread ? 1 : 0,
@@ -300,7 +308,8 @@ export async function setPushPreferences(env, ownerType, ownerId, app, input) {
     (current.pollCreated && current.pollVote && current.pollEnded)
       ? 1 : 0,
     current.pollCreated ? 1 : 0, current.pollVote ? 1 : 0,
-    current.pollEnded ? 1 : 0, nowIso());
+    current.pollEnded ? 1 : 0,
+    current.personalMessages ? 1 : 0, nowIso());
   return current;
 }
 
@@ -461,6 +470,10 @@ export function pushDataPayload(input = {}) {
     commentary: input.commentary,
     createdAt: input.createdAt, version: input.version,
     pollId: input.pollId, pollEvent: input.pollEvent,
+    action: input.action, scope: input.scope,
+    broadcastId: input.broadcastId,
+    conversationId: input.conversationId,
+    clearAll: input.clearAll,
     app: input.app,
   };
   for (const [key, value] of Object.entries(fields)) {
@@ -608,7 +621,7 @@ function prefClause(prefKey) {
 export async function publicChatTokenRows(env, excludeUserId = null) {
   await ensurePushTables(env);
   return all(env,
-    `SELECT t.id, t.token FROM push_tokens t
+    `SELECT t.id, t.token, t.app_version FROM push_tokens t
       JOIN users u ON u.id = t.owner_id AND u.status = 'approved'
       LEFT JOIN push_preferences p
         ON p.owner_type = 'user' AND p.owner_id = t.owner_id
@@ -624,7 +637,7 @@ export async function publicChatTokenRows(env, excludeUserId = null) {
 export async function userTokenRows(env, userId, prefKey) {
   await ensurePushTables(env);
   return all(env,
-    `SELECT t.id, t.token FROM push_tokens t
+    `SELECT t.id, t.token, t.app_version FROM push_tokens t
       LEFT JOIN push_preferences p
         ON p.owner_type = 'user' AND p.owner_id = t.owner_id
         AND p.app = 'public'
@@ -705,7 +718,7 @@ export async function adminTokenRows(env, permissionKey, prefKey,
 export async function broadcastTokenRows(env, app) {
   await ensurePushTables(env);
   return all(env,
-    `SELECT t.id, t.token FROM push_tokens t
+    `SELECT t.id, t.token, t.app_version FROM push_tokens t
       LEFT JOIN push_preferences p
         ON p.owner_type = t.owner_type AND p.owner_id = t.owner_id
         AND p.app = t.app
@@ -808,8 +821,12 @@ export async function notifyAdminReplyToUser(env, { userId, adminRole, text, voi
   }, opts);
 }
 
-export async function notifyMessageReport(env, { reporter, authorName, reason, voice = false }, opts = {}) {
-  const rows = await adminTokenRows(env, "reportsModeration", "adminAlerts");
+export async function notifyMessageReport(env, { reporter, authorName, reason, voice = false, personal = false }, opts = {}) {
+  // Personal-message reports alert only the Owner and
+  // personalReports right holders (default Off).
+  const rows = await adminTokenRows(env,
+    personal ? "personalReports" : "reportsModeration",
+    "adminAlerts");
   const message = `Report by ${reporter.name || "Member"} about `
     + `${authorName || "Member"}: `
     + (shortMessage(reason) || (voice ? "Voice note attached" : ""));
@@ -860,7 +877,7 @@ export async function notifyAdminApproval(env, { permissionKey, title, message, 
 export async function notifyOwnerSecurity(env, { title, message, target }, opts = {}) {
   await ensurePushTables(env);
   const rows = await all(env,
-    `SELECT t.id, t.token FROM push_tokens t
+    `SELECT t.id, t.token, t.app_version FROM push_tokens t
        JOIN admins a ON a.id = t.owner_id
        LEFT JOIN push_preferences p
          ON p.owner_type = 'admin' AND p.owner_id = t.owner_id
@@ -906,7 +923,7 @@ export async function notifyAppUpdate(env, { app, version = "", title, message }
 export async function notifyTestUpdateToUser(env, { userId, version = "" }, opts = {}) {
   await ensurePushTables(env);
   const rows = await all(env,
-    `SELECT t.id, t.token FROM push_tokens t
+    `SELECT t.id, t.token, t.app_version FROM push_tokens t
       LEFT JOIN push_preferences p
         ON p.owner_type = t.owner_type AND p.owner_id = t.owner_id
         AND p.app = t.app
@@ -921,6 +938,185 @@ export async function notifyTestUpdateToUser(env, { userId, version = "" }, opts
       : "You are now a BCW update tester. A test update is ready. Open the app to update.",
     title: "BCW test update", version, createdAt: nowIso(), app: "public",
   }, { ttl: "604800s", collapseKey: "bcw-app-update", ...opts });
+}
+
+
+// ---------- Deleted-message shade removal + personal messages ----------
+// A deleted public / official / personal message must also leave
+// the notification shade on every phone that was told about it
+// (owner order 2026-12-24). The removal push is data-only, carries
+// NO message text, and is sent only to app builds that understand
+// it (public 2.11.7+, admin 2.10.12+): an older build would show
+// it as a stray empty notification, so it is never sent there.
+// Notification preferences are ignored on purpose: a member who
+// turned a kind off after the message arrived still has the old
+// notification in the shade and it must still be removed.
+export const DELETION_PUSH_MIN_VERSION = {
+  public: "2.11.7", admin: "2.10.12",
+};
+export function versionAtLeast(value, minimum) {
+  const parse = (v) => String(v || "").trim().split(".")
+    .map((n) => Number.parseInt(n, 10));
+  const a = parse(value), b = parse(minimum);
+  if (a.length < 2 || a.some((n) => !Number.isFinite(n))) return false;
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const x = a[i] || 0, y = b[i] || 0;
+    if (x !== y) return x > y;
+  }
+  return true;
+}
+function deletionCapable(rows, app) {
+  return (rows || []).filter((r) => versionAtLeast(
+    r.app_version, DELETION_PUSH_MIN_VERSION[app]));
+}
+/** Every approved member's public-app tokens, preferences ignored. */
+export async function allApprovedUserTokenRows(env) {
+  await ensurePushTables(env);
+  return all(env,
+    `SELECT t.id, t.token, t.app_version FROM push_tokens t
+      JOIN users u ON u.id = t.owner_id AND u.status = 'approved'
+      WHERE t.owner_type = 'user' AND t.app = 'public'
+      LIMIT ?`, PUSH_MAX_RECIPIENTS);
+}
+async function userTokensAnyPref(env, userId) {
+  await ensurePushTables(env);
+  return all(env,
+    `SELECT id, token, app_version FROM push_tokens
+      WHERE owner_type = 'user' AND owner_id = ? AND app = 'public'
+      LIMIT ?`, userId, PUSH_MAX_RECIPIENTS);
+}
+async function adminTokensAnyPref(env, permissionKey) {
+  await ensurePushTables(env);
+  const rows = await all(env,
+    `SELECT t.id, t.token, t.app_version, a.role, a.status,
+       a.permissions FROM push_tokens t
+       JOIN admins a ON a.id = t.owner_id
+      WHERE t.owner_type = 'admin' AND t.app = 'admin'
+        AND a.status = 'active' LIMIT ?`, PUSH_MAX_RECIPIENTS);
+  return rows.filter((r) => adminHasPushPermission(r, permissionKey));
+}
+function deletionPayload(scope, extra = {}) {
+  return {
+    kind: "message_deleted", action: "delete_notification",
+    scope, group: extra.group || scope,
+    target: extra.target || "home",
+    // No name/message/title text: nothing deleted is repeated.
+    messageId: extra.messageId || "",
+    broadcastId: extra.broadcastId || "",
+    conversationId: extra.conversationId || "",
+    clearAll: extra.clearAll ? "1" : "",
+    createdAt: nowIso(), app: extra.app || "public",
+  };
+}
+const DELETION_OPTS = { ttl: "604800s" };
+/** Public-chat message deleted for everyone / chat cleared. */
+export async function notifyDeletedPublicChat(env,
+    { messageId = "", clearAll = false } = {}, opts = {}) {
+  const rows = deletionCapable(
+    await allApprovedUserTokenRows(env), "public");
+  return sendPushToTokens(env, rows, deletionPayload("public_chat", {
+    messageId, clearAll, group: "public-chat",
+    target: "public-chat",
+  }), { ...DELETION_OPTS, ...opts });
+}
+/** Official broadcast deleted: each member's own copy id. */
+export async function notifyDeletedOfficial(env,
+    { copies = [], broadcastId = "" } = {}, opts = {}) {
+  const results = [];
+  for (const copy of copies) {
+    const rows = deletionCapable(
+      await userTokensAnyPref(env, copy.userId), "public");
+    results.push(await sendPushToTokens(env, rows,
+      deletionPayload("admin_thread", {
+        messageId: copy.messageId, broadcastId,
+        group: "admin-team", target: "admin-thread",
+      }), { ...DELETION_OPTS, ...opts }));
+  }
+  return results;
+}
+/** One Admin-team thread message / whole thread cleared. */
+export async function notifyDeletedAdminThread(env,
+    { userId, messageId = "", clearAll = false } = {}, opts = {}) {
+  const payload = deletionPayload("admin_thread", {
+    messageId, clearAll, group: "admin-team",
+    target: "admin-thread", conversationId: userId,
+  });
+  const userRows = deletionCapable(
+    await userTokensAnyPref(env, userId), "public");
+  const adminRows = deletionCapable(
+    await adminTokensAnyPref(env, "chatReply"), "admin");
+  const adminPayload = { ...payload, app: "admin",
+    target: `admin-chat:${userId}` };
+  return Promise.all([
+    sendPushToTokens(env, userRows, payload,
+      { ...DELETION_OPTS, ...opts }),
+    sendPushToTokens(env, adminRows, adminPayload,
+      { ...DELETION_OPTS, ...opts }),
+  ]);
+}
+/** All Admin-team chats cleared/deleted: every shade entry goes. */
+export async function notifyDeletedAllAdminThreads(env, opts = {}) {
+  const payload = deletionPayload("admin_thread", {
+    clearAll: true, group: "admin-team", target: "admin-thread",
+  });
+  const userRows = deletionCapable(
+    await allApprovedUserTokenRows(env), "public");
+  const adminRows = deletionCapable(
+    await adminTokensAnyPref(env, "chatReply"), "admin");
+  return Promise.all([
+    sendPushToTokens(env, userRows, payload,
+      { ...DELETION_OPTS, ...opts }),
+    sendPushToTokens(env, adminRows,
+      { ...payload, app: "admin" }, { ...DELETION_OPTS, ...opts }),
+  ]);
+}
+/** Personal 1-to-1 message to one member (preference honoured). */
+export async function notifyPersonalMessage(env,
+    { sender, recipientId, text, voice = false,
+      messageId, conversationId }, opts = {}) {
+  const rows = deletionCapable(
+    await userTokenRows(env, recipientId, "personalMessages"),
+    "public");
+  return sendPushToTokens(env, rows, {
+    kind: "personal_message", group: `personal:${conversationId}`,
+    target: `personal:${conversationId}`,
+    name: sender.name || "Member",
+    message: voice ? "Voice note" : shortMessage(text),
+    title: "Personal messages", messageId,
+    senderId: sender.id, conversationId,
+    createdAt: nowIso(), app: "public",
+  }, opts);
+}
+/** Friend request sent / accepted (preference honoured). */
+export async function notifyFriendEvent(env,
+    { sender, recipientId, accepted = false }, opts = {}) {
+  const rows = deletionCapable(
+    await userTokenRows(env, recipientId, "personalMessages"),
+    "public");
+  return sendPushToTokens(env, rows, {
+    kind: accepted ? "friend_accepted" : "friend_request",
+    group: "personal-friends", target: "personal-friends",
+    name: sender.name || "Member",
+    message: accepted
+      ? `${sender.name || "A member"} accepted your friend request. You can message each other now.`
+      : `${sender.name || "A member"} sent you a friend request.`,
+    title: "Personal messages",
+    senderId: sender.id, conversationId: sender.id,
+    createdAt: nowIso(), app: "public",
+  }, opts);
+}
+
+/** Personal message deleted for everyone: recipient shade removal. */
+export async function notifyDeletedPersonal(env,
+    { recipientId, messageId, conversationId }, opts = {}) {
+  const rows = deletionCapable(
+    await userTokensAnyPref(env, recipientId), "public");
+  return sendPushToTokens(env, rows,
+    deletionPayload("personal", {
+      messageId, conversationId,
+      group: `personal:${conversationId}`,
+      target: `personal:${conversationId}`,
+    }), { ...DELETION_OPTS, ...opts });
 }
 
 // Presence columns ride along with push setup in a few places.

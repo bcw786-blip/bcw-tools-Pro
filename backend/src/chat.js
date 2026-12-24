@@ -31,12 +31,14 @@ import {
 } from "./util.js";
 import { all, first, run, rateLimit, logSecurityEvent, getUserById, assertFeatureOn, getFeatureStates } from "./db.js";
 import { requireApprovedUser } from "./auth.js";
-import { requirePermission, ensureAdminsTable, alertOwnerOfAdminAction, effectivePermissions } from "./admin.js";
+import { requirePermission, ensureAdminsTable, alertOwnerOfAdminAction, effectivePermissions, hasPermission } from "./admin.js";
 import { resolveCountry, countryFields } from "./country.js";
 import { presenceOut, ensurePresenceColumns, onlineWhere, onlineCutoffs } from "./presence.js";
 import {
   notifyPublicChat, notifyAdminThreadFromUser,
   notifyAdminReplyToUser, notifyMessageReport, notifyUserApproval,
+  notifyDeletedPublicChat, notifyDeletedOfficial,
+  notifyDeletedAdminThread, notifyDeletedAllAdminThreads,
   schedulePush,
 } from "./push.js";
 import {
@@ -87,7 +89,7 @@ const PAGE = 50;
 // the fallback, so nothing breaks before file storage is enabled.
 function b64ToBytes(b64){const bin=atob(b64);const out=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)out[i]=bin.charCodeAt(i);return out;}
 function bytesToB64(bytes){let bin="";const CH=0x8000;for(let i=0;i<bytes.length;i+=CH)bin+=String.fromCharCode.apply(null,bytes.subarray(i,i+CH));return btoa(bin);}
-async function storeVoiceAudio(env,id,voice){
+export async function storeVoiceAudio(env,id,voice){
   const bytes=voice.audioBytes || b64ToBytes(voice.audioBase64);
   if(env.BCW_FILES){
     const key=`voice-notes/${id}.m4a`;
@@ -96,7 +98,7 @@ async function storeVoiceAudio(env,id,voice){
   }
   return{key:null,base64:voice.audioBase64 || bytesToB64(bytes)};
 }
-async function readVoiceUpload(request,unlimited=false){
+export async function readVoiceUpload(request,unlimited=false){
   const type=(request.headers.get("content-type")||"").toLowerCase();
   if(type.includes("audio/")){
     const bytes=new Uint8Array(await request.arrayBuffer());
@@ -114,11 +116,11 @@ async function readVoiceUpload(request,unlimited=false){
   }
   return cleanVoice(await readBody(request,24_000_000),true);
 }
-async function deleteVoiceObjects(env,keys){
+export async function deleteVoiceObjects(env,keys){
   if(!env.BCW_FILES)return;
   for(const k of keys||[]){if(k){try{await env.BCW_FILES.delete(k);}catch(e){}}}
 }
-async function voiceAudioBase64(env,row){
+export async function voiceAudioBase64(env,row){
   if(row.audio_base64)return row.audio_base64;
   if(row.audio_key&&env.BCW_FILES){
     const obj=await env.BCW_FILES.get(row.audio_key);
@@ -278,6 +280,14 @@ export async function ensureChatTables(env) {
     // one copy in every approved member's private thread,
     // shared broadcast_id so the feed shows it once.
     broadcast_id: "TEXT NOT NULL DEFAULT ''",
+    // Report category (owner order 2026-12-24): '' public
+    // message, 'personal' personal-message report. Personal
+    // reports are Owner + personalReports right only.
+    report_source: "TEXT NOT NULL DEFAULT ''",
+    // Audit of hub actions (warn/mute/...): JSON list shown
+    // with the resolver. Resolved/dismissed reports are kept
+    // until the Owner deletes them (owner order 2026-12-24).
+    report_action_log: "TEXT NOT NULL DEFAULT ''",
   })) {
     if (threadCols.length && !threadCols.some((c) => c.name === name)) {
       try {
@@ -409,11 +419,24 @@ async function assertAdminThreadNotBlocked(env, userId) {
 }
 
 async function isMuted(env, userId) {
-  const row = await first(env, "SELECT user_id FROM chat_mutes WHERE user_id = ?", userId);
-  return Boolean(row);
+  const cols = await all(env, "PRAGMA table_info(chat_mutes)");
+  if (cols.length && !cols.some((c) => c.name === "mute_until")) {
+    await run(env,
+      "ALTER TABLE chat_mutes ADD COLUMN mute_until TEXT")
+      .catch(() => {});
+  }
+  const row = await first(env,
+    "SELECT mute_until FROM chat_mutes WHERE user_id = ?", userId);
+  if (!row) return false;
+  if (row.mute_until && row.mute_until <= nowIso()) {
+    await run(env, "DELETE FROM chat_mutes WHERE user_id = ?",
+      userId).catch(() => {});
+    return false;
+  }
+  return true;
 }
 
-function cleanBody(body) {
+export function cleanBody(body) {
   const text = cleanString(pick(body, "body", "text", "message"), CHAT_MAX_LENGTH + 1);
   if (!text) throw new ApiError(400, "message_required", "Write a message first.");
   if (text.length > CHAT_MAX_LENGTH) {
@@ -1259,7 +1282,7 @@ const THREAD_COLS = "seq, id, user_id, sender_type, sender_admin_id, "
   + "(SELECT role FROM admins WHERE id = sender_admin_id) "
   + "AS sender_admin_role, "
   + "audio_mime, audio_duration_ms, audio_size_bytes, "
-  + "kind, report_status, report_message_id, report_author_id, report_author_name, "
+  + "kind, report_status, report_source, report_message_id, report_author_id, report_author_name, "
   + "reply_to_id, reply_to_name, reply_to_body, broadcast_id, "
   + "report_body, report_message_at, "
   + "attach_kind, attach_name, attach_mime, attach_size, "
@@ -1320,18 +1343,30 @@ function threadOut(row) {
   };
 }
 
+/** Personal-message reports: Owner + personalReports only. */
+export function canSeePersonalReports(admin) {
+  return Boolean(admin) && (admin.role === "owner"
+    || hasPermission(admin, "personalReports"));
+}
+function isPersonalReport(row) {
+  return row && row.kind === "report"
+    && row.report_source === "personal";
+}
+
 /** Unread message reports for the admin team (notification kind). */
-export async function unreadReportCount(env) {
+export async function unreadReportCount(env, admin = null) {
   await ensureChatTables(env);
   const row = await first(env,
     `SELECT COUNT(*) AS n FROM admin_thread_messages
      WHERE kind = 'report' AND sender_type = 'user'
-       AND read_by_admin_at IS NULL`);
+       AND read_by_admin_at IS NULL
+       ${canSeePersonalReports(admin)
+         ? "" : "AND COALESCE(report_source,'') != 'personal'"}`);
   return Number(row?.n) || 0;
 }
 
 /** Validate a voice-note upload body; plain errors over the limits. */
-function cleanVoice(body, unlimited = false) {
+export function cleanVoice(body, unlimited = false) {
   const audioBase64 = String(
     pick(body, "audioBase64", "audio_base64", "audio") ?? "")
     .replace(/\s+/g, "");
@@ -1471,7 +1506,7 @@ export async function adminThreadList(request, env, url) {
 
 /** Search own Message Admin team thread / one member thread
  *  (admin). Exact text in body, sender name, file or contact. */
-async function threadSearch(env, userId, q) {
+async function threadSearch(env, userId, q, withSource = false) {
   const like = "%" + q.replace(/[%_\\]/g, "\\$&") + "%";
   const rows = await all(env,
     `SELECT ${THREAD_COLS} FROM admin_thread_messages
@@ -1482,7 +1517,9 @@ async function threadSearch(env, userId, q) {
          OR contact_name LIKE ? ESCAPE '\\')
      ORDER BY seq DESC LIMIT 50`,
     userId, like, like, like, like);
-  return rows.map(threadOut);
+  return rows.map((r) => withSource
+    ? { ...threadOut(r), reportSource: r.report_source || "" }
+    : threadOut(r));
 }
 export async function adminThreadSearch(request, env, url) {
   const { user } = await requireApprovedUser(request, env);
@@ -1493,7 +1530,7 @@ export async function adminThreadSearch(request, env, url) {
   return ok({ query: q, messages: await threadSearch(env, user.id, q) });
 }
 export async function adminChatThreadSearch(request, env, url, userId) {
-  await requireChatAdmin(request, env, "reply");
+  const admin = await requireChatAdmin(request, env, "reply");
   await ensureChatTables(env);
   const q = cleanString(url.searchParams.get("q") || "", 200).trim();
   if (q.length < 2) throw new ApiError(400, "search_too_short",
@@ -1622,7 +1659,26 @@ export async function chatSummary(request, env) {
     appOnlineCount(env, user),
     isMuted(env, user.id),
   ]);
+  let personalUnread = 0, personalPending = 0;
+  try {
+    const { featureAllowedForUser } = await import("./db.js");
+    if (await featureAllowedForUser(env, "personal-messages", user.id)) {
+      const pu = await first(env,
+        `SELECT COUNT(*) AS n FROM personal_messages
+          WHERE sender_id != ? AND read_at IS NULL
+            AND (pair_low = ? OR pair_high = ?)`,
+        user.id, user.id, user.id);
+      const pp = await first(env,
+        `SELECT COUNT(*) AS n FROM personal_friends
+          WHERE status = 'pending' AND requester_id != ?
+            AND (pair_low = ? OR pair_high = ?)`,
+        user.id, user.id, user.id);
+      personalUnread = Number(pu?.n || 0);
+      personalPending = Number(pp?.n || 0);
+    }
+  } catch { /* personal tables not created yet */ }
   return ok({
+    personalUnread, personalPendingRequests: personalPending,
     unreadAdminReplies: row?.n || 0,
     membersOnline,
     muted,
@@ -1654,7 +1710,7 @@ async function requireChatAdmin(request, env, mode = "moderation") {
 }
 
 export async function adminChatThreads(request, env) {
-  await requireChatAdmin(request, env, "reply");
+  const admin = await requireChatAdmin(request, env, "reply");
   const rows = await all(env,
     `SELECT u.id AS user_id, u.name AS name, u.status AS status,
        u.last_country AS last_country, u.whatsapp AS whatsapp,
@@ -1681,7 +1737,7 @@ export async function adminChatThreads(request, env) {
   // Separate 'message report' count for the admin notification
   // kind: unread reports are a subset of unreadTotal, so the plain
   // chat count excludes them and one report never alerts twice.
-  const unreadReports = await unreadReportCount(env);
+  const unreadReports = await unreadReportCount(env, admin);
   return ok({
     threads: rows.map((r) => ({
       userId: r.user_id, name: r.name, status: r.status,
@@ -1727,14 +1783,19 @@ export async function adminChatThread(request, env, url, userId, ctx) {
        ORDER BY seq DESC LIMIT ?`, userId, PAGE);
     rows.reverse();
   }
+  const seePersonal = canSeePersonalReports(admin);
   const unseenReports = await all(env,
     `SELECT id FROM admin_thread_messages
      WHERE user_id = ? AND kind = 'report'
-       AND sender_type = 'user' AND read_by_admin_at IS NULL`,
+       AND sender_type = 'user' AND read_by_admin_at IS NULL
+       ${seePersonal ? ""
+         : "AND COALESCE(report_source,'') != 'personal'"}`,
     userId);
   await run(env,
     `UPDATE admin_thread_messages SET read_by_admin_at = ?
-     WHERE user_id = ? AND sender_type = 'user' AND read_by_admin_at IS NULL`,
+     WHERE user_id = ? AND sender_type = 'user' AND read_by_admin_at IS NULL
+       ${seePersonal ? ""
+         : "AND NOT (kind = 'report' AND COALESCE(report_source,'') = 'personal')"}`,
     nowIso(), userId);
   if (unseenReports.length) {
     // Tell the reporter their report was seen (thread message so
@@ -1774,7 +1835,10 @@ export async function adminChatThread(request, env, url, userId, ctx) {
       presence: presenceOut(target, "admin") },
     muted: await isMuted(env, userId),
     adminThreadBlocked: await isAdminThreadBlocked(env, userId),
-    messages: rows.map(threadOut), hasOlder, maxLength: CHAT_MAX_LENGTH,
+    messages: rows
+      .filter((r) => seePersonal || !isPersonalReport(r))
+      .map(threadOut),
+    hasOlder, maxLength: CHAT_MAX_LENGTH,
     seenSeq: await getAdminSeenSeq(env, admin.id, userId),
   });
 }
@@ -2093,7 +2157,7 @@ export async function adminPublicChatAttachSend(request, env, ctx) {
  * delete-for-everyone; their delete-for-me/clear-for-me is
  * stored only on their phone (prefs), with no backend table.
  */
-export async function adminDeletePublicMessage(request, env, messageId) {
+export async function adminDeletePublicMessage(request, env, messageId, ctx) {
   const admin = await requireChatAdmin(request, env);
   const row = await first(env,
     "SELECT id, user_id, audio_key, attach_key FROM chat_messages WHERE id = ?", messageId);
@@ -2105,6 +2169,10 @@ export async function adminDeletePublicMessage(request, env, messageId) {
   await logSecurityEvent(env, "chat_message_deleted",
     `A public chat message by ${author?.name || "a member"} `
     + `was deleted by ${admin.email}`, "", row.user_id);
+  // The shade notification for this message is removed on
+  // every member phone too (owner order 2026-12-24).
+  await schedulePush(ctx, notifyDeletedPublicChat(env,
+    { messageId }));
   return ok({ deleted: true, message: "Message deleted." });
 }
 
@@ -2114,7 +2182,7 @@ export async function adminDeletePublicMessage(request, env, messageId) {
  * (Members' delete-for-me/clear-for-me marks live only in
  * phone prefs, never on hosting.)
  */
-export async function adminClearPublicChat(request, env) {
+export async function adminClearPublicChat(request, env, ctx) {
   const admin = await requireChatAdmin(request, env);
   const count = await first(env,
     "SELECT COUNT(*) AS n FROM chat_messages");
@@ -2129,6 +2197,8 @@ export async function adminClearPublicChat(request, env) {
     `${deleted} messages by ${admin.email}`, "", null);
   await alertOwnerOfAdminAction(env, admin,
     `cleared the whole public chat (${deleted} messages deleted)`);
+  await schedulePush(ctx, notifyDeletedPublicChat(env,
+    { clearAll: true }));
   return ok({
     cleared: true, deletedMessages: deleted,
     message: "Public chat cleared. All messages deleted.",
@@ -2185,7 +2255,7 @@ async function insertVoice(env, userId, senderType, senderAdminId,
  * and report voice attachments (both store audio on thread rows
  * sent by the member, so one query covers both).
  */
-async function assertVoiceDailyLimit(env, userId, sizeBytes) {
+export async function assertVoiceDailyLimit(env, userId, sizeBytes) {
   const controls = await getExtraControls(env);
   const maxCount = controls.voiceNotesDailyLimit;
   const maxBytes = controls.voiceNotesDailyMb * 1024 * 1024;
@@ -2199,6 +2269,23 @@ async function assertVoiceDailyLimit(env, userId, sizeBytes) {
          OR (audio_key IS NOT NULL AND audio_key != ''))
        AND date(created_at, '+5 hours') = ?`,
     userId, pakistanDate());
+  // Personal-message voice notes share the same daily cap, so
+  // splitting across chats cannot bypass hosting protection.
+  try {
+    const personal = await first(env,
+      `SELECT COUNT(*) AS n,
+         COALESCE(SUM(audio_size_bytes), 0) AS bytes
+       FROM personal_messages
+       WHERE sender_id = ?
+         AND ((audio_base64 IS NOT NULL AND audio_base64 != '')
+           OR (audio_key IS NOT NULL AND audio_key != ''))
+         AND date(created_at, '+5 hours') = ?`,
+      userId, pakistanDate());
+    if (personal) {
+      today.n = (today.n || 0) + (personal.n || 0);
+      today.bytes = (today.bytes || 0) + (personal.bytes || 0);
+    }
+  } catch { /* personal table not created yet */ }
   if ((maxCount > 0 && (today?.n || 0) >= maxCount)
       || (maxBytes > 0
         && (today?.bytes || 0) + sizeBytes > maxBytes)) {
@@ -2208,8 +2295,8 @@ async function assertVoiceDailyLimit(env, userId, sizeBytes) {
       parts.push(`about ${controls.voiceNotesDailyMb} MB`);
     }
     throw new ApiError(429, "voice_daily_limit",
-      "You have reached today's voice note limit for the admin "
-      + `team (${parts.join(", ")} in one day). `
+      "You have reached today's voice note limit "
+      + `(${parts.join(", ")} in one day). `
       + "Please write a text message, or send a voice note "
       + "tomorrow. آج کی وائس نوٹ حد مکمل ہو گئی ہے۔");
   }
@@ -2307,7 +2394,7 @@ export async function adminChatVoiceAudio(request, env, userId,
 }
 
 export async function adminChatDeleteThreadMessage(request, env,
-                                                   userId, messageId) {
+                                                   userId, messageId, ctx) {
   // Rights (owner 2026-12-24): an official broadcast message is
   // deleted everywhere only by a Send-to-all (chatBroadcast)
   // right holder, Owner initially; any other single inbox
@@ -2329,10 +2416,13 @@ export async function adminChatDeleteThreadMessage(request, env,
     ? await requirePermission(request, env, "chatBroadcast")
     : await requirePermission(request, env, "chatModeration");
   let deleted = 1;
+  let deletedCopies = [];
   if (broadcastId) {
     const copies = await all(env,
-      "SELECT id, audio_key, attach_key FROM admin_thread_messages "
-      + "WHERE broadcast_id = ?", broadcastId);
+      "SELECT id, user_id, audio_key, attach_key "
+      + "FROM admin_thread_messages WHERE broadcast_id = ?",
+      broadcastId);
+    deletedCopies = copies;
     deleted = copies.length;
     const audioKeys = [...new Set(copies.map((r) => r.audio_key)
       .filter(Boolean))];
@@ -2378,6 +2468,19 @@ export async function adminChatDeleteThreadMessage(request, env,
       messageId);
   }
   const member = await getUserById(env, userId).catch(() => null);
+  // Shade removal: an official message leaves every member's
+  // notification shade; a single thread message leaves that
+  // member's (and the Admin team's) shade.
+  if (broadcastId) {
+    await schedulePush(ctx, notifyDeletedOfficial(env, {
+      copies: deletedCopies.map((c) => ({
+        userId: c.user_id, messageId: c.id })),
+      broadcastId,
+    }));
+  } else {
+    await schedulePush(ctx, notifyDeletedAdminThread(env,
+      { userId, messageId }));
+  }
   await logSecurityEvent(env, "chat_thread_message_deleted",
     broadcastId
       ? `An official message was deleted for all users by ${admin.email}`
@@ -2398,7 +2501,7 @@ export async function adminChatDeleteThreadMessage(request, env,
  * note audio blobs, so the hosting space is freed at once. The
  * member cannot clear their own thread.
  */
-export async function adminClearThread(request, env, userId) {
+export async function adminClearThread(request, env, userId, ctx) {
   const admin = await requireChatAdmin(request, env);
   const target = await getUserById(env, userId);
   if (!target) throw new ApiError(404, "user_not_found", "User not found.");
@@ -2430,6 +2533,8 @@ export async function adminClearThread(request, env, userId) {
     + `${target.name} <${target.email}> by ${admin.email}`, "", userId);
   await alertOwnerOfAdminAction(env, admin,
     `cleared ${target.name}'s admin thread (${deleted} messages deleted)`);
+  await schedulePush(ctx, notifyDeletedAdminThread(env,
+    { userId, clearAll: true }));
   return ok({
     cleared: true, deletedMessages: deleted, deletedVoiceNotes: voice,
     message: "Chat cleared. All messages and voice notes deleted.",
@@ -2466,7 +2571,7 @@ async function deleteAllThreadMessages(env) {
  * through the per-member thread endpoint, only to that member.
  */
 export async function adminChatFeed(request, env, url) {
-  await requireChatAdmin(request, env, "read");
+  const admin = await requireChatAdmin(request, env, "read");
   const after = Number.parseInt(url.searchParams.get("after") || "", 10);
   const before = Number.parseInt(url.searchParams.get("before") || "", 10);
   const cols = THREAD_COLS.split(", ").map((c) =>
@@ -2481,7 +2586,9 @@ export async function adminChatFeed(request, env, url) {
     JOIN users u ON u.id = m.user_id
     WHERE (COALESCE(m.broadcast_id,'') = ''
       OR m.seq = (SELECT MIN(seq) FROM admin_thread_messages
-                   WHERE broadcast_id = m.broadcast_id))`;
+                   WHERE broadcast_id = m.broadcast_id))
+      ${canSeePersonalReports(admin) ? ""
+        : "AND NOT (m.kind = 'report' AND COALESCE(m.report_source,'') = 'personal')"}`;
   let rows;
   if (Number.isFinite(after) && after > 0) {
     rows = await all(env,
@@ -2531,7 +2638,7 @@ export async function adminChatFeed(request, env, url) {
  * Clear from hosting (adminClearPublicChat) deletes fully.
  * Ordinary members only ever have Clear chat for me.
  */
-export async function adminClearPublicChatForUsers(request, env) {
+export async function adminClearPublicChatForUsers(request, env, ctx) {
   const admin = await requireChatAdmin(request, env);
   const count = await first(env,
     `SELECT COUNT(*) AS n FROM chat_messages
@@ -2546,6 +2653,8 @@ export async function adminClearPublicChatForUsers(request, env) {
   await alertOwnerOfAdminAction(env, admin,
     `cleared Public chat for users (${hidden} messages hidden, `
     + "kept on hosting)");
+  await schedulePush(ctx, notifyDeletedPublicChat(env,
+    { clearAll: true }));
   return ok({
     cleared: true, hiddenMessages: hidden,
     message: "Public chat cleared for users. Messages are "
@@ -2558,7 +2667,7 @@ export async function adminClearPublicChatForUsers(request, env) {
  * every message inside every Admin-team inbox is deleted,
  * including voice/file objects, but the inbox name list stays.
  */
-export async function adminClearAllThreads(request, env) {
+export async function adminClearAllThreads(request, env, ctx) {
   const admin = await requireChatAdmin(request, env);
   const now = nowIso();
   await run(env,
@@ -2571,6 +2680,7 @@ export async function adminClearAllThreads(request, env) {
   await alertOwnerOfAdminAction(env, admin,
     `cleared all Admin team chats (${deleted} messages deleted, `
     + "inbox list kept)");
+  await schedulePush(ctx, notifyDeletedAllAdminThreads(env));
   return ok({
     cleared: true, deletedMessages: deleted, inboxesKept: inboxes,
     message: "Chats cleared. All messages deleted; "
@@ -2584,7 +2694,7 @@ export async function adminClearAllThreads(request, env) {
  * with their messages and stored voice/file objects, so hosting
  * storage is freed and the inbox list becomes empty. Permanent.
  */
-export async function adminDeleteAllThreads(request, env) {
+export async function adminDeleteAllThreads(request, env, ctx) {
   const admin = await requirePermission(request, env, "chatDeleteAll");
   await ensureChatTables(env);
   const { deleted, inboxes } = await deleteAllThreadMessages(env);
@@ -2598,6 +2708,7 @@ export async function adminDeleteAllThreads(request, env) {
   await alertOwnerOfAdminAction(env, admin,
     `deleted all Admin team chats permanently `
     + `(${deleted} messages deleted)`);
+  await schedulePush(ctx, notifyDeletedAllAdminThreads(env));
   return ok({
     deleted: true, deletedMessages: deleted,
     message: "Chats deleted permanently, with all messages, "
@@ -2937,10 +3048,10 @@ export async function onlineMembersList(request, env) {
      ORDER BY u.name COLLATE NOCASE ASC LIMIT 200`,
     ...onlineCutoffs(), role ? 1 : 0, user.id);
   return ok({
-    // Owner/Admin team may tap a name to open the profile from
-    // the public app too (owner order 2026-12-22); ordinary
-    // members' names stay plain, not clickable.
-    canOpenProfiles: Boolean(role),
+    // Every member who can see this list may tap a name to
+    // open that profile (owner order 2026-12-24, for friend
+    // requests); email/WhatsApp are never shown there.
+    canOpenProfiles: true,
     members: rows.map((r) => ({
       userId: r.user_id, name: r.name,
       adminTag: Boolean(r.admin_tag),
@@ -2990,42 +3101,76 @@ export async function adminSetAdminThreadBlock(request, env, userId,
   });
 }
 
-// ---------- Unified Reports section (Admin Chat area) ----------
-// All report types together: public-message reports (admin thread
-// kind='report') and Live Voice Room reports. Status sent/seen/
-// resolved; seen/resolved decisions are logged and the reporter
-// is notified. Per-mic audio evidence is NOT built (deferred
-// recording decision); voice reports carry text snapshot only.
+// ---------- Reports hub (Admin Chat area) ----------
+// All report categories together (owner order 2026-12-24):
+// Personal message, Public message, Live Voice Room, and any
+// future category. Personal reports are Owner + the
+// personalReports right only (default Off); public/voice
+// reports follow reportsModeration (voice also
+// voiceRoomModeration, so the old Room reports screen could
+// connect here instead of duplicating). Status sent/seen/
+// resolved; decisions are logged and the reporter notified.
+// Per-mic audio evidence is NOT built; voice reports carry a
+// text snapshot only.
 async function requireReportsAdmin(request, env) {
-  const { requirePermission } = await import("./admin.js");
   const admin = await requirePermission(request, env,
-    "reportsModeration");
+    "reportsModeration", "personalReports",
+    "voiceRoomModeration");
   await ensureChatTables(env);
   return admin;
 }
+function reportAccess(admin) {
+  const owner = admin.role === "owner";
+  return {
+    personal: owner || hasPermission(admin, "personalReports"),
+    public: owner || hasPermission(admin, "reportsModeration"),
+    voice: owner || hasPermission(admin, "reportsModeration")
+      || hasPermission(admin, "voiceRoomModeration"),
+  };
+}
 
 export async function adminReports(request, env) {
-  await requireReportsAdmin(request, env);
-  const msgRows = await all(env,
+  const admin = await requireReportsAdmin(request, env);
+  const access = reportAccess(admin);
+  const msgRows = (access.personal || access.public)
+    ? await all(env,
     `SELECT m.id, m.user_id, m.sender_name, m.body, m.created_at,
        m.read_by_admin_at, m.report_status, m.report_resolved_at,
-       m.report_author_name, m.report_body
+       m.report_author_name, m.report_body, m.report_source,
+       m.report_author_id, m.report_message_id,
+       m.report_resolved_by, m.report_action_log
      FROM admin_thread_messages m
      WHERE m.kind = 'report' AND m.sender_type = 'user'
-     ORDER BY m.seq DESC LIMIT 200`);
+       ${access.personal && access.public ? ""
+         : access.personal
+           ? "AND COALESCE(m.report_source,'') = 'personal'"
+           : "AND COALESCE(m.report_source,'') != 'personal'"}
+     ORDER BY m.seq DESC LIMIT 200`)
+    : [];
   let voiceRows = [];
-  try {
-    voiceRows = await all(env,
-      `SELECT * FROM voice_room_reports
-       ORDER BY created_at DESC LIMIT 200`);
-  } catch { voiceRows = []; }
+  if (access.voice) {
+    try {
+      voiceRows = await all(env,
+        `SELECT * FROM voice_room_reports
+         ORDER BY created_at DESC LIMIT 200`);
+    } catch { voiceRows = []; }
+  }
   const reports = [
     ...msgRows.map((r) => ({
-      id: r.id, type: "message",
+      id: r.id,
+      type: r.report_source === "personal"
+        ? "personal" : "message",
+      category: r.report_source === "personal"
+        ? "Personal message" : "Public message",
       reporterId: r.user_id, reporterName: r.sender_name || "",
+      targetId: r.report_author_id || "",
       targetName: r.report_author_name || "",
+      reportedMessageId: r.report_message_id || "",
+      resolvedBy: r.report_resolved_by || "",
+      actionLog: r.report_action_log || "",
       detail: r.body || "", snapshotBody: r.report_body || "",
       status: r.report_status === "resolved" ? "resolved"
+        : r.report_status === "dismissed" ? "dismissed"
         : r.read_by_admin_at ? "seen" : "sent",
       createdAt: r.created_at,
       seenAt: r.read_by_admin_at || null,
@@ -3033,10 +3178,16 @@ export async function adminReports(request, env) {
     })),
     ...voiceRows.map((r) => ({
       id: r.id, type: "voice-room",
+      category: "Live Voice Room",
       reporterId: r.reporter_id, reporterName: r.reporter_name || "",
+      targetId: r.target_id || "",
       targetName: r.target_name || "",
+      reportedMessageId: r.message_id || "",
+      resolvedBy: r.resolved_by || "",
+      actionLog: r.action_log || "",
       detail: r.reason || "", snapshotBody: r.snapshot_body || "",
       status: r.status === "resolved" ? "resolved"
+        : r.status === "dismissed" ? "dismissed"
         : r.read_by_admin_at ? "seen" : "sent",
       createdAt: r.created_at,
       seenAt: r.read_by_admin_at || null,
@@ -3044,51 +3195,145 @@ export async function adminReports(request, env) {
     })),
   ].sort((a, b) =>
     String(b.createdAt).localeCompare(String(a.createdAt)));
-  return ok({ reports, total: reports.length,
-    open: reports.filter((r) => r.status !== "resolved").length });
+  // Reported content kind so Admin can play/open it in the
+  // small Admin environment (owner order 2026-12-24).
+  // Batched lookups: no per-report query (smooth hub).
+  for (const r of reports) {
+    r.reportedKind = "text";
+    r.reportedName = "";
+  }
+  const personalIds = reports
+    .filter((r) => r.type === "personal" && r.reportedMessageId)
+    .map((r) => r.reportedMessageId);
+  const publicIds = reports
+    .filter((r) => r.type === "message" && r.reportedMessageId)
+    .map((r) => r.reportedMessageId);
+  try {
+    if (personalIds.length) {
+      const marks = personalIds.map(() => "?").join(",");
+      const rows = await all(env,
+        `SELECT id, kind, attach_kind, attach_name
+           FROM personal_messages WHERE id IN (${marks})`,
+        ...personalIds);
+      const byId = new Map(rows.map((x) => [x.id, x]));
+      for (const r of reports) {
+        const orig = byId.get(r.reportedMessageId);
+        if (orig && r.type === "personal") {
+          r.reportedKind = orig.kind || "text";
+          r.reportedName = orig.attach_name || "";
+        }
+      }
+    }
+    if (publicIds.length) {
+      const marks = publicIds.map(() => "?").join(",");
+      const rows = await all(env,
+        `SELECT id, attach_kind, attach_name,
+           (audio_base64 IS NOT NULL
+             OR audio_key IS NOT NULL) AS has_audio
+           FROM chat_messages WHERE id IN (${marks})`,
+        ...publicIds);
+      const byId = new Map(rows.map((x) => [x.id, x]));
+      for (const r of reports) {
+        const orig = byId.get(r.reportedMessageId);
+        if (orig && r.type === "message") {
+          r.reportedKind = orig.attach_kind ? "attach"
+            : orig.has_audio ? "voice" : "text";
+          r.reportedName = orig.attach_name || "";
+        }
+      }
+    }
+  } catch { /* originals may be gone; snapshots remain */ }
+  // Previous reports about the same member (audit context).
+  const byTarget = {};
+  for (const r of reports) {
+    if (r.targetId) byTarget[r.targetId] =
+      (byTarget[r.targetId] || 0) + 1;
+  }
+  for (const r of reports) {
+    r.previousReports = r.targetId
+      ? Math.max(0, (byTarget[r.targetId] || 1) - 1) : 0;
+  }
+  const categories = {};
+  for (const r of reports) {
+    categories[r.category] = (categories[r.category] || 0) + 1;
+  }
+  return ok({ reports, total: reports.length, categories,
+    open: reports.filter((r) => r.status !== "resolved"
+      && r.status !== "dismissed").length,
+    canDeleteReports: admin.role === "owner" });
+}
+
+const REPORT_ACTIONS = ["seen", "resolve", "dismiss", "warn",
+  "delete-message", "mute", "suspend", "ban"];
+
+async function appendReportLog(env, type, id, entry) {
+  const table = type === "voice-room"
+    ? "voice_room_reports" : "admin_thread_messages";
+  const col = type === "voice-room"
+    ? "action_log" : "report_action_log";
+  try {
+    const cols = await all(env, `PRAGMA table_info(${table})`);
+    if (cols.length && !cols.some((c) => c.name === col)) {
+      await run(env, `ALTER TABLE ${table} ADD COLUMN ${col} `
+        + "TEXT NOT NULL DEFAULT ''");
+    }
+    const row = await first(env,
+      `SELECT ${col} AS log FROM ${table} WHERE id = ?`, id);
+    let list = [];
+    try { list = JSON.parse(row?.log || "[]"); } catch { list = []; }
+    if (!Array.isArray(list)) list = [];
+    list.push(entry);
+    await run(env, `UPDATE ${table} SET ${col} = ? WHERE id = ?`,
+      JSON.stringify(list.slice(-30)), id);
+  } catch { /* audit column is additive; never block the action */ }
+}
+
+async function ensureSuspendColumn(env) {
+  const cols = await all(env, "PRAGMA table_info(users)");
+  if (cols.length
+      && !cols.some((c) => c.name === "suspended_until")) {
+    await run(env,
+      "ALTER TABLE users ADD COLUMN suspended_until TEXT")
+      .catch(() => {});
+  }
 }
 
 export async function adminReportAction(request, env, type, id,
     action, ctx) {
   const admin = await requireReportsAdmin(request, env);
-  const resolve = action === "resolve";
-  let reporterId = "", label = "";
-  if (type === "message") {
+  if (!REPORT_ACTIONS.includes(action)) {
+    throw new ApiError(400, "report_action_invalid",
+      "Unknown report action.");
+  }
+  const body = await readBody(request, 4096).catch(() => ({}));
+  const days = Math.min(365, Math.max(1,
+    Number(pick(body, "days")) || 7));
+  const access = reportAccess(admin);
+  let reporterId = "", targetId = "", targetName = "";
+  let label = "", reportedMessageId = "", personal = false;
+  if (type === "message" || type === "personal") {
     const row = await first(env,
       `SELECT * FROM admin_thread_messages
        WHERE id = ? AND kind = 'report'`, id);
     if (!row) throw new ApiError(404, "report_not_found",
       "Report not found.");
-    reporterId = row.user_id;
-    label = "message report";
-    if (resolve) {
-      await run(env,
-        `UPDATE admin_thread_messages
-         SET report_status = 'resolved', report_resolved_at = ?,
-             report_resolved_by = ?,
-             read_by_admin_at = COALESCE(read_by_admin_at, ?)
-         WHERE id = ?`, nowIso(), admin.email, nowIso(), id);
-    } else {
-      await run(env,
-        `UPDATE admin_thread_messages
-         SET read_by_admin_at = COALESCE(read_by_admin_at, ?)
-         WHERE id = ?`, nowIso(), id);
+    personal = isPersonalReport(row);
+    if (personal ? !access.personal : !access.public) {
+      throw new ApiError(403, "permission_denied",
+        "You do not have permission for this report. "
+        + "Ask the owner to turn it on in Admin team, Rights.");
     }
-    const text = resolve
-      ? "Your report has been resolved. Action has been taken "
-        + "as needed. Thank you for reporting. آپ کی رپورٹ حل "
-        + "ہو گئی ہے۔ ضرورت کے مطابق کارروائی ہو گئی ہے۔"
-      : "Your report has been seen by the admin team. Action "
-        + "will be taken as needed, and the outcome will be told "
-        + "here. آپ کی رپورٹ ایڈمن ٹیم نے دیکھ لی ہے۔";
-    await run(env,
-      `INSERT INTO admin_thread_messages
-         (id, user_id, sender_type, sender_admin_id, sender_name,
-          body, created_at, read_by_admin_at)
-       VALUES (?, ?, 'admin', ?, 'Admin team', ?, ?, ?)`,
-      crypto.randomUUID(), reporterId, admin.id, text,
-      nowIso(), nowIso());
+    reporterId = row.user_id;
+    targetId = row.report_author_id || "";
+    targetName = row.report_author_name || "";
+    reportedMessageId = row.report_message_id || "";
+    label = personal ? "Personal message report"
+      : "Public message report";
   } else if (type === "voice-room") {
+    if (!access.voice) {
+      throw new ApiError(403, "permission_denied",
+        "You do not have permission for this report.");
+    }
     let row = null;
     try {
       row = await first(env,
@@ -3097,38 +3342,311 @@ export async function adminReportAction(request, env, type, id,
     if (!row) throw new ApiError(404, "report_not_found",
       "Report not found.");
     reporterId = row.reporter_id;
+    targetId = row.target_id || "";
+    targetName = row.target_name || "";
+    reportedMessageId = row.message_id || "";
     label = "Live Voice Room report";
-    if (resolve) {
+  } else {
+    throw new ApiError(404, "report_not_found", "Report not found.");
+  }
+
+  // Rights per action (owner always): warn/delete/mute need
+  // chat moderation (personal reports: the personalReports
+  // right itself); suspend/ban need the deleteUsers right.
+  const canModerate = admin.role === "owner"
+    || hasPermission(admin, "chatModeration")
+    || (personal && access.personal);
+  const canBan = admin.role === "owner"
+    || hasPermission(admin, "deleteUsers");
+  if (["warn", "delete-message", "mute"].includes(action)
+      && !canModerate) {
+    throw new ApiError(403, "permission_denied",
+      "You do not have permission for this action. "
+      + "Ask the owner to turn it on in Admin team, Rights.");
+  }
+  if (["suspend", "ban"].includes(action) && !canBan) {
+    throw new ApiError(403, "permission_denied",
+      "Suspending or banning needs the delete-users right. "
+      + "Ask the owner.");
+  }
+  if (action !== "seen" && action !== "resolve"
+      && action !== "dismiss" && !targetId) {
+    throw new ApiError(400, "report_target_missing",
+      "This report has no member to act on.");
+  }
+  // Never suspend/ban the Owner or an admin's linked account
+  // from a report (same protection as member block).
+  if (["suspend", "ban"].includes(action)
+      && admin.role !== "owner") {
+    await ensureAdminsTable(env);
+    const linked = await first(env,
+      `SELECT role FROM admins WHERE linked_user_id = ?
+         AND status = 'active'`, targetId).catch(() => null);
+    if (linked) {
+      throw new ApiError(403, "admin_protected",
+        "This member account belongs to the admin team. "
+        + "Only the owner can suspend or ban it.");
+    }
+  }
+
+  const now = nowIso();
+  let outcome = "";
+  if (action === "warn") {
+    const text = "Warning from the admin team: a message of "
+      + "yours was reported and checked. Please follow the "
+      + "community rules, or stronger action may be taken. "
+      + "ایڈمن ٹیم کی تنبیہ: آپ کے پیغام کی رپورٹ جانچی گئی "
+      + "ہے۔ براہ کرم اصولوں کی پابندی کریں۔";
+    await run(env,
+      `INSERT INTO admin_thread_messages
+         (id, user_id, sender_type, sender_admin_id, sender_name,
+          body, created_at, read_by_admin_at)
+       VALUES (?, ?, 'admin', ?, 'Admin team', ?, ?, ?)`,
+      crypto.randomUUID(), targetId, admin.id, text, now, now);
+    outcome = `Warning sent to ${targetName || "the member"}.`;
+  } else if (action === "delete-message") {
+    if (!reportedMessageId) {
+      throw new ApiError(400, "report_message_missing",
+        "This report has no message to delete.");
+    }
+    if (personal) {
+      const msg = await first(env,
+        "SELECT * FROM personal_messages WHERE id = ?",
+        reportedMessageId).catch(() => null);
+      if (msg) {
+        await run(env,
+          "DELETE FROM personal_messages WHERE id = ?",
+          reportedMessageId);
+        const { notifyDeletedPersonal } =
+          await import("./push.js");
+        await schedulePush(ctx, notifyDeletedPersonal(env, {
+          recipientId: msg.sender_id === targetId
+            ? msg.recipient_id : msg.sender_id,
+          otherId: targetId, messageId: reportedMessageId,
+        }));
+      }
+    } else if (type === "message") {
+      const msg = await first(env,
+        `SELECT id FROM chat_messages WHERE id = ?
+           AND deleted_at IS NULL`, reportedMessageId);
+      if (msg) {
+        await run(env,
+          `UPDATE chat_messages SET deleted_at = ?,
+             deleted_by = ? WHERE id = ?`,
+          now, admin.id, reportedMessageId);
+        await schedulePush(ctx, notifyDeletedPublicChat(env,
+          { messageIds: [reportedMessageId] }));
+      }
+    } else {
+      throw new ApiError(400, "report_message_missing",
+        "Voice Room reports have no stored message to delete.");
+    }
+    outcome = "The reported message has been deleted.";
+  } else if (action === "mute") {
+    await isMuted(env, targetId); // ensures mute_until column
+    const until = new Date(Date.now() + days * 86400000)
+      .toISOString();
+    await run(env,
+      `INSERT INTO chat_mutes (user_id, muted_by, created_at,
+         mute_until) VALUES (?, ?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         muted_by = excluded.muted_by,
+         created_at = excluded.created_at,
+         mute_until = excluded.mute_until`,
+      targetId, admin.id, now, until);
+    outcome = `${targetName || "The member"} is muted in `
+      + `public chat for ${days} day(s).`;
+  } else if (action === "suspend" || action === "ban") {
+    await ensureSuspendColumn(env);
+    const target = await getUserById(env, targetId);
+    if (!target) throw new ApiError(404, "user_not_found",
+      "Member not found.");
+    const until = action === "suspend"
+      ? new Date(Date.now() + days * 86400000).toISOString()
+      : null;
+    await run(env,
+      `UPDATE users SET status = 'blocked',
+         status_before_block = CASE WHEN status = 'blocked'
+           THEN status_before_block ELSE status END,
+         blocked_at = ?, suspended_until = ?, updated_at = ?
+       WHERE id = ?`, now, until, now, targetId);
+    outcome = action === "suspend"
+      ? `${targetName || "The member"} is suspended for `
+        + `${days} day(s).`
+      : `${targetName || "The member"} is banned.`;
+  }
+
+  // Status + audit. Resolved/dismissed reports are retained
+  // until the Owner deletes them; admins cannot delete/clear.
+  const status = action === "resolve" ? "resolved"
+    : action === "dismiss" ? "dismissed" : "";
+  if (type === "voice-room") {
+    if (status) {
       await run(env,
-        `UPDATE voice_room_reports SET status = 'resolved',
+        `UPDATE voice_room_reports SET status = ?,
            resolved_at = ?, resolved_by = ?,
            read_by_admin_at = COALESCE(read_by_admin_at, ?)
-         WHERE id = ?`, nowIso(), admin.id, nowIso(), id);
+         WHERE id = ?`, status, now, admin.email, now, id);
     } else {
       await run(env,
         `UPDATE voice_room_reports
          SET read_by_admin_at = COALESCE(read_by_admin_at, ?)
-         WHERE id = ?`, nowIso(), id);
+         WHERE id = ?`, now, id);
     }
+  } else if (status) {
+    await run(env,
+      `UPDATE admin_thread_messages
+       SET report_status = ?, report_resolved_at = ?,
+           report_resolved_by = ?,
+           read_by_admin_at = COALESCE(read_by_admin_at, ?)
+       WHERE id = ?`, status, now, admin.email, now, id);
   } else {
-    throw new ApiError(404, "report_not_found", "Report not found.");
+    await run(env,
+      `UPDATE admin_thread_messages
+       SET read_by_admin_at = COALESCE(read_by_admin_at, ?)
+       WHERE id = ?`, now, id);
   }
-  await logSecurityEvent(env,
-    resolve ? "report_resolved" : "report_seen",
-    `${label} ${id} by ${admin.email}`, "", reporterId);
-  await schedulePush(ctx, notifyUserApproval(env, {
-    userId: reporterId,
-    title: resolve ? "Report resolved" : "Report seen",
-    message: resolve
-      ? `Your ${label} has been resolved. Action has been `
-        + "taken as needed. Thank you for reporting."
-      : `Your ${label} has been seen by the admin team. `
-        + "Action will be taken as needed.",
-    target: type === "voice-room" ? "voice-room" : "admin-thread",
-  }));
-  return ok({
-    message: resolve ? "Report marked resolved. The reporter "
-      + "has been told." : "Report marked seen. The reporter "
-      + "has been told.",
+  await appendReportLog(env, type, id, {
+    action, by: admin.email, at: now,
+    ...(action === "mute" || action === "suspend"
+      ? { days } : {}),
   });
+  await logSecurityEvent(env, `report_${action}`,
+    `${label} ${id} target ${targetName} by ${admin.email}`,
+    "", reporterId);
+  if (admin.role !== "owner"
+      && ["warn", "delete-message", "mute", "suspend", "ban"]
+        .includes(action)) {
+    await alertOwnerOfAdminAction(env, admin,
+      `${action} from a report on ${targetName || "a member"}`);
+  }
+
+  // Tell the reporter for seen/resolve/dismiss (settled).
+  if (["seen", "resolve", "dismiss"].includes(action)) {
+    const text = action === "resolve"
+      ? "Your report has been resolved. Action has been taken "
+        + "as needed. Thank you for reporting. آپ کی رپورٹ حل "
+        + "ہو گئی ہے۔ ضرورت کے مطابق کارروائی ہو گئی ہے۔"
+      : action === "dismiss"
+        ? "Your report has been checked and closed. Thank you "
+          + "for reporting. آپ کی رپورٹ جانچ کر بند کر دی "
+          + "گئی ہے۔ رپورٹ کرنے کا شکریہ۔"
+        : "Your report has been seen by the admin team. Action "
+          + "will be taken as needed, and the outcome will be "
+          + "told here. آپ کی رپورٹ ایڈمن ٹیم نے دیکھ لی ہے۔";
+    if (type !== "voice-room") {
+      await run(env,
+        `INSERT INTO admin_thread_messages
+           (id, user_id, sender_type, sender_admin_id, sender_name,
+            body, created_at, read_by_admin_at)
+         VALUES (?, ?, 'admin', ?, 'Admin team', ?, ?, ?)`,
+        crypto.randomUUID(), reporterId, admin.id, text,
+        now, now);
+    }
+    await schedulePush(ctx, notifyUserApproval(env, {
+      userId: reporterId,
+      title: action === "resolve" ? "Report resolved"
+        : action === "dismiss" ? "Report closed"
+        : "Report seen",
+      message: action === "resolve"
+        ? `Your ${label} has been resolved. Action has been `
+          + "taken as needed. Thank you for reporting."
+        : action === "dismiss"
+          ? `Your ${label} has been checked and closed. `
+            + "Thank you for reporting."
+          : `Your ${label} has been seen by the admin team. `
+            + "Action will be taken as needed.",
+      target: type === "voice-room" ? "voice-room"
+        : "admin-thread",
+    }));
+    outcome = action === "resolve"
+      ? "Report marked resolved. The reporter has been told."
+      : action === "dismiss"
+        ? "Report dismissed. The reporter has been told."
+        : "Report marked seen. The reporter has been told.";
+  }
+  return ok({ message: outcome, action });
+}
+
+/** Owner-only: delete one retained report from hosting. */
+export async function adminReportDelete(request, env, type, id) {
+  const admin = await requirePermission(request, env,
+    "reportsModeration");
+  if (admin.role !== "owner") {
+    throw new ApiError(403, "owner_only",
+      "Only the Owner can delete reports.");
+  }
+  await ensureChatTables(env);
+  if (type === "voice-room") {
+    await run(env,
+      "DELETE FROM voice_room_reports WHERE id = ?", id)
+      .catch(() => {});
+  } else {
+    await run(env,
+      `DELETE FROM admin_thread_messages
+       WHERE id = ? AND kind = 'report'`, id);
+  }
+  await logSecurityEvent(env, "report_deleted",
+    `${type} report ${id} deleted by owner`, "", "");
+  return ok({ message: "Report deleted from hosting." });
+}
+
+/** Owner-only: clear all resolved/dismissed reports. */
+export async function adminReportsClearResolved(request, env) {
+  const admin = await requirePermission(request, env,
+    "reportsModeration");
+  if (admin.role !== "owner") {
+    throw new ApiError(403, "owner_only",
+      "Only the Owner can clear reports.");
+  }
+  await ensureChatTables(env);
+  const a = await run(env,
+    `DELETE FROM admin_thread_messages
+     WHERE kind = 'report'
+       AND report_status IN ('resolved', 'dismissed')`);
+  let b = null;
+  try {
+    b = await run(env,
+      `DELETE FROM voice_room_reports
+       WHERE status IN ('resolved', 'dismissed')`);
+  } catch { b = null; }
+  const n = Number(a?.meta?.changes || 0)
+    + Number(b?.meta?.changes || 0);
+  await logSecurityEvent(env, "reports_cleared",
+    `${n} resolved/dismissed reports cleared by owner`, "", "");
+  return ok({ message: `${n} resolved report(s) cleared `
+    + "from hosting.", cleared: n });
+}
+
+/** Admin plays/opens the reported content itself (small Admin
+ *  environment; documents/images open with a chooser in the
+ *  app). Rights follow the report category. */
+export async function adminReportMedia(request, env, type, id) {
+  const admin = await requireReportsAdmin(request, env);
+  const access = reportAccess(admin);
+  const row = await first(env,
+    `SELECT * FROM admin_thread_messages
+     WHERE id = ? AND kind = 'report'`, id);
+  if (!row) throw new ApiError(404, "report_not_found",
+    "Report not found.");
+  const personal = isPersonalReport(row);
+  if (personal ? !access.personal : !access.public) {
+    throw new ApiError(403, "permission_denied",
+      "You do not have permission for this report.");
+  }
+  const messageId = row.report_message_id;
+  const orig = personal
+    ? await first(env,
+      "SELECT * FROM personal_messages WHERE id = ?",
+      messageId).catch(() => null)
+    : await first(env,
+      "SELECT * FROM chat_messages WHERE id = ?",
+      messageId).catch(() => null);
+  if (!orig) {
+    throw new ApiError(404, "reported_message_gone",
+      "The reported message is no longer available. "
+      + "Its written snapshot stays in the report.");
+  }
+  if (orig.attach_kind) return attachmentDownload(env, orig);
+  return audioOut(env, orig);
 }

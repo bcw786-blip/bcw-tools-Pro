@@ -204,7 +204,8 @@ assert.equal(r.json.push.periodicChecksCanStop, false,
 assert.deepEqual(r.json.push.preferences, {
   publicChat: true, adminThread: true, adminAlerts: true,
   approvals: true, updates: true, polls: true,
-  pollCreated: true, pollVote: true, pollEnded: true },
+  pollCreated: true, pollVote: true, pollEnded: true,
+  personalMessages: true },
   "all kinds default on");
 r = await call("POST", "/api/push/register", { as: "u2",
   body: { token: "short" } });

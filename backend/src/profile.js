@@ -29,17 +29,24 @@
 //    sees all fields in BCW Admin regardless of the choice.
 //  - The public city is only the city the member wrote themself
 //    (users.user_city), never the GPS or connection city.
-import { ApiError, ok, readBody, nowIso, pakistanDate } from "./util.js";
+import {
+  ApiError, ok, readBody, nowIso, pakistanDate,
+  correctWhatsapp, isValidWhatsapp, normalizeWhatsapp,
+} from "./util.js";
+import {
+  validateGmailAddress, assertEmailAvailable,
+  approveProfileEmailChange,
+} from "./accounts.js";
 import {
   all, first, run, publicUser, getUserById, rateLimit,
   refreshSearchText, ensureUsersProfileColumns, parseProfileVisibility,
   PROFILE_VISIBILITY_KEYS, normalizeGender, logSecurityEvent,
   PROFILE_JSON_FIELDS, PROFILE_JSON_TEXT_FIELDS, PROFILE_YES_NO_FIELDS,
   PROFILE_YES_NO_VALUES, parseProfileFields, stringifyProfileFields,
-  approvalBlockedFor, assertFeatureOn, APPROVAL_BLOCKED_MESSAGE,
+  approvalBlockedFor, APPROVAL_BLOCKED_MESSAGE,
 } from "./db.js";
 import { requireApprovedUser } from "./auth.js";
-import { requirePermission, maskUserContact, recognizedAdminForUser, adminTagForUser, adminRoleForUser, tagLabelForRole } from "./admin.js";
+import { requirePermission, hasPermission, maskUserContact, recognizedAdminForUser, adminTagForUser, adminRoleForUser, tagLabelForRole } from "./admin.js";
 import { resolveCountry, countryFields } from "./country.js";
 import {
   presenceOut, ensurePresenceColumns, isPresenceVisibility,
@@ -74,12 +81,20 @@ export const NAME_MAX = 80;
 // Bundled-approval fields, in display order, with the users column
 // each one writes on approval.
 export const PROFILE_CHANGE_FIELDS = [
-  "name", "gender", "qualification", "aboutMe", "hobbies",
+  // Name, Gmail and WhatsApp are ordinary fields of this one
+  // bundled approval (owner order 2026-12-24). No separate
+  // name-change feature or section exists any more. Gmail is
+  // special only at the end: approval sends a verification
+  // code to the new Gmail and the address changes only when
+  // the member enters that code.
+  "name", "email", "whatsapp",
+  "gender", "qualification", "aboutMe", "hobbies",
   ...PROFILE_JSON_FIELDS,
   "dateOfBirth", "city",
 ];
 const FIELD_COLUMNS = {
   name: "name",
+  whatsapp: "whatsapp",
   gender: "gender",
   qualification: "qualification",
   aboutMe: "about_me",
@@ -92,6 +107,8 @@ const FIELD_COLUMNS = {
 export function currentProfileValues(user) {
   return {
     name: user.name || "",
+    email: user.email || "",
+    whatsapp: user.whatsapp || "",
     gender: user.gender || "",
     qualification: user.qualification || "",
     aboutMe: user.about_me || "",
@@ -457,6 +474,10 @@ export async function applyProfileValues(env, target, values) {
   const applied = [];
   for (const field of PROFILE_CHANGE_FIELDS) {
     if (!(field in values)) continue;
+    // Gmail never applies here: approval only sends the
+    // verification code to the new Gmail; entering the code
+    // is what accepts the new address (accounts.js).
+    if (field === "email") continue;
     if (PROFILE_JSON_FIELDS.includes(field)) {
       let value = String(values[field] ?? "").trim();
       if (PROFILE_YES_NO_FIELDS.includes(field)
@@ -497,7 +518,7 @@ export async function applyProfileValues(env, target, values) {
  * nothing pending is lost, applies everything at once, clears the
  * bundle, and writes an audit event. Returns applied field names.
  */
-export async function autoApproveOwnProfileChanges(env, user, submitted, admin) {
+export async function autoApproveOwnProfileChanges(env, user, submitted, admin, ctx = null) {
   await migrateLegacyNameChanges(env, user.id);
   const pending = await rawPendingRow(env, user.id);
   const values = {};
@@ -509,7 +530,25 @@ export async function autoApproveOwnProfileChanges(env, user, submitted, admin) 
   }
   Object.assign(values, submitted);
   const target = (await getUserById(env, user.id)) || user;
+  if (values.whatsapp && values.whatsapp !== target.whatsapp) {
+    const taken = await first(env,
+      "SELECT id FROM users WHERE whatsapp = ? AND id != ?",
+      values.whatsapp, user.id);
+    if (taken) {
+      throw new ApiError(409, "whatsapp_taken",
+        "This WhatsApp number is already used by another BCW "
+        + "account. Use a different number.");
+    }
+  }
   const applied = await applyProfileValues(env, target, values);
+  if (values.email && values.email !== target.email) {
+    // Even for Owner/Admin, the new Gmail is accepted only
+    // after its verification code is entered.
+    await approveProfileEmailChange(env,
+      { email: admin.email, role: admin.role }, target,
+      values.email, ctx);
+    applied.push("emailCodeSent");
+  }
   if (pending) {
     await run(env,
       `UPDATE profile_change_requests SET status = 'approved',
@@ -667,6 +706,55 @@ export async function saveMyProfile(request, env, ctx) {
     submitted.name = name;
   }
 
+  // Gmail + WhatsApp: same bundled approval. Both are needed
+  // for login / verification code / password help, so neither
+  // can be cleared to empty.
+  const emailInput = textField(body, ["email", "newEmail"], 254,
+    "Gmail");
+  if (emailInput !== undefined) {
+    if (!emailInput) {
+      throw new ApiError(400, "email_required",
+        "Write your Gmail address. It cannot be left empty, "
+        + "because your verification code and password help "
+        + "need it.");
+    }
+    const email = validateGmailAddress(emailInput);
+    if (email !== currentValues.email) {
+      await assertEmailAvailable(env, email, user.id);
+    }
+    submitted.email = email;
+  }
+  const whatsappInput = textField(body,
+    ["whatsapp", "whatsApp", "phone"], 32, "WhatsApp number");
+  if (whatsappInput !== undefined) {
+    if (!whatsappInput) {
+      throw new ApiError(400, "whatsapp_required",
+        "Write your real WhatsApp number with country code. "
+        + "It cannot be left empty, because password help "
+        + "may need to contact you on it.");
+    }
+    const corrected = correctWhatsapp(whatsappInput,
+      current.last_country || "");
+    const whatsapp = corrected.valid ? corrected.number
+      : normalizeWhatsapp(whatsappInput);
+    if (!corrected.valid || !isValidWhatsapp(whatsapp)) {
+      throw new ApiError(400, "whatsapp_invalid",
+        "Enter a valid WhatsApp number with country code, "
+        + "for example +92 300 1234567.");
+    }
+    if (whatsapp !== currentValues.whatsapp) {
+      const taken = await first(env,
+        "SELECT id FROM users WHERE whatsapp = ? AND id != ?",
+        whatsapp, user.id);
+      if (taken) {
+        throw new ApiError(409, "whatsapp_taken",
+          "This WhatsApp number is already used by another "
+          + "BCW account. Use a different number.");
+      }
+    }
+    submitted.whatsapp = whatsapp;
+  }
+
   // Gender: an absent/empty value keeps the current one (it is
   // required at registration, so it is never cleared back to empty).
   let initialGender = "";
@@ -704,10 +792,9 @@ export async function saveMyProfile(request, env, ctx) {
   const hasChanges = Object.entries(submitted)
     .some(([field, value]) => value !== currentValues[field]);
 
-  // Name changes follow the name-change feature switch, and any
-  // profile change follows the approval-request block. Visibility
-  // (privacy) is saved first either way, so making a field private
-  // is never held up by either gate.
+  // Any profile change follows the approval-request block.
+  // Visibility (privacy) is saved first either way, so making
+  // a field private is never held up by the gate.
   const applyImmediate = async () => {
     await run(env,
       `UPDATE users SET profile_visibility = ?,
@@ -723,15 +810,6 @@ export async function saveMyProfile(request, env, ctx) {
         { publicChat: publicChatNotificationsInput });
     }
   };
-  if (submitted.name !== undefined
-      && submitted.name !== currentValues.name) {
-    try {
-      await assertFeatureOn(env, "name-change", "Name change", current.id);
-    } catch (err) {
-      await applyImmediate();
-      throw err;
-    }
-  }
   // Recognized admin (owner-confirmed link + Admin tag ON): own
   // changes apply at once, no self-approval loop, and the
   // approval-request block does not hold them. Tag OFF (ordinary
@@ -759,7 +837,7 @@ export async function saveMyProfile(request, env, ctx) {
   let withdrew = false;
   if (recognizedAdmin) {
     await autoApproveOwnProfileChanges(env, current, submitted,
-      recognizedAdmin);
+      recognizedAdmin, ctx);
   } else {
     ({ request: pendingRequest, withdrew } =
       await submitProfileChanges(env, current, submitted, ctx));
@@ -804,6 +882,12 @@ export async function memberProfile(request, env, userId) {
   const profile = publicProfileOut(target,
     await adminRoleForUser(env, target.id));
   profile.isSelf = target.id === user.id;
+  // Friend-request state for the profile button (owner order
+  // 2026-12-24); never any contact detail.
+  try {
+    const { relationshipFor } = await import("./personal.js");
+    profile.relationship = await relationshipFor(env, user.id, target.id);
+  } catch { profile.relationship = { state: "none" }; }
   if (profile.isSelf) profile.presence = presenceOut(target, "self");
   return ok({ profile });
 }
@@ -825,8 +909,27 @@ export async function adminProfileApprovals(request, env) {
      WHERE r.status = 'pending' ORDER BY r.created_at ASC LIMIT 200`);
   return ok({
     // Email/WhatsApp masked unless the admin holds viewEmail/viewPhone.
-    requests: rows.map((r) => maskUserContact({
-      ...pendingOut(r),
+    requests: rows.map((r) => {
+      const out = pendingOut(r);
+      // The new Gmail/WhatsApp inside the bundle follow the
+      // same contact rights as the current ones, except the
+      // Gmail-change right holder may see the new Gmail they
+      // are being asked to approve (as in the Gmail queue).
+      const perms = {
+        email: hasPermission(admin, "viewEmail")
+          || hasPermission(admin, "emailChange"),
+        whatsapp: hasPermission(admin, "viewPhone"),
+      };
+      for (const field of ["email", "whatsapp"]) {
+        if (out.changes[field] && !perms[field]) {
+          out.changes[field] = {
+            old: "Hidden (no permission)",
+            new: "Hidden (no permission)",
+          };
+        }
+      }
+      return maskUserContact({
+      ...out,
       name: r.current_name,
       currentName: r.current_name,
       email: r.email,
@@ -836,7 +939,8 @@ export async function adminProfileApprovals(request, env) {
         connectionCode: r.last_country, whatsapp: r.whatsapp,
       })),
       presence: presenceOut(r, "admin"),
-    }, admin)),
+      }, admin);
+    }),
     pendingCount: rows.length,
   });
 }
@@ -860,11 +964,45 @@ async function decideProfileApproval(request, env, id, approve, ctx) {
   }
   const changes = parseProfileChanges(row.changes);
   const now = nowIso();
+  if (approve && changes.email
+      && changes.email.new !== target.email
+      && !hasPermission(admin, "emailChange")) {
+    // One bundled request, but approving a Gmail change
+    // still needs the separate Gmail-change right. The
+    // request stays waiting; nothing is applied.
+    throw new ApiError(403, "email_change_right_required",
+      "This profile request includes a Gmail change. "
+      + "Approving it needs the Gmail change right. Ask the "
+      + "Owner, or an admin with that right. The request "
+      + "stays waiting and nothing was changed.");
+  }
+  if (approve && changes.whatsapp
+      && changes.whatsapp.new !== target.whatsapp) {
+    const taken = await first(env,
+      "SELECT id FROM users WHERE whatsapp = ? AND id != ?",
+      changes.whatsapp.new, target.id);
+    if (taken) {
+      throw new ApiError(409, "whatsapp_taken",
+        "This WhatsApp number is now used by another BCW "
+        + "account, so this request cannot be approved as "
+        + "it is. It stays waiting; ask the member to send "
+        + "a different number.");
+    }
+  }
+  let emailCodeSent = false;
   if (approve) {
-    // Apply every bundled field at once; reject applies none.
+    // Apply every bundled field at once; reject applies
+    // none. Gmail is the one exception: approval sends the
+    // verification code to the new Gmail, and the address
+    // is accepted only when the member enters that code.
     const values = {};
     for (const [field, entry] of Object.entries(changes)) {
       values[field] = entry.new;
+    }
+    if (values.email && values.email !== target.email) {
+      await approveProfileEmailChange(env, admin, target,
+        values.email, ctx);
+      emailCodeSent = true;
     }
     await applyProfileValues(env, target, values);
   }
@@ -880,7 +1018,11 @@ async function decideProfileApproval(request, env, id, approve, ctx) {
     userId: row.user_id,
     title: approve ? "Profile approved" : "Profile request rejected",
     message: approve
-      ? "Your profile changes are approved and now showing."
+      ? emailCodeSent
+        ? "Your profile changes are approved. A verification "
+          + "code was sent to your new Gmail; your Gmail "
+          + "changes only after you enter that code."
+        : "Your profile changes are approved and now showing."
       : "Your profile request was rejected. Your profile stays "
         + "as it was.",
     target: "profile",
@@ -888,7 +1030,11 @@ async function decideProfileApproval(request, env, id, approve, ctx) {
   return ok({
     message: approve
       ? `Profile approved for ${changes.name ? changes.name.new : target.name}. `
-        + "All the changes now show on the profile."
+        + (emailCodeSent
+          ? "A verification code was sent to the new Gmail; "
+            + "the Gmail changes only after the member enters "
+            + "that code. Other changes now show."
+          : "All the changes now show on the profile.")
       : `Profile request rejected for ${target.name}. `
         + "The profile stays as it was.",
   });

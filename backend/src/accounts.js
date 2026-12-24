@@ -118,7 +118,7 @@ export function validateGmailAddress(value) {
   return email;
 }
 
-async function assertEmailAvailable(env, newEmail, userId) {
+export async function assertEmailAvailable(env, newEmail, userId) {
   const taken = await first(env,
     "SELECT id FROM users WHERE email = ? AND id != ?",
     newEmail, userId);
@@ -583,6 +583,75 @@ export async function adminEmailChangeApprove(request, env, id, ctx) {
   });
 }
 
+/**
+ * Profile-approval Gmail change (owner order 2026-12-24): the
+ * Gmail is one field of the bundled profile request. When that
+ * bundle is approved by an admin who also holds the emailChange
+ * right (checked by the caller), the change moves to the code
+ * stage here: a 6-digit code goes to the NEW Gmail and the
+ * address is accepted only when the member enters that code
+ * (verifyEmailChange). The old Gmail keeps working until then.
+ */
+export async function approveProfileEmailChange(env, admin, user,
+                                                newEmail, ctx) {
+  const email = validateGmailAddress(newEmail);
+  await assertNotAdminAccount(env, admin, user.id, "Gmail change");
+  await assertEmailAvailable(env, email, user.id);
+  const existing = await activeRequest(env, user.id);
+  const now = nowIso();
+  let row;
+  if (existing && existing.new_email === email
+      && existing.status === "approved") {
+    return { alreadyApproved: true, emailSent: true };
+  }
+  if (existing && existing.new_email !== email) {
+    throw new ApiError(409, "email_change_active",
+      "This member already has a different Gmail change "
+      + "waiting. That request must finish or be cancelled "
+      + "first; this profile request stays waiting.");
+  }
+  if (existing) {
+    await run(env,
+      `UPDATE email_change_requests
+          SET status = 'approved', decided_by = ?, decided_at = ?,
+              approved_expires_at = ?
+        WHERE id = ?`,
+      admin.email, now,
+      addMinutesIso(EMAIL_CHANGE_APPROVAL_DAYS * 24 * 60),
+      existing.id);
+    row = await first(env,
+      "SELECT * FROM email_change_requests WHERE id = ?",
+      existing.id);
+  } else {
+    const id = crypto.randomUUID();
+    await run(env,
+      `INSERT INTO email_change_requests
+         (id, user_id, old_email, new_email, reason, source,
+          status, created_at, decided_by, decided_at,
+          approved_expires_at)
+       VALUES (?, ?, ?, ?, '', 'profile', 'approved', ?, ?, ?, ?)`,
+      id, user.id, user.email, email, now, admin.email, now,
+      addMinutesIso(EMAIL_CHANGE_APPROVAL_DAYS * 24 * 60));
+    row = await first(env,
+      "SELECT * FROM email_change_requests WHERE id = ?", id);
+  }
+  const sent = await issueCode(env, row);
+  await logSecurityEvent(env, "email_change_approved",
+    `Gmail change approved in profile approval for `
+    + `${user.name || "member"} by ${admin.email}`, "", user.id);
+  await schedulePush(ctx, notifyUserApproval(env, {
+    userId: user.id,
+    title: "Gmail change approved",
+    message: "Your profile is approved. A verification code "
+      + "was sent to your new Gmail. Open BCW Tools Pro and "
+      + "tap Enter Gmail change code. Your Gmail changes "
+      + "only after you enter that code. It is valid for "
+      + "24 hours.",
+    target: "email-change",
+  }));
+  return { alreadyApproved: false, emailSent: sent.emailSent };
+}
+
 export async function adminEmailChangeReject(request, env, id, ctx) {
   const admin = await requirePermission(request, env, "emailChange");
   await ensureEmailChangeTable(env);
@@ -660,12 +729,17 @@ export async function deleteAccountData(env, user, {
     ["chat_messages", "audio_key", "user_id = ?"],
     ["admin_thread_messages", "audio_key", "user_id = ?"],
     ["files", "storage_key", "user_id = ?"],
+    ["personal_messages", "audio_key",
+      "pair_low = ? OR pair_high = ?"],
+    ["personal_messages", "attach_key",
+      "pair_low = ? OR pair_high = ?"],
   ]) {
     if (!has(table)) continue;
     const cols = await columnNames(env, table);
     if (!cols.has(column)) continue;
     const rows = await all(env,
-      `SELECT ${column} AS k FROM ${table} WHERE ${where}`, userId);
+      `SELECT ${column} AS k FROM ${table} WHERE ${where}`,
+      ...(where.includes("pair_low") ? [userId, userId] : [userId]));
     for (const r of rows) if (r.k) objectKeys.push(r.k);
   }
 
@@ -728,6 +802,18 @@ export async function deleteAccountData(env, user, {
   await del("public_message_receipts",
     "message_id IN (SELECT id FROM chat_messages WHERE user_id = ?)",
     userId);
+  // Personal 1-to-1 messages, friends, blocks, settings.
+  for (const [t, where] of [
+    ["personal_messages", "pair_low = ? OR pair_high = ?"],
+    ["personal_friends", "pair_low = ? OR pair_high = ?"],
+    ["personal_blocks", "blocker_id = ? OR blocked_id = ?"],
+    ["personal_chat_state", "user_id = ? OR other_id = ?"],
+  ]) {
+    if (has(t)) await run(env, `DELETE FROM ${t} WHERE ${where}`,
+      userId, userId);
+  }
+  await del("personal_settings", "user_id = ?", userId);
+  await del("personal_hides", "user_id = ?", userId);
   // Chat, community, requests, private data.
   for (const [t, where] of [
     ["chat_messages", "user_id = ?"],

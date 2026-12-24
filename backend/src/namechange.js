@@ -10,7 +10,6 @@
 import { ApiError, ok, readBody, cleanString, pick } from "./util.js";
 import {
   all, first, run, approvalBlockedFor, assertApprovalRequestsAllowed,
-  assertFeatureOn,
 } from "./db.js";
 import { requireApprovedUser } from "./auth.js";
 import {
@@ -101,7 +100,9 @@ export async function myNameChange(request, env) {
 export async function requestNameChange(request, env, ctx) {
   const { user } = await requireApprovedUser(request, env);
   // Approval-request block: plain English + Urdu rejection.
-  await assertFeatureOn(env, "name-change", "Name change", user.id);
+  // No separate name-change feature any more: this old
+  // endpoint only updates the name field of the bundled
+  // profile approval, for older app builds.
   // Recognized admin (Admin tag ON): no approval block, no loop.
   const recognizedAdmin = await recognizedAdminForUser(env, user);
   if (!recognizedAdmin) {

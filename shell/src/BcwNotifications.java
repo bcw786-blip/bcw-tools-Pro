@@ -90,6 +90,8 @@ public final class BcwNotifications {
         "bcw_public_chat";
     public static final String CHANNEL_ADMIN_MESSAGES =
         "bcw_admin_messages";
+    public static final String CHANNEL_PERSONAL_MESSAGES =
+        "bcw_personal_messages";
     public static final String CHANNEL_ADMIN_ALERTS =
         "bcw_admin_alerts";
     public static final String CHANNEL_UPDATES = "bcw_updates";
@@ -130,6 +132,7 @@ public final class BcwNotifications {
 
     private static final String[] LOGICAL_CHANNELS = {
         CHANNEL_PUBLIC_CHAT, CHANNEL_ADMIN_MESSAGES,
+        CHANNEL_PERSONAL_MESSAGES,
         CHANNEL_ADMIN_ALERTS, CHANNEL_UPDATES, CHANNEL_GENERAL,
     };
 
@@ -158,6 +161,8 @@ public final class BcwNotifications {
     public static final String GROUP_PUBLIC_CHAT = "bcw_group_public_chat";
     public static final String GROUP_ADMIN_MESSAGES =
         "bcw_group_admin_messages";
+    public static final String GROUP_PERSONAL =
+        "bcw_group_personal";
     public static final String GROUP_ADMIN_ALERTS =
         "bcw_group_admin_alerts";
     // WhatsApp-style message grouping (owner 2026-12-21): all
@@ -524,6 +529,9 @@ public final class BcwNotifications {
         if (CHANNEL_ADMIN_MESSAGES.equals(logical)) {
             return "Admin team messages";
         }
+        if (CHANNEL_PERSONAL_MESSAGES.equals(logical)) {
+            return "Personal messages";
+        }
         if (CHANNEL_ADMIN_ALERTS.equals(logical)) {
             return "BCW Admin alerts";
         }
@@ -541,6 +549,10 @@ public final class BcwNotifications {
         if (CHANNEL_ADMIN_MESSAGES.equals(logical)) {
             return "Replies from the BCW admin team, and member "
                 + "messages in the BCW Admin app.";
+        }
+        if (CHANNEL_PERSONAL_MESSAGES.equals(logical)) {
+            return "Personal messages and friend requests from "
+                + "your BCW friends.";
         }
         if (CHANNEL_ADMIN_ALERTS.equals(logical)) {
             return "New users waiting for approval, profile "
@@ -609,6 +621,16 @@ public final class BcwNotifications {
             String groupKey, String conversationKey,
             String conversationTitle, String sender, String text,
             String section, String chat, long whenMillis) {
+        showMessage(ctx, channelId, groupKey, conversationKey,
+            conversationTitle, sender, text, section, chat,
+            whenMillis, "");
+    }
+
+    public static void showMessage(Context ctx, String channelId,
+            String groupKey, String conversationKey,
+            String conversationTitle, String sender, String text,
+            String section, String chat, long whenMillis,
+            String messageId) {
         if (ctx == null || !allowed(ctx)) return;
         ensureChannels(ctx);
         String who = sender == null || sender.trim().isEmpty()
@@ -638,9 +660,14 @@ public final class BcwNotifications {
                 String[] last = history.get(history.size() - 1);
                 last[1] = last[1] + "\n" + body;
                 last[2] = String.valueOf(when);
+                // Entry [3] holds the message ids, one per
+                // line, so a deleted message can be taken out
+                // of the shade without touching the rest.
+                last[3] = (last.length > 3 && !last[3].isEmpty()
+                    ? last[3] + "," : "") + messageId;
             } else {
                 history.add(new String[]{who, body,
-                    String.valueOf(when)});
+                    String.valueOf(when), messageId});
             }
             while (history.size() > MAX_LINES) history.remove(0);
             history = new ArrayList<String[]>(history);
@@ -682,6 +709,12 @@ public final class BcwNotifications {
     /** Public-chat message (respecting the member's own toggle). */
     public static void showPublicChatMessage(Context ctx,
             String sender, String text, long whenMillis) {
+        showPublicChatMessage(ctx, sender, text, whenMillis, "");
+    }
+
+    public static void showPublicChatMessage(Context ctx,
+            String sender, String text, long whenMillis,
+            String messageId) {
         // Server should already respect publicChatNotifications;
         // this is the on-phone second check from My profile.
         if (!ApiClient.prefs(ctx).getBoolean(
@@ -690,7 +723,7 @@ public final class BcwNotifications {
         }
         showMessage(ctx, CHANNEL_PUBLIC_CHAT, GROUP_PUBLIC_CHAT,
             "public", "Public chat", sender, text,
-            "public-chat", "public", whenMillis);
+            "public-chat", "public", whenMillis, messageId);
     }
 
     /**
@@ -757,10 +790,214 @@ public final class BcwNotifications {
             String conversationKey, String conversationTitle,
             String sender, String text, String section, String chat,
             long whenMillis) {
+        showAdminMessage(ctx, conversationKey, conversationTitle,
+            sender, text, section, chat, whenMillis, "");
+    }
+
+    public static void showAdminMessage(Context ctx,
+            String conversationKey, String conversationTitle,
+            String sender, String text, String section, String chat,
+            long whenMillis, String messageId) {
         showMessage(ctx, CHANNEL_ADMIN_MESSAGES,
             GROUP_ADMIN_MESSAGES, conversationKey,
             conversationTitle, sender, text, section, chat,
-            whenMillis);
+            whenMillis, messageId);
+    }
+
+    /** Personal 1-to-1 message from a friend. */
+    public static void showPersonalMessage(Context ctx,
+            String otherUserId, String sender, String text,
+            long whenMillis, String messageId) {
+        showMessage(ctx, CHANNEL_PERSONAL_MESSAGES, GROUP_PERSONAL,
+            otherUserId, sender, sender, text,
+            "personal", otherUserId, whenMillis, messageId);
+    }
+
+    /**
+     * A message was deleted for everyone (owner order
+     * 2026-12-24): take exactly that message out of the
+     * notification shade. Remaining messages in the same chat
+     * stay, reposted silently (no second sound). When nothing
+     * remains, the chat notification and, if it was the last
+     * chat, the group summary are cancelled. If this process
+     * has no memory of the chat (phone restarted), the whole
+     * chat notification is cancelled: privacy first, a deleted
+     * message must never stay readable in the shade.
+     * scope: public_chat / admin_thread / personal.
+     * conversationId: for admin_thread in BCW Admin the
+     * member's user id; for personal the friend's user id.
+     */
+    public static void removeDeletedMessage(Context ctx,
+            String scope, String messageId, String conversationId,
+            boolean clearAll) {
+        if (ctx == null) return;
+        String groupKey;
+        String convKey;
+        if ("public_chat".equals(scope)) {
+            groupKey = GROUP_PUBLIC_CHAT; convKey = "public";
+        } else if ("personal".equals(scope)) {
+            groupKey = GROUP_PERSONAL;
+            convKey = conversationId == null ? "" : conversationId;
+        } else {
+            groupKey = GROUP_ADMIN_MESSAGES;
+            convKey = ApiClient.isAdmin()
+                && conversationId != null && !conversationId.isEmpty()
+                ? conversationId : "admin-team";
+        }
+        if (clearAll && ApiClient.isAdmin()
+                && "admin_thread".equals(scope)
+                && (conversationId == null
+                    || conversationId.isEmpty())) {
+            clearGroup(ctx, GROUP_ADMIN_MESSAGES);
+            return;
+        }
+        if (clearAll && (conversationId == null
+                || conversationId.isEmpty()
+                || "public_chat".equals(scope)
+                || !ApiClient.isAdmin())) {
+            clearGroup(ctx, groupKey);
+            return;
+        }
+        // clearAll for ONE conversation (one member thread
+        // cleared in BCW Admin): fall through with an empty
+        // message id, which cancels only that chat below.
+        if (convKey.isEmpty()) return;
+        String key = groupKey + "/" + convKey;
+        List<String[]> history;
+        String[] meta;
+        boolean found = false;
+        synchronized (CONVERSATIONS) {
+            List<String[]> stored = CONVERSATIONS.get(key);
+            meta = CONV_META.get(key);
+            if (stored != null && messageId != null
+                    && !messageId.isEmpty()) {
+                java.util.Iterator<String[]> it =
+                    stored.iterator();
+                while (it.hasNext()) {
+                    String[] entry = it.next();
+                    if (entry.length < 4 || entry[3].isEmpty()) {
+                        continue;
+                    }
+                    String[] ids = entry[3].split(",");
+                    int at = -1;
+                    for (int i = 0; i < ids.length; i++) {
+                        if (messageId.equals(ids[i])) at = i;
+                    }
+                    if (at < 0) continue;
+                    found = true;
+                    String[] lines = entry[1].split("\n", -1);
+                    StringBuilder text = new StringBuilder();
+                    StringBuilder keptIds = new StringBuilder();
+                    for (int i = 0; i < ids.length; i++) {
+                        if (i == at) continue;
+                        if (keptIds.length() > 0) {
+                            keptIds.append(",");
+                            text.append("\n");
+                        }
+                        keptIds.append(ids[i]);
+                        if (i < lines.length) text.append(lines[i]);
+                    }
+                    if (keptIds.length() == 0) {
+                        it.remove();
+                    } else {
+                        entry[1] = text.toString();
+                        entry[3] = keptIds.toString();
+                    }
+                }
+            }
+            if (found && meta != null) {
+                int count = Math.max(0,
+                    Integer.parseInt(meta[7]) - 1);
+                meta[7] = String.valueOf(count);
+                if (!stored.isEmpty()) {
+                    String[] last = stored.get(stored.size() - 1);
+                    meta[5] = last[0];
+                    String[] lines = last[1].split("\n", -1);
+                    meta[6] = lines[lines.length - 1];
+                }
+            }
+            history = stored == null ? null
+                : new ArrayList<String[]>(stored);
+            if (history != null && history.isEmpty()) {
+                CONVERSATIONS.remove(key);
+                CONV_META.remove(key);
+                meta = null;
+            }
+        }
+        NotificationManager nm = (NotificationManager)
+            ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) return;
+        if (!found || history == null || history.isEmpty()) {
+            // Not in memory, or nothing left: cancel this
+            // chat's notification outright.
+            try { nm.cancel(notificationId(key)); }
+            catch (Exception ignored) {}
+            synchronized (CONVERSATIONS) {
+                CONVERSATIONS.remove(key);
+                CONV_META.remove(key);
+            }
+            refreshSummaryAfterRemoval(ctx, nm);
+            return;
+        }
+        // Repost what remains, silently.
+        ensureChannels(ctx);
+        Notification.MessagingStyle style =
+            new Notification.MessagingStyle("You");
+        style.setConversationTitle(meta[1]);
+        for (String[] entry : history) {
+            style.addMessage(entry[1],
+                Long.parseLong(entry[2]), entry[0]);
+        }
+        Notification.Builder builder = builder(ctx, meta[4])
+            .setSmallIcon(android.R.drawable.sym_action_chat)
+            .setContentTitle(meta[1])
+            .setContentText(meta[6])
+            .setStyle(style)
+            .setGroup(GROUP_MESSAGES)
+            .setWhen(Long.parseLong(
+                history.get(history.size() - 1)[2]))
+            .setShowWhen(true)
+            .setContentIntent(tapIntent(ctx, meta[2], meta[3],
+                notificationId(key)))
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true);
+        builder.setSound(null);
+        notify(ctx, notificationId(key), builder.build());
+        postMessageSummary(ctx, meta[4], meta[2], meta[3]);
+    }
+
+    private static void refreshSummaryAfterRemoval(Context ctx,
+            NotificationManager nm) {
+        String channelId = null, section = "", chat = "";
+        synchronized (CONVERSATIONS) {
+            for (String[] meta : CONV_META.values()) {
+                channelId = meta[4]; section = meta[2];
+                chat = meta[3];
+            }
+        }
+        if (channelId != null) {
+            postMessageSummary(ctx, channelId, section, chat);
+            return;
+        }
+        // Nothing in memory: if the shade holds only the group
+        // summary now, take that away too.
+        try {
+            if (Build.VERSION.SDK_INT >= 23) {
+                android.service.notification.StatusBarNotification[]
+                    active = nm.getActiveNotifications();
+                boolean onlySummary = active.length > 0;
+                for (android.service.notification
+                        .StatusBarNotification sbn : active) {
+                    if (sbn.getId()
+                            != summaryId(GROUP_MESSAGES)) {
+                        onlySummary = false;
+                    }
+                }
+                if (onlySummary) {
+                    nm.cancel(summaryId(GROUP_MESSAGES));
+                }
+            }
+        } catch (Exception ignored) {}
     }
 
     /**

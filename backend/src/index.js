@@ -16,6 +16,7 @@ import * as chat from "./chat.js";
 import * as polls from "./polls.js";
 import * as namechange from "./namechange.js";
 import * as profile from "./profile.js";
+import * as personal from "./personal.js";
 import * as community from "./community.js";
 import * as voiceroom from "./voiceroom.js";
 import * as cricket from "./cricket.js";
@@ -714,6 +715,33 @@ const routes = [
   ["GET", /^\/api\/chat\/admin-thread\/messages\/([^/]+)\/attachment$/, (req, env, url, m) => chat.adminThreadAttachDownload(req, env, decodeURIComponent(m[1]))],
   ["GET", /^\/api\/chat\/admin-thread\/messages\/([^/]+)\/audio$/, (req, env, url, m) => chat.adminThreadVoiceAudio(req, env, decodeURIComponent(m[1]))],
   ["GET", /^\/api\/chat\/summary$/, chat.chatSummary],
+  // Personal 1-to-1 messages (friend request mandatory).
+  ["GET", /^\/api\/personal\/inbox$/, personal.personalInbox],
+  ["GET", /^\/api\/personal\/friends$/, personal.personalFriends],
+  ["GET", /^\/api\/personal\/search$/, (req, env, url) => personal.personalSearch(req, env, url)],
+  ["GET", /^\/api\/personal\/settings$/, personal.personalSettings],
+  ["POST", /^\/api\/personal\/settings$/, personal.personalSettings],
+  ["GET", /^\/api\/personal\/relationship\/([^/]+)$/, (req, env, url, m) => personal.personalRelationship(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/personal\/friends\/([^/]+)\/request$/, (req, env, url, m, ctx) => personal.personalSendRequest(req, env, decodeURIComponent(m[1]), ctx)],
+  ["POST", /^\/api\/personal\/friends\/([^/]+)\/accept$/, (req, env, url, m, ctx) => personal.personalAcceptRequest(req, env, decodeURIComponent(m[1]), ctx)],
+  ["POST", /^\/api\/personal\/friends\/([^/]+)\/decline$/, (req, env, url, m) => personal.personalDeclineRequest(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/personal\/friends\/([^/]+)\/cancel$/, (req, env, url, m) => personal.personalCancelRequest(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/personal\/friends\/([^/]+)\/unfriend$/, (req, env, url, m) => personal.personalUnfriend(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/personal\/block\/([^/]+)$/, (req, env, url, m) => personal.personalBlock(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/personal\/unblock\/([^/]+)$/, (req, env, url, m) => personal.personalUnblock(req, env, decodeURIComponent(m[1]))],
+  ["GET", /^\/api\/personal\/conversations\/([^/]+)$/, (req, env, url, m) => personal.personalMessages(req, env, decodeURIComponent(m[1]), url)],
+  ["POST", /^\/api\/personal\/conversations\/([^/]+)\/seen$/, (req, env, url, m) => personal.personalSeen(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/personal\/conversations\/([^/]+)\/messages$/, (req, env, url, m, ctx) => personal.personalSendText(req, env, decodeURIComponent(m[1]), ctx)],
+  ["POST", /^\/api\/personal\/conversations\/([^/]+)\/voice$/, (req, env, url, m, ctx) => personal.personalSendVoice(req, env, decodeURIComponent(m[1]), ctx)],
+  ["POST", /^\/api\/personal\/conversations\/([^/]+)\/attach$/, (req, env, url, m, ctx) => personal.personalSendAttach(req, env, decodeURIComponent(m[1]), ctx)],
+  ["POST", /^\/api\/personal\/conversations\/([^/]+)\/clear-for-me$/, (req, env, url, m) => personal.personalClearForMe(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/personal\/conversations\/([^/]+)\/mute$/, (req, env, url, m) => personal.personalMute(req, env, decodeURIComponent(m[1]))],
+  ["GET", /^\/api\/personal\/messages\/([^/]+)\/audio$/, (req, env, url, m) => personal.personalVoiceAudio(req, env, decodeURIComponent(m[1]))],
+  ["GET", /^\/api\/personal\/messages\/([^/]+)\/attachment$/, (req, env, url, m) => personal.personalAttachDownload(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/personal\/messages\/([^/]+)\/delete-for-me$/, (req, env, url, m) => personal.personalDeleteForMe(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/personal\/messages\/([^/]+)\/delete-for-everyone$/, (req, env, url, m, ctx) => personal.personalDeleteForEveryone(req, env, decodeURIComponent(m[1]), ctx)],
+  ["POST", /^\/api\/personal\/messages\/([^/]+)\/report$/, (req, env, url, m, ctx) => personal.personalReport(req, env, decodeURIComponent(m[1]), ctx)],
+
   ["POST", /^\/api\/chat\/public\/([^/]+)\/receipt$/, (req, env, url, m) => chat.publicChatReceipt(req, env, decodeURIComponent(m[1]))],
   ["GET", /^\/api\/chat\/public\/([^/]+)\/info$/, (req, env, url, m) => chat.publicChatMessageInfo(req, env, decodeURIComponent(m[1]))],
 
@@ -756,7 +784,10 @@ const routes = [
   ["POST", /^\/api\/admin\/name-changes\/([^/]+)\/reject$/, (req, env, url, m, ctx) => namechange.adminRejectNameChange(req, env, decodeURIComponent(m[1]), ctx)],
   ["GET", /^\/api\/admin\/chat\/threads$/, chat.adminChatThreads],
   ["GET", /^\/api\/admin\/reports$/, chat.adminReports],
-  ["POST", /^\/api\/admin\/reports\/([^/]+)\/([^/]+)\/(seen|resolve)$/, (req, env, url, m, ctx) => chat.adminReportAction(req, env, decodeURIComponent(m[1]), decodeURIComponent(m[2]), m[3], ctx)],
+  ["POST", /^\/api\/admin\/reports\/([^/]+)\/([^/]+)\/(seen|resolve|dismiss|warn|delete-message|mute|suspend|ban)$/, (req, env, url, m, ctx) => chat.adminReportAction(req, env, decodeURIComponent(m[1]), decodeURIComponent(m[2]), m[3], ctx)],
+  ["GET", /^\/api\/admin\/reports\/([^/]+)\/([^/]+)\/media$/, (req, env, url, m) => chat.adminReportMedia(req, env, decodeURIComponent(m[1]), decodeURIComponent(m[2]))],
+  ["POST", /^\/api\/admin\/reports\/clear-resolved$/, (req, env) => chat.adminReportsClearResolved(req, env)],
+  ["POST", /^\/api\/admin\/reports\/([^/]+)\/([^/]+)\/delete$/, (req, env, url, m) => chat.adminReportDelete(req, env, decodeURIComponent(m[1]), decodeURIComponent(m[2]))],
   ["GET", /^\/api\/admin\/chat\/threads\/([^/]+)$/, (req, env, url, m, ctx) => chat.adminChatThread(req, env, url, decodeURIComponent(m[1]), ctx)],
   ["GET", /^\/api\/admin\/chat\/threads\/([^/]+)\/search$/, (req, env, url, m) => chat.adminChatThreadSearch(req, env, url, decodeURIComponent(m[1]))],
   ["POST", /^\/api\/admin\/chat\/threads\/([^/]+)\/reply$/, (req, env, url, m, ctx) => chat.adminChatReply(req, env, decodeURIComponent(m[1]), ctx)],
@@ -764,20 +795,20 @@ const routes = [
   ["POST", /^\/api\/admin\/chat\/threads\/([^/]+)\/attach$/, (req, env, url, m, ctx) => chat.adminChatAttachReply(req, env, decodeURIComponent(m[1]), ctx)],
   ["GET", /^\/api\/admin\/chat\/threads\/([^/]+)\/messages\/([^/]+)\/attachment$/, (req, env, url, m) => chat.adminChatAttachDownload(req, env, decodeURIComponent(m[1]), decodeURIComponent(m[2]))],
   ["GET", /^\/api\/admin\/chat\/threads\/([^/]+)\/messages\/([^/]+)\/audio$/, (req, env, url, m) => chat.adminChatVoiceAudio(req, env, decodeURIComponent(m[1]), decodeURIComponent(m[2]))],
-  ["POST", /^\/api\/admin\/chat\/threads\/([^/]+)\/messages\/([^/]+)\/delete$/, (req, env, url, m) => chat.adminChatDeleteThreadMessage(req, env, decodeURIComponent(m[1]), decodeURIComponent(m[2]))],
+  ["POST", /^\/api\/admin\/chat\/threads\/([^/]+)\/messages\/([^/]+)\/delete$/, (req, env, url, m, ctx) => chat.adminChatDeleteThreadMessage(req, env, decodeURIComponent(m[1]), decodeURIComponent(m[2]), ctx)],
   ["GET", /^\/api\/admin\/chat\/public$/, (req, env, url) => chat.adminPublicChatList(req, env, url)],
   ["GET", /^\/api\/admin\/chat\/public\/messages\/([^/]+)\/audio$/, (req, env, url, m) => chat.adminPublicChatVoiceAudio(req, env, decodeURIComponent(m[1]))],
   ["GET", /^\/api\/admin\/chat\/public\/messages\/([^/]+)\/attachment$/, (req, env, url, m) => chat.adminPublicChatAttachDownload(req, env, decodeURIComponent(m[1]))],
-  ["POST", /^\/api\/admin\/chat\/public\/([^/]+)\/delete$/, (req, env, url, m) => chat.adminDeletePublicMessage(req, env, decodeURIComponent(m[1]))],
-  ["POST", /^\/api\/admin\/chat\/public\/clear$/, chat.adminClearPublicChat],
-  ["POST", /^\/api\/admin\/chat\/threads\/([^/]+)\/clear$/, (req, env, url, m) => chat.adminClearThread(req, env, decodeURIComponent(m[1]))],
-  ["POST", /^\/api\/admin\/chat\/threads-clear-all$/, chat.adminClearAllThreads],
+  ["POST", /^\/api\/admin\/chat\/public\/([^/]+)\/delete$/, (req, env, url, m, ctx) => chat.adminDeletePublicMessage(req, env, decodeURIComponent(m[1]), ctx)],
+  ["POST", /^\/api\/admin\/chat\/public\/clear$/, (req, env, url, m, ctx) => chat.adminClearPublicChat(req, env, ctx)],
+  ["POST", /^\/api\/admin\/chat\/threads\/([^/]+)\/clear$/, (req, env, url, m, ctx) => chat.adminClearThread(req, env, decodeURIComponent(m[1]), ctx)],
+  ["POST", /^\/api\/admin\/chat\/threads-clear-all$/, (req, env, url, m, ctx) => chat.adminClearAllThreads(req, env, ctx)],
   ["GET", /^\/api\/admin\/chat\/feed$/, chat.adminChatFeed],
   ["POST", /^\/api\/admin\/chat\/feed\/send$/, (req, env, url, m, ctx) => chat.adminChatBroadcast(req, env, ctx)],
   ["POST", /^\/api\/admin\/chat\/feed\/voice$/, (req, env, url, m, ctx) => chat.adminChatBroadcastVoice(req, env, ctx)],
   ["POST", /^\/api\/admin\/chat\/feed\/attach$/, (req, env, url, m, ctx) => chat.adminChatBroadcastAttach(req, env, ctx)],
-  ["POST", /^\/api\/admin\/chat\/public\/clear-for-users$/, chat.adminClearPublicChatForUsers],
-  ["POST", /^\/api\/admin\/chat\/threads-delete-all$/, chat.adminDeleteAllThreads],
+  ["POST", /^\/api\/admin\/chat\/public\/clear-for-users$/, (req, env, url, m, ctx) => chat.adminClearPublicChatForUsers(req, env, ctx)],
+  ["POST", /^\/api\/admin\/chat\/threads-delete-all$/, (req, env, url, m, ctx) => chat.adminDeleteAllThreads(req, env, ctx)],
   ["POST", /^\/api\/admin\/chat\/public\/send$/, (req, env, url, m, ctx) => chat.adminPublicChatSend(req, env, ctx)],
   ["GET", /^\/api\/admin\/chat\/public\/search$/, chat.adminPublicChatSearch],
   ["POST", /^\/api\/admin\/chat\/public\/attach$/, (req, env, url, m, ctx) => chat.adminPublicChatAttachSend(req, env, ctx)],
@@ -951,37 +982,158 @@ export default {
         // response instead of delaying it (push.js schedulePush).
         if (match) {
           // Pending-outbox dedupe (owner 2026-12-24): a chat
-          // message retried after a lost response carries the
-          // same client message id; return the first response
-          // instead of posting the message twice.
+          // message retried after a lost/slow response carries
+          // the same client message id; return the first
+          // response instead of posting the message twice.
+          // The id is CLAIMED atomically before the handler
+          // runs (audit 2026-12-24): the old check-then-insert
+          // let two concurrent retries both pass the check and
+          // both post. The key is scoped to this account +
+          // path, so an id can never replay another account's
+          // response. A claim whose handler failed is released
+          // so a genuine retry can still send.
           const clientMsgId = request.method === "POST"
             ? String(request.headers.get("x-bcw-client-msg-id") || "")
             : "";
+          let dedupeKey = "";
+          let dedupeClaimed = false;
           if (clientMsgId) {
             try {
+              const auth = String(
+                request.headers.get("authorization") || "");
+              const digest = await crypto.subtle.digest(
+                "SHA-256",
+                new TextEncoder().encode(
+                  `${auth}\n${path}\n${clientMsgId}`));
+              dedupeKey = [...new Uint8Array(digest)]
+                .map((b) => b.toString(16).padStart(2, "0"))
+                .join("");
               await run(env, `CREATE TABLE IF NOT EXISTS
                 client_msg_dedupe (id TEXT PRIMARY KEY,
                 status INTEGER, body TEXT,
                 created_at TEXT DEFAULT (datetime('now')))`);
-              const seen = await first(env,
+              // Rows stored before scoped keys used the raw
+              // client id: honour one so a retry across the
+              // update still cannot post twice.
+              const legacy = await first(env,
                 "SELECT status, body FROM client_msg_dedupe WHERE id = ?",
                 clientMsgId);
-              if (seen && seen.body) {
-                return withCors(new Response(seen.body, {
-                  status: seen.status || 200,
-                  headers: { "content-type": "application/json" },
+              if (legacy && legacy.body) {
+                return withCors(new Response(legacy.body, {
+                  status: legacy.status || 200,
+                  headers: {
+                    "content-type": "application/json" },
                 }), request, env);
+              }
+              // A claim left empty for 10+ minutes means the
+              // first attempt died before storing its response;
+              // release it so the outbox is not stuck on 429
+              // forever. A live handler finishes far sooner.
+              await run(env,
+                `DELETE FROM client_msg_dedupe WHERE id = ?
+                 AND body = ''
+                 AND created_at < datetime('now', '-10 minutes')`,
+                dedupeKey);
+              const claim = await run(env,
+                `INSERT OR IGNORE INTO client_msg_dedupe
+                 (id, status, body) VALUES (?, 0, '')`,
+                dedupeKey);
+              dedupeClaimed =
+                Number(claim?.meta?.changes || 0) === 1;
+              if (!dedupeClaimed) {
+                // First attempt is running or already done:
+                // wait briefly for its stored response and
+                // return that, never post a second copy.
+                for (let i = 0; i < 40; i++) {
+                  const seen = await first(env,
+                    "SELECT status, body FROM client_msg_dedupe WHERE id = ?",
+                    dedupeKey);
+                  if (!seen) break; // claim released: send below
+                  if (seen.body) {
+                    return withCors(new Response(seen.body, {
+                      status: seen.status || 200,
+                      headers: {
+                        "content-type": "application/json" },
+                    }), request, env);
+                  }
+                  await new Promise((r) => setTimeout(r, 250));
+                }
+                // Still no stored response after waiting: the
+                // first attempt may yet land, so refuse this
+                // retry as busy (the outbox keeps it and tries
+                // again) rather than risk a duplicate.
+                const still = await first(env,
+                  "SELECT body FROM client_msg_dedupe WHERE id = ?",
+                  dedupeKey);
+                if (still && !still.body) {
+                  return withCors(new Response(JSON.stringify({
+                    ok: false,
+                    error: { code: "send_in_progress",
+                      message: "This message is already sending. "
+                        + "Please wait a moment." },
+                  }), { status: 429,
+                    headers: {
+                      "content-type": "application/json" } }),
+                    request, env);
+                }
+                if (still && still.body) {
+                  const seen = await first(env,
+                    "SELECT status, body FROM client_msg_dedupe WHERE id = ?",
+                    dedupeKey);
+                  return withCors(new Response(seen.body, {
+                    status: seen.status || 200,
+                    headers: {
+                      "content-type": "application/json" },
+                  }), request, env);
+                }
+                // Claim was released while waiting: claim again
+                // and send normally below.
+                const reclaim = await run(env,
+                  `INSERT OR IGNORE INTO client_msg_dedupe
+                   (id, status, body) VALUES (?, 0, '')`,
+                  dedupeKey);
+                dedupeClaimed =
+                  Number(reclaim?.meta?.changes || 0) === 1;
+                if (!dedupeClaimed) {
+                  return withCors(new Response(JSON.stringify({
+                    ok: false,
+                    error: { code: "send_in_progress",
+                      message: "This message is already sending. "
+                        + "Please wait a moment." },
+                  }), { status: 429,
+                    headers: {
+                      "content-type": "application/json" } }),
+                    request, env);
+                }
               }
             } catch { /* dedupe must never break sending */ }
           }
-          const response = await handler(request, env, url, match, ctx);
-          if (clientMsgId && response.status < 300) {
+          let response;
+          try {
+            response = await handler(request, env, url, match, ctx);
+          } catch (err) {
+            if (dedupeClaimed && dedupeKey) {
+              try {
+                await run(env,
+                  "DELETE FROM client_msg_dedupe WHERE id = ? AND body = ''",
+                  dedupeKey);
+              } catch { /* as above */ }
+            }
+            throw err;
+          }
+          if (dedupeClaimed && dedupeKey) {
             try {
-              const text = await response.clone().text();
-              await run(env,
-                `INSERT OR REPLACE INTO client_msg_dedupe
-                 (id, status, body) VALUES (?, ?, ?)`,
-                clientMsgId, response.status, text);
+              if (response.status < 300) {
+                const text = await response.clone().text();
+                await run(env,
+                  `UPDATE client_msg_dedupe
+                   SET status = ?, body = ? WHERE id = ?`,
+                  response.status, text, dedupeKey);
+              } else {
+                await run(env,
+                  "DELETE FROM client_msg_dedupe WHERE id = ? AND body = ''",
+                  dedupeKey);
+              }
             } catch { /* as above */ }
           }
           return withCors(response, request, env);

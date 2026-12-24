@@ -233,9 +233,21 @@ public final class Attachments {
 
     public static boolean autoDownloadOn(MainActivity act,
             ShareOpen.Kind kind) {
-        String pref = "bcw_autodl_" + autoKey(kind);
-        return !ApiClient.prefs(act).contains(pref)
-            || ApiClient.prefBool(act, pref);
+        return autoDownloadOn(act, kind, "");
+    }
+
+    /** Separate Personal/Public choices (owner order
+     *  2026-12-24): files show a Download button and do NOT
+     *  auto-download until the member turns that type On in
+     *  Settings (rows appear only while attach is On). */
+    public static boolean autoDownloadOn(MainActivity act,
+            ShareOpen.Kind kind, String path) {
+        String section = path != null
+                && path.contains("/personal/")
+            ? "personal_" : "public_";
+        String pref = "bcw_autodl_" + section + autoKey(kind);
+        return ApiClient.prefs(act).contains(pref)
+            && ApiClient.prefBool(act, pref);
     }
 
     /** Settings screen (shared AppSettings). */
@@ -244,9 +256,29 @@ public final class Attachments {
         return AppSettings.screen(act);
     }
 
-    /** Auto download On/Off rows for Settings. */
+    /** Auto download On/Off rows for Settings: Public and
+     *  Personal separately, each shown only while its files
+     *  feature is On for this member (hidden while Coming
+     *  soon/Off for ordinary members). Admin reports always
+     *  auto-download; there is no setting for them. */
     public static void addAutoDownloadRows(
             final MainActivity act, final Ui.Screen screen) {
+        String[][] sections = {
+            {"public_", "Public chat files",
+                FeatureStates.CHAT_FILES_PUBLIC},
+            {"personal_", "Personal messages files",
+                FeatureStates.CHAT_FILES_PERSONAL},
+        };
+        for (String[] section : sections) {
+            if (!FeatureStates.isOn(act, section[2])) continue;
+            screen.subheading(section[1]);
+            addAutoRows(act, screen, section[0]);
+        }
+    }
+
+    private static void addAutoRows(
+            final MainActivity act, final Ui.Screen screen,
+            final String section) {
         String[][] rows = {
             {"image", "Images auto download"},
             {"video", "Videos auto download"},
@@ -254,13 +286,11 @@ public final class Attachments {
             {"document", "Documents auto download"},
         };
         for (final String[] row : rows) {
-            final String pref = "bcw_autodl_" + row[0];
+            final String pref = "bcw_autodl_" + section + row[0];
             final Button[] btn = new Button[1];
             btn[0] = screen.button("", new Ui.Action() {
                 public void run() {
-                    boolean on = !ApiClient.prefs(act)
-                            .contains(pref)
-                        || ApiClient.prefBool(act, pref);
+                    boolean on = autoPrefOn(act, pref, row[0]);
                     ApiClient.prefs(act).edit()
                         .putBoolean(pref, !on).apply();
                     paintAutoButton(act, btn[0], row[1], pref);
@@ -272,10 +302,16 @@ public final class Attachments {
         }
     }
 
+    private static boolean autoPrefOn(MainActivity act,
+            String pref, String key) {
+        return ApiClient.prefs(act).contains(pref)
+            && ApiClient.prefBool(act, pref);
+    }
+
     private static void paintAutoButton(MainActivity act,
             Button btn, String label, String pref) {
-        boolean on = !ApiClient.prefs(act).contains(pref)
-            || ApiClient.prefBool(act, pref);
+        String key = pref.substring(pref.lastIndexOf('_') + 1);
+        boolean on = autoPrefOn(act, pref, key);
         String text = label + ", " + (on ? "On" : "Off");
         btn.setText(text);
         btn.setContentDescription(text + ". Tap to turn "
@@ -384,7 +420,13 @@ public final class Attachments {
         final String mime = ApiClient.s(a, "mime");
         final long size = a.optLong("sizeBytes", 0);
         final ShareOpen.Kind actual = actualKind(message);
-        if (autoDownloadOn(act, actual)) {
+        // Admin reports and Message Admin team files always
+        // auto-download, no setting (owner order 2026-12-24).
+        // Voice notes likewise always auto-download.
+        if (path.contains("/admin/reports/")
+                || path.contains("/admin/chat/threads/")
+                || path.contains("/chat/admin-thread/")
+                || autoDownloadOn(act, actual, path)) {
             maybeAutoDownload(act, path, name, size);
             addOpenControls(act, screen, block, message, path);
             return true;

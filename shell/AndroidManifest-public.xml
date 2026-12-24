@@ -964,6 +964,10 @@
             android:name=".VoiceRoomService"
             android:exported="false"
             android:foregroundServiceType="microphone|mediaPlayback" />
+        <service
+            android:name=".VoiceRecordService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
         <receiver
             android:name=".AdminNotify$BootReceiver"
             android:exported="true">

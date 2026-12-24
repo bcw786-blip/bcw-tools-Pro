@@ -92,6 +92,45 @@ public final class AppSettings {
                 }
             });
         }
+        if (!ApiClient.isAdmin()) {
+            final boolean[] personalOn = {ApiClient.prefs(act)
+                .getBoolean("bcw_personal_notifications", true)};
+            final Button[] personalBtn = new Button[1];
+            personalBtn[0] = screen.button(
+                personalLabel(personalOn[0]), new Ui.Action() {
+                public void run() {
+                    personalOn[0] = !personalOn[0];
+                    ApiClient.prefs(act).edit().putBoolean(
+                        "bcw_personal_notifications",
+                        personalOn[0]).apply();
+                    Ui.relabel(personalBtn[0],
+                        personalLabel(personalOn[0]));
+                    JSONObject body = new JSONObject();
+                    try {
+                        body.put("personalMessages",
+                            personalOn[0]);
+                    } catch (Exception ignored) {}
+                    ApiClient.post(act, "/api/push/preferences",
+                        body, new ApiClient.Callback() {
+                            public void onOk(JSONObject data) {
+                                screen.announce(
+                                    "Personal messages "
+                                    + "notifications "
+                                    + (personalOn[0]
+                                        ? "on." : "off."));
+                            }
+                            public void onError(
+                                    ApiClient.ApiException e) {
+                                screen.err("Choice saved on "
+                                    + "this phone. It could "
+                                    + "not be saved on the "
+                                    + "server: "
+                                    + e.getMessage());
+                            }
+                        });
+                }
+            });
+        }
         addPollRows(act, screen, publicChatBtn);
         screen.button("Notification sounds", new Ui.Action() {
             public void run() {
@@ -214,6 +253,12 @@ public final class AppSettings {
                 public void run() { PublicScreens.logout(act); }
             });
         }
+    }
+
+    private static String personalLabel(boolean on) {
+        return "Personal messages notifications, "
+            + (on ? "On" : "Off") + ". Tap to turn "
+            + (on ? "off" : "on");
     }
 
     private static String publicChatLabel(boolean on) {

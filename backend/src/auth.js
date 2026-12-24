@@ -54,6 +54,20 @@ export async function requireUser(request, env) {
 
 export async function requireApprovedUser(request, env) {
   const { session, user } = await requireUser(request, env);
+  // Temporary suspension from a report expires by itself.
+  if (user.status === "blocked" && user.suspended_until
+      && user.suspended_until <= new Date().toISOString()) {
+    const restore = ["approved", "waiting", "unverified"]
+      .includes(user.status_before_block)
+      ? user.status_before_block : "approved";
+    await run(env,
+      `UPDATE users SET status = ?, status_before_block = NULL,
+         blocked_at = NULL, suspended_until = NULL,
+         updated_at = ? WHERE id = ?`,
+      restore, new Date().toISOString(), user.id).catch(() => {});
+    user.status = restore;
+    user.suspended_until = null;
+  }
   if (user.status === "blocked") {
     throw new ApiError(403, "blocked", "This account is blocked. یہ اکاؤنٹ بلاک ہے۔", { status: user.status });
   }

@@ -115,6 +115,11 @@ export const PERMISSION_KEYS = [
   // defaults OFF for every admin and only the Owner may give
   // or take it. Without it the writing box is not shown.
   "chatBroadcast",
+  // Personal-message reports (owner order 2026-12-24): view
+  // and handle reports about personal 1-to-1 messages in the
+  // Reports hub. Default OFF for every admin; otherwise Owner
+  // only. Only the Owner may give or take it.
+  "personalReports",
 ];
 export const DEFAULT_PERMISSIONS = Object.freeze(
   // Owner order 2026-12-21: a new team admin starts with NO
@@ -281,7 +286,7 @@ export function sanitizePermissions(input, actor, current) {
     // if the non-owner manager personally holds one.
     for (const k of ["unblockUsers", "deleteUsers", "emailChange",
       "submitDevelopment", "memberSurvey", "chatDeleteAll",
-      "pollDelete", "chatBroadcast"]) {
+      "pollDelete", "chatBroadcast", "personalReports"]) {
       out[k] = current
         ? Boolean(effectivePermissions(current)[k]) : false;
     }

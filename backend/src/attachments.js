@@ -45,6 +45,7 @@ export const ATTACH_FEATURE_KEYS = {
   voiceroom: "chat-files-voiceroom",
   adminteam: "chat-files-adminteam",
   polls: "public-chat-polls",
+  personal: "chat-files-personal",
 };
 export const ATTACH_MAX_BYTES = 10 * 1024 * 1024; // member, one file
 export const ATTACH_ADMIN_MAX_BYTES = 25 * 1024 * 1024;

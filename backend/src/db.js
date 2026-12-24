@@ -613,9 +613,21 @@ export const FEATURE_KEYS = [
   // and an older Admin build toggling it sets all four.
   "chat-files-public", "chat-files-voiceroom",
   "chat-files-adminteam", "public-chat-polls",
+  // Personal 1-to-1 messages (owner order 2026-12-24): new
+  // feature, Off / Coming soon for ordinary members, open for
+  // Owner/Admin-tagged members and (For testers default On)
+  // owner-made testers. Sending files there has its own
+  // control like every other chat place.
+  "personal-messages", "chat-files-personal",
+  // Voice notes there have their own control too (owner
+  // order 2026-12-24): ordinary members start text-only.
+  "chat-voice-personal",
   "community-youtube-channels", "community-whatsapp-channels",
   "join-section", "latest-videos",
-  "name-change", "better-document-reading",
+  // No separate "name-change" feature (owner order
+  // 2026-12-24): the name is one field of the bundled
+  // profile approval, like Gmail and WhatsApp.
+  "better-document-reading",
   // Live Voice Room (voiceroom.js): starts OFF (coming soon) until
   // the owner finishes the voice server setup and turns it on.
   "live-voice-room",
@@ -643,6 +655,8 @@ export const FEATURE_KEYS = [
 export const NEW_BUNDLE_FEATURE_KEYS = [
   "tool:media-player", "tool:package-installer",
   "share-open-with", "tool:bcw-phone", "tool:help-centre",
+  "personal-messages", "chat-files-personal",
+  "chat-voice-personal",
   // WhatsApp Channels list (owner order 2026-12-24): new
   // section, Off / Coming soon ordinary, tester default On.
   "community-whatsapp-channels",
@@ -650,6 +664,7 @@ export const NEW_BUNDLE_FEATURE_KEYS = [
 export const SPLIT_FEATURE_KEYS = [
   "chat-files-public", "chat-files-voiceroom",
   "chat-files-adminteam", "public-chat-polls",
+  "chat-files-personal",
 ];
 export const LEGACY_SPLIT_FEATURE_KEY = "chat-attachments";
 
@@ -685,6 +700,7 @@ export async function getFeatureStates(env) {
   // then mirrors Public-chat files for older app builds.
   if (saved && typeof saved === "object" && !Array.isArray(saved)) {
     for (const key of SPLIT_FEATURE_KEYS) {
+      if (key === "chat-files-personal") continue;
       if (saved[key] === undefined
           && saved[LEGACY_SPLIT_FEATURE_KEY] !== undefined) {
         states[key] = normalizeFeatureState(
@@ -753,6 +769,7 @@ export async function getFeatureTesterAccess(env) {
     // Split controls inherit the old combined tester toggle
     // until set separately; legacy mirrors Public-chat files.
     for (const key of SPLIT_FEATURE_KEYS) {
+      if (key === "chat-files-personal") continue;
       if (saved[key] === undefined
           && saved[LEGACY_SPLIT_FEATURE_KEY] !== undefined) {
         out[key] = saved[LEGACY_SPLIT_FEATURE_KEY] === true;
@@ -867,6 +884,26 @@ export async function linkedAdminRoleForUser(env, userId) {
   } catch { return null; }
 }
 
+/** Owner-made tester + this feature's For-testers toggle On. */
+export async function testerFeatureAllowed(env, key, userId) {
+  if (!userId) return false;
+  try {
+    const ids = await getJsonSetting(env, "update_testers", []);
+    if (!Array.isArray(ids)
+        || !ids.map(String).includes(String(userId))) return false;
+    const access = await getFeatureTesterAccess(env);
+    return access[key] === true;
+  } catch { return false; }
+}
+
+/** May this member use a feature now (On, tagged, or tester)? */
+export async function featureAllowedForUser(env, key, userId) {
+  const states = await getFeatureStates(env);
+  if (states[key] === "on") return true;
+  if (await isAdminTaggedUser(env, userId)) return true;
+  return testerFeatureAllowed(env, key, userId);
+}
+
 /** Throw a plain coming-soon error when a feature is not on.
  *  Admin-tagged members pass (testing access, see above). */
 export async function assertFeatureOn(env, key, label, userId = null) {
@@ -876,7 +913,8 @@ export async function assertFeatureOn(env, key, label, userId = null) {
     ? normalizeFeatureState(saved[key], FEATURE_DEFAULTS[key])
     : FEATURE_DEFAULTS[key];
   if (state !== "on"
-      && !(await isAdminTaggedUser(env, userId))) {
+      && !(await isAdminTaggedUser(env, userId))
+      && !(await testerFeatureAllowed(env, key, userId))) {
     throw new ApiError(403, "feature_coming_soon",
       `${label} is coming soon. It is not open yet. `
       + "یہ سہولت جلد آ رہی ہے، ابھی کھلی نہیں ہے۔");

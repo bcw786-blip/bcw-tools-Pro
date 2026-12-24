@@ -1729,10 +1729,24 @@ public final class BcwPhone {
         }
         return sb.toString();
     }
+    // Contacts rows are painted in small chunks (owner
+    // report 2026-12-24: swiping beyond the visible screen
+    // delayed both ways, unlike Recents). Painting hundreds
+    // of buttons in one layout pass made every scroll/focus
+    // move re-measure the whole list. Now the first chunk
+    // paints at once and the rest prefetch in idle chunks
+    // behind it, so rows ahead of the swipe are already
+    // there and no single pass is heavy. Order, labels,
+    // long-press select and Select all (all visible data)
+    // are unchanged. A generation counter stops a stale
+    // paint when the screen/list is replaced.
+    private static int contactsPaintGeneration;
+    private static final int CONTACTS_CHUNK = 40;
     private static void paintContacts(final MainActivity act,
-            final Ui.Screen screen, LinearLayout box,
+            final Ui.Screen screen, final LinearLayout box,
             final List<Contact> visible,
             final boolean favouritesOnly, final String query) {
+        final int generation = ++contactsPaintGeneration;
         box.removeAllViews();
         if (selectingContacts) {
             TextView line = Ui.lineText(act,
@@ -1772,53 +1786,76 @@ public final class BcwPhone {
                     + "choose Add to favourites."
                 : "No contacts to show.");
             box.addView(line, Ui.matchWrapParams(act, 10));
+            return;
         }
-        for (final Contact c : visible) {
-            String label = (c.name.isEmpty() ? "No name" : c.name)
-                + ", " + countryNumber(act, c.number)
-                + (c.starred ? ", favourite" : "");
-            if (selectingContacts) {
-                final CheckBox check = new CheckBox(act);
-                check.setText(label);
-                check.setTextSize(17);
-                check.setChecked(selectedContacts.contains(c.id));
-                check.setSoundEffectsEnabled(true);
-                check.setMinHeight(Ui.dp(act, 52));
-                box.addView(check, Ui.matchWrapParams(act, 6));
-                check.setOnCheckedChangeListener(
-                    new android.widget.CompoundButton
-                        .OnCheckedChangeListener() {
-                        public void onCheckedChanged(
-                                android.widget.CompoundButton v,
-                                boolean checked) {
-                            if (checked) selectedContacts.add(c.id);
-                            else selectedContacts.remove(c.id);
-                        }
-                    });
-            } else {
-                Button b = Ui.compactListItem(act,
-                    screen.buttonIn(box, label, 0, new Ui.Action() {
-                    public void run() {
-                        act.navShow(new Ui.Factory() {
-                            public Ui.Screen create() {
-                                return contactDetailScreen(act, c.id);
-                            }
-                        });
-                    }
-                }));
-                b.setOnLongClickListener(new View.OnLongClickListener() {
-                    public boolean onLongClick(View v) {
-                        selectingContacts = true;
-                        selectedContacts.clear();
-                        selectedContacts.add(c.id);
-                        act.replaceCurrent(
-                            contactsScreen(act, favouritesOnly, query));
-                        act.announceCurrent("Selecting contacts. "
-                            + c.name + " selected.");
-                        return true;
+        final int[] next = {0};
+        final Runnable[] chunk = new Runnable[1];
+        chunk[0] = new Runnable() {
+            public void run() {
+                if (generation != contactsPaintGeneration
+                        || !act.isCurrent(screen)) return;
+                int end = Math.min(visible.size(),
+                    next[0] + CONTACTS_CHUNK);
+                for (int i = next[0]; i < end; i++) {
+                    paintContactRow(act, screen, box, visible.get(i),
+                        favouritesOnly, query);
+                }
+                next[0] = end;
+                if (next[0] < visible.size()) {
+                    box.postDelayed(chunk[0], 16);
+                }
+            }
+        };
+        chunk[0].run();
+    }
+    private static void paintContactRow(final MainActivity act,
+            final Ui.Screen screen, LinearLayout box,
+            final Contact c, final boolean favouritesOnly,
+            final String query) {
+        String label = (c.name.isEmpty() ? "No name" : c.name)
+            + ", " + countryNumber(act, c.number)
+            + (c.starred ? ", favourite" : "");
+        if (selectingContacts) {
+            final CheckBox check = new CheckBox(act);
+            check.setText(label);
+            check.setTextSize(17);
+            check.setChecked(selectedContacts.contains(c.id));
+            check.setSoundEffectsEnabled(true);
+            check.setMinHeight(Ui.dp(act, 52));
+            box.addView(check, Ui.matchWrapParams(act, 6));
+            check.setOnCheckedChangeListener(
+                new android.widget.CompoundButton
+                    .OnCheckedChangeListener() {
+                    public void onCheckedChanged(
+                            android.widget.CompoundButton v,
+                            boolean checked) {
+                        if (checked) selectedContacts.add(c.id);
+                        else selectedContacts.remove(c.id);
                     }
                 });
-            }
+        } else {
+            Button b = Ui.compactListItem(act,
+                screen.buttonIn(box, label, 0, new Ui.Action() {
+                public void run() {
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return contactDetailScreen(act, c.id);
+                        }
+                    });
+                }
+            }));
+            b.setOnLongClickListener(new View.OnLongClickListener() {
+                public boolean onLongClick(View v) {
+                    selectingContacts = true;
+                    selectedContacts.clear();
+                    selectedContacts.add(c.id);
+                    act.replaceCurrent(
+                        contactsScreen(act, favouritesOnly, query));
+                    act.announceCurrent("Selecting contacts. "
+                        + c.name + " selected.");
+                    return true;
+                }
+            });
         }
     }
 
@@ -5436,8 +5473,25 @@ public final class BcwPhone {
             + "option, only volume."},
         {"Chat and voice room",
             "Public Chat is for everyone, Message Admin team is "
-            + "private to the Admin team. Live Voice Room has "
-            + "microphone seats; request a mic to speak."},
+            + "private to the Admin team. Personal messages is "
+            + "private 1-to-1 chat between accepted friends "
+            + "only: tap a name in Online members or Find a "
+            + "member, open the profile and send a friend "
+            + "request; when they accept, you can message each "
+            + "other. My friends in My profile shows Friends, "
+            + "Sent and Received requests. Long press a "
+            + "personal message for Reply, Copy, Delete for "
+            + "me, Delete for everyone on your own message, or "
+            + "Report. Live Voice Room has microphone seats; "
+            + "request a mic to speak."},
+        {"Tools and categories",
+            "Home, Tools opens the tool categories. Search "
+            + "tools finds any tool by name. All tools shows "
+            + "every tool in one list. Each category button "
+            + "shows its name and how many tools it holds; "
+            + "open it and swipe through its tools, then "
+            + "double tap a tool to open it. Holding a tool "
+            + "adds or removes it from Favourite tools."},
         {"Favourite tools and Home screen shortcuts",
             "Favourite tools is on Home, just before Tools. Open "
             + "it to use your favourite tools, or Manage favourite "

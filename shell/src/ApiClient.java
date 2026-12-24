@@ -126,6 +126,10 @@ public final class ApiClient {
         prefs(ctx).edit().putBoolean(key, value).apply();
     }
 
+    public static boolean isOwner(Context ctx) {
+        return "owner".equals(pref(ctx, "bcw_admin_role"));
+    }
+
     /** Owner always has every right; team rights come from the server. */
     public static boolean can(Context ctx, String right) {
         if ("owner".equals(pref(ctx, "bcw_admin_role"))) return true;
@@ -210,6 +214,20 @@ public final class ApiClient {
             && !path.contains("/chat/public")
             && !path.matches(".*/chat/threads/.+");
     }
+    // Disk cache lives in its OWN preferences file (owner
+    // report 2026-12-24: main app opened slower than Admin).
+    // Encrypted cache copies (own profile, videos, notes,
+    // files, summaries -- up to 150 KB each) used to sit in
+    // the main bcw_native file, and Android parses that whole
+    // file on the first preference read of a cold start, so
+    // first paint waited on megabytes of cache XML. Admin's
+    // cache is only counts/settings, hence it felt instant.
+    // Now the main file stays small; cache reads parse only
+    // the cache file, and only when a cached screen asks.
+    private static SharedPreferences cachePrefs(Context ctx) {
+        return ctx.getSharedPreferences("bcw_cache_store",
+            Context.MODE_PRIVATE);
+    }
     private static String cacheKey(String path) {
         return "bcw_cache_" + Integer.toHexString(path.hashCode())
             + "_" + path.length();
@@ -285,7 +303,19 @@ public final class ApiClient {
         try {
             String raw = MEM_CACHE.get(path);
             if (raw == null && diskCacheable(path)) {
-                raw = decryptCache(pref(ctx, cacheKey(path)));
+                String stored = cachePrefs(ctx)
+                    .getString(cacheKey(path), "");
+                if (stored.isEmpty()) {
+                    // One-time move from the old main file.
+                    stored = pref(ctx, cacheKey(path));
+                    if (!stored.isEmpty()) {
+                        cachePrefs(ctx).edit()
+                            .putString(cacheKey(path), stored)
+                            .apply();
+                        putPref(ctx, cacheKey(path), "");
+                    }
+                }
+                raw = decryptCache(stored);
                 if (raw != null && !raw.isEmpty()) {
                     MEM_CACHE.put(path, raw);
                 }
@@ -302,7 +332,10 @@ public final class ApiClient {
             if (diskCacheable(path)) {
                 MEM_CACHE.put(path, raw);
                 String enc = encryptCache(raw);
-                if (!enc.isEmpty()) putPref(ctx, cacheKey(path), enc);
+                if (!enc.isEmpty()) {
+                    cachePrefs(ctx).edit()
+                        .putString(cacheKey(path), enc).apply();
+                }
             }
             else if (memCacheable(path)) MEM_CACHE.put(path, raw);
         } catch (Exception ignored) {}
@@ -310,12 +343,21 @@ public final class ApiClient {
     public static void clearCache(Context ctx) {
         MEM_CACHE.clear();
         try {
+            cachePrefs(ctx).edit().clear().apply();
             SharedPreferences.Editor e = prefs(ctx).edit();
             for (String key : prefs(ctx).getAll().keySet()) {
                 if (key.startsWith("bcw_cache_")) e.remove(key);
             }
             e.apply();
         } catch (Exception ignored) {}
+    }
+    /** Drop one disk-cached copy (write invalidation). */
+    static void dropCached(Context ctx, String path) {
+        MEM_CACHE.remove(path);
+        try {
+            cachePrefs(ctx).edit().remove(cacheKey(path)).apply();
+        } catch (Exception ignored) {}
+        putPref(ctx, cacheKey(path), "");
     }
 
     /** Async call on a background thread; callback on the UI thread. */
@@ -367,12 +409,8 @@ public final class ApiClient {
                         // The disk copies go too, or the next
                         // cold start would paint the old
                         // counts/settings first.
-                        MEM_CACHE.remove("/api/admin/stats");
-                        MEM_CACHE.remove("/api/admin/settings");
-                        putPref(act, cacheKey("/api/admin/stats"),
-                            "");
-                        putPref(act,
-                            cacheKey("/api/admin/settings"), "");
+                        dropCached(act, "/api/admin/stats");
+                        dropCached(act, "/api/admin/settings");
                         MEM_CACHE.remove(
                             "/api/admin/profile-approvals");
                         MEM_CACHE.remove(
@@ -525,6 +563,18 @@ public final class ApiClient {
             || path.equals("/api/chat/admin-thread")
             || path.equals("/api/chat/public/polls")
             || path.equals("/api/admin/chat/public/polls")
+            // Poll CREATE is the singular path; it was missing,
+            // so a poll had no client id / outbox and a slow
+            // retry could post it twice (audit 2026-12-24).
+            || path.equals("/api/chat/public/poll")
+            || path.equals("/api/admin/chat/public/poll")
+            || path.matches("/api/chat/public/[^/]+/report")
+            // Personal 1-to-1 text/report (voice/attach are
+            // covered by the /voice and /attach endings below):
+            // offline pending + server dedupe, same as chats.
+            || path.matches(
+                "/api/personal/conversations/[^/]+/messages")
+            || path.matches("/api/personal/messages/[^/]+/report")
             || path.equals("/api/admin/chat/feed/send")
             || path.equals("/api/admin/chat/public/send")
             || path.equals("/api/voice-room/chat")
