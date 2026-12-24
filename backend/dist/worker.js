@@ -908,6 +908,7 @@ __export(db_exports, {
   ensureUsersEmailVerifiedColumn: () => ensureUsersEmailVerifiedColumn,
   ensureUsersGenderColumn: () => ensureUsersGenderColumn,
   ensureUsersProfileColumns: () => ensureUsersProfileColumns,
+  featureAllowedForUser: () => featureAllowedForUser,
   first: () => first,
   getBoolSetting: () => getBoolSetting,
   getCommunityModes: () => getCommunityModes,
@@ -936,6 +937,7 @@ __export(db_exports, {
   setFeatureTesterAccess: () => setFeatureTesterAccess,
   setSetting: () => setSetting,
   stringifyProfileFields: () => stringifyProfileFields,
+  testerFeatureAllowed: () => testerFeatureAllowed,
   userSearchFields: () => userSearchFields
 });
 function db(env) {
@@ -1393,6 +1395,7 @@ async function getFeatureStates(env) {
   }
   if (saved && typeof saved === "object" && !Array.isArray(saved)) {
     for (const key of SPLIT_FEATURE_KEYS) {
+      if (key === "chat-files-personal") continue;
       if (saved[key] === void 0 && saved[LEGACY_SPLIT_FEATURE_KEY] !== void 0) {
         states[key] = normalizeFeatureState(
           saved[LEGACY_SPLIT_FEATURE_KEY],
@@ -1433,6 +1436,7 @@ async function getFeatureTesterAccess(env) {
       if (saved[key] !== void 0) out2[key] = saved[key] === true;
     }
     for (const key of SPLIT_FEATURE_KEYS) {
+      if (key === "chat-files-personal") continue;
       if (saved[key] === void 0 && saved[LEGACY_SPLIT_FEATURE_KEY] !== void 0) {
         out2[key] = saved[LEGACY_SPLIT_FEATURE_KEY] === true;
       }
@@ -1542,10 +1546,27 @@ async function linkedAdminRoleForUser(env, userId) {
     return null;
   }
 }
+async function testerFeatureAllowed(env, key, userId) {
+  if (!userId) return false;
+  try {
+    const ids = await getJsonSetting(env, "update_testers", []);
+    if (!Array.isArray(ids) || !ids.map(String).includes(String(userId))) return false;
+    const access = await getFeatureTesterAccess(env);
+    return access[key] === true;
+  } catch {
+    return false;
+  }
+}
+async function featureAllowedForUser(env, key, userId) {
+  const states = await getFeatureStates(env);
+  if (states[key] === "on") return true;
+  if (await isAdminTaggedUser(env, userId)) return true;
+  return testerFeatureAllowed(env, key, userId);
+}
 async function assertFeatureOn(env, key, label, userId = null) {
   const saved = await getJsonSetting(env, "feature_states", {});
   const state = saved && saved[key] !== void 0 ? normalizeFeatureState(saved[key], FEATURE_DEFAULTS[key]) : FEATURE_DEFAULTS[key];
-  if (state !== "on" && !await isAdminTaggedUser(env, userId)) {
+  if (state !== "on" && !await isAdminTaggedUser(env, userId) && !await testerFeatureAllowed(env, key, userId)) {
     throw new ApiError(
       403,
       "feature_coming_soon",
@@ -1711,11 +1732,23 @@ var init_db = __esm({
       "chat-files-voiceroom",
       "chat-files-adminteam",
       "public-chat-polls",
+      // Personal 1-to-1 messages (owner order 2026-12-24): new
+      // feature, Off / Coming soon for ordinary members, open for
+      // Owner/Admin-tagged members and (For testers default On)
+      // owner-made testers. Sending files there has its own
+      // control like every other chat place.
+      "personal-messages",
+      "chat-files-personal",
+      // Voice notes there have their own control too (owner
+      // order 2026-12-24): ordinary members start text-only.
+      "chat-voice-personal",
       "community-youtube-channels",
       "community-whatsapp-channels",
       "join-section",
       "latest-videos",
-      "name-change",
+      // No separate "name-change" feature (owner order
+      // 2026-12-24): the name is one field of the bundled
+      // profile approval, like Gmail and WhatsApp.
       "better-document-reading",
       // Live Voice Room (voiceroom.js): starts OFF (coming soon) until
       // the owner finishes the voice server setup and turns it on.
@@ -1749,6 +1782,9 @@ var init_db = __esm({
       "share-open-with",
       "tool:bcw-phone",
       "tool:help-centre",
+      "personal-messages",
+      "chat-files-personal",
+      "chat-voice-personal",
       // WhatsApp Channels list (owner order 2026-12-24): new
       // section, Off / Coming soon ordinary, tester default On.
       "community-whatsapp-channels"
@@ -1757,7 +1793,8 @@ var init_db = __esm({
       "chat-files-public",
       "chat-files-voiceroom",
       "chat-files-adminteam",
-      "public-chat-polls"
+      "public-chat-polls",
+      "chat-files-personal"
     ];
     LEGACY_SPLIT_FEATURE_KEY = "chat-attachments";
     FEATURE_DEFAULTS = Object.fromEntries(
@@ -2105,6 +2142,7 @@ var init_email = __esm({
 // src/push.js
 var push_exports = {};
 __export(push_exports, {
+  DELETION_PUSH_MIN_VERSION: () => DELETION_PUSH_MIN_VERSION,
   PUSH_APPS: () => PUSH_APPS,
   PUSH_BATCH_SIZE: () => PUSH_BATCH_SIZE,
   PUSH_MAX_RECIPIENTS: () => PUSH_MAX_RECIPIENTS,
@@ -2113,6 +2151,7 @@ __export(push_exports, {
   _resetFcmTokenCacheForTests: () => _resetFcmTokenCacheForTests,
   adminHasPushPermission: () => adminHasPushPermission,
   adminTokenRows: () => adminTokenRows,
+  allApprovedUserTokenRows: () => allApprovedUserTokenRows,
   broadcastTokenRows: () => broadcastTokenRows,
   buildServiceAccountJwt: () => buildServiceAccountJwt,
   cleanPushToken: () => cleanPushToken,
@@ -2126,8 +2165,15 @@ __export(push_exports, {
   notifyAdminReplyToUser: () => notifyAdminReplyToUser,
   notifyAdminThreadFromUser: () => notifyAdminThreadFromUser,
   notifyAppUpdate: () => notifyAppUpdate,
+  notifyDeletedAdminThread: () => notifyDeletedAdminThread,
+  notifyDeletedAllAdminThreads: () => notifyDeletedAllAdminThreads,
+  notifyDeletedOfficial: () => notifyDeletedOfficial,
+  notifyDeletedPersonal: () => notifyDeletedPersonal,
+  notifyDeletedPublicChat: () => notifyDeletedPublicChat,
+  notifyFriendEvent: () => notifyFriendEvent,
   notifyMessageReport: () => notifyMessageReport,
   notifyOwnerSecurity: () => notifyOwnerSecurity,
+  notifyPersonalMessage: () => notifyPersonalMessage,
   notifyPollEvent: () => notifyPollEvent,
   notifyPublicChat: () => notifyPublicChat,
   notifyTestUpdateToUser: () => notifyTestUpdateToUser,
@@ -2143,7 +2189,8 @@ __export(push_exports, {
   sendPushToTokens: () => sendPushToTokens,
   setPushPreferences: () => setPushPreferences,
   unregisterPushToken: () => unregisterPushToken,
-  userTokenRows: () => userTokenRows
+  userTokenRows: () => userTokenRows,
+  versionAtLeast: () => versionAtLeast
 });
 async function ensurePushTables(env) {
   if (pushTablesReady) return;
@@ -2174,6 +2221,7 @@ async function ensurePushTables(env) {
     poll_created INTEGER NOT NULL DEFAULT 1,
     poll_vote INTEGER NOT NULL DEFAULT 1,
     poll_ended INTEGER NOT NULL DEFAULT 1,
+    personal_messages INTEGER NOT NULL DEFAULT 1,
     updated_at TEXT NOT NULL,
     PRIMARY KEY (owner_type, owner_id, app)
   )`);
@@ -2187,6 +2235,10 @@ async function ensurePushTables(env) {
       await run(env, "UPDATE push_preferences SET " + col + " = polls");
     } catch {
     }
+  }
+  try {
+    await run(env, "ALTER TABLE push_preferences ADD COLUMN personal_messages INTEGER NOT NULL DEFAULT 1");
+  } catch {
   }
   pushTablesReady = true;
 }
@@ -2281,7 +2333,7 @@ async function getPushPreferences(env, ownerType, ownerId, app) {
   const out2 = defaultPushPreferences();
   if (row) {
     for (const key of PUSH_PREFERENCE_KEYS) {
-      out2[key] = Boolean(row[PREF_COLUMNS[key]]);
+      out2[key] = row[PREF_COLUMNS[key]] === void 0 ? true : Boolean(row[PREF_COLUMNS[key]]);
     }
     out2.polls = out2.pollCreated && out2.pollVote && out2.pollEnded;
   }
@@ -2312,8 +2364,8 @@ async function setPushPreferences(env, ownerType, ownerId, app, input) {
     `INSERT INTO push_preferences
        (owner_type, owner_id, app, public_chat, admin_thread,
         admin_alerts, approvals, updates, polls, poll_created,
-        poll_vote, poll_ended, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        poll_vote, poll_ended, personal_messages, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(owner_type, owner_id, app) DO UPDATE SET
        public_chat = excluded.public_chat,
        admin_thread = excluded.admin_thread,
@@ -2324,6 +2376,7 @@ async function setPushPreferences(env, ownerType, ownerId, app, input) {
        poll_created = excluded.poll_created,
        poll_vote = excluded.poll_vote,
        poll_ended = excluded.poll_ended,
+       personal_messages = excluded.personal_messages,
        updated_at = excluded.updated_at`,
     ownerType,
     ownerId,
@@ -2337,6 +2390,7 @@ async function setPushPreferences(env, ownerType, ownerId, app, input) {
     current.pollCreated ? 1 : 0,
     current.pollVote ? 1 : 0,
     current.pollEnded ? 1 : 0,
+    current.personalMessages ? 1 : 0,
     nowIso()
   );
   return current;
@@ -2506,6 +2560,11 @@ function pushDataPayload(input = {}) {
     version: input.version,
     pollId: input.pollId,
     pollEvent: input.pollEvent,
+    action: input.action,
+    scope: input.scope,
+    broadcastId: input.broadcastId,
+    conversationId: input.conversationId,
+    clearAll: input.clearAll,
     app: input.app
   };
   for (const [key, value] of Object.entries(fields)) {
@@ -2635,7 +2694,7 @@ async function publicChatTokenRows(env, excludeUserId = null) {
   await ensurePushTables(env);
   return all(
     env,
-    `SELECT t.id, t.token FROM push_tokens t
+    `SELECT t.id, t.token, t.app_version FROM push_tokens t
       JOIN users u ON u.id = t.owner_id AND u.status = 'approved'
       LEFT JOIN push_preferences p
         ON p.owner_type = 'user' AND p.owner_id = t.owner_id
@@ -2652,7 +2711,7 @@ async function userTokenRows(env, userId, prefKey) {
   await ensurePushTables(env);
   return all(
     env,
-    `SELECT t.id, t.token FROM push_tokens t
+    `SELECT t.id, t.token, t.app_version FROM push_tokens t
       LEFT JOIN push_preferences p
         ON p.owner_type = 'user' AND p.owner_id = t.owner_id
         AND p.app = 'public'
@@ -2707,7 +2766,7 @@ async function broadcastTokenRows(env, app) {
   await ensurePushTables(env);
   return all(
     env,
-    `SELECT t.id, t.token FROM push_tokens t
+    `SELECT t.id, t.token, t.app_version FROM push_tokens t
       LEFT JOIN push_preferences p
         ON p.owner_type = t.owner_type AND p.owner_id = t.owner_id
         AND p.app = t.app
@@ -2815,8 +2874,12 @@ async function notifyAdminReplyToUser(env, { userId, adminRole, text, voice = fa
     app: "public"
   }, opts);
 }
-async function notifyMessageReport(env, { reporter, authorName, reason, voice = false }, opts = {}) {
-  const rows = await adminTokenRows(env, "reportsModeration", "adminAlerts");
+async function notifyMessageReport(env, { reporter, authorName, reason, voice = false, personal = false }, opts = {}) {
+  const rows = await adminTokenRows(
+    env,
+    personal ? "personalReports" : "reportsModeration",
+    "adminAlerts"
+  );
   const message = `Report by ${reporter.name || "Member"} about ${authorName || "Member"}: ` + (shortMessage(reason) || (voice ? "Voice note attached" : ""));
   return sendPushToTokens(env, rows, {
     kind: "message_report",
@@ -2864,7 +2927,7 @@ async function notifyOwnerSecurity(env, { title, message, target }, opts = {}) {
   await ensurePushTables(env);
   const rows = await all(
     env,
-    `SELECT t.id, t.token FROM push_tokens t
+    `SELECT t.id, t.token, t.app_version FROM push_tokens t
        JOIN admins a ON a.id = t.owner_id
        LEFT JOIN push_preferences p
          ON p.owner_type = 'admin' AND p.owner_id = t.owner_id
@@ -2919,7 +2982,7 @@ async function notifyTestUpdateToUser(env, { userId, version = "" }, opts = {}) 
   await ensurePushTables(env);
   const rows = await all(
     env,
-    `SELECT t.id, t.token FROM push_tokens t
+    `SELECT t.id, t.token, t.app_version FROM push_tokens t
       LEFT JOIN push_preferences p
         ON p.owner_type = t.owner_type AND p.owner_id = t.owner_id
         AND p.app = t.app
@@ -2939,7 +3002,233 @@ async function notifyTestUpdateToUser(env, { userId, version = "" }, opts = {}) 
     app: "public"
   }, { ttl: "604800s", collapseKey: "bcw-app-update", ...opts });
 }
-var PUSH_APPS, PUSH_PREFERENCE_KEYS, PREF_COLUMNS, PUSH_MAX_TOKENS_PER_ACCOUNT, PUSH_MAX_RECIPIENTS, PUSH_BATCH_SIZE, pushTablesReady, oauthCache, PUSH_PERMISSION_DEFAULTS, PUSH_PERMISSION_PARENTS;
+function versionAtLeast(value, minimum) {
+  const parse = (v) => String(v || "").trim().split(".").map((n) => Number.parseInt(n, 10));
+  const a = parse(value), b = parse(minimum);
+  if (a.length < 2 || a.some((n) => !Number.isFinite(n))) return false;
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const x = a[i] || 0, y = b[i] || 0;
+    if (x !== y) return x > y;
+  }
+  return true;
+}
+function deletionCapable(rows, app) {
+  return (rows || []).filter((r) => versionAtLeast(
+    r.app_version,
+    DELETION_PUSH_MIN_VERSION[app]
+  ));
+}
+async function allApprovedUserTokenRows(env) {
+  await ensurePushTables(env);
+  return all(
+    env,
+    `SELECT t.id, t.token, t.app_version FROM push_tokens t
+      JOIN users u ON u.id = t.owner_id AND u.status = 'approved'
+      WHERE t.owner_type = 'user' AND t.app = 'public'
+      LIMIT ?`,
+    PUSH_MAX_RECIPIENTS
+  );
+}
+async function userTokensAnyPref(env, userId) {
+  await ensurePushTables(env);
+  return all(
+    env,
+    `SELECT id, token, app_version FROM push_tokens
+      WHERE owner_type = 'user' AND owner_id = ? AND app = 'public'
+      LIMIT ?`,
+    userId,
+    PUSH_MAX_RECIPIENTS
+  );
+}
+async function adminTokensAnyPref(env, permissionKey) {
+  await ensurePushTables(env);
+  const rows = await all(
+    env,
+    `SELECT t.id, t.token, t.app_version, a.role, a.status,
+       a.permissions FROM push_tokens t
+       JOIN admins a ON a.id = t.owner_id
+      WHERE t.owner_type = 'admin' AND t.app = 'admin'
+        AND a.status = 'active' LIMIT ?`,
+    PUSH_MAX_RECIPIENTS
+  );
+  return rows.filter((r) => adminHasPushPermission(r, permissionKey));
+}
+function deletionPayload(scope, extra = {}) {
+  return {
+    kind: "message_deleted",
+    action: "delete_notification",
+    scope,
+    group: extra.group || scope,
+    target: extra.target || "home",
+    // No name/message/title text: nothing deleted is repeated.
+    messageId: extra.messageId || "",
+    broadcastId: extra.broadcastId || "",
+    conversationId: extra.conversationId || "",
+    clearAll: extra.clearAll ? "1" : "",
+    createdAt: nowIso(),
+    app: extra.app || "public"
+  };
+}
+async function notifyDeletedPublicChat(env, { messageId = "", clearAll = false } = {}, opts = {}) {
+  const rows = deletionCapable(
+    await allApprovedUserTokenRows(env),
+    "public"
+  );
+  return sendPushToTokens(env, rows, deletionPayload("public_chat", {
+    messageId,
+    clearAll,
+    group: "public-chat",
+    target: "public-chat"
+  }), { ...DELETION_OPTS, ...opts });
+}
+async function notifyDeletedOfficial(env, { copies = [], broadcastId = "" } = {}, opts = {}) {
+  const results = [];
+  for (const copy of copies) {
+    const rows = deletionCapable(
+      await userTokensAnyPref(env, copy.userId),
+      "public"
+    );
+    results.push(await sendPushToTokens(
+      env,
+      rows,
+      deletionPayload("admin_thread", {
+        messageId: copy.messageId,
+        broadcastId,
+        group: "admin-team",
+        target: "admin-thread"
+      }),
+      { ...DELETION_OPTS, ...opts }
+    ));
+  }
+  return results;
+}
+async function notifyDeletedAdminThread(env, { userId, messageId = "", clearAll = false } = {}, opts = {}) {
+  const payload = deletionPayload("admin_thread", {
+    messageId,
+    clearAll,
+    group: "admin-team",
+    target: "admin-thread",
+    conversationId: userId
+  });
+  const userRows = deletionCapable(
+    await userTokensAnyPref(env, userId),
+    "public"
+  );
+  const adminRows = deletionCapable(
+    await adminTokensAnyPref(env, "chatReply"),
+    "admin"
+  );
+  const adminPayload = {
+    ...payload,
+    app: "admin",
+    target: `admin-chat:${userId}`
+  };
+  return Promise.all([
+    sendPushToTokens(
+      env,
+      userRows,
+      payload,
+      { ...DELETION_OPTS, ...opts }
+    ),
+    sendPushToTokens(
+      env,
+      adminRows,
+      adminPayload,
+      { ...DELETION_OPTS, ...opts }
+    )
+  ]);
+}
+async function notifyDeletedAllAdminThreads(env, opts = {}) {
+  const payload = deletionPayload("admin_thread", {
+    clearAll: true,
+    group: "admin-team",
+    target: "admin-thread"
+  });
+  const userRows = deletionCapable(
+    await allApprovedUserTokenRows(env),
+    "public"
+  );
+  const adminRows = deletionCapable(
+    await adminTokensAnyPref(env, "chatReply"),
+    "admin"
+  );
+  return Promise.all([
+    sendPushToTokens(
+      env,
+      userRows,
+      payload,
+      { ...DELETION_OPTS, ...opts }
+    ),
+    sendPushToTokens(
+      env,
+      adminRows,
+      { ...payload, app: "admin" },
+      { ...DELETION_OPTS, ...opts }
+    )
+  ]);
+}
+async function notifyPersonalMessage(env, {
+  sender,
+  recipientId,
+  text,
+  voice = false,
+  messageId,
+  conversationId
+}, opts = {}) {
+  const rows = deletionCapable(
+    await userTokenRows(env, recipientId, "personalMessages"),
+    "public"
+  );
+  return sendPushToTokens(env, rows, {
+    kind: "personal_message",
+    group: `personal:${conversationId}`,
+    target: `personal:${conversationId}`,
+    name: sender.name || "Member",
+    message: voice ? "Voice note" : shortMessage(text),
+    title: "Personal messages",
+    messageId,
+    senderId: sender.id,
+    conversationId,
+    createdAt: nowIso(),
+    app: "public"
+  }, opts);
+}
+async function notifyFriendEvent(env, { sender, recipientId, accepted = false }, opts = {}) {
+  const rows = deletionCapable(
+    await userTokenRows(env, recipientId, "personalMessages"),
+    "public"
+  );
+  return sendPushToTokens(env, rows, {
+    kind: accepted ? "friend_accepted" : "friend_request",
+    group: "personal-friends",
+    target: "personal-friends",
+    name: sender.name || "Member",
+    message: accepted ? `${sender.name || "A member"} accepted your friend request. You can message each other now.` : `${sender.name || "A member"} sent you a friend request.`,
+    title: "Personal messages",
+    senderId: sender.id,
+    conversationId: sender.id,
+    createdAt: nowIso(),
+    app: "public"
+  }, opts);
+}
+async function notifyDeletedPersonal(env, { recipientId, messageId, conversationId }, opts = {}) {
+  const rows = deletionCapable(
+    await userTokensAnyPref(env, recipientId),
+    "public"
+  );
+  return sendPushToTokens(
+    env,
+    rows,
+    deletionPayload("personal", {
+      messageId,
+      conversationId,
+      group: `personal:${conversationId}`,
+      target: `personal:${conversationId}`
+    }),
+    { ...DELETION_OPTS, ...opts }
+  );
+}
+var PUSH_APPS, PUSH_PREFERENCE_KEYS, PREF_COLUMNS, PUSH_MAX_TOKENS_PER_ACCOUNT, PUSH_MAX_RECIPIENTS, PUSH_BATCH_SIZE, pushTablesReady, oauthCache, PUSH_PERMISSION_DEFAULTS, PUSH_PERMISSION_PARENTS, DELETION_PUSH_MIN_VERSION, DELETION_OPTS;
 var init_push = __esm({
   "src/push.js"() {
     init_db();
@@ -2955,7 +3244,8 @@ var init_push = __esm({
       "polls",
       "pollCreated",
       "pollVote",
-      "pollEnded"
+      "pollEnded",
+      "personalMessages"
     ];
     PREF_COLUMNS = {
       publicChat: "public_chat",
@@ -2966,7 +3256,8 @@ var init_push = __esm({
       polls: "polls",
       pollCreated: "poll_created",
       pollVote: "poll_vote",
-      pollEnded: "poll_ended"
+      pollEnded: "poll_ended",
+      personalMessages: "personal_messages"
     };
     PUSH_MAX_TOKENS_PER_ACCOUNT = 10;
     PUSH_MAX_RECIPIENTS = 5e3;
@@ -2992,6 +3283,11 @@ var init_push = __esm({
       chatReply: ["chatModeration"],
       reportsModeration: ["chatModeration", "voiceRoomModeration"]
     };
+    DELETION_PUSH_MIN_VERSION = {
+      public: "2.11.7",
+      admin: "2.10.12"
+    };
+    DELETION_OPTS = { ttl: "604800s" };
   }
 });
 
@@ -3075,6 +3371,26 @@ var CHANGELOG, INSTALLED_SEQ, FEATURE_NOTE_NAMES;
 var init_changelog = __esm({
   "src/changelog.js"() {
     CHANGELOG = [
+      {
+        version: "2.10.12",
+        versionCode: 73,
+        seq: 78,
+        date: "24 Dec 2026",
+        changes: "Admin team messages title and the Attach button no longer clip. Long press any member's message in Admin team messages or in a member thread to delete that one message, with the moderation right; an official message is deleted for everyone only with the Send to all users right, and the Owner has every delete right. In the public app, deleting a message or clearing a chat removes it only on that member's own phone; deleting for everyone is only in BCW Admin, with the right. Voice recording is safe on a long note now: while a locked (tap) recording runs, the screen does not turn off by itself, and if you turn the screen off by hand the microphone keeps recording your voice instead of silence. This works in every chat and in the Voice Recorder tool; press-and-hold recording is unchanged. Cancel recording is now on the left of Send: swipe back once from Send to reach it. Your sent voice message appears in the chat at once and can be played straight away, and the Send button is free immediately, even while the message is still sending. A message retried on a slow connection can no longer arrive twice. BCW Phone Contacts now scroll smoothly past the first screen and back, like Recents. The app opens faster, straight to Home. Tools and its categories are one short swipe each, with the total number of tools in the label; descriptions are in Help Centre. Home is a little more compact and colours are clearer for sighted users too. No sound has changed: every BCW sound stays exactly as it was.",
+        changesUr: "Admin team messages \u06A9\u0627 \u0639\u0646\u0648\u0627\u0646 \u0627\u0648\u0631 Attach \u0628\u0679\u0646 \u0627\u0628 \u0646\u06C1\u06CC\u06BA \u06A9\u0679\u062A\u06D2\u06D4 Admin team messages \u06CC\u0627 \u06A9\u0633\u06CC \u0645\u0645\u0628\u0631 \u06A9\u06CC \u06AF\u0641\u062A\u06AF\u0648 \u0645\u06CC\u06BA \u0627\u0633 \u06A9\u06D2 \u067E\u06CC\u063A\u0627\u0645 \u06A9\u0648 \u062F\u0628\u0627 \u06A9\u0631 \u0631\u06A9\u06BE\u06CC\u06BA \u062A\u0648 \u0648\u06C1 \u0627\u06CC\u06A9 \u067E\u06CC\u063A\u0627\u0645 \u062D\u0630\u0641 \u06C1\u0648 \u0633\u06A9\u062A\u0627 \u06C1\u06D2\u060C \u0646\u06AF\u0631\u0627\u0646\u06CC \u06A9\u06D2 \u062D\u0642 \u06A9\u06D2 \u0633\u0627\u062A\u06BE\u061B official \u067E\u06CC\u063A\u0627\u0645 \u0633\u0628 \u06A9\u06D2 \u0644\u06CC\u06D2 \u0635\u0631\u0641 Send to all users \u062D\u0642 \u0648\u0627\u0644\u0627 \u062D\u0630\u0641 \u06A9\u0631 \u0633\u06A9\u062A\u0627 \u06C1\u06D2\u060C \u0627\u0648\u0631 Owner \u06A9\u06D2 \u067E\u0627\u0633 \u062A\u0645\u0627\u0645 \u062D\u0630\u0641 \u06A9\u06D2 \u062D\u0642\u0648\u0642 \u06C1\u06CC\u06BA\u06D4 \u0639\u0648\u0627\u0645\u06CC \u0627\u06CC\u067E \u0645\u06CC\u06BA \u067E\u06CC\u063A\u0627\u0645 \u062D\u0630\u0641 \u06A9\u0631\u0646\u0627 \u06CC\u0627 \u0686\u06CC\u0679 \u0635\u0627\u0641 \u06A9\u0631\u0646\u0627 \u0635\u0631\u0641 \u0627\u0633\u06CC \u0645\u0645\u0628\u0631 \u06A9\u06D2 \u0641\u0648\u0646 \u0633\u06D2 \u06C1\u0679\u0627\u062A\u0627 \u06C1\u06D2\u061B \u0633\u0628 \u06A9\u06D2 \u0644\u06CC\u06D2 \u062D\u0630\u0641 \u0635\u0631\u0641 BCW Admin \u0645\u06CC\u06BA \u06C1\u06D2\u060C \u062D\u0642 \u06A9\u06D2 \u0633\u0627\u062A\u06BE\u06D4 \u0644\u0645\u0628\u06CC \u0648\u0627\u0626\u0633 \u0631\u06CC\u06A9\u0627\u0631\u0688\u0646\u06AF \u0627\u0628 \u0645\u062D\u0641\u0648\u0638 \u06C1\u06D2: \u0628\u0646\u062F (\u0679\u06CC\u067E) \u0631\u06CC\u06A9\u0627\u0631\u0688\u0646\u06AF \u06A9\u06D2 \u062F\u0648\u0631\u0627\u0646 \u0627\u0633\u06A9\u0631\u06CC\u0646 \u062E\u0648\u062F \u0628\u0646\u062F \u0646\u06C1\u06CC\u06BA \u06C1\u0648\u062A\u06CC\u060C \u0627\u0648\u0631 \u0627\u06AF\u0631 \u0622\u067E \u062E\u0648\u062F \u0627\u0633\u06A9\u0631\u06CC\u0646 \u0628\u0646\u062F \u06A9\u0631 \u062F\u06CC\u06BA \u062A\u0648 \u0645\u0627\u0626\u06CC\u06A9 \u062E\u0627\u0645\u0648\u0634\u06CC \u06A9\u06D2 \u0628\u062C\u0627\u0626\u06D2 \u0622\u067E \u06A9\u06CC \u0622\u0648\u0627\u0632 \u0631\u06CC\u06A9\u0627\u0631\u0688 \u06A9\u0631\u062A\u0627 \u0631\u06C1\u062A\u0627 \u06C1\u06D2\u06D4 \u06CC\u06C1 \u06C1\u0631 \u0686\u06CC\u0679 \u0627\u0648\u0631 Voice Recorder \u0679\u0648\u0644 \u0645\u06CC\u06BA \u06C1\u06D2\u061B \u062F\u0628\u0627 \u06A9\u0631 \u0631\u06A9\u06BE\u0646\u06D2 \u0648\u0627\u0644\u06CC \u0631\u06CC\u06A9\u0627\u0631\u0688\u0646\u06AF \u0648\u06CC\u0633\u06CC \u06C1\u06CC \u06C1\u06D2\u06D4 Cancel recording \u0627\u0628 Send \u06A9\u06D2 \u0628\u0627\u0626\u06CC\u06BA \u0637\u0631\u0641 \u06C1\u06D2: Send \u0633\u06D2 \u0627\u06CC\u06A9 \u0633\u0648\u0627\u0626\u067E \u067E\u06CC\u0686\u06BE\u06D2 \u062C\u0627\u0626\u06CC\u06BA \u062A\u0648 \u0645\u0644\u06D2 \u06AF\u0627\u06D4 \u0628\u06BE\u06CC\u062C\u0627 \u06AF\u06CC\u0627 \u0648\u0627\u0626\u0633 \u067E\u06CC\u063A\u0627\u0645 \u0641\u0648\u0631\u0627\u064B \u0686\u06CC\u0679 \u0645\u06CC\u06BA \u0622\u062A\u0627 \u06C1\u06D2 \u0627\u0648\u0631 \u0641\u0648\u0631\u0627\u064B \u0633\u0646\u0627 \u062C\u0627 \u0633\u06A9\u062A\u0627 \u06C1\u06D2\u060C \u0627\u0648\u0631 Send \u0628\u0679\u0646 \u0641\u0648\u0631\u0627\u064B \u0622\u0632\u0627\u062F \u06C1\u0648 \u062C\u0627\u062A\u0627 \u06C1\u06D2\u060C \u0686\u0627\u06C1\u06D2 \u067E\u06CC\u063A\u0627\u0645 \u0627\u0628\u06BE\u06CC \u062C\u0627 \u06C1\u06CC \u0631\u06C1\u0627 \u06C1\u0648\u06D4 \u0633\u0633\u062A \u0627\u0646\u0679\u0631\u0646\u06CC\u0679 \u067E\u0631 \u062F\u0648\u0628\u0627\u0631\u06C1 \u06A9\u0648\u0634\u0634 \u0633\u06D2 \u067E\u06CC\u063A\u0627\u0645 \u062F\u0648 \u0628\u0627\u0631 \u0646\u06C1\u06CC\u06BA \u0622\u0626\u06D2 \u06AF\u0627\u06D4 BCW Phone \u06A9\u06D2 Contacts \u0627\u0628 \u067E\u06C1\u0644\u06CC \u0627\u0633\u06A9\u0631\u06CC\u0646 \u0633\u06D2 \u0622\u06AF\u06D2 \u0627\u0648\u0631 \u0648\u0627\u067E\u0633 Recents \u06A9\u06CC \u0637\u0631\u062D \u0622\u0633\u0627\u0646\u06CC \u0633\u06D2 \u0686\u0644\u062A\u06D2 \u06C1\u06CC\u06BA\u06D4 \u0627\u06CC\u067E \u062A\u06CC\u0632 \u06A9\u06BE\u0644\u062A\u06CC \u06C1\u06D2\u060C \u0633\u06CC\u062F\u06BE\u0627 Home \u067E\u0631\u06D4 Tools \u0627\u0648\u0631 \u0627\u0633 \u06A9\u06CC \u06A9\u06CC\u0679\u06CC\u06AF\u0631\u06CC\u0632 \u0627\u06CC\u06A9 \u0627\u06CC\u06A9 \u0645\u062E\u062A\u0635\u0631 \u0633\u0648\u0627\u0626\u067E \u06C1\u06CC\u06BA\u060C \u06A9\u0644 \u0679\u0648\u0644\u0632 \u06A9\u06CC \u062A\u0639\u062F\u0627\u062F \u0644\u06CC\u0628\u0644 \u0645\u06CC\u06BA \u06C1\u06D2\u061B \u062A\u0641\u0635\u06CC\u0644 Help Centre \u0645\u06CC\u06BA \u06C1\u06D2\u06D4 Home \u06A9\u0686\u06BE \u0645\u062E\u062A\u0635\u0631 \u0627\u0648\u0631 \u0631\u0646\u06AF \u062F\u06CC\u06A9\u06BE\u0646\u06D2 \u0648\u0627\u0644\u0648\u06BA \u06A9\u06D2 \u0644\u06CC\u06D2 \u0628\u06BE\u06CC \u0648\u0627\u0636\u062D \u06C1\u06CC\u06BA\u06D4 \u06A9\u0648\u0626\u06CC \u0622\u0648\u0627\u0632 \u0646\u06C1\u06CC\u06BA \u0628\u062F\u0644\u06CC: \u06C1\u0631 BCW \u0622\u0648\u0627\u0632 \u0628\u0627\u0644\u06A9\u0644 \u0648\u06CC\u0633\u06CC \u06C1\u06CC \u06C1\u06D2\u06D4",
+        testerChanges: "Admin team messages title and the Attach button no longer clip. Long press any member's message in Admin team messages or in a member thread to delete that one message, with the moderation right; an official message is deleted for everyone only with the Send to all users right, and the Owner has every delete right. In the public app, deleting a message or clearing a chat removes it only on that member's own phone; deleting for everyone is only in BCW Admin, with the right. Voice recording is safe on a long note now: while a locked (tap) recording runs, the screen does not turn off by itself, and if you turn the screen off by hand the microphone keeps recording your voice instead of silence. This works in every chat and in the Voice Recorder tool; press-and-hold recording is unchanged. Cancel recording is now on the left of Send: swipe back once from Send to reach it. Your sent voice message appears in the chat at once and can be played straight away, and the Send button is free immediately, even while the message is still sending. A message retried on a slow connection can no longer arrive twice. BCW Phone Contacts now scroll smoothly past the first screen and back, like Recents. The app opens faster, straight to Home. Tools and its categories are one short swipe each, with the total number of tools in the label; descriptions are in Help Centre. Home is a little more compact and colours are clearer for sighted users too. No sound has changed: every BCW sound stays exactly as it was. Please test: record a long locked voice note past the screen timeout and with the screen turned off by hand; check Cancel is one swipe back from Send; send a voice note on slow internet and check it plays at once, Send frees at once, and it arrives only once; scroll Contacts far down and back; delete one member message in Admin team messages and one in Public chat from Admin.",
+        testerChangesUr: "Admin team messages \u06A9\u0627 \u0639\u0646\u0648\u0627\u0646 \u0627\u0648\u0631 Attach \u0628\u0679\u0646 \u0627\u0628 \u0646\u06C1\u06CC\u06BA \u06A9\u0679\u062A\u06D2\u06D4 Admin team messages \u06CC\u0627 \u06A9\u0633\u06CC \u0645\u0645\u0628\u0631 \u06A9\u06CC \u06AF\u0641\u062A\u06AF\u0648 \u0645\u06CC\u06BA \u0627\u0633 \u06A9\u06D2 \u067E\u06CC\u063A\u0627\u0645 \u06A9\u0648 \u062F\u0628\u0627 \u06A9\u0631 \u0631\u06A9\u06BE\u06CC\u06BA \u062A\u0648 \u0648\u06C1 \u0627\u06CC\u06A9 \u067E\u06CC\u063A\u0627\u0645 \u062D\u0630\u0641 \u06C1\u0648 \u0633\u06A9\u062A\u0627 \u06C1\u06D2\u060C \u0646\u06AF\u0631\u0627\u0646\u06CC \u06A9\u06D2 \u062D\u0642 \u06A9\u06D2 \u0633\u0627\u062A\u06BE\u061B official \u067E\u06CC\u063A\u0627\u0645 \u0633\u0628 \u06A9\u06D2 \u0644\u06CC\u06D2 \u0635\u0631\u0641 Send to all users \u062D\u0642 \u0648\u0627\u0644\u0627 \u062D\u0630\u0641 \u06A9\u0631 \u0633\u06A9\u062A\u0627 \u06C1\u06D2\u060C \u0627\u0648\u0631 Owner \u06A9\u06D2 \u067E\u0627\u0633 \u062A\u0645\u0627\u0645 \u062D\u0630\u0641 \u06A9\u06D2 \u062D\u0642\u0648\u0642 \u06C1\u06CC\u06BA\u06D4 \u0639\u0648\u0627\u0645\u06CC \u0627\u06CC\u067E \u0645\u06CC\u06BA \u067E\u06CC\u063A\u0627\u0645 \u062D\u0630\u0641 \u06A9\u0631\u0646\u0627 \u06CC\u0627 \u0686\u06CC\u0679 \u0635\u0627\u0641 \u06A9\u0631\u0646\u0627 \u0635\u0631\u0641 \u0627\u0633\u06CC \u0645\u0645\u0628\u0631 \u06A9\u06D2 \u0641\u0648\u0646 \u0633\u06D2 \u06C1\u0679\u0627\u062A\u0627 \u06C1\u06D2\u061B \u0633\u0628 \u06A9\u06D2 \u0644\u06CC\u06D2 \u062D\u0630\u0641 \u0635\u0631\u0641 BCW Admin \u0645\u06CC\u06BA \u06C1\u06D2\u060C \u062D\u0642 \u06A9\u06D2 \u0633\u0627\u062A\u06BE\u06D4 \u0644\u0645\u0628\u06CC \u0648\u0627\u0626\u0633 \u0631\u06CC\u06A9\u0627\u0631\u0688\u0646\u06AF \u0627\u0628 \u0645\u062D\u0641\u0648\u0638 \u06C1\u06D2: \u0628\u0646\u062F (\u0679\u06CC\u067E) \u0631\u06CC\u06A9\u0627\u0631\u0688\u0646\u06AF \u06A9\u06D2 \u062F\u0648\u0631\u0627\u0646 \u0627\u0633\u06A9\u0631\u06CC\u0646 \u062E\u0648\u062F \u0628\u0646\u062F \u0646\u06C1\u06CC\u06BA \u06C1\u0648\u062A\u06CC\u060C \u0627\u0648\u0631 \u0627\u06AF\u0631 \u0622\u067E \u062E\u0648\u062F \u0627\u0633\u06A9\u0631\u06CC\u0646 \u0628\u0646\u062F \u06A9\u0631 \u062F\u06CC\u06BA \u062A\u0648 \u0645\u0627\u0626\u06CC\u06A9 \u062E\u0627\u0645\u0648\u0634\u06CC \u06A9\u06D2 \u0628\u062C\u0627\u0626\u06D2 \u0622\u067E \u06A9\u06CC \u0622\u0648\u0627\u0632 \u0631\u06CC\u06A9\u0627\u0631\u0688 \u06A9\u0631\u062A\u0627 \u0631\u06C1\u062A\u0627 \u06C1\u06D2\u06D4 \u06CC\u06C1 \u06C1\u0631 \u0686\u06CC\u0679 \u0627\u0648\u0631 Voice Recorder \u0679\u0648\u0644 \u0645\u06CC\u06BA \u06C1\u06D2\u061B \u062F\u0628\u0627 \u06A9\u0631 \u0631\u06A9\u06BE\u0646\u06D2 \u0648\u0627\u0644\u06CC \u0631\u06CC\u06A9\u0627\u0631\u0688\u0646\u06AF \u0648\u06CC\u0633\u06CC \u06C1\u06CC \u06C1\u06D2\u06D4 Cancel recording \u0627\u0628 Send \u06A9\u06D2 \u0628\u0627\u0626\u06CC\u06BA \u0637\u0631\u0641 \u06C1\u06D2: Send \u0633\u06D2 \u0627\u06CC\u06A9 \u0633\u0648\u0627\u0626\u067E \u067E\u06CC\u0686\u06BE\u06D2 \u062C\u0627\u0626\u06CC\u06BA \u062A\u0648 \u0645\u0644\u06D2 \u06AF\u0627\u06D4 \u0628\u06BE\u06CC\u062C\u0627 \u06AF\u06CC\u0627 \u0648\u0627\u0626\u0633 \u067E\u06CC\u063A\u0627\u0645 \u0641\u0648\u0631\u0627\u064B \u0686\u06CC\u0679 \u0645\u06CC\u06BA \u0622\u062A\u0627 \u06C1\u06D2 \u0627\u0648\u0631 \u0641\u0648\u0631\u0627\u064B \u0633\u0646\u0627 \u062C\u0627 \u0633\u06A9\u062A\u0627 \u06C1\u06D2\u060C \u0627\u0648\u0631 Send \u0628\u0679\u0646 \u0641\u0648\u0631\u0627\u064B \u0622\u0632\u0627\u062F \u06C1\u0648 \u062C\u0627\u062A\u0627 \u06C1\u06D2\u060C \u0686\u0627\u06C1\u06D2 \u067E\u06CC\u063A\u0627\u0645 \u0627\u0628\u06BE\u06CC \u062C\u0627 \u06C1\u06CC \u0631\u06C1\u0627 \u06C1\u0648\u06D4 \u0633\u0633\u062A \u0627\u0646\u0679\u0631\u0646\u06CC\u0679 \u067E\u0631 \u062F\u0648\u0628\u0627\u0631\u06C1 \u06A9\u0648\u0634\u0634 \u0633\u06D2 \u067E\u06CC\u063A\u0627\u0645 \u062F\u0648 \u0628\u0627\u0631 \u0646\u06C1\u06CC\u06BA \u0622\u0626\u06D2 \u06AF\u0627\u06D4 BCW Phone \u06A9\u06D2 Contacts \u0627\u0628 \u067E\u06C1\u0644\u06CC \u0627\u0633\u06A9\u0631\u06CC\u0646 \u0633\u06D2 \u0622\u06AF\u06D2 \u0627\u0648\u0631 \u0648\u0627\u067E\u0633 Recents \u06A9\u06CC \u0637\u0631\u062D \u0622\u0633\u0627\u0646\u06CC \u0633\u06D2 \u0686\u0644\u062A\u06D2 \u06C1\u06CC\u06BA\u06D4 \u0627\u06CC\u067E \u062A\u06CC\u0632 \u06A9\u06BE\u0644\u062A\u06CC \u06C1\u06D2\u060C \u0633\u06CC\u062F\u06BE\u0627 Home \u067E\u0631\u06D4 Tools \u0627\u0648\u0631 \u0627\u0633 \u06A9\u06CC \u06A9\u06CC\u0679\u06CC\u06AF\u0631\u06CC\u0632 \u0627\u06CC\u06A9 \u0627\u06CC\u06A9 \u0645\u062E\u062A\u0635\u0631 \u0633\u0648\u0627\u0626\u067E \u06C1\u06CC\u06BA\u060C \u06A9\u0644 \u0679\u0648\u0644\u0632 \u06A9\u06CC \u062A\u0639\u062F\u0627\u062F \u0644\u06CC\u0628\u0644 \u0645\u06CC\u06BA \u06C1\u06D2\u061B \u062A\u0641\u0635\u06CC\u0644 Help Centre \u0645\u06CC\u06BA \u06C1\u06D2\u06D4 Home \u06A9\u0686\u06BE \u0645\u062E\u062A\u0635\u0631 \u0627\u0648\u0631 \u0631\u0646\u06AF \u062F\u06CC\u06A9\u06BE\u0646\u06D2 \u0648\u0627\u0644\u0648\u06BA \u06A9\u06D2 \u0644\u06CC\u06D2 \u0628\u06BE\u06CC \u0648\u0627\u0636\u062D \u06C1\u06CC\u06BA\u06D4 \u06A9\u0648\u0626\u06CC \u0622\u0648\u0627\u0632 \u0646\u06C1\u06CC\u06BA \u0628\u062F\u0644\u06CC: \u06C1\u0631 BCW \u0622\u0648\u0627\u0632 \u0628\u0627\u0644\u06A9\u0644 \u0648\u06CC\u0633\u06CC \u06C1\u06CC \u06C1\u06D2\u06D4 \u0628\u0631\u0627\u06C1 \u06A9\u0631\u0645 \u062C\u0627\u0646\u0686\u06CC\u06BA: \u0644\u0645\u0628\u06CC \u0628\u0646\u062F \u0648\u0627\u0626\u0633 \u0631\u06CC\u06A9\u0627\u0631\u0688\u0646\u06AF \u0627\u0633\u06A9\u0631\u06CC\u0646 \u0628\u0646\u062F \u06C1\u0648\u0646\u06D2 \u06A9\u06D2 \u0648\u0642\u062A \u0633\u06D2 \u0622\u06AF\u06D2 \u0627\u0648\u0631 \u062E\u0648\u062F \u0627\u0633\u06A9\u0631\u06CC\u0646 \u0628\u0646\u062F \u06A9\u0631 \u06A9\u06D2\u061B Cancel Send \u0633\u06D2 \u0627\u06CC\u06A9 \u0633\u0648\u0627\u0626\u067E \u067E\u06CC\u0686\u06BE\u06D2 \u06C1\u06D2\u061B \u0633\u0633\u062A \u0627\u0646\u0679\u0631\u0646\u06CC\u0679 \u067E\u0631 \u0648\u0627\u0626\u0633 \u067E\u06CC\u063A\u0627\u0645 \u0641\u0648\u0631\u0627\u064B \u0686\u0644\u062A\u0627 \u06C1\u06D2\u060C Send \u0641\u0648\u0631\u0627\u064B \u0622\u0632\u0627\u062F \u06C1\u0648\u062A\u0627 \u06C1\u06D2 \u0627\u0648\u0631 \u067E\u06CC\u063A\u0627\u0645 \u0635\u0631\u0641 \u0627\u06CC\u06A9 \u0628\u0627\u0631 \u067E\u06C1\u0646\u0686\u062A\u0627 \u06C1\u06D2\u061B Contacts \u0628\u06C1\u062A \u0646\u06CC\u0686\u06D2 \u0627\u0648\u0631 \u0648\u0627\u067E\u0633 \u0686\u0644\u0627\u0626\u06CC\u06BA\u061B Admin team messages \u0645\u06CC\u06BA \u0627\u06CC\u06A9 \u0645\u0645\u0628\u0631 \u067E\u06CC\u063A\u0627\u0645 \u0627\u0648\u0631 Admin \u0633\u06D2 Public chat \u06A9\u0627 \u0627\u06CC\u06A9 \u067E\u06CC\u063A\u0627\u0645 \u062D\u0630\u0641 \u06A9\u0631\u06CC\u06BA\u06D4"
+      },
+      {
+        version: "2.11.7",
+        versionCode: 73,
+        seq: 77,
+        date: "24 Dec 2026",
+        changes: "Voice recording is safe on a long note now: while a locked (tap) recording runs, the screen does not turn off by itself, and if you turn the screen off by hand the microphone keeps recording your voice instead of silence. This works in every chat and in the Voice Recorder tool; press-and-hold recording is unchanged. Cancel recording is now on the left of Send: swipe back once from Send to reach it. Your sent voice message appears in the chat at once and can be played straight away, and the Send button is free immediately, even while the message is still sending. A message retried on a slow connection can no longer arrive twice. BCW Phone Contacts now scroll smoothly past the first screen and back, like Recents. The app opens faster, straight to Home. Tools and its categories are one short swipe each, with the total number of tools in the label; descriptions are in Help Centre. Home is a little more compact and colours are clearer for sighted users too. No sound has changed: every BCW sound stays exactly as it was. Personal messages is coming soon: private 1-to-1 chats between accepted friends only, with friend requests, block and report. Your full name, Gmail and WhatsApp number are now changed inside My profile in the same profile approval; for a new Gmail, after approval a verification code goes to the new Gmail and it changes only when you enter that code. Please keep your real WhatsApp number in your profile, so the Admin team can reach you for a verification code or password help; it is never shown to other members. When a public or official message is deleted, its notification is now removed from your notification shade too.",
+        changesUr: "\u0644\u0645\u0628\u06CC \u0648\u0627\u0626\u0633 \u0631\u06CC\u06A9\u0627\u0631\u0688\u0646\u06AF \u0627\u0628 \u0645\u062D\u0641\u0648\u0638 \u06C1\u06D2: \u0628\u0646\u062F (\u0679\u06CC\u067E) \u0631\u06CC\u06A9\u0627\u0631\u0688\u0646\u06AF \u06A9\u06D2 \u062F\u0648\u0631\u0627\u0646 \u0627\u0633\u06A9\u0631\u06CC\u0646 \u062E\u0648\u062F \u0628\u0646\u062F \u0646\u06C1\u06CC\u06BA \u06C1\u0648\u062A\u06CC\u060C \u0627\u0648\u0631 \u0627\u06AF\u0631 \u0622\u067E \u062E\u0648\u062F \u0627\u0633\u06A9\u0631\u06CC\u0646 \u0628\u0646\u062F \u06A9\u0631 \u062F\u06CC\u06BA \u062A\u0648 \u0645\u0627\u0626\u06CC\u06A9 \u062E\u0627\u0645\u0648\u0634\u06CC \u06A9\u06D2 \u0628\u062C\u0627\u0626\u06D2 \u0622\u067E \u06A9\u06CC \u0622\u0648\u0627\u0632 \u0631\u06CC\u06A9\u0627\u0631\u0688 \u06A9\u0631\u062A\u0627 \u0631\u06C1\u062A\u0627 \u06C1\u06D2\u06D4 \u06CC\u06C1 \u06C1\u0631 \u0686\u06CC\u0679 \u0627\u0648\u0631 Voice Recorder \u0679\u0648\u0644 \u0645\u06CC\u06BA \u06C1\u06D2\u061B \u062F\u0628\u0627 \u06A9\u0631 \u0631\u06A9\u06BE\u0646\u06D2 \u0648\u0627\u0644\u06CC \u0631\u06CC\u06A9\u0627\u0631\u0688\u0646\u06AF \u0648\u06CC\u0633\u06CC \u06C1\u06CC \u06C1\u06D2\u06D4 Cancel recording \u0627\u0628 Send \u06A9\u06D2 \u0628\u0627\u0626\u06CC\u06BA \u0637\u0631\u0641 \u06C1\u06D2: Send \u0633\u06D2 \u0627\u06CC\u06A9 \u0633\u0648\u0627\u0626\u067E \u067E\u06CC\u0686\u06BE\u06D2 \u062C\u0627\u0626\u06CC\u06BA \u062A\u0648 \u0645\u0644\u06D2 \u06AF\u0627\u06D4 \u0628\u06BE\u06CC\u062C\u0627 \u06AF\u06CC\u0627 \u0648\u0627\u0626\u0633 \u067E\u06CC\u063A\u0627\u0645 \u0641\u0648\u0631\u0627\u064B \u0686\u06CC\u0679 \u0645\u06CC\u06BA \u0622\u062A\u0627 \u06C1\u06D2 \u0627\u0648\u0631 \u0641\u0648\u0631\u0627\u064B \u0633\u0646\u0627 \u062C\u0627 \u0633\u06A9\u062A\u0627 \u06C1\u06D2\u060C \u0627\u0648\u0631 Send \u0628\u0679\u0646 \u0641\u0648\u0631\u0627\u064B \u0622\u0632\u0627\u062F \u06C1\u0648 \u062C\u0627\u062A\u0627 \u06C1\u06D2\u060C \u0686\u0627\u06C1\u06D2 \u067E\u06CC\u063A\u0627\u0645 \u0627\u0628\u06BE\u06CC \u062C\u0627 \u06C1\u06CC \u0631\u06C1\u0627 \u06C1\u0648\u06D4 \u0633\u0633\u062A \u0627\u0646\u0679\u0631\u0646\u06CC\u0679 \u067E\u0631 \u062F\u0648\u0628\u0627\u0631\u06C1 \u06A9\u0648\u0634\u0634 \u0633\u06D2 \u067E\u06CC\u063A\u0627\u0645 \u062F\u0648 \u0628\u0627\u0631 \u0646\u06C1\u06CC\u06BA \u0622\u0626\u06D2 \u06AF\u0627\u06D4 BCW Phone \u06A9\u06D2 Contacts \u0627\u0628 \u067E\u06C1\u0644\u06CC \u0627\u0633\u06A9\u0631\u06CC\u0646 \u0633\u06D2 \u0622\u06AF\u06D2 \u0627\u0648\u0631 \u0648\u0627\u067E\u0633 Recents \u06A9\u06CC \u0637\u0631\u062D \u0622\u0633\u0627\u0646\u06CC \u0633\u06D2 \u0686\u0644\u062A\u06D2 \u06C1\u06CC\u06BA\u06D4 \u0627\u06CC\u067E \u062A\u06CC\u0632 \u06A9\u06BE\u0644\u062A\u06CC \u06C1\u06D2\u060C \u0633\u06CC\u062F\u06BE\u0627 Home \u067E\u0631\u06D4 Tools \u0627\u0648\u0631 \u0627\u0633 \u06A9\u06CC \u06A9\u06CC\u0679\u06CC\u06AF\u0631\u06CC\u0632 \u0627\u06CC\u06A9 \u0627\u06CC\u06A9 \u0645\u062E\u062A\u0635\u0631 \u0633\u0648\u0627\u0626\u067E \u06C1\u06CC\u06BA\u060C \u06A9\u0644 \u0679\u0648\u0644\u0632 \u06A9\u06CC \u062A\u0639\u062F\u0627\u062F \u0644\u06CC\u0628\u0644 \u0645\u06CC\u06BA \u06C1\u06D2\u061B \u062A\u0641\u0635\u06CC\u0644 Help Centre \u0645\u06CC\u06BA \u06C1\u06D2\u06D4 Home \u06A9\u0686\u06BE \u0645\u062E\u062A\u0635\u0631 \u0627\u0648\u0631 \u0631\u0646\u06AF \u062F\u06CC\u06A9\u06BE\u0646\u06D2 \u0648\u0627\u0644\u0648\u06BA \u06A9\u06D2 \u0644\u06CC\u06D2 \u0628\u06BE\u06CC \u0648\u0627\u0636\u062D \u06C1\u06CC\u06BA\u06D4 \u06A9\u0648\u0626\u06CC \u0622\u0648\u0627\u0632 \u0646\u06C1\u06CC\u06BA \u0628\u062F\u0644\u06CC: \u06C1\u0631 BCW \u0622\u0648\u0627\u0632 \u0628\u0627\u0644\u06A9\u0644 \u0648\u06CC\u0633\u06CC \u06C1\u06CC \u06C1\u06D2\u06D4 \u0630\u0627\u062A\u06CC \u067E\u06CC\u063A\u0627\u0645\u0627\u062A \u062C\u0644\u062F \u0622 \u0631\u06C1\u06D2 \u06C1\u06CC\u06BA: \u0635\u0631\u0641 \u0642\u0628\u0648\u0644 \u0634\u062F\u06C1 \u062F\u0648\u0633\u062A\u0648\u06BA \u06A9\u06D2 \u062F\u0631\u0645\u06CC\u0627\u0646 \u0646\u062C\u06CC 1-to-1 \u0686\u06CC\u0679\u060C \u062F\u0648\u0633\u062A \u062F\u0631\u062E\u0648\u0627\u0633\u062A\u060C \u0628\u0644\u0627\u06A9 \u0627\u0648\u0631 \u0631\u067E\u0648\u0631\u0679 \u06A9\u06D2 \u0633\u0627\u062A\u06BE\u06D4 \u0622\u067E \u06A9\u0627 \u067E\u0648\u0631\u0627 \u0646\u0627\u0645\u060C Gmail \u0627\u0648\u0631 WhatsApp \u0646\u0645\u0628\u0631 \u0627\u0628 My profile \u0645\u06CC\u06BA \u0627\u0633\u06CC \u067E\u0631\u0648\u0641\u0627\u0626\u0644 \u0645\u0646\u0638\u0648\u0631\u06CC \u0633\u06D2 \u0628\u062F\u0644\u06CC\u06BA \u06AF\u06D2\u061B \u0646\u0626\u06CC Gmail \u06A9\u06D2 \u0644\u06CC\u06D2 \u0645\u0646\u0638\u0648\u0631\u06CC \u06A9\u06D2 \u0628\u0639\u062F \u062A\u0635\u062F\u06CC\u0642\u06CC \u06A9\u0648\u0688 \u0646\u0626\u06CC Gmail \u067E\u0631 \u062C\u0627\u0626\u06D2 \u06AF\u0627 \u0627\u0648\u0631 \u06A9\u0648\u0688 \u062F\u0631\u062C \u06A9\u0631\u0646\u06D2 \u067E\u0631 \u06C1\u06CC Gmail \u0628\u062F\u0644\u06D2 \u06AF\u06CC\u06D4 \u0628\u0631\u0627\u06C1 \u06A9\u0631\u0645 \u067E\u0631\u0648\u0641\u0627\u0626\u0644 \u0645\u06CC\u06BA \u0627\u067E\u0646\u0627 \u0627\u0635\u0644 WhatsApp \u0646\u0645\u0628\u0631 \u0631\u06A9\u06BE\u06CC\u06BA \u062A\u0627\u06A9\u06C1 \u062A\u0635\u062F\u06CC\u0642\u06CC \u06A9\u0648\u0688 \u06CC\u0627 \u067E\u0627\u0633 \u0648\u0631\u0688 \u0645\u062F\u062F \u06A9\u06D2 \u0644\u06CC\u06D2 Admin team \u0622\u067E \u062A\u06A9 \u067E\u06C1\u0646\u0686 \u0633\u06A9\u06D2\u061B \u06CC\u06C1 \u062F\u0648\u0633\u0631\u06D2 \u0645\u0645\u0628\u0631\u0627\u0646 \u06A9\u0648 \u06A9\u0628\u06BE\u06CC \u0646\u06C1\u06CC\u06BA \u062F\u06A9\u06BE\u0627\u06CC\u0627 \u062C\u0627\u062A\u0627\u06D4 \u062C\u0628 \u06A9\u0648\u0626\u06CC \u0639\u0648\u0627\u0645\u06CC \u06CC\u0627 \u0633\u0631\u06A9\u0627\u0631\u06CC \u067E\u06CC\u063A\u0627\u0645 \u062D\u0630\u0641 \u06C1\u0648 \u062A\u0648 \u0627\u0628 \u0627\u0633 \u06A9\u06CC \u0627\u0637\u0644\u0627\u0639 \u0622\u067E \u06A9\u06D2 \u0646\u0648\u0679\u06CC\u0641\u06A9\u06CC\u0634\u0646 \u0634\u06CC\u0688 \u0633\u06D2 \u0628\u06BE\u06CC \u06C1\u0679 \u062C\u0627\u062A\u06CC \u06C1\u06D2\u06D4",
+        testerChanges: "Voice recording is safe on a long note now: while a locked (tap) recording runs, the screen does not turn off by itself, and if you turn the screen off by hand the microphone keeps recording your voice instead of silence. This works in every chat and in the Voice Recorder tool; press-and-hold recording is unchanged. Cancel recording is now on the left of Send: swipe back once from Send to reach it. Your sent voice message appears in the chat at once and can be played straight away, and the Send button is free immediately, even while the message is still sending. A message retried on a slow connection can no longer arrive twice. BCW Phone Contacts now scroll smoothly past the first screen and back, like Recents. The app opens faster, straight to Home. Tools and its categories are one short swipe each, with the total number of tools in the label; descriptions are in Help Centre. Home is a little more compact and colours are clearer for sighted users too. No sound has changed: every BCW sound stays exactly as it was. Please test: record a long locked voice note past the screen timeout and with the screen turned off by hand; check Cancel is one swipe back from Send; send a voice note on slow internet and check it plays at once, Send frees at once, and it arrives only once; scroll Contacts far down and back; delete one member message in Admin team messages and one in Public chat from Admin. Please also test Personal messages: send and accept a friend request, message only after accepting, unread count and first-unread focus, delete for me and delete for everyone (the friend's shade notification must go), block, report, offline pending, and profile name/Gmail/WhatsApp approval with the code to the new Gmail.",
+        testerChangesUr: "\u0644\u0645\u0628\u06CC \u0648\u0627\u0626\u0633 \u0631\u06CC\u06A9\u0627\u0631\u0688\u0646\u06AF \u0627\u0628 \u0645\u062D\u0641\u0648\u0638 \u06C1\u06D2: \u0628\u0646\u062F (\u0679\u06CC\u067E) \u0631\u06CC\u06A9\u0627\u0631\u0688\u0646\u06AF \u06A9\u06D2 \u062F\u0648\u0631\u0627\u0646 \u0627\u0633\u06A9\u0631\u06CC\u0646 \u062E\u0648\u062F \u0628\u0646\u062F \u0646\u06C1\u06CC\u06BA \u06C1\u0648\u062A\u06CC\u060C \u0627\u0648\u0631 \u0627\u06AF\u0631 \u0622\u067E \u062E\u0648\u062F \u0627\u0633\u06A9\u0631\u06CC\u0646 \u0628\u0646\u062F \u06A9\u0631 \u062F\u06CC\u06BA \u062A\u0648 \u0645\u0627\u0626\u06CC\u06A9 \u062E\u0627\u0645\u0648\u0634\u06CC \u06A9\u06D2 \u0628\u062C\u0627\u0626\u06D2 \u0622\u067E \u06A9\u06CC \u0622\u0648\u0627\u0632 \u0631\u06CC\u06A9\u0627\u0631\u0688 \u06A9\u0631\u062A\u0627 \u0631\u06C1\u062A\u0627 \u06C1\u06D2\u06D4 \u06CC\u06C1 \u06C1\u0631 \u0686\u06CC\u0679 \u0627\u0648\u0631 Voice Recorder \u0679\u0648\u0644 \u0645\u06CC\u06BA \u06C1\u06D2\u061B \u062F\u0628\u0627 \u06A9\u0631 \u0631\u06A9\u06BE\u0646\u06D2 \u0648\u0627\u0644\u06CC \u0631\u06CC\u06A9\u0627\u0631\u0688\u0646\u06AF \u0648\u06CC\u0633\u06CC \u06C1\u06CC \u06C1\u06D2\u06D4 Cancel recording \u0627\u0628 Send \u06A9\u06D2 \u0628\u0627\u0626\u06CC\u06BA \u0637\u0631\u0641 \u06C1\u06D2: Send \u0633\u06D2 \u0627\u06CC\u06A9 \u0633\u0648\u0627\u0626\u067E \u067E\u06CC\u0686\u06BE\u06D2 \u062C\u0627\u0626\u06CC\u06BA \u062A\u0648 \u0645\u0644\u06D2 \u06AF\u0627\u06D4 \u0628\u06BE\u06CC\u062C\u0627 \u06AF\u06CC\u0627 \u0648\u0627\u0626\u0633 \u067E\u06CC\u063A\u0627\u0645 \u0641\u0648\u0631\u0627\u064B \u0686\u06CC\u0679 \u0645\u06CC\u06BA \u0622\u062A\u0627 \u06C1\u06D2 \u0627\u0648\u0631 \u0641\u0648\u0631\u0627\u064B \u0633\u0646\u0627 \u062C\u0627 \u0633\u06A9\u062A\u0627 \u06C1\u06D2\u060C \u0627\u0648\u0631 Send \u0628\u0679\u0646 \u0641\u0648\u0631\u0627\u064B \u0622\u0632\u0627\u062F \u06C1\u0648 \u062C\u0627\u062A\u0627 \u06C1\u06D2\u060C \u0686\u0627\u06C1\u06D2 \u067E\u06CC\u063A\u0627\u0645 \u0627\u0628\u06BE\u06CC \u062C\u0627 \u06C1\u06CC \u0631\u06C1\u0627 \u06C1\u0648\u06D4 \u0633\u0633\u062A \u0627\u0646\u0679\u0631\u0646\u06CC\u0679 \u067E\u0631 \u062F\u0648\u0628\u0627\u0631\u06C1 \u06A9\u0648\u0634\u0634 \u0633\u06D2 \u067E\u06CC\u063A\u0627\u0645 \u062F\u0648 \u0628\u0627\u0631 \u0646\u06C1\u06CC\u06BA \u0622\u0626\u06D2 \u06AF\u0627\u06D4 BCW Phone \u06A9\u06D2 Contacts \u0627\u0628 \u067E\u06C1\u0644\u06CC \u0627\u0633\u06A9\u0631\u06CC\u0646 \u0633\u06D2 \u0622\u06AF\u06D2 \u0627\u0648\u0631 \u0648\u0627\u067E\u0633 Recents \u06A9\u06CC \u0637\u0631\u062D \u0622\u0633\u0627\u0646\u06CC \u0633\u06D2 \u0686\u0644\u062A\u06D2 \u06C1\u06CC\u06BA\u06D4 \u0627\u06CC\u067E \u062A\u06CC\u0632 \u06A9\u06BE\u0644\u062A\u06CC \u06C1\u06D2\u060C \u0633\u06CC\u062F\u06BE\u0627 Home \u067E\u0631\u06D4 Tools \u0627\u0648\u0631 \u0627\u0633 \u06A9\u06CC \u06A9\u06CC\u0679\u06CC\u06AF\u0631\u06CC\u0632 \u0627\u06CC\u06A9 \u0627\u06CC\u06A9 \u0645\u062E\u062A\u0635\u0631 \u0633\u0648\u0627\u0626\u067E \u06C1\u06CC\u06BA\u060C \u06A9\u0644 \u0679\u0648\u0644\u0632 \u06A9\u06CC \u062A\u0639\u062F\u0627\u062F \u0644\u06CC\u0628\u0644 \u0645\u06CC\u06BA \u06C1\u06D2\u061B \u062A\u0641\u0635\u06CC\u0644 Help Centre \u0645\u06CC\u06BA \u06C1\u06D2\u06D4 Home \u06A9\u0686\u06BE \u0645\u062E\u062A\u0635\u0631 \u0627\u0648\u0631 \u0631\u0646\u06AF \u062F\u06CC\u06A9\u06BE\u0646\u06D2 \u0648\u0627\u0644\u0648\u06BA \u06A9\u06D2 \u0644\u06CC\u06D2 \u0628\u06BE\u06CC \u0648\u0627\u0636\u062D \u06C1\u06CC\u06BA\u06D4 \u06A9\u0648\u0626\u06CC \u0622\u0648\u0627\u0632 \u0646\u06C1\u06CC\u06BA \u0628\u062F\u0644\u06CC: \u06C1\u0631 BCW \u0622\u0648\u0627\u0632 \u0628\u0627\u0644\u06A9\u0644 \u0648\u06CC\u0633\u06CC \u06C1\u06CC \u06C1\u06D2\u06D4 \u0628\u0631\u0627\u06C1 \u06A9\u0631\u0645 \u062C\u0627\u0646\u0686\u06CC\u06BA: \u0644\u0645\u0628\u06CC \u0628\u0646\u062F \u0648\u0627\u0626\u0633 \u0631\u06CC\u06A9\u0627\u0631\u0688\u0646\u06AF \u0627\u0633\u06A9\u0631\u06CC\u0646 \u0628\u0646\u062F \u06C1\u0648\u0646\u06D2 \u06A9\u06D2 \u0648\u0642\u062A \u0633\u06D2 \u0622\u06AF\u06D2 \u0627\u0648\u0631 \u062E\u0648\u062F \u0627\u0633\u06A9\u0631\u06CC\u0646 \u0628\u0646\u062F \u06A9\u0631 \u06A9\u06D2\u061B Cancel Send \u0633\u06D2 \u0627\u06CC\u06A9 \u0633\u0648\u0627\u0626\u067E \u067E\u06CC\u0686\u06BE\u06D2 \u06C1\u06D2\u061B \u0633\u0633\u062A \u0627\u0646\u0679\u0631\u0646\u06CC\u0679 \u067E\u0631 \u0648\u0627\u0626\u0633 \u067E\u06CC\u063A\u0627\u0645 \u0641\u0648\u0631\u0627\u064B \u0686\u0644\u062A\u0627 \u06C1\u06D2\u060C Send \u0641\u0648\u0631\u0627\u064B \u0622\u0632\u0627\u062F \u06C1\u0648\u062A\u0627 \u06C1\u06D2 \u0627\u0648\u0631 \u067E\u06CC\u063A\u0627\u0645 \u0635\u0631\u0641 \u0627\u06CC\u06A9 \u0628\u0627\u0631 \u067E\u06C1\u0646\u0686\u062A\u0627 \u06C1\u06D2\u061B Contacts \u0628\u06C1\u062A \u0646\u06CC\u0686\u06D2 \u0627\u0648\u0631 \u0648\u0627\u067E\u0633 \u0686\u0644\u0627\u0626\u06CC\u06BA\u061B Admin team messages \u0645\u06CC\u06BA \u0627\u06CC\u06A9 \u0645\u0645\u0628\u0631 \u067E\u06CC\u063A\u0627\u0645 \u0627\u0648\u0631 Admin \u0633\u06D2 Public chat \u06A9\u0627 \u0627\u06CC\u06A9 \u067E\u06CC\u063A\u0627\u0645 \u062D\u0630\u0641 \u06A9\u0631\u06CC\u06BA\u06D4"
+      },
       {
         version: "2.10.11",
         versionCode: 72,
@@ -3832,8 +4148,8 @@ var init_changelog = __esm({
       }
     ];
     INSTALLED_SEQ = {
-      public: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33, 37: 34, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56, 60: 57, 61: 58, 62: 59, 63: 60, 64: 61, 65: 62, 66: 63, 67: 65, 68: 67, 69: 69, 70: 71, 71: 73, 72: 75 },
-      admin: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 23: 20, 24: 23, 25: 25, 26: 26, 27: 27, 28: 28, 29: 29, 30: 30, 31: 31, 32: 32, 33: 33, 34: 34, 38: 35, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56, 60: 57, 61: 58, 62: 59, 63: 60, 64: 61, 65: 62, 66: 64, 67: 66, 68: 68, 69: 70, 70: 72, 71: 74, 72: 76 }
+      public: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33, 37: 34, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56, 60: 57, 61: 58, 62: 59, 63: 60, 64: 61, 65: 62, 66: 63, 67: 65, 68: 67, 69: 69, 70: 71, 71: 73, 72: 75, 73: 77 },
+      admin: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 23: 20, 24: 23, 25: 25, 26: 26, 27: 27, 28: 28, 29: 29, 30: 30, 31: 31, 32: 32, 33: 33, 34: 34, 38: 35, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56, 60: 57, 61: 58, 62: 59, 63: 60, 64: 61, 65: 62, 66: 64, 67: 66, 68: 68, 69: 70, 70: 72, 71: 74, 72: 76, 73: 78 }
     };
     FEATURE_NOTE_NAMES = {
       "tool:document-reader": ["Document Reader", "Document Reader"],
@@ -4304,1784 +4620,1088 @@ var init_extracontrols = __esm({
   }
 });
 
-// src/profile.js
-var profile_exports = {};
-__export(profile_exports, {
-  ABOUT_ME_MAX: () => ABOUT_ME_MAX,
-  CITY_MAX: () => CITY_MAX,
-  HOBBIES_MAX: () => HOBBIES_MAX,
-  NAME_MAX: () => NAME_MAX,
-  PROFILE_CHANGE_FIELDS: () => PROFILE_CHANGE_FIELDS,
-  PROFILE_FIELD_LABELS: () => PROFILE_FIELD_LABELS,
-  PROFILE_TEXT_MAX: () => PROFILE_TEXT_MAX,
-  QUALIFICATION_MAX: () => QUALIFICATION_MAX,
-  adminApproveProfileApproval: () => adminApproveProfileApproval,
-  adminProfileApprovals: () => adminProfileApprovals,
-  adminRejectProfileApproval: () => adminRejectProfileApproval,
-  applyProfileValues: () => applyProfileValues,
-  autoApproveOwnProfileChanges: () => autoApproveOwnProfileChanges,
-  currentProfileValues: () => currentProfileValues,
-  ensureProfileChangeTable: () => ensureProfileChangeTable,
-  memberProfile: () => memberProfile,
-  migrateLegacyNameChanges: () => migrateLegacyNameChanges,
-  myProfile: () => myProfile,
-  parseProfileChanges: () => parseProfileChanges,
-  pendingProfileApprovalCounts: () => pendingProfileApprovalCounts,
-  pendingProfileRequest: () => pendingProfileRequest,
-  saveMyProfile: () => saveMyProfile,
-  submitProfileChanges: () => submitProfileChanges
+// src/accounts.js
+var accounts_exports = {};
+__export(accounts_exports, {
+  EMAIL_CHANGE_APPROVAL_DAYS: () => EMAIL_CHANGE_APPROVAL_DAYS,
+  EMAIL_CHANGE_CODE_HOURS: () => EMAIL_CHANGE_CODE_HOURS,
+  EMAIL_CHANGE_MAX_ATTEMPTS: () => EMAIL_CHANGE_MAX_ATTEMPTS,
+  EMAIL_CHANGE_RESEND_COOLDOWN_SECONDS: () => EMAIL_CHANGE_RESEND_COOLDOWN_SECONDS,
+  adminDeleteUser: () => adminDeleteUser,
+  adminEmailChangeApprove: () => adminEmailChangeApprove,
+  adminEmailChangeList: () => adminEmailChangeList,
+  adminEmailChangeReject: () => adminEmailChangeReject,
+  approveProfileEmailChange: () => approveProfileEmailChange,
+  assertEmailAvailable: () => assertEmailAvailable,
+  cancelEmailChange: () => cancelEmailChange,
+  createEmailChangeRequest: () => createEmailChangeRequest,
+  deleteAccountData: () => deleteAccountData,
+  deleteMyAccount: () => deleteMyAccount,
+  emailChangeStateForUser: () => emailChangeStateForUser,
+  ensureEmailChangeTable: () => ensureEmailChangeTable,
+  myEmailChange: () => myEmailChange,
+  pendingEmailChangeCount: () => pendingEmailChangeCount,
+  requestEmailChange: () => requestEmailChange,
+  resendEmailChangeCode: () => resendEmailChangeCode,
+  validateGmailAddress: () => validateGmailAddress,
+  verifyEmailChange: () => verifyEmailChange
 });
-function currentProfileValues(user) {
-  return {
-    name: user.name || "",
-    gender: user.gender || "",
-    qualification: user.qualification || "",
-    aboutMe: user.about_me || "",
-    hobbies: user.hobbies || "",
-    ...parseProfileFields(user.profile_fields),
-    dateOfBirth: user.date_of_birth || "",
-    city: user.user_city || ""
-  };
-}
-function myProfileOut(user, pendingRequest = null, adminTag = false, publicChatNotifications = true) {
-  const visibility = parseProfileVisibility(user.profile_visibility);
-  return {
-    id: user.id,
-    name: user.name,
-    // Shown to the member themself only; never public, no toggle.
-    email: user.email,
-    whatsapp: user.whatsapp,
-    gender: user.gender || "",
-    city: user.user_city || "",
-    qualification: user.qualification || "",
-    aboutMe: user.about_me || "",
-    hobbies: user.hobbies || "",
-    ...parseProfileFields(user.profile_fields),
-    dateOfBirth: user.date_of_birth || "",
-    visibility,
-    profileVisibility: visibility,
-    // Tag shows the actual role: Owner for owner, Admin for team.
-    adminTag: Boolean(adminTag),
-    adminRole: adminTag === "owner" || adminTag === "admin" ? adminTag : adminTag ? "admin" : null,
-    adminTagLabel: tagLabelForRole(
-      adminTag === "owner" || adminTag === "admin" ? adminTag : adminTag ? "admin" : null
-    ),
-    // Own presence + visibility choice (everyone|admins|nobody).
-    presence: presenceOut(user, "self"),
-    presenceVisibility: presenceOut(user, "self").visibility,
-    publicChatNotifications: Boolean(publicChatNotifications),
-    // Bundled changes waiting for admin approval, or null. The
-    // fields above are the current approved values, not these.
-    pendingRequest
-  };
-}
-function publicProfileOut(user, adminTag = false) {
-  const visibility = parseProfileVisibility(user.profile_visibility);
-  const out2 = {
-    id: user.id,
-    name: user.name,
-    isSelf: false,
-    adminTag: Boolean(adminTag),
-    adminRole: adminTag === "owner" || adminTag === "admin" ? adminTag : adminTag ? "admin" : null,
-    adminTagLabel: tagLabelForRole(
-      adminTag === "owner" || adminTag === "admin" ? adminTag : adminTag ? "admin" : null
-    ),
-    // Presence under the member's own choice: hidden (visible:
-    // false, no last-seen) when they chose admins or nobody.
-    presence: presenceOut(user, "public")
-  };
-  const fields = {
-    qualification: user.qualification || "",
-    aboutMe: user.about_me || "",
-    hobbies: user.hobbies || "",
-    ...parseProfileFields(user.profile_fields),
-    dateOfBirth: user.date_of_birth || "",
-    city: user.user_city || "",
-    gender: user.gender || ""
-  };
-  for (const key of PROFILE_VISIBILITY_KEYS) {
-    const value = String(fields[key] ?? "").trim();
-    if (visibility[key] === "public" && value && value !== "prefer_not_to_say") {
-      out2[key] = fields[key];
-    }
-  }
-  return out2;
-}
-async function freshUser(env, userId) {
-  await ensureUsersProfileColumns(env);
-  await ensurePresenceColumns(env);
-  return await getUserById(env, userId) || null;
-}
-async function ensureProfileChangeTable(env) {
-  if (profileChangeTableReady) return;
-  await run(env, `CREATE TABLE IF NOT EXISTS profile_change_requests (
+async function ensureEmailChangeTable(env) {
+  if (tableReady) return;
+  await run(env, `CREATE TABLE IF NOT EXISTS email_change_requests (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
-    changes TEXT NOT NULL DEFAULT '{}',
-    status TEXT NOT NULL DEFAULT 'pending'
-      CHECK (status IN ('pending', 'approved', 'rejected')),
+    old_email TEXT NOT NULL DEFAULT '',
+    new_email TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT 'profile',
+    status TEXT NOT NULL DEFAULT 'pending',
+    code_hash TEXT,
+    code_attempts INTEGER NOT NULL DEFAULT 0,
+    code_sent_at TEXT,
+    code_expires_at TEXT,
+    approved_expires_at TEXT,
     created_at TEXT NOT NULL,
-    updated_at TEXT,
+    decided_by TEXT,
     decided_at TEXT,
-    decided_by TEXT
+    completed_at TEXT
   )`);
-  await run(env, "CREATE INDEX IF NOT EXISTS idx_profile_change_status ON profile_change_requests (status, created_at)");
-  await run(env, "CREATE UNIQUE INDEX IF NOT EXISTS idx_profile_change_one_pending ON profile_change_requests (user_id) WHERE status = 'pending'");
-  profileChangeTableReady = true;
+  await run(env, "CREATE INDEX IF NOT EXISTS idx_email_change_user ON email_change_requests (user_id, created_at DESC)");
+  await run(env, "CREATE INDEX IF NOT EXISTS idx_email_change_status ON email_change_requests (status, created_at DESC)");
+  tableReady = true;
 }
-function parseProfileChanges(raw) {
-  let saved = raw;
-  if (typeof raw === "string") {
-    try {
-      saved = JSON.parse(raw);
-    } catch {
-      saved = null;
-    }
+async function pendingEmailChangeCount(env) {
+  await ensureEmailChangeTable(env);
+  const row = await first(
+    env,
+    "SELECT COUNT(*) AS n FROM email_change_requests WHERE status = 'pending'"
+  );
+  return row ? row.n : 0;
+}
+async function requireMember(request, env, { allowBlocked = false } = {}) {
+  const session = await getSession(env, bearerToken(request));
+  if (!session || session.role !== "user") {
+    throw new ApiError(
+      401,
+      "not_logged_in",
+      "Please log in again. \u0628\u0631\u0627\u06C1 \u06A9\u0631\u0645 \u062F\u0648\u0628\u0627\u0631\u06C1 \u0644\u0627\u06AF \u0627\u0646 \u06A9\u0631\u06CC\u06BA\u06D4"
+    );
   }
-  const out2 = {};
-  if (saved && typeof saved === "object" && !Array.isArray(saved)) {
-    for (const field of PROFILE_CHANGE_FIELDS) {
-      const entry = saved[field];
-      if (entry && typeof entry === "object" && entry.new !== void 0 && entry.new !== null) {
-        out2[field] = {
-          old: String(entry.old ?? ""),
-          new: String(entry.new)
-        };
-      }
-    }
+  const user = await getUserById(env, session.user_id);
+  if (!user) {
+    throw new ApiError(
+      401,
+      "not_logged_in",
+      "Please log in again. \u0628\u0631\u0627\u06C1 \u06A9\u0631\u0645 \u062F\u0648\u0628\u0627\u0631\u06C1 \u0644\u0627\u06AF \u0627\u0646 \u06A9\u0631\u06CC\u06BA\u06D4"
+    );
   }
-  return out2;
+  if (user.status === "blocked" && !allowBlocked) {
+    throw new ApiError(
+      403,
+      "blocked",
+      "This account is blocked. \u06CC\u06C1 \u0627\u06A9\u0627\u0624\u0646\u0679 \u0628\u0644\u0627\u06A9 \u06C1\u06D2\u06D4",
+      { status: "blocked" }
+    );
+  }
+  return { session, user };
 }
-function pendingOut(row) {
-  if (!row) return null;
-  return {
-    id: row.id,
-    userId: row.user_id,
-    status: row.status,
-    changes: parseProfileChanges(row.changes),
-    createdAt: row.created_at,
-    updatedAt: row.updated_at || row.created_at,
-    decidedAt: row.decided_at || null
-  };
+function validateGmailAddress(value) {
+  const email = normalizeEmail(value);
+  if (!isValidEmail(email) || !email.endsWith("@gmail.com")) {
+    throw new ApiError(
+      400,
+      "gmail_only",
+      "Please use a Gmail address ending in @gmail.com. \u0628\u0631\u0627\u06C1 \u06A9\u0631\u0645 @gmail.com \u067E\u0631 \u062E\u062A\u0645 \u06C1\u0648\u0646\u06D2 \u0648\u0627\u0644\u0627 Gmail \u0627\u06CC\u0688\u0631\u06CC\u0633 \u0644\u06A9\u06BE\u06CC\u06BA\u06D4"
+    );
+  }
+  return email;
 }
-async function rawPendingRow(env, userId) {
-  await ensureProfileChangeTable(env);
+async function assertEmailAvailable(env, newEmail, userId) {
+  const taken = await first(
+    env,
+    "SELECT id FROM users WHERE email = ? AND id != ?",
+    newEmail,
+    userId
+  );
+  if (taken) {
+    throw new ApiError(
+      409,
+      "email_taken",
+      "This Gmail is already used by another BCW account. Use a different Gmail. \u06CC\u06C1 Gmail \u06A9\u0633\u06CC \u0627\u0648\u0631 BCW \u0627\u06A9\u0627\u0624\u0646\u0679 \u067E\u0631 \u067E\u06C1\u0644\u06D2 \u0633\u06D2 \u0627\u0633\u062A\u0639\u0645\u0627\u0644 \u06C1\u0648 \u0631\u06C1\u06CC \u06C1\u06D2\u06D4 \u062F\u0648\u0633\u0631\u06CC Gmail \u0644\u06A9\u06BE\u06CC\u06BA\u06D4"
+    );
+  }
+  try {
+    await ensureAdminsTable(env);
+    const adminRow = await first(
+      env,
+      `SELECT id, linked_user_id FROM admins
+        WHERE email = ? AND status = 'active'`,
+      newEmail
+    );
+    if (adminRow && adminRow.linked_user_id !== userId) {
+      throw new ApiError(
+        409,
+        "email_taken",
+        "This Gmail cannot be used for this account. Use a different Gmail. \u06CC\u06C1 Gmail \u0627\u0633 \u0627\u06A9\u0627\u0624\u0646\u0679 \u06A9\u06D2 \u0644\u06CC\u06D2 \u0627\u0633\u062A\u0639\u0645\u0627\u0644 \u0646\u06C1\u06CC\u06BA \u06C1\u0648 \u0633\u06A9\u062A\u06CC\u06D4 \u062F\u0648\u0633\u0631\u06CC Gmail \u0644\u06A9\u06BE\u06CC\u06BA\u06D4"
+      );
+    }
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+  }
+  await ensureEmailChangeTable(env);
+  const reserved = await first(
+    env,
+    `SELECT id FROM email_change_requests
+      WHERE new_email = ? AND user_id != ?
+        AND status IN ('pending', 'approved')`,
+    newEmail,
+    userId
+  );
+  if (reserved) {
+    throw new ApiError(
+      409,
+      "email_taken",
+      "This Gmail is already in a Gmail change request. Use a different Gmail. \u06CC\u06C1 Gmail \u067E\u06C1\u0644\u06D2 \u0633\u06D2 \u0627\u06CC\u06A9 Gmail \u062A\u0628\u062F\u06CC\u0644\u06CC \u06A9\u06CC \u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0645\u06CC\u06BA \u06C1\u06D2\u06D4 \u062F\u0648\u0633\u0631\u06CC Gmail \u0644\u06A9\u06BE\u06CC\u06BA\u06D4"
+    );
+  }
+}
+async function activeRequest(env, userId) {
+  await ensureEmailChangeTable(env);
   return first(
     env,
-    "SELECT * FROM profile_change_requests WHERE user_id = ? AND status = 'pending'",
+    `SELECT * FROM email_change_requests
+      WHERE user_id = ? AND status IN ('pending', 'approved')
+      ORDER BY created_at DESC LIMIT 1`,
     userId
   );
 }
-async function migrateLegacyNameChanges(env, onlyUserId = null) {
-  await ensureProfileChangeTable(env);
-  await run(env, `CREATE TABLE IF NOT EXISTS name_change_requests (
-    id TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL,
-    old_name TEXT NOT NULL,
-    new_name TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'pending'
-      CHECK (status IN ('pending', 'approved', 'rejected')),
-    created_at TEXT NOT NULL,
-    decided_at TEXT,
-    decided_by TEXT
-  )`);
-  const rows = onlyUserId ? await all(
+async function latestRequest(env, userId) {
+  await ensureEmailChangeTable(env);
+  return first(
     env,
-    `SELECT r.*, u.name AS current_name
-         FROM name_change_requests r JOIN users u ON u.id = r.user_id
-         WHERE r.status = 'pending' AND r.user_id = ?
-         ORDER BY r.created_at ASC`,
-    onlyUserId
-  ) : await all(
-    env,
-    `SELECT r.*, u.name AS current_name
-         FROM name_change_requests r JOIN users u ON u.id = r.user_id
-         WHERE r.status = 'pending' ORDER BY r.created_at ASC LIMIT 500`
+    `SELECT * FROM email_change_requests
+      WHERE user_id = ? ORDER BY created_at DESC LIMIT 1`,
+    userId
   );
-  for (const legacy of rows) {
-    const pending = await rawPendingRow(env, legacy.user_id);
-    const changes = pending ? parseProfileChanges(pending.changes) : {};
-    const bundleAt = pending ? pending.updated_at || pending.created_at : "";
-    if (!changes.name || legacy.created_at >= bundleAt) {
-      if (legacy.new_name === legacy.current_name) {
-        delete changes.name;
-      } else {
-        changes.name = { old: legacy.current_name, new: legacy.new_name };
-      }
-    }
-    const now = nowIso();
-    if (Object.keys(changes).length === 0) {
-      if (pending) {
-        await run(
-          env,
-          "DELETE FROM profile_change_requests WHERE id = ?",
-          pending.id
-        );
-      }
-    } else if (pending) {
-      await run(
-        env,
-        "UPDATE profile_change_requests SET changes = ?, updated_at = ? WHERE id = ?",
-        JSON.stringify(changes),
-        now,
-        pending.id
-      );
-    } else {
-      try {
-        await run(
-          env,
-          "INSERT INTO profile_change_requests (id, user_id, changes, status, created_at, updated_at) VALUES (?, ?, ?, 'pending', ?, ?)",
-          crypto.randomUUID(),
-          legacy.user_id,
-          JSON.stringify(changes),
-          legacy.created_at,
-          now
-        );
-      } catch (err) {
-        if (!/unique|constraint/i.test(String(err?.message || err))) throw err;
-        const raced = await rawPendingRow(env, legacy.user_id);
-        if (raced) {
-          const merged = { ...changes, ...parseProfileChanges(raced.changes) };
-          if (changes.name) merged.name = changes.name;
-          await run(
-            env,
-            "UPDATE profile_change_requests SET changes = ?, updated_at = ? WHERE id = ?",
-            JSON.stringify(merged),
-            now,
-            raced.id
-          );
-        }
-      }
-    }
-    await run(
-      env,
-      "DELETE FROM name_change_requests WHERE id = ?",
-      legacy.id
-    );
-  }
 }
-async function pendingProfileRequest(env, userId) {
-  await migrateLegacyNameChanges(env, userId);
-  return pendingOut(await rawPendingRow(env, userId));
-}
-async function submitProfileChanges(env, user, submitted, ctx) {
-  await ensureUsersProfileColumns(env);
-  await migrateLegacyNameChanges(env, user.id);
-  const current = currentProfileValues(
-    await getUserById(env, user.id) || user
-  );
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const pending = await rawPendingRow(env, user.id);
-    const changes = pending ? parseProfileChanges(pending.changes) : {};
-    for (const field of Object.keys(changes)) {
-      if (changes[field].new === current[field]) delete changes[field];
-      else changes[field] = { old: current[field], new: changes[field].new };
-    }
-    for (const [field, value] of Object.entries(submitted)) {
-      if (!PROFILE_CHANGE_FIELDS.includes(field)) continue;
-      const next = String(value ?? "");
-      if (next === current[field]) delete changes[field];
-      else changes[field] = { old: current[field], new: next };
-    }
-    const now = nowIso();
-    if (Object.keys(changes).length === 0) {
-      if (pending) {
-        await run(
-          env,
-          "DELETE FROM profile_change_requests WHERE id = ?",
-          pending.id
-        );
-      }
-      return { request: null, withdrew: Boolean(pending) };
-    }
-    if (pending) {
-      await run(
-        env,
-        "UPDATE profile_change_requests SET changes = ?, updated_at = ? WHERE id = ? AND status = 'pending'",
-        JSON.stringify(changes),
-        now,
-        pending.id
-      );
-      await schedulePush(ctx, notifyAdminApproval(env, {
-        permissionKey: "profileApprovals",
-        title: "Profile approval still waiting",
-        message: `${user.name || "A member"} updated profile changes that are still waiting for approval.`,
-        target: "profile-approvals"
-      }));
-      return {
-        request: pendingOut(await rawPendingRow(env, user.id)),
-        withdrew: false
-      };
-    }
-    try {
-      const id = crypto.randomUUID();
-      await run(
-        env,
-        "INSERT INTO profile_change_requests (id, user_id, changes, status, created_at, updated_at) VALUES (?, ?, ?, 'pending', ?, ?)",
-        id,
-        user.id,
-        JSON.stringify(changes),
-        now,
-        now
-      );
-      await schedulePush(ctx, notifyAdminApproval(env, {
-        permissionKey: "profileApprovals",
-        title: "Profile approval waiting",
-        message: `${user.name || "A member"} sent profile changes for approval.`,
-        target: "profile-approvals"
-      }));
-      return {
-        request: pendingOut(await rawPendingRow(env, user.id)),
-        withdrew: false
-      };
-    } catch (err) {
-      if (attempt === 0 && /unique|constraint/i.test(String(err?.message || err))) {
-        continue;
-      }
-      throw err;
-    }
+function publicState(row) {
+  if (!row) return null;
+  let status = row.status;
+  if (status === "approved" && row.approved_expires_at && row.approved_expires_at <= nowIso()) {
+    status = "expired";
   }
   return {
-    request: pendingOut(await rawPendingRow(env, user.id)),
-    withdrew: false
+    id: row.id,
+    status,
+    newEmail: row.new_email,
+    source: row.source || "profile",
+    createdAt: row.created_at,
+    decidedAt: row.decided_at || null,
+    codeExpiresAt: row.code_expires_at || null,
+    approvalExpiresAt: row.approved_expires_at || null,
+    codeHours: EMAIL_CHANGE_CODE_HOURS
   };
 }
-async function pendingProfileApprovalCounts(env) {
+async function emailChangeStateForUser(env, userId) {
   try {
-    await migrateLegacyNameChanges(env);
-    const rows = await all(
-      env,
-      "SELECT changes FROM profile_change_requests WHERE status = 'pending'"
-    );
-    return {
-      total: rows.length,
-      withNameChange: rows.filter(
-        (r) => parseProfileChanges(r.changes).name
-      ).length
-    };
+    const row = await activeRequest(env, userId) || await latestRequest(env, userId);
+    if (!row) return null;
+    const state = publicState(row);
+    if (["completed", "cancelled"].includes(state.status)) {
+      return null;
+    }
+    return state;
   } catch {
-    return { total: 0, withNameChange: 0 };
+    return null;
   }
 }
-async function applyProfileValues(env, target, values) {
-  await ensureUsersProfileColumns(env);
-  const sets = [];
-  const params = [];
-  const jsonFields = parseProfileFields(target.profile_fields);
-  let jsonChanged = false;
-  const applied = [];
-  for (const field of PROFILE_CHANGE_FIELDS) {
-    if (!(field in values)) continue;
-    if (PROFILE_JSON_FIELDS.includes(field)) {
-      let value2 = String(values[field] ?? "").trim();
-      if (PROFILE_YES_NO_FIELDS.includes(field) && value2 && !PROFILE_YES_NO_VALUES.includes(value2)) continue;
-      if (PROFILE_TEXT_MAX[field]) {
-        value2 = value2.slice(0, PROFILE_TEXT_MAX[field]);
-      }
-      jsonFields[field] = value2;
-      jsonChanged = true;
-      applied.push(field);
-      continue;
-    }
-    let value = String(values[field] ?? "");
-    if (field === "name") value = value.trim().slice(0, NAME_MAX);
-    if (field === "gender") value = normalizeGender(value);
-    if (field === "name" && value.length < 2 || field === "gender" && !value) continue;
-    sets.push(`${FIELD_COLUMNS[field]} = ?`);
-    params.push(field === "dateOfBirth" && !value ? null : value);
-    applied.push(field);
-  }
-  if (jsonChanged) {
-    sets.push("profile_fields = ?");
-    params.push(stringifyProfileFields(jsonFields));
-  }
-  if (sets.length) {
-    await run(
-      env,
-      `UPDATE users SET ${sets.join(", ")}, updated_at = ? WHERE id = ?`,
-      ...params,
-      nowIso(),
-      target.id
-    );
-    await refreshSearchText(env, await getUserById(env, target.id));
-  }
-  return applied;
-}
-async function autoApproveOwnProfileChanges(env, user, submitted, admin) {
-  await migrateLegacyNameChanges(env, user.id);
-  const pending = await rawPendingRow(env, user.id);
-  const values = {};
-  if (pending) {
-    for (const [field, entry] of Object.entries(parseProfileChanges(pending.changes))) {
-      values[field] = entry.new;
-    }
-  }
-  Object.assign(values, submitted);
-  const target = await getUserById(env, user.id) || user;
-  const applied = await applyProfileValues(env, target, values);
-  if (pending) {
-    await run(
-      env,
-      `UPDATE profile_change_requests SET status = 'approved',
-         decided_at = ?, decided_by = ? WHERE id = ?`,
-      nowIso(),
-      `auto:${admin.email}`,
-      pending.id
-    );
-  }
-  await logSecurityEvent(
+async function assertNotAdminAccount(env, admin, userId, what) {
+  if (admin.role === "owner") return;
+  await ensureAdminsTable(env);
+  const linked = await first(
     env,
-    "admin_identity_profile_auto_approved",
-    `${user.name} (${applied.join(", ") || "none"}) via Admin tag`,
-    "",
-    user.id
-  );
-  return applied;
-}
-async function myProfile(request, env) {
-  const { user } = await requireApprovedUser(request, env);
-  const fresh = await freshUser(env, user.id);
-  const pendingRequest = await pendingProfileRequest(env, user.id);
-  return ok({
-    profile: myProfileOut(
-      fresh,
-      pendingRequest,
-      await adminRoleForUser(env, user.id),
-      (await getPushPreferences(env, "user", user.id, "public")).publicChat
-    ),
-    user: publicUser(fresh),
-    pendingRequest,
-    approvalBlocked: await approvalBlockedFor(env, user.id)
-  });
-}
-function textField(body, names, max, label) {
-  for (const name of names) {
-    if (body[name] !== void 0 && body[name] !== null) {
-      const value = String(body[name]).trim();
-      if (value.length > max) {
-        throw new ApiError(
-          400,
-          "profile_field_too_long",
-          `${label} is too long. Keep it under ${max} characters.`
-        );
-      }
-      return value;
-    }
-  }
-  return void 0;
-}
-function dateOfBirthField(body) {
-  let raw;
-  for (const name of ["dateOfBirth", "date_of_birth", "dob"]) {
-    if (body[name] !== void 0 && body[name] !== null) {
-      raw = String(body[name]).trim();
-      break;
-    }
-  }
-  if (raw === void 0) return void 0;
-  if (!raw) return "";
-  const bad2 = () => new ApiError(
-    400,
-    "date_of_birth_invalid",
-    "Date of birth must be written like 1990-05-17 (year, month, day), and must be a real date in the past. Leave it empty if you do not want to add it."
-  );
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
-  if (!m) throw bad2();
-  const year = Number(m[1]), month = Number(m[2]), day = Number(m[3]);
-  const date = new Date(Date.UTC(year, month - 1, day));
-  if (year < 1900 || date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day || raw >= pakistanDate()) {
-    throw bad2();
-  }
-  return raw;
-}
-function visibilityField(body, currentRaw) {
-  const saved = body.visibility !== void 0 ? body.visibility : body.profileVisibility;
-  const out2 = parseProfileVisibility(currentRaw);
-  if (saved === void 0 || saved === null) return out2;
-  if (typeof saved !== "object" || Array.isArray(saved)) {
-    throw new ApiError(
-      400,
-      "visibility_invalid",
-      "Profile privacy choices could not be read. Please try again."
-    );
-  }
-  const alias = {
-    about: "aboutMe",
-    about_me: "aboutMe",
-    date_of_birth: "dateOfBirth",
-    dob: "dateOfBirth"
-  };
-  for (const [key, value] of Object.entries(saved)) {
-    const k = alias[key] || key;
-    if (!PROFILE_VISIBILITY_KEYS.includes(k)) continue;
-    const v = value === true ? "public" : value === false ? "private" : String(value ?? "").trim().toLowerCase();
-    if (v !== "public" && v !== "private") {
-      throw new ApiError(
-        400,
-        "visibility_invalid",
-        "Each profile field must be public or private."
-      );
-    }
-    out2[k] = v;
-  }
-  return out2;
-}
-async function saveMyProfile(request, env, ctx) {
-  const { user } = await requireApprovedUser(request, env);
-  await rateLimit(env, `profile:${user.id}`, 60, 3600);
-  const current = await freshUser(env, user.id);
-  const body = await readBody(request, 16384);
-  const currentValues = currentProfileValues(current);
-  const submitted = {};
-  const qualification = textField(
-    body,
-    ["qualification"],
-    QUALIFICATION_MAX,
-    "Qualification"
-  );
-  if (qualification !== void 0) submitted.qualification = qualification;
-  const aboutMe = textField(
-    body,
-    ["aboutMe", "about_me", "about"],
-    ABOUT_ME_MAX,
-    "About me"
-  );
-  if (aboutMe !== void 0) submitted.aboutMe = aboutMe;
-  const hobbies = textField(body, ["hobbies"], HOBBIES_MAX, "Hobbies");
-  if (hobbies !== void 0) submitted.hobbies = hobbies;
-  for (const field of PROFILE_JSON_TEXT_FIELDS) {
-    const value = textField(
-      body,
-      [field],
-      PROFILE_TEXT_MAX[field],
-      PROFILE_FIELD_LABELS[field]
-    );
-    if (value !== void 0) submitted[field] = value;
-  }
-  for (const field of PROFILE_YES_NO_FIELDS) {
-    if (body[field] === void 0 || body[field] === null) continue;
-    const raw = String(body[field]).trim().toLowerCase().replace(/[\s-]+/g, "_");
-    const value = raw === "true" ? "yes" : raw === "false" ? "no" : raw;
-    if (value && !PROFILE_YES_NO_VALUES.includes(value)) {
-      throw new ApiError(
-        400,
-        "profile_yes_no_invalid",
-        `${PROFILE_FIELD_LABELS[field]} must be Yes, No or Prefer not to say.`
-      );
-    }
-    submitted[field] = value;
-  }
-  const city = textField(
-    body,
-    ["city", "userCity", "user_city"],
-    CITY_MAX,
-    "City"
-  );
-  if (city !== void 0) submitted.city = city;
-  const dateOfBirth = dateOfBirthField(body);
-  if (dateOfBirth !== void 0) submitted.dateOfBirth = dateOfBirth;
-  const name = textField(body, ["name", "newName"], NAME_MAX, "Name");
-  if (name !== void 0) {
-    if (name.length < 2) {
-      throw new ApiError(
-        400,
-        "name_required",
-        "Write your full name first."
-      );
-    }
-    submitted.name = name;
-  }
-  let initialGender = "";
-  if (body.gender !== void 0 && body.gender !== null && String(body.gender).trim()) {
-    const gender = normalizeGender(body.gender);
-    if (!gender) {
-      throw new ApiError(
-        400,
-        "gender_invalid",
-        "Please select your gender: Male, Female or Other."
-      );
-    }
-    if (!currentValues.gender) initialGender = gender;
-    else submitted.gender = gender;
-  }
-  const visibility = visibilityField(body, current.profile_visibility);
-  const presenceVisibilityInput = body.presenceVisibility !== void 0 ? body.presenceVisibility : body.presence_visibility;
-  const publicChatNotificationsInput = body.publicChatNotifications !== void 0 ? body.publicChatNotifications : body.public_chat_notifications;
-  if (publicChatNotificationsInput !== void 0 && typeof publicChatNotificationsInput !== "boolean") {
-    throw new ApiError(
-      400,
-      "notification_choice_invalid",
-      "Choose On or Off for public chat notifications."
-    );
-  }
-  if (presenceVisibilityInput !== void 0 && !isPresenceVisibility(presenceVisibilityInput)) {
-    throw new ApiError(
-      400,
-      "presence_visibility_invalid",
-      "Choose who can see when you are online: everyone, admins or nobody."
-    );
-  }
-  const hasChanges = Object.entries(submitted).some(([field, value]) => value !== currentValues[field]);
-  const applyImmediate = async () => {
-    await run(
-      env,
-      `UPDATE users SET profile_visibility = ?,
-         gender = COALESCE(NULLIF(?, ''), gender), updated_at = ?
-       WHERE id = ?`,
-      JSON.stringify(visibility),
-      initialGender,
-      nowIso(),
-      user.id
-    );
-    if (presenceVisibilityInput !== void 0) {
-      await setUserPresenceVisibility(
-        env,
-        user.id,
-        String(presenceVisibilityInput).trim().toLowerCase()
-      );
-    }
-    if (publicChatNotificationsInput !== void 0) {
-      await setPushPreferences(
-        env,
-        "user",
-        user.id,
-        "public",
-        { publicChat: publicChatNotificationsInput }
-      );
-    }
-  };
-  if (submitted.name !== void 0 && submitted.name !== currentValues.name) {
-    try {
-      await assertFeatureOn(env, "name-change", "Name change", current.id);
-    } catch (err) {
-      await applyImmediate();
-      throw err;
-    }
-  }
-  const recognizedAdmin = hasChanges ? await recognizedAdminForUser(env, current) : null;
-  if (hasChanges && !recognizedAdmin) {
-    try {
-      await assertExtraControlOpen(env, "profileChangeRequestsOpen");
-    } catch (err) {
-      await applyImmediate();
-      throw err;
-    }
-  }
-  if (hasChanges && !recognizedAdmin && await approvalBlockedFor(env, user.id)) {
-    await applyImmediate();
+    `SELECT role FROM admins
+      WHERE linked_user_id = ? AND status = 'active'`,
+    userId
+  ).catch(() => null);
+  if (linked) {
     throw new ApiError(
       403,
-      "approval_blocked",
-      APPROVAL_BLOCKED_MESSAGE + " Your public/private choices were saved."
+      "owner_only",
+      `This account belongs to the admin team. Only the owner can decide its ${what}.`
     );
   }
-  await applyImmediate();
-  let pendingRequest = null;
-  let withdrew = false;
-  if (recognizedAdmin) {
-    await autoApproveOwnProfileChanges(
-      env,
-      current,
-      submitted,
-      recognizedAdmin
+}
+async function createEmailChangeRequest(env, user, {
+  newEmail,
+  reason = "",
+  source = "profile",
+  request = null,
+  ctx = null
+} = {}) {
+  const email = validateGmailAddress(newEmail);
+  if (email === normalizeEmail(user.email)) {
+    throw new ApiError(
+      400,
+      "email_same",
+      "This is already your Gmail. Write the new Gmail. \u06CC\u06C1 \u067E\u06C1\u0644\u06D2 \u0633\u06D2 \u0622\u067E \u06A9\u06CC Gmail \u06C1\u06D2\u06D4 \u0646\u0626\u06CC Gmail \u0644\u06A9\u06BE\u06CC\u06BA\u06D4"
     );
-  } else {
-    ({ request: pendingRequest, withdrew } = await submitProfileChanges(env, current, submitted, ctx));
   }
-  const fresh = await getUserById(env, user.id);
-  if (initialGender) await refreshSearchText(env, fresh);
-  const message = recognizedAdmin ? "Profile saved. Your changes are showing now. \u067E\u0631\u0648\u0641\u0627\u0626\u0644 \u0645\u062D\u0641\u0648\u0638 \u06C1\u0648 \u06AF\u0626\u06CC \u0627\u0648\u0631 \u062A\u0628\u062F\u06CC\u0644\u06CC\u0627\u06BA \u0627\u0628 \u0646\u0638\u0631 \u0622 \u0631\u06C1\u06CC \u06C1\u06CC\u06BA\u06D4" : pendingRequest ? "Profile sent for approval. Your changes will show only after the admin approves them. Your public/private choices are saved now. \u067E\u0631\u0648\u0641\u0627\u0626\u0644 \u0645\u0646\u0638\u0648\u0631\u06CC \u06A9\u06D2 \u0644\u06CC\u06D2 \u0628\u06BE\u06CC\u062C \u062F\u06CC \u06AF\u0626\u06CC \u06C1\u06D2\u06D4 \u062A\u0628\u062F\u06CC\u0644\u06CC\u0627\u06BA \u0627\u06CC\u0688\u0645\u0646 \u06A9\u06CC \u0645\u0646\u0638\u0648\u0631\u06CC \u06A9\u06D2 \u0628\u0639\u062F \u0646\u0638\u0631 \u0622\u0626\u06CC\u06BA \u06AF\u06CC\u06D4" : withdrew ? "Pending profile changes withdrawn. Your profile stays as it was, and your public/private choices are saved now." : "Profile saved. No changes are waiting for approval. Your public/private choices are saved now. \u067E\u0631\u0648\u0641\u0627\u0626\u0644 \u0645\u062D\u0641\u0648\u0638 \u06C1\u0648 \u06AF\u0626\u06CC\u06D4";
-  return ok({
-    profile: myProfileOut(
-      fresh,
-      pendingRequest,
-      await adminRoleForUser(env, user.id),
-      (await getPushPreferences(env, "user", user.id, "public")).publicChat
-    ),
-    user: publicUser(fresh),
-    pendingRequest,
-    message
-  });
-}
-async function memberProfile(request, env, userId) {
-  const { user } = await requireApprovedUser(request, env);
-  const target = await freshUser(env, userId);
-  if (!target || target.status !== "approved") {
-    throw new ApiError(404, "user_not_found", "Member not found.");
+  await assertEmailAvailable(env, email, user.id);
+  const existing = await activeRequest(env, user.id);
+  if (existing) {
+    if (existing.new_email === email) {
+      await schedulePush(ctx, notifyAdminApproval(env, {
+        permissionKey: "emailChange",
+        title: "Gmail change request still waiting",
+        message: `${user.name || "A member"} asked again to change their Gmail. The earlier request is still waiting.`,
+        target: "approvals"
+      }));
+      return existing;
+    }
+    throw new ApiError(
+      409,
+      "email_change_active",
+      "You already have a Gmail change request waiting. Cancel it first if you want a different Gmail. \u0622\u067E \u06A9\u06CC \u0627\u06CC\u06A9 Gmail \u062A\u0628\u062F\u06CC\u0644\u06CC \u06A9\u06CC \u062F\u0631\u062E\u0648\u0627\u0633\u062A \u067E\u06C1\u0644\u06D2 \u0633\u06D2 \u0645\u0648\u062C\u0648\u062F \u06C1\u06D2\u06D4 \u062F\u0648\u0633\u0631\u06CC Gmail \u0686\u0627\u06C1\u06CC\u06D2 \u062A\u0648 \u067E\u06C1\u0644\u06D2 \u0648\u06C1 \u0645\u0646\u0633\u0648\u062E \u06A9\u0631\u06CC\u06BA\u06D4"
+    );
   }
-  const profile = publicProfileOut(
-    target,
-    await adminRoleForUser(env, target.id)
-  );
-  profile.isSelf = target.id === user.id;
-  if (profile.isSelf) profile.presence = presenceOut(target, "self");
-  return ok({ profile });
-}
-async function adminProfileApprovals(request, env) {
-  const admin = await requirePermission(request, env, "profileApprovals");
-  await ensureUsersProfileColumns(env);
-  await ensurePresenceColumns(env);
-  await migrateLegacyNameChanges(env);
-  const rows = await all(
+  const id = crypto.randomUUID();
+  await run(
     env,
-    `SELECT r.*, u.name AS current_name, u.email AS email,
-       u.whatsapp AS whatsapp, u.last_country AS last_country,
-       u.last_seen_at AS last_seen_at,
-       u.presence_visibility AS presence_visibility,
-       u.presence_state AS presence_state
-     FROM profile_change_requests r JOIN users u ON u.id = r.user_id
-     WHERE r.status = 'pending' ORDER BY r.created_at ASC LIMIT 200`
+    `INSERT INTO email_change_requests
+       (id, user_id, old_email, new_email, reason, source,
+        status, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`,
+    id,
+    user.id,
+    user.email,
+    email,
+    cleanString(reason, 500),
+    source,
+    nowIso()
   );
-  return ok({
-    // Email/WhatsApp masked unless the admin holds viewEmail/viewPhone.
-    requests: rows.map((r) => maskUserContact({
-      ...pendingOut(r),
-      name: r.current_name,
-      currentName: r.current_name,
-      email: r.email,
-      whatsapp: r.whatsapp,
-      // Country (not masked; computed before masking, country only).
-      ...countryFields(resolveCountry({
-        connectionCode: r.last_country,
-        whatsapp: r.whatsapp
-      })),
-      presence: presenceOut(r, "admin")
-    }, admin)),
-    pendingCount: rows.length
-  });
-}
-async function decideProfileApproval(request, env, id, approve, ctx) {
-  const admin = await requirePermission(request, env, "profileApprovals");
-  await ensureUsersProfileColumns(env);
-  await migrateLegacyNameChanges(env);
-  const row = await first(
+  await logSecurityEvent(
     env,
-    "SELECT * FROM profile_change_requests WHERE id = ?",
+    "email_change_requested",
+    `${user.name || "Member"} asked to change Gmail` + (source === "recovery" ? " (account recovery)" : ""),
+    request ? clientIp(request) : "",
+    user.id
+  );
+  await schedulePush(ctx, notifyAdminApproval(env, {
+    permissionKey: "emailChange",
+    title: "Gmail change request",
+    message: `${user.name || "A member"} asked to change their Gmail.`,
+    target: "approvals"
+  }));
+  return first(
+    env,
+    "SELECT * FROM email_change_requests WHERE id = ?",
     id
   );
+}
+async function requestEmailChange(request, env, ctx) {
+  const { user } = await requireMember(request, env);
+  await rateLimit(env, `email-change:${user.id}`, 10, 3600);
+  const body = await readBody(request);
+  const row = await createEmailChangeRequest(env, user, {
+    newEmail: pick(body, "newEmail", "email"),
+    reason: pick(body, "reason"),
+    source: "profile",
+    request,
+    ctx
+  });
+  return ok({
+    emailChange: publicState(row),
+    message: "Your Gmail change request has been sent to the Admin team. No code has been sent yet. When the Admin team approves, a code will go to your new Gmail and you will get a notification. You can close the app; when you open it again, Enter Gmail change code will be waiting on Home. \u0622\u067E \u06A9\u06CC Gmail \u062A\u0628\u062F\u06CC\u0644\u06CC \u06A9\u06CC \u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0627\u06CC\u0688\u0645\u0646 \u0679\u06CC\u0645 \u06A9\u0648 \u0628\u06BE\u06CC\u062C \u062F\u06CC \u06AF\u0626\u06CC \u06C1\u06D2\u06D4 \u0627\u0628\u06BE\u06CC \u06A9\u0648\u0626\u06CC \u06A9\u0648\u0688 \u0646\u06C1\u06CC\u06BA \u0628\u06BE\u06CC\u062C\u0627 \u06AF\u06CC\u0627\u06D4 \u0645\u0646\u0638\u0648\u0631\u06CC \u06A9\u06D2 \u0628\u0639\u062F \u06A9\u0648\u0688 \u0646\u0626\u06CC Gmail \u067E\u0631 \u062C\u0627\u0626\u06D2 \u06AF\u0627 \u0627\u0648\u0631 \u0622\u067E \u06A9\u0648 \u0627\u0637\u0644\u0627\u0639 \u0645\u0644\u06D2 \u06AF\u06CC\u06D4"
+  });
+}
+async function myEmailChange(request, env) {
+  const { user } = await requireMember(request, env);
+  const row = await activeRequest(env, user.id) || await latestRequest(env, user.id);
+  return ok({ emailChange: publicState(row) });
+}
+async function cancelEmailChange(request, env) {
+  const { user } = await requireMember(request, env);
+  const row = await activeRequest(env, user.id);
   if (!row) {
-    throw new ApiError(404, "not_found", "This request was not found.");
+    return ok({
+      emailChange: null,
+      message: "No Gmail change request is waiting."
+    });
   }
+  await run(
+    env,
+    `UPDATE email_change_requests
+        SET status = 'cancelled', code_hash = NULL
+      WHERE id = ?`,
+    row.id
+  );
+  await logSecurityEvent(
+    env,
+    "email_change_cancelled",
+    `${user.name || "Member"} cancelled their Gmail change request`,
+    clientIp(request),
+    user.id
+  );
+  return ok({
+    emailChange: null,
+    message: "Gmail change request cancelled. Gmail \u062A\u0628\u062F\u06CC\u0644\u06CC \u06A9\u06CC \u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0645\u0646\u0633\u0648\u062E \u06C1\u0648 \u06AF\u0626\u06CC\u06D4"
+  });
+}
+async function issueCode(env, row) {
+  const code = randomCode();
+  const now = nowIso();
+  await run(
+    env,
+    `UPDATE email_change_requests
+        SET code_hash = ?, code_attempts = 0,
+            code_sent_at = ?, code_expires_at = ?
+      WHERE id = ?`,
+    await hashCode(env, `email-change:${row.id}`, code),
+    now,
+    addMinutesIso(EMAIL_CHANGE_CODE_HOURS * 60),
+    row.id
+  );
+  let emailSent = true;
+  let emailError = null;
+  try {
+    await sendEmailChangeCode(env, row.new_email, code);
+  } catch (err) {
+    emailSent = false;
+    emailError = err instanceof ApiError ? err.message : "Email could not be sent.";
+  }
+  return {
+    emailSent,
+    emailError,
+    ...env.DEV_RETURN_CODES === "true" ? { devCode: code } : {}
+  };
+}
+async function resendEmailChangeCode(request, env) {
+  const { user } = await requireMember(request, env);
+  await rateLimit(env, `email-change-resend:${user.id}`, 10, 3600);
+  const row = await activeRequest(env, user.id);
+  if (!row || row.status !== "approved") {
+    throw new ApiError(
+      409,
+      "not_approved_yet",
+      "Your Gmail change is not approved yet. The code is sent only after Admin approval. \u0622\u067E \u06A9\u06CC Gmail \u062A\u0628\u062F\u06CC\u0644\u06CC \u0627\u0628\u06BE\u06CC \u0645\u0646\u0638\u0648\u0631 \u0646\u06C1\u06CC\u06BA \u06C1\u0648\u0626\u06CC\u06D4 \u06A9\u0648\u0688 \u0645\u0646\u0638\u0648\u0631\u06CC \u06A9\u06D2 \u0628\u0639\u062F \u06C1\u06CC \u0628\u06BE\u06CC\u062C\u0627 \u062C\u0627\u0626\u06D2 \u06AF\u0627\u06D4"
+    );
+  }
+  if (row.approved_expires_at && row.approved_expires_at <= nowIso()) {
+    throw new ApiError(
+      409,
+      "approval_expired",
+      "This Gmail change approval has ended. Please send a new Gmail change request from My profile. \u0627\u0633 Gmail \u062A\u0628\u062F\u06CC\u0644\u06CC \u06A9\u06CC \u0645\u0646\u0638\u0648\u0631\u06CC \u062E\u062A\u0645 \u06C1\u0648 \u06AF\u0626\u06CC \u06C1\u06D2\u06D4 My profile \u0633\u06D2 \u0646\u0626\u06CC \u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0628\u06BE\u06CC\u062C\u06CC\u06BA\u06D4"
+    );
+  }
+  if (row.code_sent_at) {
+    const wait = EMAIL_CHANGE_RESEND_COOLDOWN_SECONDS - Math.floor((Date.now() - Date.parse(row.code_sent_at)) / 1e3);
+    if (wait > 0) {
+      throw new ApiError(
+        429,
+        "resend_cooldown",
+        `Please wait ${wait} seconds before asking for a new code. \u0646\u06CC\u0627 \u06A9\u0648\u0688 \u0645\u0627\u0646\u06AF\u0646\u06D2 \u0633\u06D2 \u067E\u06C1\u0644\u06D2 \u062A\u06BE\u0648\u0691\u0627 \u0627\u0646\u062A\u0638\u0627\u0631 \u06A9\u0631\u06CC\u06BA\u06D4`,
+        { retryAfterSeconds: wait }
+      );
+    }
+  }
+  await assertEmailAvailable(env, row.new_email, user.id);
+  const sent = await issueCode(env, row);
+  await logSecurityEvent(
+    env,
+    "email_change_code_resent",
+    `${user.name || "Member"} asked for a new Gmail change code`,
+    clientIp(request),
+    user.id
+  );
+  const fresh = await first(
+    env,
+    "SELECT * FROM email_change_requests WHERE id = ?",
+    row.id
+  );
+  return ok({
+    emailChange: publicState(fresh),
+    ...sent,
+    message: sent.emailSent ? "A new code was sent to your new Gmail. It is valid for 24 hours. The old code no longer works. Check Spam and All Mail, and search for BCW, if you cannot find it. \u0646\u06CC\u0627 \u06A9\u0648\u0688 \u0622\u067E \u06A9\u06CC \u0646\u0626\u06CC Gmail \u067E\u0631 \u0628\u06BE\u06CC\u062C \u062F\u06CC\u0627 \u06AF\u06CC\u0627 \u06C1\u06D2\u06D4 \u06CC\u06C1 24 \u06AF\u06BE\u0646\u0679\u06D2 \u06A9\u0627\u0631\u0622\u0645\u062F \u06C1\u06D2\u06D4 \u067E\u0631\u0627\u0646\u0627 \u06A9\u0648\u0688 \u0627\u0628 \u0646\u06C1\u06CC\u06BA \u0686\u0644\u06D2 \u06AF\u0627\u06D4" : "The code email could not be sent just now. Please tap Resend code again in a little while."
+  });
+}
+async function verifyEmailChange(request, env) {
+  const { session, user } = await requireMember(request, env);
+  await rateLimit(env, `email-change-verify:${user.id}`, 30, 3600);
+  const body = await readBody(request);
+  const code = String(pick(body, "code") ?? "").replace(/\D/g, "");
+  if (code.length !== 6) {
+    throw new ApiError(
+      400,
+      "code_required",
+      "Enter the 6-digit code from your new Gmail. \u0627\u067E\u0646\u06CC \u0646\u0626\u06CC Gmail \u0633\u06D2 \u0622\u06CC\u0627 \u06C1\u0648\u0627 6 \u06C1\u0646\u062F\u0633\u0648\u06BA \u06A9\u0627 \u06A9\u0648\u0688 \u0644\u06A9\u06BE\u06CC\u06BA\u06D4"
+    );
+  }
+  const row = await activeRequest(env, user.id);
+  if (!row || row.status !== "approved") {
+    throw new ApiError(
+      409,
+      "not_approved_yet",
+      "Your Gmail change is not approved yet. \u0622\u067E \u06A9\u06CC Gmail \u062A\u0628\u062F\u06CC\u0644\u06CC \u0627\u0628\u06BE\u06CC \u0645\u0646\u0638\u0648\u0631 \u0646\u06C1\u06CC\u06BA \u06C1\u0648\u0626\u06CC\u06D4"
+    );
+  }
+  if (row.approved_expires_at && row.approved_expires_at <= nowIso()) {
+    throw new ApiError(
+      409,
+      "approval_expired",
+      "This Gmail change approval has ended. Please send a new Gmail change request from My profile."
+    );
+  }
+  if (!row.code_hash || !row.code_expires_at || row.code_expires_at <= nowIso()) {
+    throw new ApiError(
+      400,
+      "code_expired",
+      "This code has expired. Tap Resend code to get a new one. \u06CC\u06C1 \u06A9\u0648\u0688 \u062E\u062A\u0645 \u06C1\u0648 \u06AF\u06CC\u0627 \u06C1\u06D2\u06D4 \u0646\u06CC\u0627 \u06A9\u0648\u0688 \u0644\u06CC\u0646\u06D2 \u06A9\u06D2 \u0644\u06CC\u06D2 Resend code \u067E\u0631 \u0679\u06CC\u067E \u06A9\u0631\u06CC\u06BA\u06D4"
+    );
+  }
+  if (row.code_attempts >= EMAIL_CHANGE_MAX_ATTEMPTS) {
+    throw new ApiError(
+      429,
+      "too_many_attempts",
+      "Too many wrong codes. Tap Resend code to get a new one. \u0628\u06C1\u062A \u0632\u06CC\u0627\u062F\u06C1 \u063A\u0644\u0637 \u06A9\u0648\u0688 \u0644\u06A9\u06BE\u06D2 \u06AF\u0626\u06D2\u06D4 \u0646\u06CC\u0627 \u06A9\u0648\u0688 \u0644\u06CC\u0646\u06D2 \u06A9\u06D2 \u0644\u06CC\u06D2 Resend code \u067E\u0631 \u0679\u06CC\u067E \u06A9\u0631\u06CC\u06BA\u06D4"
+    );
+  }
+  const expected = await hashCode(
+    env,
+    `email-change:${row.id}`,
+    code
+  );
+  if (!timingSafeEqual(expected, row.code_hash)) {
+    const attempts = row.code_attempts + 1;
+    await run(
+      env,
+      "UPDATE email_change_requests SET code_attempts = ? WHERE id = ?",
+      attempts,
+      row.id
+    );
+    const left = Math.max(
+      0,
+      EMAIL_CHANGE_MAX_ATTEMPTS - attempts
+    );
+    throw new ApiError(
+      400,
+      "code_wrong",
+      left > 0 ? `Wrong code. ${left} ${left === 1 ? "try" : "tries"} left. \u06A9\u0648\u0688 \u063A\u0644\u0637 \u06C1\u06D2\u06D4 \u0646\u0626\u06CC Gmail \u0648\u0627\u0644\u0627 \u06A9\u0648\u0688 \u062F\u0648\u0628\u0627\u0631\u06C1 \u062F\u06CC\u06A9\u06BE \u06A9\u0631 \u0644\u06A9\u06BE\u06CC\u06BA\u06D4` : "Wrong code. Tap Resend code to get a new one. \u06A9\u0648\u0688 \u063A\u0644\u0637 \u06C1\u06D2\u06D4 \u0646\u06CC\u0627 \u06A9\u0648\u0688 \u0644\u06CC\u0646\u06D2 \u06A9\u06D2 \u0644\u06CC\u06D2 Resend code \u067E\u0631 \u0679\u06CC\u067E \u06A9\u0631\u06CC\u06BA\u06D4",
+      { attemptsLeft: left }
+    );
+  }
+  await assertEmailAvailable(env, row.new_email, user.id);
+  const now = nowIso();
+  const nextStatus = user.status === "unverified" ? "waiting" : user.status;
+  await run(
+    env,
+    `UPDATE users SET email = ?, status = ?,
+       email_verified_at = ?, updated_at = ? WHERE id = ?`,
+    row.new_email,
+    nextStatus,
+    now,
+    now,
+    user.id
+  );
+  await run(
+    env,
+    `UPDATE email_change_requests
+        SET status = 'completed', code_hash = NULL,
+            completed_at = ? WHERE id = ?`,
+    now,
+    row.id
+  );
+  const fresh = await getUserById(env, user.id);
+  await refreshSearchText(env, fresh);
+  await run(
+    env,
+    `DELETE FROM sessions
+      WHERE user_id = ? AND role = 'user' AND id != ?`,
+    user.id,
+    session.id
+  );
+  await logSecurityEvent(
+    env,
+    "email_change_completed",
+    `${user.name || "Member"} changed their Gmail`,
+    clientIp(request),
+    user.id
+  );
+  return ok({
+    user: publicUser(fresh),
+    status: fresh.status,
+    emailChange: null,
+    message: "Your Gmail has been changed. From now on, log in with your new Gmail. \u0622\u067E \u06A9\u06CC Gmail \u0628\u062F\u0644 \u06AF\u0626\u06CC \u06C1\u06D2\u06D4 \u0627\u0628 \u0633\u06D2 \u0646\u0626\u06CC Gmail \u0633\u06D2 \u0644\u0627\u06AF \u0627\u0646 \u06A9\u0631\u06CC\u06BA\u06D4"
+  });
+}
+async function adminEmailChangeList(request, env) {
+  const admin = await requirePermission(request, env, "emailChange");
+  await ensureEmailChangeTable(env);
+  const rows = await all(
+    env,
+    `SELECT r.*, u.name, u.email AS current_email, u.whatsapp,
+            u.status AS user_status
+       FROM email_change_requests r
+       JOIN users u ON u.id = r.user_id
+      ORDER BY CASE r.status WHEN 'pending' THEN 0
+               WHEN 'approved' THEN 1 ELSE 2 END,
+               r.created_at DESC
+      LIMIT 50`
+  );
+  return ok({
+    requests: rows.map((r) => {
+      const masked = maskUserContact(
+        { email: r.current_email, whatsapp: r.whatsapp },
+        admin
+      );
+      return {
+        id: r.id,
+        status: publicState(r).status,
+        name: r.name,
+        email: masked.email,
+        whatsapp: masked.whatsapp,
+        newEmail: r.new_email,
+        reason: r.reason || "",
+        source: r.source || "profile",
+        userStatus: r.user_status,
+        createdAt: r.created_at,
+        decidedBy: r.decided_by,
+        decidedAt: r.decided_at,
+        codeExpiresAt: r.code_expires_at
+      };
+    }),
+    warning: "Approve only when you are sure this is the member's own new Gmail. The code then goes to the new Gmail and is valid for 24 hours."
+  });
+}
+async function adminEmailChangeApprove(request, env, id, ctx) {
+  const admin = await requirePermission(request, env, "emailChange");
+  await ensureEmailChangeTable(env);
+  const row = await first(
+    env,
+    `SELECT r.*, u.name, u.email AS current_email
+       FROM email_change_requests r
+       JOIN users u ON u.id = r.user_id WHERE r.id = ?`,
+    id
+  );
+  if (!row) throw new ApiError(404, "not_found", "Request not found.");
   if (row.status !== "pending") {
     throw new ApiError(
       409,
       "already_decided",
-      "This request was already " + row.status + "."
+      "This request was already decided."
     );
   }
-  const target = await getUserById(env, row.user_id);
-  if (!target) {
-    throw new ApiError(404, "user_not_found", "Member not found.");
-  }
-  const changes = parseProfileChanges(row.changes);
+  await assertNotAdminAccount(env, admin, row.user_id, "Gmail change");
+  await assertEmailAvailable(env, row.new_email, row.user_id);
   const now = nowIso();
-  if (approve) {
-    const values = {};
-    for (const [field, entry] of Object.entries(changes)) {
-      values[field] = entry.new;
-    }
-    await applyProfileValues(env, target, values);
-  }
   await run(
     env,
-    "UPDATE profile_change_requests SET status = ?, decided_at = ?, decided_by = ? WHERE id = ? AND status = 'pending'",
-    approve ? "approved" : "rejected",
-    now,
+    `UPDATE email_change_requests
+        SET status = 'approved', decided_by = ?, decided_at = ?,
+            approved_expires_at = ?
+      WHERE id = ?`,
     admin.email,
+    now,
+    addMinutesIso(EMAIL_CHANGE_APPROVAL_DAYS * 24 * 60),
     id
   );
-  const fields = Object.keys(changes).join(", ") || "none";
-  await logSecurityEvent(
-    env,
-    approve ? "profile_approval_approved" : "profile_approval_rejected",
-    `${target.name} (${fields}) by ${admin.email}`,
-    "",
-    row.user_id
-  );
-  await schedulePush(ctx, notifyUserApproval(env, {
-    userId: row.user_id,
-    title: approve ? "Profile approved" : "Profile request rejected",
-    message: approve ? "Your profile changes are approved and now showing." : "Your profile request was rejected. Your profile stays as it was.",
-    target: "profile"
-  }));
-  return ok({
-    message: approve ? `Profile approved for ${changes.name ? changes.name.new : target.name}. All the changes now show on the profile.` : `Profile request rejected for ${target.name}. The profile stays as it was.`
-  });
-}
-function adminApproveProfileApproval(request, env, id, ctx) {
-  return decideProfileApproval(request, env, id, true, ctx);
-}
-function adminRejectProfileApproval(request, env, id, ctx) {
-  return decideProfileApproval(request, env, id, false, ctx);
-}
-var QUALIFICATION_MAX, ABOUT_ME_MAX, HOBBIES_MAX, CITY_MAX, PROFILE_TEXT_MAX, PROFILE_FIELD_LABELS, NAME_MAX, PROFILE_CHANGE_FIELDS, FIELD_COLUMNS, profileChangeTableReady;
-var init_profile = __esm({
-  "src/profile.js"() {
-    init_util();
-    init_db();
-    init_auth();
-    init_admin();
-    init_country();
-    init_presence();
-    init_push();
-    init_extracontrols();
-    QUALIFICATION_MAX = 120;
-    ABOUT_ME_MAX = 500;
-    HOBBIES_MAX = 300;
-    CITY_MAX = 100;
-    PROFILE_TEXT_MAX = {
-      occupation: 120,
-      country: 100,
-      languages: 200,
-      favouriteBook: 200,
-      favouriteMusic: 200,
-      favouriteFood: 200,
-      favouriteSport: 200,
-      interests: 300,
-      skills: 300
-    };
-    PROFILE_FIELD_LABELS = {
-      occupation: "Occupation",
-      country: "Country",
-      languages: "Languages",
-      favouriteBook: "Favourite book",
-      favouriteMusic: "Favourite music",
-      favouriteFood: "Favourite food",
-      favouriteSport: "Favourite sport",
-      interests: "Interests",
-      skills: "Skills",
-      isStudent: "Student",
-      isEmployed: "Employed",
-      availableToHelp: "Available to help others",
-      interestedInVoiceChatRooms: "Interested in voice chat rooms"
-    };
-    NAME_MAX = 80;
-    PROFILE_CHANGE_FIELDS = [
-      "name",
-      "gender",
-      "qualification",
-      "aboutMe",
-      "hobbies",
-      ...PROFILE_JSON_FIELDS,
-      "dateOfBirth",
-      "city"
-    ];
-    FIELD_COLUMNS = {
-      name: "name",
-      gender: "gender",
-      qualification: "qualification",
-      aboutMe: "about_me",
-      hobbies: "hobbies",
-      dateOfBirth: "date_of_birth",
-      city: "user_city"
-    };
-    profileChangeTableReady = false;
-  }
-});
-
-// src/community.js
-var community_exports = {};
-__export(community_exports, {
-  MAX_PENDING_PER_USER: () => MAX_PENDING_PER_USER,
-  adminApproveCommunity: () => adminApproveCommunity,
-  adminListCommunity: () => adminListCommunity,
-  adminRecheckCommunity: () => adminRecheckCommunity,
-  adminRejectCommunity: () => adminRejectCommunity,
-  adminRemoveCommunity: () => adminRemoveCommunity,
-  adminSetCommunityMembers: () => adminSetCommunityMembers,
-  fetchVerifiedName: () => fetchVerifiedName,
-  listCommunity: () => listCommunity,
-  myCommunity: () => myCommunity,
-  pendingCommunityCounts: () => pendingCommunityCounts,
-  submitCommunity: () => submitCommunity,
-  validateCommunityLink: () => validateCommunityLink
-});
-function out(row) {
-  return {
-    id: row.id,
-    type: row.type,
-    submittedName: row.submitted_name || "",
-    verifiedName: row.verified_name || "",
-    // Display name: the verified real name when we have it, else what
-    // the submitter wrote. Clients should label verifiedName as the
-    // checked name and never present submittedName as verified.
-    name: row.verified_name || row.submitted_name || "",
-    link: row.link,
-    description: row.description || "",
-    approxMembers: row.approx_members === null || row.approx_members === void 0 ? null : Number(row.approx_members),
-    membersAsOf: row.members_as_of || null,
-    status: row.status,
-    userId: row.user_id,
-    createdAt: row.created_at,
-    reviewedBy: row.reviewed_by || null,
-    reviewedAt: row.reviewed_at || null,
-    failCount: Number(row.fail_count || 0),
-    lastCheckedAt: row.last_checked_at || null,
-    lastCheckOk: row.last_check_ok === null || row.last_check_ok === void 0 ? null : Boolean(row.last_check_ok)
-  };
-}
-function validateCommunityLink(type, rawLink) {
-  const raw = cleanString(rawLink, 1e3);
-  if (!raw || /\s/.test(raw) || (raw.match(/https?:\/\//g) || []).length !== 1) {
-    throw new ApiError(
-      400,
-      "link_invalid",
-      "Paste only the full link, alone, with no extra words."
-    );
-  }
-  let url;
-  try {
-    url = new URL(raw);
-  } catch {
-    throw new ApiError(
-      400,
-      "link_invalid",
-      type === "whatsapp_group" ? "Paste the full WhatsApp group invite link, like https://chat.whatsapp.com/..." : type === "whatsapp_channel" ? "Paste the full WhatsApp Channel link, like https://whatsapp.com/channel/..." : "Paste the full YouTube channel link, like https://www.youtube.com/@channelname"
-    );
-  }
-  if (url.username || url.password || url.port) {
-    throw new ApiError(
-      400,
-      "link_invalid",
-      "Paste only the plain link, with nothing added to it."
-    );
-  }
-  if (url.protocol !== "https:") {
-    throw new ApiError(
-      400,
-      "link_invalid",
-      "The link must start with https://"
-    );
-  }
-  const host = url.hostname.toLowerCase();
-  const path = url.pathname.replace(/\/+$/, "");
-  if (type === "whatsapp_group") {
-    if ((host === "whatsapp.com" || host === "www.whatsapp.com") && path.startsWith("/channel")) {
-      throw new ApiError(
-        400,
-        "link_is_channel",
-        "This is a WhatsApp Channel link, not a group link. This section is only for WhatsApp groups. Open your group, tap Invite link, and paste that group link. \u06CC\u06C1 WhatsApp Channel \u06A9\u0627 \u0644\u0646\u06A9 \u06C1\u06D2\u060C \u06AF\u0631\u0648\u067E \u06A9\u0627 \u0646\u06C1\u06CC\u06BA\u06D4 \u06CC\u06C1\u0627\u06BA \u0635\u0631\u0641 WhatsApp \u06AF\u0631\u0648\u067E \u06A9\u0627 \u0644\u0646\u06A9 \u062F\u06CC\u06BA\u06D4"
-      );
-    }
-    if (!WHATSAPP_HOSTS.has(host)) {
-      throw new ApiError(
-        400,
-        "link_host_invalid",
-        YOUTUBE_HOSTS.has(host) ? "This is a YouTube link, not a WhatsApp group link. This list is only for WhatsApp groups." : "This must be a WhatsApp group invite link from chat.whatsapp.com. Open the group, tap Invite link, and copy that link."
-      );
-    }
-    const code = path.slice(1);
-    if (!/^[A-Za-z0-9_-]{16,30}$/.test(code)) {
-      throw new ApiError(
-        400,
-        "link_invalid",
-        "This WhatsApp invite link looks incomplete. Copy the full invite link from the group."
-      );
-    }
-    return `https://chat.whatsapp.com/${code}`;
-  }
-  if (type === "whatsapp_channel") {
-    if (WHATSAPP_HOSTS.has(host)) {
-      throw new ApiError(
-        400,
-        "link_is_group",
-        "This is a WhatsApp group invite link, not a WhatsApp Channel link. This section is only for WhatsApp Channels. Open your Channel, copy its link, and paste that link. \u06CC\u06C1 WhatsApp \u06AF\u0631\u0648\u067E \u06A9\u0627 \u0644\u0646\u06A9 \u06C1\u06D2\u060C WhatsApp Channel \u06A9\u0627 \u0646\u06C1\u06CC\u06BA\u06D4 \u06CC\u06C1\u0627\u06BA \u0635\u0631\u0641 WhatsApp Channel \u06A9\u0627 \u0644\u0646\u06A9 \u062F\u06CC\u06BA\u06D4"
-      );
-    }
-    if (!WHATSAPP_CHANNEL_HOSTS.has(host) || !path.startsWith("/channel/")) {
-      throw new ApiError(
-        400,
-        "link_host_invalid",
-        "This must be a WhatsApp Channel link, like https://whatsapp.com/channel/... Open your Channel and copy its link."
-      );
-    }
-    const code = path.slice("/channel/".length);
-    if (!/^[A-Za-z0-9_-]{16,30}$/.test(code)) {
-      throw new ApiError(
-        400,
-        "link_invalid",
-        "This WhatsApp Channel link looks incomplete. Copy the full Channel link."
-      );
-    }
-    return `https://whatsapp.com/channel/${code}`;
-  }
-  if (!YOUTUBE_HOSTS.has(host)) {
-    throw new ApiError(
-      400,
-      "link_host_invalid",
-      "This must be a YouTube channel link from youtube.com. Open the channel and copy its link."
-    );
-  }
-  if (host === "youtu.be") {
-    throw new ApiError(
-      400,
-      "link_not_channel",
-      "This is a video link, not a channel link. Open the channel page and copy the channel link, like https://www.youtube.com/@channelname"
-    );
-  }
-  if (host === "chat.whatsapp.com" || host === "whatsapp.com" || host === "www.whatsapp.com") {
-    throw new ApiError(
-      400,
-      "link_host_invalid",
-      "This is a WhatsApp link, not a YouTube channel link. This list is only for YouTube channels."
-    );
-  }
-  if (/^\/(watch|shorts|live|results|feed|playlist|embed|v)(\/|$)/.test(path)) {
-    throw new ApiError(
-      400,
-      "link_not_channel",
-      "This is a video link, not a channel link. Open the channel page and copy the channel link, like https://www.youtube.com/@channelname"
-    );
-  }
-  if (!/^\/(@[A-Za-z0-9._-]{3,30}|channel\/UC[A-Za-z0-9_-]{22}|c\/[A-Za-z0-9._-]{3,50}|user\/[A-Za-z0-9._-]{3,50})$/.test(path)) {
-    throw new ApiError(
-      400,
-      "link_not_channel",
-      "Copy the channel link, like https://www.youtube.com/@channelname or https://www.youtube.com/channel/..."
-    );
-  }
-  return `https://www.youtube.com${path}`;
-}
-function hostAllowed(type, host) {
-  const hosts = type === "whatsapp_group" ? WHATSAPP_HOSTS : type === "whatsapp_channel" ? WHATSAPP_CHANNEL_HOSTS : YOUTUBE_HOSTS;
-  return hosts.has(String(host || "").toLowerCase());
-}
-function decodeEntities(text) {
-  return String(text || "").replace(
-    /&#x([0-9a-fA-F]+);/g,
-    (_, h) => String.fromCodePoint(parseInt(h, 16))
-  ).replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d))).replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
-}
-function metaContent(html, property) {
-  const patterns = [
-    new RegExp(`<meta[^>]+(?:property|name)=["']${property}["'][^>]*content=["']([^"']*)["']`, "i"),
-    new RegExp(`<meta[^>]+content=["']([^"']*)["'][^>]*(?:property|name)=["']${property}["']`, "i")
-  ];
-  for (const re of patterns) {
-    const m = html.match(re);
-    if (m && m[1].trim()) return decodeEntities(m[1]);
-  }
-  return "";
-}
-async function fetchVerifiedName(type, link) {
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-    let res;
-    try {
-      res = await fetch(link, {
-        redirect: "follow",
-        signal: controller.signal,
-        headers: {
-          accept: "text/html",
-          "accept-language": "en",
-          "user-agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
-        }
-      });
-    } finally {
-      clearTimeout(timer);
-    }
-    if (!res.ok) return { ok: false, name: "" };
-    try {
-      if (!hostAllowed(type, new URL(res.url).hostname)) {
-        return { ok: false, name: "" };
-      }
-    } catch {
-    }
-    let html = "";
-    if (res.body && typeof res.body.getReader === "function") {
-      const reader = res.body.getReader();
-      const decoder2 = new TextDecoder();
-      let bytes = 0;
-      while (bytes < FETCH_MAX_BYTES) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        bytes += value.byteLength;
-        html += decoder2.decode(value, { stream: true });
-        if (html.includes("</head>")) break;
-      }
-      try {
-        await reader.cancel();
-      } catch {
-      }
-    } else {
-      html = (await res.text()).slice(0, FETCH_MAX_BYTES);
-    }
-    let name = metaContent(html, "og:title") || metaContent(html, "twitter:title");
-    if (!name && type === "whatsapp_channel") {
-      const h1 = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
-      if (h1) name = decodeEntities(h1[1].replace(/<[^>]+>/g, " "));
-    }
-    const description = cleanString(
-      metaContent(html, "og:description") || metaContent(html, "twitter:description") || metaContent(html, "description"),
-      1e3
-    );
-    if (!name) {
-      const m = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-      name = m ? decodeEntities(m[1]) : "";
-    }
-    if (type === "youtube_channel") {
-      name = name.replace(/\s*-\s*YouTube\s*$/i, "").trim();
-    }
-    if (type === "whatsapp_channel") {
-      name = name.replace(/\s*[|\-]\s*WhatsApp( Channel)?\s*$/i, "").trim();
-    }
-    let followers = null;
-    if (type === "whatsapp_channel") {
-      const text = `${description} ${decodeEntities(
-        html.replace(/<[^>]+>/g, " ")
-      )}`;
-      const m = text.match(
-        /([0-9][0-9.,]*)\s*([KMB])?\s+followers/i
-      );
-      if (m) {
-        let n = parseFloat(m[1].replace(/,/g, ""));
-        if (Number.isFinite(n)) {
-          const mult = { K: 1e3, M: 1e6, B: 1e9 }[(m[2] || "").toUpperCase()] || 1;
-          followers = Math.round(n * mult);
-        }
-      }
-    }
-    name = cleanString(name, 200);
-    if (!name || GENERIC_TITLES.has(name.toLowerCase())) {
-      return { ok: false, name: "", description: "", followers };
-    }
-    const cleanDescription = /followers/i.test(description) && description.length < 80 ? "" : description;
-    return {
-      ok: true,
-      name,
-      description: cleanDescription,
-      followers
-    };
-  } catch {
-    return { ok: false, name: "" };
-  }
-}
-function sameName(a, b) {
-  const norm = (v) => String(v || "").replace(/\s+/g, " ").trim().toLowerCase();
-  return norm(a) === norm(b);
-}
-async function recheckRow(env, row, actorEmail = "") {
-  const check = await fetchVerifiedName(row.type, row.link);
-  const now = nowIso();
-  if (row.type === "whatsapp_group" && check.ok && /community/i.test(check.description || "") && ["pending", "approved"].includes(row.status)) {
-    await run(
-      env,
-      `UPDATE community_submissions
-          SET last_checked_at = ?, last_check_ok = 0
-        WHERE id = ?`,
-      now,
-      row.id
-    );
-    await logSecurityEvent(
-      env,
-      "community_link_flagged",
-      `${row.type} ${row.link} identified as a WhatsApp Community link; flagged for Admin team, not removed`,
-      "",
-      row.user_id
-    );
-    const fresh2 = await first(
-      env,
-      "SELECT * FROM community_submissions WHERE id = ?",
-      row.id
-    );
-    return {
-      row: fresh2,
-      checkOk: false,
-      removed: false,
-      nameChanged: false,
-      newName: ""
-    };
-  }
-  const removed = false;
-  let nameChanged = false;
-  if (check.ok && row.status === "approved" && row.verified_name && !sameName(check.name, row.verified_name)) {
-    nameChanged = true;
-    await run(
-      env,
-      `UPDATE community_submissions
-          SET last_checked_at = ?, last_check_ok = 0
-        WHERE id = ?`,
-      now,
-      row.id
-    );
-    await logSecurityEvent(
-      env,
-      "community_name_changed_flagged",
-      `${row.type} ${row.link} name changed "${row.verified_name}" -> "${check.name}"; flagged for Admin team, not removed` + (actorEmail ? ` (recheck by ${actorEmail})` : " (lazy recheck)"),
-      "",
-      row.user_id
-    );
-  } else if (check.ok) {
-    await run(
-      env,
-      `UPDATE community_submissions
-         SET verified_name = ?, fail_count = 0,
-             last_checked_at = ?, last_check_ok = 1
-             ${row.type === "whatsapp_channel" && check.followers !== null && check.followers !== void 0 ? ", approx_members = ?, members_as_of = ?" : ""}
-       WHERE id = ?`,
-      ...row.type === "whatsapp_channel" && check.followers !== null && check.followers !== void 0 ? [check.name, now, check.followers, now, row.id] : [check.name, now, row.id]
-    );
-  } else {
-    const failCount = Number(row.fail_count || 0) + 1;
-    await run(
-      env,
-      `UPDATE community_submissions
-         SET fail_count = ?, last_checked_at = ?, last_check_ok = 0
-       WHERE id = ?`,
-      failCount,
-      now,
-      row.id
-    );
-    await logSecurityEvent(
-      env,
-      "community_check_failed_flagged",
-      `${row.type} ${row.link} check failed ${failCount} time(s); flagged for Admin team, not removed` + (actorEmail ? ` (recheck by ${actorEmail})` : " (lazy recheck)"),
-      "",
-      row.user_id
-    );
-  }
   const fresh = await first(
     env,
-    "SELECT * FROM community_submissions WHERE id = ?",
-    row.id
+    "SELECT * FROM email_change_requests WHERE id = ?",
+    id
   );
-  return {
-    row: fresh,
-    checkOk: check.ok && !nameChanged,
-    removed,
-    nameChanged,
-    newName: nameChanged ? check.name : ""
-  };
-}
-async function approvedItems(env, type) {
-  const rows = await all(
-    env,
-    `SELECT * FROM community_submissions
-      WHERE type = ? AND status = 'approved'
-      ORDER BY created_at ASC LIMIT 500`,
-    type
-  );
-  return rows.map(out);
-}
-async function listCommunity(request, env, url) {
-  await ensureCommunityTable(env);
-  const rawType = url.searchParams.get("type");
-  const type = rawType ? normalizeCommunityType(rawType) : "";
-  if (rawType && !type) {
-    throw new ApiError(
-      400,
-      "type_invalid",
-      "Type must be whatsapp_group, youtube_channel or whatsapp_channel."
-    );
-  }
-  const modes = await getCommunityModes(env);
-  const types = type ? [type] : COMMUNITY_TYPES;
-  const staleBefore = new Date(Date.now() - RECHECK_AFTER_MS).toISOString();
-  const stale = await all(
-    env,
-    `SELECT * FROM community_submissions
-      WHERE status = 'approved'
-        AND type IN (${types.map(() => "?").join(",")})
-        AND (last_checked_at IS NULL OR last_checked_at < ?)
-      ORDER BY COALESCE(last_checked_at, created_at) ASC LIMIT ?`,
-    ...types,
-    staleBefore,
-    LAZY_RECHECK_MAX
-  );
-  for (const row of stale) {
-    if (modes[row.type] === "hidden") continue;
-    await recheckRow(env, row);
-  }
-  const sections = {};
-  for (const t of types) {
-    sections[t] = {
-      type: t,
-      mode: modes[t],
-      comingSoon: modes[t] === "off",
-      items: modes[t] === "hidden" ? [] : await approvedItems(env, t)
-    };
-  }
-  if (type) {
-    return ok({ ...sections[type], modes });
-  }
-  return ok({
-    modes,
-    whatsapp: sections.whatsapp_group,
-    youtube: sections.youtube_channel,
-    whatsappChannel: sections.whatsapp_channel,
-    sections
-  });
-}
-function parseApproxMembers(value) {
-  if (value === void 0 || value === null || value === "") return null;
-  const n = Number(value);
-  if (!Number.isFinite(n) || n < 0 || n > 1e9) {
-    throw new ApiError(
-      400,
-      "members_invalid",
-      "Approximate members must be a number, like 250. Leave it empty if you do not know."
-    );
-  }
-  return Math.round(n);
-}
-async function submitCommunity(request, env, ctx) {
-  const { user } = await requireApprovedUser(request, env);
-  await assertApprovalRequestsAllowed(env, user);
-  if (!await isAdminTaggedUser(env, user.id)) {
-    await assertExtraControlOpen(env, "communitySubmissionsOpen");
-  }
-  await ensureCommunityTable(env);
-  await rateLimit(env, `community-submit:${user.id}`, 10, 3600);
-  const body = await readBody(request);
-  const type = normalizeCommunityType(pick(body, "type", "kind"));
-  if (!type) {
-    throw new ApiError(
-      400,
-      "type_invalid",
-      "Choose WhatsApp group, YouTube channel or WhatsApp Channel first."
-    );
-  }
-  const modes = await getCommunityModes(env);
-  if (modes[type] !== "on" && !await isAdminTaggedUser(env, user.id)) {
-    throw new ApiError(
-      403,
-      "community_coming_soon",
-      COMING_SOON_MESSAGE,
-      { mode: modes[type], type }
-    );
-  }
-  const link = validateCommunityLink(
-    type,
-    pick(body, "link", "url", "inviteLink", "channelLink")
-  );
-  const submittedName = cleanString(
-    pick(body, "submittedName", "submitted_name", "name", "title"),
-    200
-  );
-  const rawDescription = pick(body, "description", "about");
-  if (typeof rawDescription === "string" && rawDescription.trim().length > 1e3) {
-    throw new ApiError(
-      400,
-      "description_too_long",
-      "Description is too long. Keep it up to 1000 characters."
-    );
-  }
-  const description = cleanString(rawDescription, 1e3);
-  const approxMembers = parseApproxMembers(
-    pick(body, "approxMembers", "approx_members", "members")
-  );
-  const pending = await first(
-    env,
-    `SELECT COUNT(*) AS n FROM community_submissions
-      WHERE user_id = ? AND status = 'pending'`,
-    user.id
-  );
-  if ((pending?.n || 0) >= MAX_PENDING_PER_USER) {
-    throw new ApiError(
-      409,
-      "too_many_pending",
-      `You already have ${MAX_PENDING_PER_USER} submissions waiting for approval. Please wait for the admin to check them first.`
-    );
-  }
-  const duplicate = await first(
-    env,
-    `SELECT id, status FROM community_submissions
-      WHERE link = ? AND status IN ('pending', 'approved') LIMIT 1`,
-    link
-  );
-  if (duplicate) {
-    throw new ApiError(
-      409,
-      "already_submitted",
-      duplicate.status === "approved" ? "This link is already in the list." : "This link was already submitted and is waiting for approval."
-    );
-  }
-  if (type === "whatsapp_group" && pick(body, "confirmGroup", "confirm_group") !== true) {
-    throw new ApiError(
-      400,
-      "confirm_group_required",
-      "Please confirm this is a WhatsApp group link, not a WhatsApp Community link. Community links cannot be added here; only group invite links. \u0628\u0631\u0627\u06C1 \u06A9\u0631\u0645 \u062A\u0635\u062F\u06CC\u0642 \u06A9\u0631\u06CC\u06BA \u06A9\u06C1 \u06CC\u06C1 WhatsApp \u06AF\u0631\u0648\u067E \u06A9\u0627 \u0644\u0646\u06A9 \u06C1\u06D2\u060C Community \u06A9\u0627 \u0646\u06C1\u06CC\u06BA\u06D4 \u06CC\u06C1\u0627\u06BA \u0635\u0631\u0641 \u06AF\u0631\u0648\u067E \u06A9\u0627 \u0644\u0646\u06A9 \u0634\u0627\u0645\u0644 \u06C1\u0648 \u0633\u06A9\u062A\u0627 \u06C1\u06D2\u06D4"
-    );
-  }
-  const check = await fetchVerifiedName(type, link);
-  if (type === "whatsapp_group" && check.ok && /community/i.test(check.description || "")) {
-    throw new ApiError(
-      400,
-      "link_is_community",
-      "This is a WhatsApp Community link, not a group link. Community links cannot be added here. Open your group, tap Invite link, and paste that group link. \u06CC\u06C1 WhatsApp Community \u06A9\u0627 \u0644\u0646\u06A9 \u06C1\u06D2\u060C \u06AF\u0631\u0648\u067E \u06A9\u0627 \u0646\u06C1\u06CC\u06BA\u06D4 \u06CC\u06C1\u0627\u06BA \u0635\u0631\u0641 \u06AF\u0631\u0648\u067E \u06A9\u0627 \u0644\u0646\u06A9 \u062F\u06CC\u06BA\u06D4"
-    );
-  }
-  if (!submittedName && !check.ok) {
-    throw new ApiError(
-      400,
-      "name_required",
-      type === "whatsapp_group" ? "Write the group name. We could not read it from the link." : "We could not read the channel name from this link. Check the link, or write the channel name and send again."
-    );
-  }
-  const finalDescription = description || (type !== "whatsapp_group" && check.ok ? check.description || "" : "");
-  const finalMembers = approxMembers !== null ? approxMembers : type === "whatsapp_channel" && check.followers ? check.followers : null;
-  const now = nowIso();
-  const id = crypto.randomUUID();
-  await run(
-    env,
-    `INSERT INTO community_submissions
-       (id, type, submitted_name, verified_name, link, description,
-        approx_members, members_as_of, status, user_id, created_at,
-        fail_count, last_checked_at, last_check_ok)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, 0, ?, ?)`,
-    id,
-    type,
-    submittedName,
-    check.ok ? check.name : "",
-    link,
-    finalDescription,
-    finalMembers,
-    finalMembers === null ? null : now,
-    user.id,
-    now,
-    now,
-    check.ok ? 1 : 0
-  );
+  const sent = await issueCode(env, fresh);
   await logSecurityEvent(
     env,
-    "community_submitted",
-    `${type} ${link} by ${user.email}`,
-    clientIp(request),
-    user.id
-  );
-  await schedulePush(ctx, notifyAdminApproval(env, {
-    permissionKey: "communityModeration",
-    title: type === "youtube_channel" ? "YouTube channel waiting for approval" : type === "whatsapp_channel" ? "WhatsApp Channel waiting for approval" : "WhatsApp group waiting for approval",
-    message: `${user.name || "A member"} submitted ${check.ok ? check.name : submittedName || "a link"} for approval.`,
-    target: "community-approvals"
-  }));
-  const row = await first(
-    env,
-    "SELECT * FROM community_submissions WHERE id = ?",
-    id
-  );
-  return ok({
-    submission: out(row),
-    verified: check.ok,
-    warning: !check.ok,
-    warningMessage: check.ok ? "" : "We could not read the name from this link, so it is saved without a verified name. The admin will check the link. \u0627\u0633 \u0644\u0646\u06A9 \u0633\u06D2 \u0646\u0627\u0645 \u0646\u06C1\u06CC\u06BA \u067E\u0691\u06BE\u0627 \u062C\u0627 \u0633\u06A9\u0627\u060C \u0627\u0633 \u0644\u06CC\u06D2 \u062A\u0635\u062F\u06CC\u0642 \u0634\u062F\u06C1 \u0646\u0627\u0645 \u06A9\u06D2 \u0628\u063A\u06CC\u0631 \u0645\u062D\u0641\u0648\u0638 \u06C1\u0648\u0627 \u06C1\u06D2\u06D4 \u0645\u0646\u062A\u0638\u0645 \u0644\u0646\u06A9 \u06A9\u06CC \u062C\u0627\u0646\u0686 \u06A9\u0631\u06D2 \u06AF\u0627\u06D4",
-    message: "Submitted. It will appear in the list after the admin approves it. \u062C\u0645\u0639 \u06C1\u0648 \u06AF\u06CC\u0627 \u06C1\u06D2\u06D4 \u0645\u0646\u062A\u0638\u0645 \u06A9\u06CC \u0645\u0646\u0638\u0648\u0631\u06CC \u06A9\u06D2 \u0628\u0639\u062F \u0641\u06C1\u0631\u0633\u062A \u0645\u06CC\u06BA \u0646\u0638\u0631 \u0622\u0626\u06D2 \u06AF\u0627\u06D4"
-  }, 201);
-}
-async function myCommunity(request, env) {
-  const { user } = await requireApprovedUser(request, env);
-  await ensureCommunityTable(env);
-  const rows = await all(
-    env,
-    `SELECT * FROM community_submissions WHERE user_id = ?
-      ORDER BY created_at DESC LIMIT 100`,
-    user.id
-  );
-  return ok({
-    submissions: rows.map(out),
-    // Submit form shows the notice + disables sending when true.
-    approvalBlocked: await approvalBlockedFor(env, user.id),
-    modes: await getCommunityModes(env),
-    pendingCount: rows.filter((r) => r.status === "pending").length,
-    maxPending: MAX_PENDING_PER_USER
-  });
-}
-async function adminListCommunity(request, env, url) {
-  const admin = await requirePermission(request, env, "communityModeration");
-  await ensureCommunityTable(env);
-  await ensureUsersApprovalBlockedColumn(env);
-  await ensurePresenceColumns(env);
-  const status = cleanString(url.searchParams.get("status") || "pending", 20).toLowerCase();
-  if (!ADMIN_STATUSES.includes(status)) {
-    throw new ApiError(
-      400,
-      "status_invalid",
-      "Status must be pending, approved, rejected, removed or all."
-    );
-  }
-  const rawType = url.searchParams.get("type");
-  const type = rawType ? normalizeCommunityType(rawType) : "";
-  if (rawType && !type) {
-    throw new ApiError(
-      400,
-      "type_invalid",
-      "Type must be whatsapp_group, youtube_channel or whatsapp_channel."
-    );
-  }
-  const where = [];
-  const params = [];
-  if (status !== "all") {
-    where.push("c.status = ?");
-    params.push(status);
-  }
-  if (type) {
-    where.push("c.type = ?");
-    params.push(type);
-  }
-  const rows = await all(
-    env,
-    `SELECT c.*, u.name AS submitter_name, u.email AS submitter_email,
-            u.whatsapp AS submitter_whatsapp,
-            u.last_country AS submitter_last_country,
-            u.last_seen_at AS submitter_last_seen_at,
-            u.presence_visibility AS submitter_presence_visibility,
-            u.presence_state AS submitter_presence_state,
-            u.approval_requests_blocked AS submitter_approval_blocked
-       FROM community_submissions c
-       LEFT JOIN users u ON u.id = c.user_id
-      ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
-      ORDER BY c.created_at ASC LIMIT 500`,
-    ...params
-  );
-  const counts = await pendingCommunityCounts(env);
-  return ok({
-    submissions: rows.map((r) => {
-      const masked = maskUserContact({
-        ...out(r),
-        submitterName: r.submitter_name || "",
-        email: r.submitter_email || "",
-        whatsapp: r.submitter_whatsapp || "",
-        phone: r.submitter_whatsapp || "",
-        // Submitter's approval-request block state, so the
-        // moderation item can show Block/Unblock approval requests.
-        presence: presenceOut({
-          last_seen_at: r.submitter_last_seen_at,
-          presence_visibility: r.submitter_presence_visibility,
-          presence_state: r.submitter_presence_state
-        }, "admin"),
-        submitterApprovalBlocked: Boolean(r.submitter_approval_blocked),
-        approvalBlocked: Boolean(r.submitter_approval_blocked),
-        // Submitter country (not masked; country only, see country.js).
-        ...countryFields(resolveCountry({
-          connectionCode: r.submitter_last_country,
-          whatsapp: r.submitter_whatsapp || ""
-        }), "submitter")
-      }, admin);
-      masked.submitterEmail = masked.email;
-      masked.submitterWhatsapp = masked.whatsapp;
-      return masked;
-    }),
-    status,
-    type: type || "all",
-    modes: await getCommunityModes(env),
-    pendingWhatsapp: counts.whatsapp_group,
-    pendingYoutube: counts.youtube_channel,
-    pendingWhatsappChannel: counts.whatsapp_channel,
-    pendingTotal: counts.total
-  });
-}
-async function loadSubmission(env, id) {
-  await ensureCommunityTable(env);
-  const row = await first(
-    env,
-    "SELECT * FROM community_submissions WHERE id = ?",
-    id
-  );
-  if (!row) {
-    throw new ApiError(404, "not_found", "This submission was not found.");
-  }
-  return row;
-}
-async function adminDecide(request, env, id, action, ctx) {
-  const admin = await requirePermission(request, env, "communityModeration");
-  const row = await loadSubmission(env, id);
-  const next = { approve: "approved", reject: "rejected", remove: "removed" }[action];
-  if (row.status === next) {
-    throw new ApiError(
-      409,
-      "already_decided",
-      `This submission is already ${next}.`
-    );
-  }
-  if (action === "reject" && row.status === "removed") {
-    throw new ApiError(
-      409,
-      "already_decided",
-      "This submission was already removed."
-    );
-  }
-  const now = nowIso();
-  await run(
-    env,
-    `UPDATE community_submissions
-        SET status = ?, reviewed_by = ?, reviewed_at = ?
-            ${action === "approve" ? ", fail_count = 0" : ""}
-      WHERE id = ?`,
-    next,
-    admin.email,
-    now,
-    id
-  );
-  await logSecurityEvent(
-    env,
-    `community_${next}`,
-    `${row.type} ${row.link} by ${admin.email}`,
+    "email_change_approved",
+    `Gmail change approved for ${row.name || "member"} by ${admin.email}`,
     clientIp(request),
     row.user_id
   );
   await alertOwnerOfAdminAction(
     env,
     admin,
-    `${next} a community submission: ${row.verified_name || row.submitted_name || row.link}`
+    `approved a Gmail change for ${row.name || "a member"}`
   );
-  if (action === "approve" || action === "reject") {
-    const label2 = row.verified_name || row.submitted_name || row.link;
-    await schedulePush(ctx, notifyUserApproval(env, {
-      userId: row.user_id,
-      title: action === "approve" ? "Submission approved" : "Submission rejected",
-      message: action === "approve" ? `${label2} is approved and now shows in the list.` : `${label2} was rejected and will not be shown.`,
-      target: "community"
-    }));
+  await schedulePush(ctx, notifyUserApproval(env, {
+    userId: row.user_id,
+    title: "Gmail change approved",
+    message: "Your Gmail change is approved. A code was sent to your new Gmail. Open BCW Tools Pro and tap Enter Gmail change code. The code is valid for 24 hours.",
+    target: "email-change"
+  }));
+  return ok({
+    emailSent: sent.emailSent,
+    message: sent.emailSent ? "Approved. A code was sent to the member's new Gmail, valid for 24 hours, and the member was notified. When they open the app, Enter Gmail change code will be waiting on Home." : "Approved, but the code email could not be sent just now. The member was notified and can tap Resend code inside the app."
+  });
+}
+async function approveProfileEmailChange(env, admin, user, newEmail, ctx) {
+  const email = validateGmailAddress(newEmail);
+  await assertNotAdminAccount(env, admin, user.id, "Gmail change");
+  await assertEmailAvailable(env, email, user.id);
+  const existing = await activeRequest(env, user.id);
+  const now = nowIso();
+  let row;
+  if (existing && existing.new_email === email && existing.status === "approved") {
+    return { alreadyApproved: true, emailSent: true };
   }
-  const fresh = await first(
-    env,
-    "SELECT * FROM community_submissions WHERE id = ?",
-    id
-  );
-  const label = row.verified_name || row.submitted_name || row.link;
-  const messages = {
-    approve: `Approved: ${label}. It now shows in the public list.`,
-    reject: `Rejected: ${label}. It will not be shown.`,
-    remove: `Removed: ${label}. It no longer shows in the public list.`
-  };
-  return ok({ submission: out(fresh), message: messages[action] });
-}
-function adminApproveCommunity(request, env, id, ctx) {
-  return adminDecide(request, env, id, "approve", ctx);
-}
-function adminRejectCommunity(request, env, id, ctx) {
-  return adminDecide(request, env, id, "reject", ctx);
-}
-function adminRemoveCommunity(request, env, id, ctx) {
-  return adminDecide(request, env, id, "remove", ctx);
-}
-async function adminSetCommunityMembers(request, env, id) {
-  const admin = await requirePermission(request, env, "communityModeration");
-  const row = await loadSubmission(env, id);
-  const body = await readBody(request);
-  const value = body.approxMembers !== void 0 ? body.approxMembers : body.approx_members !== void 0 ? body.approx_members : body.members;
-  if (value === void 0) {
+  if (existing && existing.new_email !== email) {
     throw new ApiError(
-      400,
-      "members_required",
-      "Send approxMembers, or null to clear the count."
+      409,
+      "email_change_active",
+      "This member already has a different Gmail change waiting. That request must finish or be cancelled first; this profile request stays waiting."
     );
   }
-  const approxMembers = parseApproxMembers(value);
+  if (existing) {
+    await run(
+      env,
+      `UPDATE email_change_requests
+          SET status = 'approved', decided_by = ?, decided_at = ?,
+              approved_expires_at = ?
+        WHERE id = ?`,
+      admin.email,
+      now,
+      addMinutesIso(EMAIL_CHANGE_APPROVAL_DAYS * 24 * 60),
+      existing.id
+    );
+    row = await first(
+      env,
+      "SELECT * FROM email_change_requests WHERE id = ?",
+      existing.id
+    );
+  } else {
+    const id = crypto.randomUUID();
+    await run(
+      env,
+      `INSERT INTO email_change_requests
+         (id, user_id, old_email, new_email, reason, source,
+          status, created_at, decided_by, decided_at,
+          approved_expires_at)
+       VALUES (?, ?, ?, ?, '', 'profile', 'approved', ?, ?, ?, ?)`,
+      id,
+      user.id,
+      user.email,
+      email,
+      now,
+      admin.email,
+      now,
+      addMinutesIso(EMAIL_CHANGE_APPROVAL_DAYS * 24 * 60)
+    );
+    row = await first(
+      env,
+      "SELECT * FROM email_change_requests WHERE id = ?",
+      id
+    );
+  }
+  const sent = await issueCode(env, row);
+  await logSecurityEvent(
+    env,
+    "email_change_approved",
+    `Gmail change approved in profile approval for ${user.name || "member"} by ${admin.email}`,
+    "",
+    user.id
+  );
+  await schedulePush(ctx, notifyUserApproval(env, {
+    userId: user.id,
+    title: "Gmail change approved",
+    message: "Your profile is approved. A verification code was sent to your new Gmail. Open BCW Tools Pro and tap Enter Gmail change code. Your Gmail changes only after you enter that code. It is valid for 24 hours.",
+    target: "email-change"
+  }));
+  return { alreadyApproved: false, emailSent: sent.emailSent };
+}
+async function adminEmailChangeReject(request, env, id, ctx) {
+  const admin = await requirePermission(request, env, "emailChange");
+  await ensureEmailChangeTable(env);
+  const row = await first(
+    env,
+    `SELECT r.*, u.name FROM email_change_requests r
+       JOIN users u ON u.id = r.user_id WHERE r.id = ?`,
+    id
+  );
+  if (!row) throw new ApiError(404, "not_found", "Request not found.");
+  if (!["pending", "approved"].includes(row.status)) {
+    throw new ApiError(
+      409,
+      "already_decided",
+      "This request was already decided."
+    );
+  }
+  await assertNotAdminAccount(env, admin, row.user_id, "Gmail change");
   await run(
     env,
-    `UPDATE community_submissions
-        SET approx_members = ?, members_as_of = ? WHERE id = ?`,
-    approxMembers,
-    approxMembers === null ? null : nowIso(),
+    `UPDATE email_change_requests
+        SET status = 'rejected', code_hash = NULL,
+            decided_by = ?, decided_at = ?
+      WHERE id = ?`,
+    admin.email,
+    nowIso(),
     id
   );
   await logSecurityEvent(
     env,
-    "community_members_set",
-    `${row.type} ${row.link} members=${approxMembers ?? "cleared"} by ${admin.email}`,
+    "email_change_rejected",
+    `Gmail change rejected for ${row.name || "member"} by ${admin.email}`,
     clientIp(request),
     row.user_id
   );
-  const fresh = await first(
-    env,
-    "SELECT * FROM community_submissions WHERE id = ?",
-    id
-  );
-  return ok({
-    submission: out(fresh),
-    message: approxMembers === null ? "Member count cleared." : `Approximate members saved: ${approxMembers}.`
-  });
+  await schedulePush(ctx, notifyUserApproval(env, {
+    userId: row.user_id,
+    title: "Gmail change request",
+    message: "Your Gmail change request was not approved. Please contact the Admin team.",
+    target: "email-change"
+  }));
+  return ok({ message: "Gmail change request rejected." });
 }
-async function adminRecheckCommunity(request, env, id) {
-  const admin = await requirePermission(request, env, "communityModeration");
-  await rateLimit(env, `community-recheck:${admin.id}`, 60, 3600);
-  const row = await loadSubmission(env, id);
-  const { row: fresh, checkOk, removed, nameChanged, newName } = await recheckRow(env, row, admin.email);
-  await logSecurityEvent(
+async function tableNames(env) {
+  const rows = await all(
     env,
-    "community_rechecked",
-    `${row.type} ${row.link} ok=${checkOk ? 1 : 0} by ${admin.email}`,
-    clientIp(request),
-    row.user_id
+    "SELECT name FROM sqlite_master WHERE type = 'table'"
   );
-  return ok({
-    submission: out(fresh),
-    checkOk,
-    removed,
-    nameChanged,
-    newName,
-    message: nameChanged ? `The name has changed from "${row.verified_name}" to "${newName}". It has NOT been removed. Delete it yourself if it should no longer be listed.` : checkOk ? `Link checked. Verified name: ${fresh.verified_name}.` : "The link could not be checked this time. It has NOT been removed. Delete it yourself if it should no longer be listed."
-  });
+  return new Set(rows.map((r) => r.name));
 }
-async function pendingCommunityCounts(env) {
-  try {
-    await ensureCommunityTable(env);
+async function columnNames(env, table) {
+  const rows = await all(env, `PRAGMA table_info(${table})`);
+  return new Set(rows.map((r) => r.name));
+}
+async function deleteAccountData(env, user, {
+  actorLabel,
+  request = null
+} = {}) {
+  const userId = user.id;
+  const tables = await tableNames(env);
+  const has = (t) => tables.has(t);
+  const del = async (table, where, ...params) => {
+    if (has(table)) {
+      await run(env, `DELETE FROM ${table} WHERE ${where}`, ...params);
+    }
+  };
+  const upd = async (table, set, where, ...params) => {
+    if (has(table)) {
+      await run(
+        env,
+        `UPDATE ${table} SET ${set} WHERE ${where}`,
+        ...params
+      );
+    }
+  };
+  const objectKeys = [];
+  for (const [table, column, where] of [
+    ["chat_messages", "audio_key", "user_id = ?"],
+    ["admin_thread_messages", "audio_key", "user_id = ?"],
+    ["files", "storage_key", "user_id = ?"],
+    [
+      "personal_messages",
+      "audio_key",
+      "pair_low = ? OR pair_high = ?"
+    ],
+    [
+      "personal_messages",
+      "attach_key",
+      "pair_low = ? OR pair_high = ?"
+    ]
+  ]) {
+    if (!has(table)) continue;
+    const cols = await columnNames(env, table);
+    if (!cols.has(column)) continue;
     const rows = await all(
       env,
-      `SELECT type, COUNT(*) AS n FROM community_submissions
-        WHERE status = 'pending' GROUP BY type`
+      `SELECT ${column} AS k FROM ${table} WHERE ${where}`,
+      ...where.includes("pair_low") ? [userId, userId] : [userId]
     );
-    const counts = {
-      whatsapp_group: 0,
-      youtube_channel: 0,
-      whatsapp_channel: 0,
-      total: 0
-    };
-    for (const r of rows) {
-      if (r.type in counts) counts[r.type] = r.n;
-      counts.total += r.n;
-    }
-    return counts;
-  } catch {
-    return {
-      whatsapp_group: 0,
-      youtube_channel: 0,
-      whatsapp_channel: 0,
-      total: 0
-    };
+    for (const r of rows) if (r.k) objectKeys.push(r.k);
   }
+  if (has("chat_messages")) {
+    await run(
+      env,
+      `UPDATE chat_messages
+          SET reply_to_name = 'Deleted member', reply_to_body = ''
+        WHERE reply_to_id IN
+          (SELECT id FROM chat_messages WHERE user_id = ?)`,
+      userId
+    );
+  }
+  if (has("admin_thread_messages")) {
+    const cols = await columnNames(env, "admin_thread_messages");
+    if (cols.has("report_author_id")) {
+      await del(
+        "admin_thread_messages",
+        "report_author_id = ?",
+        userId
+      );
+    }
+  }
+  await del("cricket_followers", "user_id = ?", userId);
+  await del("cricket_event_managers", "user_id = ?", userId);
+  if (has("cricket_requests")) {
+    await del(
+      "cricket_requests",
+      "(requester_id = ? OR scorer_user_id = ?) AND status != 'approved'",
+      userId,
+      userId
+    );
+    await upd(
+      "cricket_requests",
+      "contact_phone = '', payload_json = '{}', verification_note = '', rejection_reason = '', requester_id = CASE WHEN requester_id = ? THEN 'deleted' ELSE requester_id END, scorer_user_id = CASE WHEN scorer_user_id = ? THEN 'deleted' ELSE scorer_user_id END",
+      "requester_id = ? OR scorer_user_id = ?",
+      userId,
+      userId,
+      userId,
+      userId
+    );
+  }
+  await upd(
+    "cricket_events",
+    "organizer_id = 'deleted'",
+    "organizer_id = ?",
+    userId
+  );
+  await upd(
+    "cricket_matches",
+    "scorer_user_id = 'deleted'",
+    "scorer_user_id = ?",
+    userId
+  );
+  await upd(
+    "cricket_balls",
+    "recorded_by = 'deleted'",
+    "recorded_by = ?",
+    userId
+  );
+  await upd(
+    "cricket_audit",
+    "actor_id = 'deleted', detail = ''",
+    "actor_id = ?",
+    userId
+  );
+  for (const t of [
+    "voice_room_presence",
+    "voice_room_seats",
+    "voice_room_hosts",
+    "voice_room_bans",
+    "voice_room_messages",
+    "voice_room_mic_sessions",
+    "voice_room_event_requests"
+  ]) await del(t, "user_id = ?", userId);
+  await del(
+    "voice_room_reports",
+    "reporter_id = ? OR target_user_id = ?",
+    userId,
+    userId
+  );
+  await del(
+    "public_message_receipts",
+    "message_id IN (SELECT id FROM chat_messages WHERE user_id = ?)",
+    userId
+  );
+  for (const [t, where] of [
+    ["personal_messages", "pair_low = ? OR pair_high = ?"],
+    ["personal_friends", "pair_low = ? OR pair_high = ?"],
+    ["personal_blocks", "blocker_id = ? OR blocked_id = ?"],
+    ["personal_chat_state", "user_id = ? OR other_id = ?"]
+  ]) {
+    if (has(t)) await run(
+      env,
+      `DELETE FROM ${t} WHERE ${where}`,
+      userId,
+      userId
+    );
+  }
+  await del("personal_settings", "user_id = ?", userId);
+  await del("personal_hides", "user_id = ?", userId);
+  for (const [t, where] of [
+    ["chat_messages", "user_id = ?"],
+    ["public_message_receipts", "user_id = ?"],
+    ["chat_mutes", "user_id = ?"],
+    ["admin_thread_messages", "user_id = ?"],
+    ["admin_thread_blocks", "user_id = ?"],
+    ["community_submissions", "user_id = ?"],
+    ["name_change_requests", "user_id = ?"],
+    ["profile_change_requests", "user_id = ?"],
+    ["notes", "user_id = ?"],
+    ["files", "user_id = ?"],
+    ["tool_events", "user_id = ?"],
+    ["visits", "user_id = ?"],
+    ["email_verifications", "user_id = ?"],
+    ["password_resets", "user_id = ?"],
+    ["password_help_requests", "user_id = ?"],
+    ["email_change_requests", "user_id = ?"],
+    ["sessions", "user_id = ? AND role = 'user'"]
+  ]) await del(t, where, userId);
+  await del(
+    "push_tokens",
+    "owner_type = 'user' AND owner_id = ?",
+    userId
+  );
+  await del(
+    "push_preferences",
+    "owner_type = 'user' AND owner_id = ?",
+    userId
+  );
+  if (has("admins")) {
+    const cols = await columnNames(env, "admins");
+    if (cols.has("linked_user_id")) {
+      await run(
+        env,
+        `UPDATE admins SET linked_user_id = NULL,
+           identity_confirmed_at = NULL,
+           identity_confirmed_by = NULL, show_admin_tag = 0
+         WHERE linked_user_id = ?`,
+        userId
+      );
+    }
+  }
+  try {
+    const ids = await getJsonSetting(env, "update_testers", []);
+    if (Array.isArray(ids) && ids.map(String).includes(String(userId))) {
+      await setSetting(env, "update_testers", JSON.stringify(
+        ids.filter((x) => String(x) !== String(userId))
+      ));
+    }
+  } catch {
+  }
+  await del("security_events", "user_id = ?", userId);
+  if (has("security_events")) {
+    for (const needle of [user.email, user.whatsapp]) {
+      if (needle) {
+        await run(
+          env,
+          "DELETE FROM security_events WHERE instr(detail, ?) > 0",
+          needle
+        );
+      }
+    }
+  }
+  if (has("rate_limits")) {
+    for (const needle of [userId, user.email, user.whatsapp]) {
+      if (needle) {
+        await run(
+          env,
+          "DELETE FROM rate_limits WHERE instr(key, ?) > 0",
+          String(needle).toLowerCase()
+        );
+      }
+    }
+  }
+  await run(env, "DELETE FROM users WHERE id = ?", userId);
+  if (env.BCW_FILES) {
+    for (const key of objectKeys) {
+      try {
+        await env.BCW_FILES.delete(key);
+      } catch {
+      }
+    }
+  }
+  await logSecurityEvent(
+    env,
+    actorLabel === "member" ? "account_deleted_by_member" : "account_deleted_by_admin",
+    actorLabel === "member" ? `${user.name || "Member"} deleted their own account` : `${user.name || "Member"} deleted by ${actorLabel}`,
+    request ? clientIp(request) : "",
+    null
+  );
 }
-var MAX_PENDING_PER_USER, RECHECK_AFTER_MS, LAZY_RECHECK_MAX, FETCH_TIMEOUT_MS, FETCH_MAX_BYTES, COMING_SOON_MESSAGE, WHATSAPP_HOSTS, WHATSAPP_CHANNEL_HOSTS, YOUTUBE_HOSTS, GENERIC_TITLES, ADMIN_STATUSES;
-var init_community = __esm({
-  "src/community.js"() {
+async function deleteMyAccount(request, env) {
+  const { user } = await requireMember(
+    request,
+    env,
+    { allowBlocked: true }
+  );
+  await rateLimit(env, `delete-account:${user.id}`, 5, 3600);
+  const body = await readBody(request);
+  const password = pick(body, "password");
+  const confirm = cleanString(pick(body, "confirm"), 20).toUpperCase();
+  if (confirm !== "DELETE") {
+    throw new ApiError(
+      400,
+      "confirm_required",
+      "Type DELETE to confirm. This cannot be undone. \u062A\u0635\u062F\u06CC\u0642 \u06A9\u06D2 \u0644\u06CC\u06D2 DELETE \u0644\u06A9\u06BE\u06CC\u06BA\u06D4 \u06CC\u06C1 \u0648\u0627\u067E\u0633 \u0646\u06C1\u06CC\u06BA \u06C1\u0648 \u0633\u06A9\u062A\u0627\u06D4"
+    );
+  }
+  const passwordOk = password && (await verifyPassword(
+    password,
+    user.password_hash
+  ) || await verifyPassword(
+    String(password).trim(),
+    user.password_hash
+  ));
+  if (!passwordOk) {
+    throw new ApiError(
+      401,
+      "password_wrong",
+      "Password is wrong. Your account was not deleted. \u067E\u0627\u0633 \u0648\u0631\u0688 \u063A\u0644\u0637 \u06C1\u06D2\u06D4 \u0622\u067E \u06A9\u0627 \u0627\u06A9\u0627\u0624\u0646\u0679 \u062D\u0630\u0641 \u0646\u06C1\u06CC\u06BA \u06C1\u0648\u0627\u06D4"
+    );
+  }
+  await deleteAccountData(
+    env,
+    user,
+    { actorLabel: "member", request }
+  );
+  return ok({
+    deleted: true,
+    message: "Your account and your personal data have been deleted. \u0622\u067E \u06A9\u0627 \u0627\u06A9\u0627\u0624\u0646\u0679 \u0627\u0648\u0631 \u0622\u067E \u06A9\u06CC \u0630\u0627\u062A\u06CC \u0645\u0639\u0644\u0648\u0645\u0627\u062A \u062D\u0630\u0641 \u06A9\u0631 \u062F\u06CC \u06AF\u0626\u06CC \u06C1\u06CC\u06BA\u06D4"
+  });
+}
+async function adminDeleteUser(request, env, userId) {
+  const admin = await requirePermission(request, env, "deleteUsers");
+  const body = await readBody(request).catch(() => ({}));
+  const confirm = cleanString(pick(body, "confirm"), 20).toUpperCase();
+  if (confirm !== "DELETE") {
+    throw new ApiError(
+      400,
+      "confirm_required",
+      "Confirm the deletion first. It cannot be undone."
+    );
+  }
+  const user = await getUserById(env, userId);
+  if (!user) throw new ApiError(404, "user_not_found", "User not found.");
+  await ensureAdminsTable(env);
+  const linked = await first(
+    env,
+    `SELECT role FROM admins
+      WHERE linked_user_id = ? AND status = 'active'`,
+    userId
+  ).catch(() => null);
+  if (linked && linked.role === "owner") {
+    throw new ApiError(
+      403,
+      "owner_protected",
+      "This is the owner's member account. It cannot be deleted from BCW Admin."
+    );
+  }
+  if (linked && admin.role !== "owner") {
+    throw new ApiError(
+      403,
+      "owner_only",
+      "This account belongs to the admin team. Only the owner can delete it."
+    );
+  }
+  const name = user.name || "Member";
+  await deleteAccountData(
+    env,
+    user,
+    { actorLabel: admin.email, request }
+  );
+  await alertOwnerOfAdminAction(
+    env,
+    admin,
+    `deleted member account ${name}`
+  );
+  return ok({
+    deleted: true,
+    message: `${name}'s account and personal data have been deleted. This cannot be undone.`
+  });
+}
+var EMAIL_CHANGE_CODE_HOURS, EMAIL_CHANGE_APPROVAL_DAYS, EMAIL_CHANGE_MAX_ATTEMPTS, EMAIL_CHANGE_RESEND_COOLDOWN_SECONDS, tableReady;
+var init_accounts = __esm({
+  "src/accounts.js"() {
     init_util();
     init_db();
-    init_auth();
     init_admin();
-    init_country();
+    init_email();
     init_push();
-    init_presence();
-    init_extracontrols();
-    MAX_PENDING_PER_USER = 3;
-    RECHECK_AFTER_MS = 24 * 60 * 60 * 1e3;
-    LAZY_RECHECK_MAX = 3;
-    FETCH_TIMEOUT_MS = 6e3;
-    FETCH_MAX_BYTES = 512 * 1024;
-    COMING_SOON_MESSAGE = "This section is coming soon. Submissions are not open yet. \u06CC\u06C1 \u0633\u06CC\u06A9\u0634\u0646 \u062C\u0644\u062F \u0622 \u0631\u06C1\u0627 \u06C1\u06D2\u06D4 \u0627\u0628\u06BE\u06CC \u062C\u0645\u0639 \u06A9\u0631\u0627\u0646\u0627 \u0634\u0631\u0648\u0639 \u0646\u06C1\u06CC\u06BA \u06C1\u0648\u0627\u06D4";
-    WHATSAPP_HOSTS = /* @__PURE__ */ new Set(["chat.whatsapp.com"]);
-    WHATSAPP_CHANNEL_HOSTS = /* @__PURE__ */ new Set([
-      "whatsapp.com",
-      "www.whatsapp.com"
-    ]);
-    YOUTUBE_HOSTS = /* @__PURE__ */ new Set([
-      "youtube.com",
-      "www.youtube.com",
-      "m.youtube.com",
-      "youtu.be"
-    ]);
-    GENERIC_TITLES = /* @__PURE__ */ new Set([
-      "whatsapp",
-      "whatsapp group invite",
-      "whatsapp group",
-      "whatsapp channel",
-      "youtube",
-      "- youtube",
-      "sign in",
-      "before you continue"
-    ]);
-    ADMIN_STATUSES = ["pending", "approved", "rejected", "removed", "all"];
+    EMAIL_CHANGE_CODE_HOURS = 24;
+    EMAIL_CHANGE_APPROVAL_DAYS = 7;
+    EMAIL_CHANGE_MAX_ATTEMPTS = 5;
+    EMAIL_CHANGE_RESEND_COOLDOWN_SECONDS = 60;
+    tableReady = false;
   }
 });
 
@@ -6496,7 +6116,8 @@ var init_attachments = __esm({
       public: "chat-files-public",
       voiceroom: "chat-files-voiceroom",
       adminteam: "chat-files-adminteam",
-      polls: "public-chat-polls"
+      polls: "public-chat-polls",
+      personal: "chat-files-personal"
     };
     ATTACH_MAX_BYTES = 10 * 1024 * 1024;
     ATTACH_ADMIN_MAX_BYTES = 25 * 1024 * 1024;
@@ -7213,7 +6834,10 @@ __export(chat_exports, {
   adminPublicChatVoiceSend: () => adminPublicChatVoiceSend,
   adminPublicPollsList: () => adminPublicPollsList,
   adminReportAction: () => adminReportAction,
+  adminReportDelete: () => adminReportDelete,
+  adminReportMedia: () => adminReportMedia,
   adminReports: () => adminReports,
+  adminReportsClearResolved: () => adminReportsClearResolved,
   adminSetAdminThreadBlock: () => adminSetAdminThreadBlock,
   adminSetMute: () => adminSetMute,
   adminThreadAttachDownload: () => adminThreadAttachDownload,
@@ -7223,9 +6847,14 @@ __export(chat_exports, {
   adminThreadSend: () => adminThreadSend,
   adminThreadVoiceAudio: () => adminThreadVoiceAudio,
   adminThreadVoiceSend: () => adminThreadVoiceSend,
+  assertVoiceDailyLimit: () => assertVoiceDailyLimit,
+  canSeePersonalReports: () => canSeePersonalReports,
   chatSeen: () => chatSeen,
   chatSummary: () => chatSummary,
+  cleanBody: () => cleanBody,
+  cleanVoice: () => cleanVoice,
   cleanupOldVoiceAudio: () => cleanupOldVoiceAudio,
+  deleteVoiceObjects: () => deleteVoiceObjects,
   ensureChatTables: () => ensureChatTables,
   getAdminSeenSeq: () => getAdminSeenSeq,
   getSeenSeq: () => getSeenSeq,
@@ -7241,9 +6870,12 @@ __export(chat_exports, {
   publicChatSend: () => publicChatSend,
   publicChatVoiceAudio: () => publicChatVoiceAudio,
   publicChatVoiceSend: () => publicChatVoiceSend,
+  readVoiceUpload: () => readVoiceUpload,
   setAdminSeenSeq: () => setAdminSeenSeq,
   setSeenSeq: () => setSeenSeq,
-  unreadReportCount: () => unreadReportCount
+  storeVoiceAudio: () => storeVoiceAudio,
+  unreadReportCount: () => unreadReportCount,
+  voiceAudioBase64: () => voiceAudioBase64
 });
 function b64ToBytes2(b642) {
   const bin = atob(b642);
@@ -7435,7 +7067,15 @@ async function ensureChatTables(env) {
     // Broadcast from Admin team feed (owner order 2026-12-24):
     // one copy in every approved member's private thread,
     // shared broadcast_id so the feed shows it once.
-    broadcast_id: "TEXT NOT NULL DEFAULT ''"
+    broadcast_id: "TEXT NOT NULL DEFAULT ''",
+    // Report category (owner order 2026-12-24): '' public
+    // message, 'personal' personal-message report. Personal
+    // reports are Owner + personalReports right only.
+    report_source: "TEXT NOT NULL DEFAULT ''",
+    // Audit of hub actions (warn/mute/...): JSON list shown
+    // with the resolver. Resolved/dismissed reports are kept
+    // until the Owner deletes them (owner order 2026-12-24).
+    report_action_log: "TEXT NOT NULL DEFAULT ''"
   })) {
     if (threadCols.length && !threadCols.some((c) => c.name === name)) {
       try {
@@ -7590,8 +7230,30 @@ async function assertAdminThreadNotBlocked(env, userId) {
   }
 }
 async function isMuted(env, userId) {
-  const row = await first(env, "SELECT user_id FROM chat_mutes WHERE user_id = ?", userId);
-  return Boolean(row);
+  const cols = await all(env, "PRAGMA table_info(chat_mutes)");
+  if (cols.length && !cols.some((c) => c.name === "mute_until")) {
+    await run(
+      env,
+      "ALTER TABLE chat_mutes ADD COLUMN mute_until TEXT"
+    ).catch(() => {
+    });
+  }
+  const row = await first(
+    env,
+    "SELECT mute_until FROM chat_mutes WHERE user_id = ?",
+    userId
+  );
+  if (!row) return false;
+  if (row.mute_until && row.mute_until <= nowIso()) {
+    await run(
+      env,
+      "DELETE FROM chat_mutes WHERE user_id = ?",
+      userId
+    ).catch(() => {
+    });
+    return false;
+  }
+  return true;
 }
 function cleanBody(body) {
   const text = cleanString(pick(body, "body", "text", "message"), CHAT_MAX_LENGTH + 1);
@@ -8652,13 +8314,20 @@ function threadOut(row) {
     reportSeenAt: row.kind === "report" ? row.read_by_admin_at || null : null
   };
 }
-async function unreadReportCount(env) {
+function canSeePersonalReports(admin) {
+  return Boolean(admin) && (admin.role === "owner" || hasPermission(admin, "personalReports"));
+}
+function isPersonalReport(row) {
+  return row && row.kind === "report" && row.report_source === "personal";
+}
+async function unreadReportCount(env, admin = null) {
   await ensureChatTables(env);
   const row = await first(
     env,
     `SELECT COUNT(*) AS n FROM admin_thread_messages
      WHERE kind = 'report' AND sender_type = 'user'
-       AND read_by_admin_at IS NULL`
+       AND read_by_admin_at IS NULL
+       ${canSeePersonalReports(admin) ? "" : "AND COALESCE(report_source,'') != 'personal'"}`
   );
   return Number(row?.n) || 0;
 }
@@ -8828,7 +8497,7 @@ async function adminThreadList(request, env, url) {
     ...blocked ? { notice: ADMIN_THREAD_BLOCKED_MESSAGE } : {}
   });
 }
-async function threadSearch(env, userId, q) {
+async function threadSearch(env, userId, q, withSource = false) {
   const like = "%" + q.replace(/[%_\\]/g, "\\$&") + "%";
   const rows = await all(
     env,
@@ -8845,7 +8514,7 @@ async function threadSearch(env, userId, q) {
     like,
     like
   );
-  return rows.map(threadOut);
+  return rows.map((r) => withSource ? { ...threadOut(r), reportSource: r.report_source || "" } : threadOut(r));
 }
 async function adminThreadSearch(request, env, url) {
   const { user } = await requireApprovedUser(request, env);
@@ -8859,7 +8528,7 @@ async function adminThreadSearch(request, env, url) {
   return ok({ query: q, messages: await threadSearch(env, user.id, q) });
 }
 async function adminChatThreadSearch(request, env, url, userId) {
-  await requireChatAdmin(request, env, "reply");
+  const admin = await requireChatAdmin(request, env, "reply");
   await ensureChatTables(env);
   const q = cleanString(url.searchParams.get("q") || "", 200).trim();
   if (q.length < 2) throw new ApiError(
@@ -9023,7 +8692,36 @@ async function chatSummary(request, env) {
     appOnlineCount(env, user),
     isMuted(env, user.id)
   ]);
+  let personalUnread = 0, personalPending = 0;
+  try {
+    const { featureAllowedForUser: featureAllowedForUser2 } = await Promise.resolve().then(() => (init_db(), db_exports));
+    if (await featureAllowedForUser2(env, "personal-messages", user.id)) {
+      const pu = await first(
+        env,
+        `SELECT COUNT(*) AS n FROM personal_messages
+          WHERE sender_id != ? AND read_at IS NULL
+            AND (pair_low = ? OR pair_high = ?)`,
+        user.id,
+        user.id,
+        user.id
+      );
+      const pp = await first(
+        env,
+        `SELECT COUNT(*) AS n FROM personal_friends
+          WHERE status = 'pending' AND requester_id != ?
+            AND (pair_low = ? OR pair_high = ?)`,
+        user.id,
+        user.id,
+        user.id
+      );
+      personalUnread = Number(pu?.n || 0);
+      personalPending = Number(pp?.n || 0);
+    }
+  } catch {
+  }
   return ok({
+    personalUnread,
+    personalPendingRequests: personalPending,
     unreadAdminReplies: row?.n || 0,
     membersOnline,
     muted,
@@ -9043,7 +8741,7 @@ async function requireChatAdmin(request, env, mode = "moderation") {
   return admin;
 }
 async function adminChatThreads(request, env) {
-  await requireChatAdmin(request, env, "reply");
+  const admin = await requireChatAdmin(request, env, "reply");
   const rows = await all(
     env,
     `SELECT u.id AS user_id, u.name AS name, u.status AS status,
@@ -9069,7 +8767,7 @@ async function adminChatThreads(request, env) {
      ORDER BY last_seq DESC LIMIT 200`
   );
   const unreadTotal = rows.reduce((a, r) => a + (Number(r.unread) || 0), 0);
-  const unreadReports = await unreadReportCount(env);
+  const unreadReports = await unreadReportCount(env, admin);
   return ok({
     threads: rows.map((r) => ({
       userId: r.user_id,
@@ -9131,17 +8829,20 @@ async function adminChatThread(request, env, url, userId, ctx) {
     );
     rows.reverse();
   }
+  const seePersonal = canSeePersonalReports(admin);
   const unseenReports = await all(
     env,
     `SELECT id FROM admin_thread_messages
      WHERE user_id = ? AND kind = 'report'
-       AND sender_type = 'user' AND read_by_admin_at IS NULL`,
+       AND sender_type = 'user' AND read_by_admin_at IS NULL
+       ${seePersonal ? "" : "AND COALESCE(report_source,'') != 'personal'"}`,
     userId
   );
   await run(
     env,
     `UPDATE admin_thread_messages SET read_by_admin_at = ?
-     WHERE user_id = ? AND sender_type = 'user' AND read_by_admin_at IS NULL`,
+     WHERE user_id = ? AND sender_type = 'user' AND read_by_admin_at IS NULL
+       ${seePersonal ? "" : "AND NOT (kind = 'report' AND COALESCE(report_source,'') = 'personal')"}`,
     nowIso(),
     userId
   );
@@ -9193,7 +8894,7 @@ async function adminChatThread(request, env, url, userId, ctx) {
     },
     muted: await isMuted(env, userId),
     adminThreadBlocked: await isAdminThreadBlocked(env, userId),
-    messages: rows.map(threadOut),
+    messages: rows.filter((r) => seePersonal || !isPersonalReport(r)).map(threadOut),
     hasOlder,
     maxLength: CHAT_MAX_LENGTH,
     seenSeq: await getAdminSeenSeq(env, admin.id, userId)
@@ -9611,7 +9312,7 @@ async function adminPublicChatAttachSend(request, env, ctx) {
     { attachment: attachmentOut({ ...cols, poll_id: null }) }
   ) }, 201);
 }
-async function adminDeletePublicMessage(request, env, messageId) {
+async function adminDeletePublicMessage(request, env, messageId, ctx) {
   const admin = await requireChatAdmin(request, env);
   const row = await first(
     env,
@@ -9630,9 +9331,13 @@ async function adminDeletePublicMessage(request, env, messageId) {
     "",
     row.user_id
   );
+  await schedulePush(ctx, notifyDeletedPublicChat(
+    env,
+    { messageId }
+  ));
   return ok({ deleted: true, message: "Message deleted." });
 }
-async function adminClearPublicChat(request, env) {
+async function adminClearPublicChat(request, env, ctx) {
   const admin = await requireChatAdmin(request, env);
   const count = await first(
     env,
@@ -9658,6 +9363,10 @@ async function adminClearPublicChat(request, env) {
     admin,
     `cleared the whole public chat (${deleted} messages deleted)`
   );
+  await schedulePush(ctx, notifyDeletedPublicChat(
+    env,
+    { clearAll: true }
+  ));
   return ok({
     cleared: true,
     deletedMessages: deleted,
@@ -9740,6 +9449,25 @@ async function assertVoiceDailyLimit(env, userId, sizeBytes) {
     userId,
     pakistanDate()
   );
+  try {
+    const personal = await first(
+      env,
+      `SELECT COUNT(*) AS n,
+         COALESCE(SUM(audio_size_bytes), 0) AS bytes
+       FROM personal_messages
+       WHERE sender_id = ?
+         AND ((audio_base64 IS NOT NULL AND audio_base64 != '')
+           OR (audio_key IS NOT NULL AND audio_key != ''))
+         AND date(created_at, '+5 hours') = ?`,
+      userId,
+      pakistanDate()
+    );
+    if (personal) {
+      today.n = (today.n || 0) + (personal.n || 0);
+      today.bytes = (today.bytes || 0) + (personal.bytes || 0);
+    }
+  } catch {
+  }
   if (maxCount > 0 && (today?.n || 0) >= maxCount || maxBytes > 0 && (today?.bytes || 0) + sizeBytes > maxBytes) {
     const parts = [];
     if (maxCount > 0) parts.push(`${maxCount} voice notes`);
@@ -9749,7 +9477,7 @@ async function assertVoiceDailyLimit(env, userId, sizeBytes) {
     throw new ApiError(
       429,
       "voice_daily_limit",
-      `You have reached today's voice note limit for the admin team (${parts.join(", ")} in one day). Please write a text message, or send a voice note tomorrow. \u0622\u062C \u06A9\u06CC \u0648\u0627\u0626\u0633 \u0646\u0648\u0679 \u062D\u062F \u0645\u06A9\u0645\u0644 \u06C1\u0648 \u06AF\u0626\u06CC \u06C1\u06D2\u06D4`
+      `You have reached today's voice note limit (${parts.join(", ")} in one day). Please write a text message, or send a voice note tomorrow. \u0622\u062C \u06A9\u06CC \u0648\u0627\u0626\u0633 \u0646\u0648\u0679 \u062D\u062F \u0645\u06A9\u0645\u0644 \u06C1\u0648 \u06AF\u0626\u06CC \u06C1\u06D2\u06D4`
     );
   }
 }
@@ -9867,7 +9595,7 @@ async function adminChatVoiceAudio(request, env, userId, messageId) {
   }
   return audioOut(env, row);
 }
-async function adminChatDeleteThreadMessage(request, env, userId, messageId) {
+async function adminChatDeleteThreadMessage(request, env, userId, messageId, ctx) {
   await ensureChatTables(env);
   const row = await first(
     env,
@@ -9881,12 +9609,14 @@ async function adminChatDeleteThreadMessage(request, env, userId, messageId) {
   const broadcastId = row.broadcast_id || "";
   const admin = broadcastId ? await requirePermission(request, env, "chatBroadcast") : await requirePermission(request, env, "chatModeration");
   let deleted = 1;
+  let deletedCopies = [];
   if (broadcastId) {
     const copies = await all(
       env,
-      "SELECT id, audio_key, attach_key FROM admin_thread_messages WHERE broadcast_id = ?",
+      "SELECT id, user_id, audio_key, attach_key FROM admin_thread_messages WHERE broadcast_id = ?",
       broadcastId
     );
+    deletedCopies = copies;
     deleted = copies.length;
     const audioKeys = [...new Set(copies.map((r) => r.audio_key).filter(Boolean))];
     const attachKeys = [...new Set(copies.map((r) => r.attach_key).filter(Boolean))];
@@ -9945,6 +9675,20 @@ async function adminChatDeleteThreadMessage(request, env, userId, messageId) {
     );
   }
   const member = await getUserById(env, userId).catch(() => null);
+  if (broadcastId) {
+    await schedulePush(ctx, notifyDeletedOfficial(env, {
+      copies: deletedCopies.map((c) => ({
+        userId: c.user_id,
+        messageId: c.id
+      })),
+      broadcastId
+    }));
+  } else {
+    await schedulePush(ctx, notifyDeletedAdminThread(
+      env,
+      { userId, messageId }
+    ));
+  }
   await logSecurityEvent(
     env,
     "chat_thread_message_deleted",
@@ -9959,7 +9703,7 @@ async function adminChatDeleteThreadMessage(request, env, userId, messageId) {
     message: broadcastId ? "Official message deleted for all users." : "Message deleted."
   });
 }
-async function adminClearThread(request, env, userId) {
+async function adminClearThread(request, env, userId, ctx) {
   const admin = await requireChatAdmin(request, env);
   const target = await getUserById(env, userId);
   if (!target) throw new ApiError(404, "user_not_found", "User not found.");
@@ -10009,6 +9753,10 @@ async function adminClearThread(request, env, userId) {
     admin,
     `cleared ${target.name}'s admin thread (${deleted} messages deleted)`
   );
+  await schedulePush(ctx, notifyDeletedAdminThread(
+    env,
+    { userId, clearAll: true }
+  ));
   return ok({
     cleared: true,
     deletedMessages: deleted,
@@ -10037,7 +9785,7 @@ async function deleteAllThreadMessages(env) {
   };
 }
 async function adminChatFeed(request, env, url) {
-  await requireChatAdmin(request, env, "read");
+  const admin = await requireChatAdmin(request, env, "read");
   const after = Number.parseInt(url.searchParams.get("after") || "", 10);
   const before = Number.parseInt(url.searchParams.get("before") || "", 10);
   const cols = THREAD_COLS.split(", ").map((c) => c.includes(" AS ") || c.startsWith("(") ? c : "m." + c).join(", ");
@@ -10050,7 +9798,8 @@ async function adminChatFeed(request, env, url) {
     JOIN users u ON u.id = m.user_id
     WHERE (COALESCE(m.broadcast_id,'') = ''
       OR m.seq = (SELECT MIN(seq) FROM admin_thread_messages
-                   WHERE broadcast_id = m.broadcast_id))`;
+                   WHERE broadcast_id = m.broadcast_id))
+      ${canSeePersonalReports(admin) ? "" : "AND NOT (m.kind = 'report' AND COALESCE(m.report_source,'') = 'personal')"}`;
   let rows;
   if (Number.isFinite(after) && after > 0) {
     rows = await all(
@@ -10102,7 +9851,7 @@ async function adminChatFeed(request, env, url) {
     hasOlder
   });
 }
-async function adminClearPublicChatForUsers(request, env) {
+async function adminClearPublicChatForUsers(request, env, ctx) {
   const admin = await requireChatAdmin(request, env);
   const count = await first(
     env,
@@ -10126,13 +9875,17 @@ async function adminClearPublicChatForUsers(request, env) {
     admin,
     `cleared Public chat for users (${hidden} messages hidden, kept on hosting)`
   );
+  await schedulePush(ctx, notifyDeletedPublicChat(
+    env,
+    { clearAll: true }
+  ));
   return ok({
     cleared: true,
     hiddenMessages: hidden,
     message: "Public chat cleared for users. Messages are hidden from members and kept on hosting."
   });
 }
-async function adminClearAllThreads(request, env) {
+async function adminClearAllThreads(request, env, ctx) {
   const admin = await requireChatAdmin(request, env);
   const now = nowIso();
   await run(
@@ -10154,6 +9907,7 @@ async function adminClearAllThreads(request, env) {
     admin,
     `cleared all Admin team chats (${deleted} messages deleted, inbox list kept)`
   );
+  await schedulePush(ctx, notifyDeletedAllAdminThreads(env));
   return ok({
     cleared: true,
     deletedMessages: deleted,
@@ -10161,7 +9915,7 @@ async function adminClearAllThreads(request, env) {
     message: "Chats cleared. All messages deleted; the inbox list stays."
   });
 }
-async function adminDeleteAllThreads(request, env) {
+async function adminDeleteAllThreads(request, env, ctx) {
   const admin = await requirePermission(request, env, "chatDeleteAll");
   await ensureChatTables(env);
   const { deleted, inboxes } = await deleteAllThreadMessages(env);
@@ -10183,6 +9937,7 @@ async function adminDeleteAllThreads(request, env) {
     admin,
     `deleted all Admin team chats permanently (${deleted} messages deleted)`
   );
+  await schedulePush(ctx, notifyDeletedAllAdminThreads(env));
   return ok({
     deleted: true,
     deletedMessages: deleted,
@@ -10584,10 +10339,10 @@ async function onlineMembersList(request, env) {
     user.id
   );
   return ok({
-    // Owner/Admin team may tap a name to open the profile from
-    // the public app too (owner order 2026-12-22); ordinary
-    // members' names stay plain, not clickable.
-    canOpenProfiles: Boolean(role),
+    // Every member who can see this list may tap a name to
+    // open that profile (owner order 2026-12-24, for friend
+    // requests); email/WhatsApp are never shown there.
+    canOpenProfiles: true,
     members: rows.map((r) => ({
       userId: r.user_id,
       name: r.name,
@@ -10639,46 +10394,66 @@ async function adminSetAdminThreadBlock(request, env, userId, blocked) {
   });
 }
 async function requireReportsAdmin(request, env) {
-  const { requirePermission: requirePermission2 } = await Promise.resolve().then(() => (init_admin(), admin_exports));
-  const admin = await requirePermission2(
+  const admin = await requirePermission(
     request,
     env,
-    "reportsModeration"
+    "reportsModeration",
+    "personalReports",
+    "voiceRoomModeration"
   );
   await ensureChatTables(env);
   return admin;
 }
+function reportAccess(admin) {
+  const owner = admin.role === "owner";
+  return {
+    personal: owner || hasPermission(admin, "personalReports"),
+    public: owner || hasPermission(admin, "reportsModeration"),
+    voice: owner || hasPermission(admin, "reportsModeration") || hasPermission(admin, "voiceRoomModeration")
+  };
+}
 async function adminReports(request, env) {
-  await requireReportsAdmin(request, env);
-  const msgRows = await all(
+  const admin = await requireReportsAdmin(request, env);
+  const access = reportAccess(admin);
+  const msgRows = access.personal || access.public ? await all(
     env,
     `SELECT m.id, m.user_id, m.sender_name, m.body, m.created_at,
        m.read_by_admin_at, m.report_status, m.report_resolved_at,
-       m.report_author_name, m.report_body
+       m.report_author_name, m.report_body, m.report_source,
+       m.report_author_id, m.report_message_id,
+       m.report_resolved_by, m.report_action_log
      FROM admin_thread_messages m
      WHERE m.kind = 'report' AND m.sender_type = 'user'
+       ${access.personal && access.public ? "" : access.personal ? "AND COALESCE(m.report_source,'') = 'personal'" : "AND COALESCE(m.report_source,'') != 'personal'"}
      ORDER BY m.seq DESC LIMIT 200`
-  );
+  ) : [];
   let voiceRows = [];
-  try {
-    voiceRows = await all(
-      env,
-      `SELECT * FROM voice_room_reports
-       ORDER BY created_at DESC LIMIT 200`
-    );
-  } catch {
-    voiceRows = [];
+  if (access.voice) {
+    try {
+      voiceRows = await all(
+        env,
+        `SELECT * FROM voice_room_reports
+         ORDER BY created_at DESC LIMIT 200`
+      );
+    } catch {
+      voiceRows = [];
+    }
   }
   const reports = [
     ...msgRows.map((r) => ({
       id: r.id,
-      type: "message",
+      type: r.report_source === "personal" ? "personal" : "message",
+      category: r.report_source === "personal" ? "Personal message" : "Public message",
       reporterId: r.user_id,
       reporterName: r.sender_name || "",
+      targetId: r.report_author_id || "",
       targetName: r.report_author_name || "",
+      reportedMessageId: r.report_message_id || "",
+      resolvedBy: r.report_resolved_by || "",
+      actionLog: r.report_action_log || "",
       detail: r.body || "",
       snapshotBody: r.report_body || "",
-      status: r.report_status === "resolved" ? "resolved" : r.read_by_admin_at ? "seen" : "sent",
+      status: r.report_status === "resolved" ? "resolved" : r.report_status === "dismissed" ? "dismissed" : r.read_by_admin_at ? "seen" : "sent",
       createdAt: r.created_at,
       seenAt: r.read_by_admin_at || null,
       resolvedAt: r.report_resolved_at || null
@@ -10686,28 +10461,144 @@ async function adminReports(request, env) {
     ...voiceRows.map((r) => ({
       id: r.id,
       type: "voice-room",
+      category: "Live Voice Room",
       reporterId: r.reporter_id,
       reporterName: r.reporter_name || "",
+      targetId: r.target_id || "",
       targetName: r.target_name || "",
+      reportedMessageId: r.message_id || "",
+      resolvedBy: r.resolved_by || "",
+      actionLog: r.action_log || "",
       detail: r.reason || "",
       snapshotBody: r.snapshot_body || "",
-      status: r.status === "resolved" ? "resolved" : r.read_by_admin_at ? "seen" : "sent",
+      status: r.status === "resolved" ? "resolved" : r.status === "dismissed" ? "dismissed" : r.read_by_admin_at ? "seen" : "sent",
       createdAt: r.created_at,
       seenAt: r.read_by_admin_at || null,
       resolvedAt: r.resolved_at || null
     }))
   ].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  for (const r of reports) {
+    r.reportedKind = "text";
+    r.reportedName = "";
+  }
+  const personalIds = reports.filter((r) => r.type === "personal" && r.reportedMessageId).map((r) => r.reportedMessageId);
+  const publicIds = reports.filter((r) => r.type === "message" && r.reportedMessageId).map((r) => r.reportedMessageId);
+  try {
+    if (personalIds.length) {
+      const marks = personalIds.map(() => "?").join(",");
+      const rows = await all(
+        env,
+        `SELECT id, kind, attach_kind, attach_name
+           FROM personal_messages WHERE id IN (${marks})`,
+        ...personalIds
+      );
+      const byId = new Map(rows.map((x) => [x.id, x]));
+      for (const r of reports) {
+        const orig = byId.get(r.reportedMessageId);
+        if (orig && r.type === "personal") {
+          r.reportedKind = orig.kind || "text";
+          r.reportedName = orig.attach_name || "";
+        }
+      }
+    }
+    if (publicIds.length) {
+      const marks = publicIds.map(() => "?").join(",");
+      const rows = await all(
+        env,
+        `SELECT id, attach_kind, attach_name,
+           (audio_base64 IS NOT NULL
+             OR audio_key IS NOT NULL) AS has_audio
+           FROM chat_messages WHERE id IN (${marks})`,
+        ...publicIds
+      );
+      const byId = new Map(rows.map((x) => [x.id, x]));
+      for (const r of reports) {
+        const orig = byId.get(r.reportedMessageId);
+        if (orig && r.type === "message") {
+          r.reportedKind = orig.attach_kind ? "attach" : orig.has_audio ? "voice" : "text";
+          r.reportedName = orig.attach_name || "";
+        }
+      }
+    }
+  } catch {
+  }
+  const byTarget = {};
+  for (const r of reports) {
+    if (r.targetId) byTarget[r.targetId] = (byTarget[r.targetId] || 0) + 1;
+  }
+  for (const r of reports) {
+    r.previousReports = r.targetId ? Math.max(0, (byTarget[r.targetId] || 1) - 1) : 0;
+  }
+  const categories = {};
+  for (const r of reports) {
+    categories[r.category] = (categories[r.category] || 0) + 1;
+  }
   return ok({
     reports,
     total: reports.length,
-    open: reports.filter((r) => r.status !== "resolved").length
+    categories,
+    open: reports.filter((r) => r.status !== "resolved" && r.status !== "dismissed").length,
+    canDeleteReports: admin.role === "owner"
   });
+}
+async function appendReportLog(env, type, id, entry) {
+  const table = type === "voice-room" ? "voice_room_reports" : "admin_thread_messages";
+  const col = type === "voice-room" ? "action_log" : "report_action_log";
+  try {
+    const cols = await all(env, `PRAGMA table_info(${table})`);
+    if (cols.length && !cols.some((c) => c.name === col)) {
+      await run(env, `ALTER TABLE ${table} ADD COLUMN ${col} TEXT NOT NULL DEFAULT ''`);
+    }
+    const row = await first(
+      env,
+      `SELECT ${col} AS log FROM ${table} WHERE id = ?`,
+      id
+    );
+    let list = [];
+    try {
+      list = JSON.parse(row?.log || "[]");
+    } catch {
+      list = [];
+    }
+    if (!Array.isArray(list)) list = [];
+    list.push(entry);
+    await run(
+      env,
+      `UPDATE ${table} SET ${col} = ? WHERE id = ?`,
+      JSON.stringify(list.slice(-30)),
+      id
+    );
+  } catch {
+  }
+}
+async function ensureSuspendColumn(env) {
+  const cols = await all(env, "PRAGMA table_info(users)");
+  if (cols.length && !cols.some((c) => c.name === "suspended_until")) {
+    await run(
+      env,
+      "ALTER TABLE users ADD COLUMN suspended_until TEXT"
+    ).catch(() => {
+    });
+  }
 }
 async function adminReportAction(request, env, type, id, action, ctx) {
   const admin = await requireReportsAdmin(request, env);
-  const resolve = action === "resolve";
-  let reporterId = "", label = "";
-  if (type === "message") {
+  if (!REPORT_ACTIONS.includes(action)) {
+    throw new ApiError(
+      400,
+      "report_action_invalid",
+      "Unknown report action."
+    );
+  }
+  const body = await readBody(request, 4096).catch(() => ({}));
+  const days = Math.min(365, Math.max(
+    1,
+    Number(pick(body, "days")) || 7
+  ));
+  const access = reportAccess(admin);
+  let reporterId = "", targetId = "", targetName = "";
+  let label = "", reportedMessageId = "", personal = false;
+  if (type === "message" || type === "personal") {
     const row = await first(
       env,
       `SELECT * FROM admin_thread_messages
@@ -10719,46 +10610,27 @@ async function adminReportAction(request, env, type, id, action, ctx) {
       "report_not_found",
       "Report not found."
     );
-    reporterId = row.user_id;
-    label = "message report";
-    if (resolve) {
-      await run(
-        env,
-        `UPDATE admin_thread_messages
-         SET report_status = 'resolved', report_resolved_at = ?,
-             report_resolved_by = ?,
-             read_by_admin_at = COALESCE(read_by_admin_at, ?)
-         WHERE id = ?`,
-        nowIso(),
-        admin.email,
-        nowIso(),
-        id
-      );
-    } else {
-      await run(
-        env,
-        `UPDATE admin_thread_messages
-         SET read_by_admin_at = COALESCE(read_by_admin_at, ?)
-         WHERE id = ?`,
-        nowIso(),
-        id
+    personal = isPersonalReport(row);
+    if (personal ? !access.personal : !access.public) {
+      throw new ApiError(
+        403,
+        "permission_denied",
+        "You do not have permission for this report. Ask the owner to turn it on in Admin team, Rights."
       );
     }
-    const text = resolve ? "Your report has been resolved. Action has been taken as needed. Thank you for reporting. \u0622\u067E \u06A9\u06CC \u0631\u067E\u0648\u0631\u0679 \u062D\u0644 \u06C1\u0648 \u06AF\u0626\u06CC \u06C1\u06D2\u06D4 \u0636\u0631\u0648\u0631\u062A \u06A9\u06D2 \u0645\u0637\u0627\u0628\u0642 \u06A9\u0627\u0631\u0631\u0648\u0627\u0626\u06CC \u06C1\u0648 \u06AF\u0626\u06CC \u06C1\u06D2\u06D4" : "Your report has been seen by the admin team. Action will be taken as needed, and the outcome will be told here. \u0622\u067E \u06A9\u06CC \u0631\u067E\u0648\u0631\u0679 \u0627\u06CC\u0688\u0645\u0646 \u0679\u06CC\u0645 \u0646\u06D2 \u062F\u06CC\u06A9\u06BE \u0644\u06CC \u06C1\u06D2\u06D4";
-    await run(
-      env,
-      `INSERT INTO admin_thread_messages
-         (id, user_id, sender_type, sender_admin_id, sender_name,
-          body, created_at, read_by_admin_at)
-       VALUES (?, ?, 'admin', ?, 'Admin team', ?, ?, ?)`,
-      crypto.randomUUID(),
-      reporterId,
-      admin.id,
-      text,
-      nowIso(),
-      nowIso()
-    );
+    reporterId = row.user_id;
+    targetId = row.report_author_id || "";
+    targetName = row.report_author_name || "";
+    reportedMessageId = row.report_message_id || "";
+    label = personal ? "Personal message report" : "Public message report";
   } else if (type === "voice-room") {
+    if (!access.voice) {
+      throw new ApiError(
+        403,
+        "permission_denied",
+        "You do not have permission for this report."
+      );
+    }
     let row = null;
     try {
       row = await first(
@@ -10775,17 +10647,179 @@ async function adminReportAction(request, env, type, id, action, ctx) {
       "Report not found."
     );
     reporterId = row.reporter_id;
+    targetId = row.target_id || "";
+    targetName = row.target_name || "";
+    reportedMessageId = row.message_id || "";
     label = "Live Voice Room report";
-    if (resolve) {
+  } else {
+    throw new ApiError(404, "report_not_found", "Report not found.");
+  }
+  const canModerate = admin.role === "owner" || hasPermission(admin, "chatModeration") || personal && access.personal;
+  const canBan = admin.role === "owner" || hasPermission(admin, "deleteUsers");
+  if (["warn", "delete-message", "mute"].includes(action) && !canModerate) {
+    throw new ApiError(
+      403,
+      "permission_denied",
+      "You do not have permission for this action. Ask the owner to turn it on in Admin team, Rights."
+    );
+  }
+  if (["suspend", "ban"].includes(action) && !canBan) {
+    throw new ApiError(
+      403,
+      "permission_denied",
+      "Suspending or banning needs the delete-users right. Ask the owner."
+    );
+  }
+  if (action !== "seen" && action !== "resolve" && action !== "dismiss" && !targetId) {
+    throw new ApiError(
+      400,
+      "report_target_missing",
+      "This report has no member to act on."
+    );
+  }
+  if (["suspend", "ban"].includes(action) && admin.role !== "owner") {
+    await ensureAdminsTable(env);
+    const linked = await first(
+      env,
+      `SELECT role FROM admins WHERE linked_user_id = ?
+         AND status = 'active'`,
+      targetId
+    ).catch(() => null);
+    if (linked) {
+      throw new ApiError(
+        403,
+        "admin_protected",
+        "This member account belongs to the admin team. Only the owner can suspend or ban it."
+      );
+    }
+  }
+  const now = nowIso();
+  let outcome = "";
+  if (action === "warn") {
+    const text = "Warning from the admin team: a message of yours was reported and checked. Please follow the community rules, or stronger action may be taken. \u0627\u06CC\u0688\u0645\u0646 \u0679\u06CC\u0645 \u06A9\u06CC \u062A\u0646\u0628\u06CC\u06C1: \u0622\u067E \u06A9\u06D2 \u067E\u06CC\u063A\u0627\u0645 \u06A9\u06CC \u0631\u067E\u0648\u0631\u0679 \u062C\u0627\u0646\u0686\u06CC \u06AF\u0626\u06CC \u06C1\u06D2\u06D4 \u0628\u0631\u0627\u06C1 \u06A9\u0631\u0645 \u0627\u0635\u0648\u0644\u0648\u06BA \u06A9\u06CC \u067E\u0627\u0628\u0646\u062F\u06CC \u06A9\u0631\u06CC\u06BA\u06D4";
+    await run(
+      env,
+      `INSERT INTO admin_thread_messages
+         (id, user_id, sender_type, sender_admin_id, sender_name,
+          body, created_at, read_by_admin_at)
+       VALUES (?, ?, 'admin', ?, 'Admin team', ?, ?, ?)`,
+      crypto.randomUUID(),
+      targetId,
+      admin.id,
+      text,
+      now,
+      now
+    );
+    outcome = `Warning sent to ${targetName || "the member"}.`;
+  } else if (action === "delete-message") {
+    if (!reportedMessageId) {
+      throw new ApiError(
+        400,
+        "report_message_missing",
+        "This report has no message to delete."
+      );
+    }
+    if (personal) {
+      const msg = await first(
+        env,
+        "SELECT * FROM personal_messages WHERE id = ?",
+        reportedMessageId
+      ).catch(() => null);
+      if (msg) {
+        await run(
+          env,
+          "DELETE FROM personal_messages WHERE id = ?",
+          reportedMessageId
+        );
+        const { notifyDeletedPersonal: notifyDeletedPersonal2 } = await Promise.resolve().then(() => (init_push(), push_exports));
+        await schedulePush(ctx, notifyDeletedPersonal2(env, {
+          recipientId: msg.sender_id === targetId ? msg.recipient_id : msg.sender_id,
+          otherId: targetId,
+          messageId: reportedMessageId
+        }));
+      }
+    } else if (type === "message") {
+      const msg = await first(
+        env,
+        `SELECT id FROM chat_messages WHERE id = ?
+           AND deleted_at IS NULL`,
+        reportedMessageId
+      );
+      if (msg) {
+        await run(
+          env,
+          `UPDATE chat_messages SET deleted_at = ?,
+             deleted_by = ? WHERE id = ?`,
+          now,
+          admin.id,
+          reportedMessageId
+        );
+        await schedulePush(ctx, notifyDeletedPublicChat(
+          env,
+          { messageIds: [reportedMessageId] }
+        ));
+      }
+    } else {
+      throw new ApiError(
+        400,
+        "report_message_missing",
+        "Voice Room reports have no stored message to delete."
+      );
+    }
+    outcome = "The reported message has been deleted.";
+  } else if (action === "mute") {
+    await isMuted(env, targetId);
+    const until = new Date(Date.now() + days * 864e5).toISOString();
+    await run(
+      env,
+      `INSERT INTO chat_mutes (user_id, muted_by, created_at,
+         mute_until) VALUES (?, ?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         muted_by = excluded.muted_by,
+         created_at = excluded.created_at,
+         mute_until = excluded.mute_until`,
+      targetId,
+      admin.id,
+      now,
+      until
+    );
+    outcome = `${targetName || "The member"} is muted in public chat for ${days} day(s).`;
+  } else if (action === "suspend" || action === "ban") {
+    await ensureSuspendColumn(env);
+    const target = await getUserById(env, targetId);
+    if (!target) throw new ApiError(
+      404,
+      "user_not_found",
+      "Member not found."
+    );
+    const until = action === "suspend" ? new Date(Date.now() + days * 864e5).toISOString() : null;
+    await run(
+      env,
+      `UPDATE users SET status = 'blocked',
+         status_before_block = CASE WHEN status = 'blocked'
+           THEN status_before_block ELSE status END,
+         blocked_at = ?, suspended_until = ?, updated_at = ?
+       WHERE id = ?`,
+      now,
+      until,
+      now,
+      targetId
+    );
+    outcome = action === "suspend" ? `${targetName || "The member"} is suspended for ${days} day(s).` : `${targetName || "The member"} is banned.`;
+  }
+  const status = action === "resolve" ? "resolved" : action === "dismiss" ? "dismissed" : "";
+  if (type === "voice-room") {
+    if (status) {
       await run(
         env,
-        `UPDATE voice_room_reports SET status = 'resolved',
+        `UPDATE voice_room_reports SET status = ?,
            resolved_at = ?, resolved_by = ?,
            read_by_admin_at = COALESCE(read_by_admin_at, ?)
          WHERE id = ?`,
-        nowIso(),
-        admin.id,
-        nowIso(),
+        status,
+        now,
+        admin.email,
+        now,
         id
       );
     } else {
@@ -10794,31 +10828,202 @@ async function adminReportAction(request, env, type, id, action, ctx) {
         `UPDATE voice_room_reports
          SET read_by_admin_at = COALESCE(read_by_admin_at, ?)
          WHERE id = ?`,
-        nowIso(),
+        now,
         id
       );
     }
+  } else if (status) {
+    await run(
+      env,
+      `UPDATE admin_thread_messages
+       SET report_status = ?, report_resolved_at = ?,
+           report_resolved_by = ?,
+           read_by_admin_at = COALESCE(read_by_admin_at, ?)
+       WHERE id = ?`,
+      status,
+      now,
+      admin.email,
+      now,
+      id
+    );
   } else {
-    throw new ApiError(404, "report_not_found", "Report not found.");
+    await run(
+      env,
+      `UPDATE admin_thread_messages
+       SET read_by_admin_at = COALESCE(read_by_admin_at, ?)
+       WHERE id = ?`,
+      now,
+      id
+    );
   }
+  await appendReportLog(env, type, id, {
+    action,
+    by: admin.email,
+    at: now,
+    ...action === "mute" || action === "suspend" ? { days } : {}
+  });
   await logSecurityEvent(
     env,
-    resolve ? "report_resolved" : "report_seen",
-    `${label} ${id} by ${admin.email}`,
+    `report_${action}`,
+    `${label} ${id} target ${targetName} by ${admin.email}`,
     "",
     reporterId
   );
-  await schedulePush(ctx, notifyUserApproval(env, {
-    userId: reporterId,
-    title: resolve ? "Report resolved" : "Report seen",
-    message: resolve ? `Your ${label} has been resolved. Action has been taken as needed. Thank you for reporting.` : `Your ${label} has been seen by the admin team. Action will be taken as needed.`,
-    target: type === "voice-room" ? "voice-room" : "admin-thread"
-  }));
-  return ok({
-    message: resolve ? "Report marked resolved. The reporter has been told." : "Report marked seen. The reporter has been told."
-  });
+  if (admin.role !== "owner" && ["warn", "delete-message", "mute", "suspend", "ban"].includes(action)) {
+    await alertOwnerOfAdminAction(
+      env,
+      admin,
+      `${action} from a report on ${targetName || "a member"}`
+    );
+  }
+  if (["seen", "resolve", "dismiss"].includes(action)) {
+    const text = action === "resolve" ? "Your report has been resolved. Action has been taken as needed. Thank you for reporting. \u0622\u067E \u06A9\u06CC \u0631\u067E\u0648\u0631\u0679 \u062D\u0644 \u06C1\u0648 \u06AF\u0626\u06CC \u06C1\u06D2\u06D4 \u0636\u0631\u0648\u0631\u062A \u06A9\u06D2 \u0645\u0637\u0627\u0628\u0642 \u06A9\u0627\u0631\u0631\u0648\u0627\u0626\u06CC \u06C1\u0648 \u06AF\u0626\u06CC \u06C1\u06D2\u06D4" : action === "dismiss" ? "Your report has been checked and closed. Thank you for reporting. \u0622\u067E \u06A9\u06CC \u0631\u067E\u0648\u0631\u0679 \u062C\u0627\u0646\u0686 \u06A9\u0631 \u0628\u0646\u062F \u06A9\u0631 \u062F\u06CC \u06AF\u0626\u06CC \u06C1\u06D2\u06D4 \u0631\u067E\u0648\u0631\u0679 \u06A9\u0631\u0646\u06D2 \u06A9\u0627 \u0634\u06A9\u0631\u06CC\u06C1\u06D4" : "Your report has been seen by the admin team. Action will be taken as needed, and the outcome will be told here. \u0622\u067E \u06A9\u06CC \u0631\u067E\u0648\u0631\u0679 \u0627\u06CC\u0688\u0645\u0646 \u0679\u06CC\u0645 \u0646\u06D2 \u062F\u06CC\u06A9\u06BE \u0644\u06CC \u06C1\u06D2\u06D4";
+    if (type !== "voice-room") {
+      await run(
+        env,
+        `INSERT INTO admin_thread_messages
+           (id, user_id, sender_type, sender_admin_id, sender_name,
+            body, created_at, read_by_admin_at)
+         VALUES (?, ?, 'admin', ?, 'Admin team', ?, ?, ?)`,
+        crypto.randomUUID(),
+        reporterId,
+        admin.id,
+        text,
+        now,
+        now
+      );
+    }
+    await schedulePush(ctx, notifyUserApproval(env, {
+      userId: reporterId,
+      title: action === "resolve" ? "Report resolved" : action === "dismiss" ? "Report closed" : "Report seen",
+      message: action === "resolve" ? `Your ${label} has been resolved. Action has been taken as needed. Thank you for reporting.` : action === "dismiss" ? `Your ${label} has been checked and closed. Thank you for reporting.` : `Your ${label} has been seen by the admin team. Action will be taken as needed.`,
+      target: type === "voice-room" ? "voice-room" : "admin-thread"
+    }));
+    outcome = action === "resolve" ? "Report marked resolved. The reporter has been told." : action === "dismiss" ? "Report dismissed. The reporter has been told." : "Report marked seen. The reporter has been told.";
+  }
+  return ok({ message: outcome, action });
 }
-var CHAT_MAX_LENGTH, VOICE_MAX_DURATION_MS, VOICE_MAX_BYTES, VOICE_DAILY_MAX_COUNT, VOICE_DAILY_MAX_BYTES, ADMIN_VOICE_MAX_DURATION_MS, ADMIN_VOICE_MAX_BYTES, VOICE_RETENTION_DAYS, REPORT_HOURLY_MAX, ADMIN_THREAD_BLOCKED_MESSAGE, VOICE_MIME_TYPES, PAGE, chatTablesReady, PUBLIC_SELECT, ATTACH_INSERT_COLS, THREAD_COLS, voiceCleanupAt;
+async function adminReportDelete(request, env, type, id) {
+  const admin = await requirePermission(
+    request,
+    env,
+    "reportsModeration"
+  );
+  if (admin.role !== "owner") {
+    throw new ApiError(
+      403,
+      "owner_only",
+      "Only the Owner can delete reports."
+    );
+  }
+  await ensureChatTables(env);
+  if (type === "voice-room") {
+    await run(
+      env,
+      "DELETE FROM voice_room_reports WHERE id = ?",
+      id
+    ).catch(() => {
+    });
+  } else {
+    await run(
+      env,
+      `DELETE FROM admin_thread_messages
+       WHERE id = ? AND kind = 'report'`,
+      id
+    );
+  }
+  await logSecurityEvent(
+    env,
+    "report_deleted",
+    `${type} report ${id} deleted by owner`,
+    "",
+    ""
+  );
+  return ok({ message: "Report deleted from hosting." });
+}
+async function adminReportsClearResolved(request, env) {
+  const admin = await requirePermission(
+    request,
+    env,
+    "reportsModeration"
+  );
+  if (admin.role !== "owner") {
+    throw new ApiError(
+      403,
+      "owner_only",
+      "Only the Owner can clear reports."
+    );
+  }
+  await ensureChatTables(env);
+  const a = await run(
+    env,
+    `DELETE FROM admin_thread_messages
+     WHERE kind = 'report'
+       AND report_status IN ('resolved', 'dismissed')`
+  );
+  let b = null;
+  try {
+    b = await run(
+      env,
+      `DELETE FROM voice_room_reports
+       WHERE status IN ('resolved', 'dismissed')`
+    );
+  } catch {
+    b = null;
+  }
+  const n = Number(a?.meta?.changes || 0) + Number(b?.meta?.changes || 0);
+  await logSecurityEvent(
+    env,
+    "reports_cleared",
+    `${n} resolved/dismissed reports cleared by owner`,
+    "",
+    ""
+  );
+  return ok({ message: `${n} resolved report(s) cleared from hosting.`, cleared: n });
+}
+async function adminReportMedia(request, env, type, id) {
+  const admin = await requireReportsAdmin(request, env);
+  const access = reportAccess(admin);
+  const row = await first(
+    env,
+    `SELECT * FROM admin_thread_messages
+     WHERE id = ? AND kind = 'report'`,
+    id
+  );
+  if (!row) throw new ApiError(
+    404,
+    "report_not_found",
+    "Report not found."
+  );
+  const personal = isPersonalReport(row);
+  if (personal ? !access.personal : !access.public) {
+    throw new ApiError(
+      403,
+      "permission_denied",
+      "You do not have permission for this report."
+    );
+  }
+  const messageId = row.report_message_id;
+  const orig = personal ? await first(
+    env,
+    "SELECT * FROM personal_messages WHERE id = ?",
+    messageId
+  ).catch(() => null) : await first(
+    env,
+    "SELECT * FROM chat_messages WHERE id = ?",
+    messageId
+  ).catch(() => null);
+  if (!orig) {
+    throw new ApiError(
+      404,
+      "reported_message_gone",
+      "The reported message is no longer available. Its written snapshot stays in the report."
+    );
+  }
+  if (orig.attach_kind) return attachmentDownload(env, orig);
+  return audioOut(env, orig);
+}
+var CHAT_MAX_LENGTH, VOICE_MAX_DURATION_MS, VOICE_MAX_BYTES, VOICE_DAILY_MAX_COUNT, VOICE_DAILY_MAX_BYTES, ADMIN_VOICE_MAX_DURATION_MS, ADMIN_VOICE_MAX_BYTES, VOICE_RETENTION_DAYS, REPORT_HOURLY_MAX, ADMIN_THREAD_BLOCKED_MESSAGE, VOICE_MIME_TYPES, PAGE, chatTablesReady, PUBLIC_SELECT, ATTACH_INSERT_COLS, THREAD_COLS, voiceCleanupAt, REPORT_ACTIONS;
 var init_chat = __esm({
   "src/chat.js"() {
     init_util();
@@ -10871,8 +11076,3263 @@ var init_chat = __esm({
     AND u.email_verified_at IS NOT NULL
   WHERE m.deleted_at IS NULL`;
     ATTACH_INSERT_COLS = "attach_kind, attach_name, attach_mime, attach_size, attach_key, attach_base64, contact_name, contact_phone";
-    THREAD_COLS = "seq, id, user_id, sender_type, sender_admin_id, sender_name, body, created_at, read_by_admin_at, read_by_user_at, (SELECT role FROM admins WHERE id = sender_admin_id) AS sender_admin_role, audio_mime, audio_duration_ms, audio_size_bytes, kind, report_status, report_message_id, report_author_id, report_author_name, reply_to_id, reply_to_name, reply_to_body, broadcast_id, report_body, report_message_at, attach_kind, attach_name, attach_mime, attach_size, attach_key, contact_name, contact_phone, (attach_base64 IS NOT NULL AND attach_base64 != '') AS attach_has_bytes, ((audio_base64 IS NOT NULL AND audio_base64 != '') OR (audio_key IS NOT NULL AND audio_key != '')) AS has_audio";
+    THREAD_COLS = "seq, id, user_id, sender_type, sender_admin_id, sender_name, body, created_at, read_by_admin_at, read_by_user_at, (SELECT role FROM admins WHERE id = sender_admin_id) AS sender_admin_role, audio_mime, audio_duration_ms, audio_size_bytes, kind, report_status, report_source, report_message_id, report_author_id, report_author_name, reply_to_id, reply_to_name, reply_to_body, broadcast_id, report_body, report_message_at, attach_kind, attach_name, attach_mime, attach_size, attach_key, contact_name, contact_phone, (attach_base64 IS NOT NULL AND attach_base64 != '') AS attach_has_bytes, ((audio_base64 IS NOT NULL AND audio_base64 != '') OR (audio_key IS NOT NULL AND audio_key != '')) AS has_audio";
     voiceCleanupAt = /* @__PURE__ */ new Map();
+    REPORT_ACTIONS = [
+      "seen",
+      "resolve",
+      "dismiss",
+      "warn",
+      "delete-message",
+      "mute",
+      "suspend",
+      "ban"
+    ];
+  }
+});
+
+// src/personal.js
+var personal_exports = {};
+__export(personal_exports, {
+  PERSONAL_FEATURE: () => PERSONAL_FEATURE,
+  deletePersonalDataForUser: () => deletePersonalDataForUser,
+  ensurePersonalTables: () => ensurePersonalTables,
+  personalAcceptRequest: () => personalAcceptRequest,
+  personalAttachDownload: () => personalAttachDownload,
+  personalBlock: () => personalBlock,
+  personalCancelRequest: () => personalCancelRequest,
+  personalClearForMe: () => personalClearForMe,
+  personalDeclineRequest: () => personalDeclineRequest,
+  personalDeleteForEveryone: () => personalDeleteForEveryone,
+  personalDeleteForMe: () => personalDeleteForMe,
+  personalFriends: () => personalFriends,
+  personalInbox: () => personalInbox,
+  personalMessages: () => personalMessages,
+  personalMute: () => personalMute,
+  personalRelationship: () => personalRelationship,
+  personalReport: () => personalReport,
+  personalSearch: () => personalSearch,
+  personalSeen: () => personalSeen,
+  personalSendAttach: () => personalSendAttach,
+  personalSendRequest: () => personalSendRequest,
+  personalSendText: () => personalSendText,
+  personalSendVoice: () => personalSendVoice,
+  personalSettings: () => personalSettings,
+  personalUnblock: () => personalUnblock,
+  personalUnfriend: () => personalUnfriend,
+  personalVoiceAudio: () => personalVoiceAudio,
+  relationshipFor: () => relationshipFor
+});
+async function ensurePersonalTables(env) {
+  if (tablesReady) return;
+  await run(env, `CREATE TABLE IF NOT EXISTS personal_friends (
+    pair_low TEXT NOT NULL, pair_high TEXT NOT NULL,
+    requester_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending'
+      CHECK (status IN ('pending','accepted','declined','cancelled')),
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    PRIMARY KEY (pair_low, pair_high))`);
+  await run(env, `CREATE TABLE IF NOT EXISTS personal_blocks (
+    blocker_id TEXT NOT NULL, blocked_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (blocker_id, blocked_id))`);
+  await run(env, `CREATE TABLE IF NOT EXISTS personal_settings (
+    user_id TEXT PRIMARY KEY,
+    friend_requests TEXT NOT NULL DEFAULT 'everyone'
+      CHECK (friend_requests IN ('everyone','nobody')),
+    updated_at TEXT NOT NULL)`);
+  await run(env, `CREATE TABLE IF NOT EXISTS personal_messages (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    pair_low TEXT NOT NULL, pair_high TEXT NOT NULL,
+    sender_id TEXT NOT NULL, body TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL, read_at TEXT,
+    reply_to_id TEXT NOT NULL DEFAULT '',
+    reply_snapshot TEXT NOT NULL DEFAULT '',
+    audio_base64 TEXT, audio_key TEXT,
+    audio_mime TEXT NOT NULL DEFAULT '',
+    audio_duration_ms INTEGER, audio_size_bytes INTEGER,
+    attach_kind TEXT NOT NULL DEFAULT '',
+    attach_name TEXT NOT NULL DEFAULT '',
+    attach_mime TEXT NOT NULL DEFAULT '',
+    attach_size INTEGER, attach_key TEXT, attach_base64 TEXT,
+    contact_name TEXT NOT NULL DEFAULT '',
+    contact_phone TEXT NOT NULL DEFAULT '')`);
+  await run(env, `CREATE INDEX IF NOT EXISTS idx_personal_pair_seq
+    ON personal_messages (pair_low, pair_high, seq)`);
+  await run(env, `CREATE TABLE IF NOT EXISTS personal_hides (
+    user_id TEXT NOT NULL, message_id TEXT NOT NULL,
+    PRIMARY KEY (user_id, message_id))`);
+  await run(env, `CREATE TABLE IF NOT EXISTS personal_chat_state (
+    user_id TEXT NOT NULL, other_id TEXT NOT NULL,
+    cleared_before_seq INTEGER NOT NULL DEFAULT 0,
+    hidden INTEGER NOT NULL DEFAULT 0,
+    muted INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, other_id))`);
+  tablesReady = true;
+}
+function pair(a, b) {
+  return String(a) < String(b) ? [String(a), String(b)] : [String(b), String(a)];
+}
+async function friendRow(env, a, b) {
+  const [low, high] = pair(a, b);
+  return first(
+    env,
+    `SELECT * FROM personal_friends
+      WHERE pair_low = ? AND pair_high = ?`,
+    low,
+    high
+  );
+}
+async function blockState(env, a, b) {
+  const rows = await all(
+    env,
+    `SELECT blocker_id FROM personal_blocks
+      WHERE (blocker_id = ? AND blocked_id = ?)
+         OR (blocker_id = ? AND blocked_id = ?)`,
+    a,
+    b,
+    b,
+    a
+  );
+  return {
+    blockedByMe: rows.some((r) => r.blocker_id === a),
+    blockedMe: rows.some((r) => r.blocker_id === b)
+  };
+}
+async function relationshipFor(env, meId, otherId) {
+  await ensurePersonalTables(env);
+  if (String(meId) === String(otherId)) return { state: "self" };
+  const [row, blocks, meAllowed, otherAllowed] = await Promise.all([
+    friendRow(env, meId, otherId),
+    blockState(env, meId, otherId),
+    featureAllowedForUser(env, PERSONAL_FEATURE, meId),
+    featureAllowedForUser(env, PERSONAL_FEATURE, otherId)
+  ]);
+  let state = "none";
+  if (blocks.blockedByMe) state = "blocked_by_me";
+  else if (blocks.blockedMe) state = "unavailable";
+  else if (row?.status === "accepted") state = "friends";
+  else if (row?.status === "pending") {
+    state = row.requester_id === meId ? "sent" : "received";
+  }
+  return {
+    state,
+    featureAllowedMe: meAllowed,
+    featureAllowedOther: otherAllowed,
+    canMessage: state === "friends" && meAllowed && otherAllowed
+  };
+}
+async function requirePersonal(request, env) {
+  const { user } = await requireApprovedUser(request, env);
+  await ensurePersonalTables(env);
+  await assertFeatureOn(
+    env,
+    PERSONAL_FEATURE,
+    "Personal messages",
+    user.id
+  );
+  return user;
+}
+async function targetUser(env, userId) {
+  const target = await getUserById(env, userId);
+  if (!target || target.status !== "approved") {
+    throw new ApiError(404, "user_not_found", "Member not found.");
+  }
+  return target;
+}
+async function requireOtherAccess(env, otherId) {
+  if (!await featureAllowedForUser(env, PERSONAL_FEATURE, otherId)) {
+    throw new ApiError(
+      403,
+      "personal_coming_soon_for_member",
+      "Personal messages are coming soon for this member. They cannot receive friend requests or personal messages yet. \u0627\u0633 \u0645\u0645\u0628\u0631 \u06A9\u06D2 \u0644\u06CC\u06D2 \u0630\u0627\u062A\u06CC \u067E\u06CC\u063A\u0627\u0645\u0627\u062A \u062C\u0644\u062F \u0622 \u0631\u06C1\u06D2 \u06C1\u06CC\u06BA\u060C \u0627\u0628\u06BE\u06CC \u0648\u06C1 \u062F\u0631\u062E\u0648\u0627\u0633\u062A \u06CC\u0627 \u067E\u06CC\u063A\u0627\u0645 \u0648\u0635\u0648\u0644 \u0646\u06C1\u06CC\u06BA \u06A9\u0631 \u0633\u06A9\u062A\u0627\u06D4"
+    );
+  }
+}
+function memberOut(r) {
+  return {
+    userId: r.user_id,
+    name: r.name,
+    adminTag: Boolean(r.admin_tag),
+    adminTagLabel: r.admin_tag ? r.admin_role === "owner" ? "Owner" : "Admin" : "",
+    presence: presenceOut(r, "public")
+  };
+}
+async function personalRelationship(request, env, otherId) {
+  const { user } = await requireApprovedUser(request, env);
+  await ensurePersonalTables(env);
+  await targetUser(env, otherId);
+  return ok({ relationship: await relationshipFor(env, user.id, otherId) });
+}
+async function personalSendRequest(request, env, otherId, ctx) {
+  const user = await requirePersonal(request, env);
+  const target = await targetUser(env, otherId);
+  if (target.id === user.id) {
+    throw new ApiError(
+      400,
+      "friend_self",
+      "You cannot send a friend request to yourself."
+    );
+  }
+  await requireOtherAccess(env, target.id);
+  await rateLimit(env, `personal-friend-req:${user.id}`, 20, 86400);
+  const blocks = await blockState(env, user.id, target.id);
+  if (blocks.blockedByMe) {
+    throw new ApiError(
+      403,
+      "personal_blocked_by_me",
+      "You have blocked this member. Unblock them first if you want to send a friend request. \u0622\u067E \u0646\u06D2 \u0627\u0633 \u0645\u0645\u0628\u0631 \u06A9\u0648 \u0628\u0644\u0627\u06A9 \u06A9\u06CC\u0627 \u06C1\u0648\u0627 \u06C1\u06D2\u06D4 \u067E\u06C1\u0644\u06D2 \u0627\u0646 \u0628\u0644\u0627\u06A9 \u06A9\u0631\u06CC\u06BA\u06D4"
+    );
+  }
+  if (blocks.blockedMe) {
+    throw new ApiError(403, "personal_unavailable", UNAVAILABLE);
+  }
+  const settings = await first(
+    env,
+    "SELECT friend_requests FROM personal_settings WHERE user_id = ?",
+    target.id
+  );
+  if (settings?.friend_requests === "nobody") {
+    throw new ApiError(403, "personal_unavailable", UNAVAILABLE);
+  }
+  const row = await friendRow(env, user.id, target.id);
+  if (row?.status === "accepted") {
+    return ok({
+      relationship: await relationshipFor(env, user.id, target.id),
+      message: "You are already friends."
+    });
+  }
+  if (row?.status === "pending") {
+    if (row.requester_id === user.id) {
+      return ok({
+        relationship: await relationshipFor(env, user.id, target.id),
+        message: "Friend request already sent."
+      });
+    }
+    return acceptRequest(env, user, target, ctx);
+  }
+  const [low, high] = pair(user.id, target.id);
+  const now = nowIso();
+  await run(
+    env,
+    `INSERT INTO personal_friends
+       (pair_low, pair_high, requester_id, status, created_at, updated_at)
+     VALUES (?, ?, ?, 'pending', ?, ?)
+     ON CONFLICT(pair_low, pair_high) DO UPDATE SET
+       requester_id = excluded.requester_id, status = 'pending',
+       created_at = excluded.created_at, updated_at = excluded.updated_at`,
+    low,
+    high,
+    user.id,
+    now,
+    now
+  );
+  await schedulePush(ctx, notifyFriendEvent(env, {
+    sender: user,
+    recipientId: target.id,
+    accepted: false
+  }));
+  return ok({
+    relationship: await relationshipFor(env, user.id, target.id),
+    message: `Friend request sent to ${target.name}.`
+  }, 201);
+}
+async function acceptRequest(env, user, target, ctx) {
+  const [low, high] = pair(user.id, target.id);
+  await run(
+    env,
+    `UPDATE personal_friends SET status = 'accepted', updated_at = ?
+      WHERE pair_low = ? AND pair_high = ? AND status = 'pending'
+        AND requester_id = ?`,
+    nowIso(),
+    low,
+    high,
+    target.id
+  );
+  await schedulePush(ctx, notifyFriendEvent(env, {
+    sender: user,
+    recipientId: target.id,
+    accepted: true
+  }));
+  return ok({
+    relationship: await relationshipFor(env, user.id, target.id),
+    message: `You and ${target.name} are now friends. You can message each other in Personal messages.`
+  });
+}
+async function personalAcceptRequest(request, env, otherId, ctx) {
+  const user = await requirePersonal(request, env);
+  const target = await targetUser(env, otherId);
+  await requireOtherAccess(env, target.id);
+  const row = await friendRow(env, user.id, target.id);
+  if (!row || row.status !== "pending" || row.requester_id !== target.id) {
+    throw new ApiError(
+      404,
+      "friend_request_not_found",
+      "That friend request is no longer waiting."
+    );
+  }
+  const blocks = await blockState(env, user.id, target.id);
+  if (blocks.blockedByMe || blocks.blockedMe) {
+    throw new ApiError(403, "personal_unavailable", UNAVAILABLE);
+  }
+  return acceptRequest(env, user, target, ctx);
+}
+async function personalDeclineRequest(request, env, otherId) {
+  const user = await requirePersonal(request, env);
+  const target = await targetUser(env, otherId);
+  const [low, high] = pair(user.id, target.id);
+  await run(
+    env,
+    `UPDATE personal_friends SET status = 'declined', updated_at = ?
+      WHERE pair_low = ? AND pair_high = ? AND status = 'pending'
+        AND requester_id = ?`,
+    nowIso(),
+    low,
+    high,
+    target.id
+  );
+  return ok({
+    relationship: await relationshipFor(env, user.id, target.id),
+    message: "Friend request declined."
+  });
+}
+async function personalCancelRequest(request, env, otherId) {
+  const user = await requirePersonal(request, env);
+  const target = await targetUser(env, otherId);
+  const [low, high] = pair(user.id, target.id);
+  await run(
+    env,
+    `UPDATE personal_friends SET status = 'cancelled', updated_at = ?
+      WHERE pair_low = ? AND pair_high = ? AND status = 'pending'
+        AND requester_id = ?`,
+    nowIso(),
+    low,
+    high,
+    user.id
+  );
+  return ok({
+    relationship: await relationshipFor(env, user.id, target.id),
+    message: "Friend request cancelled."
+  });
+}
+async function personalUnfriend(request, env, otherId) {
+  const user = await requirePersonal(request, env);
+  const target = await targetUser(env, otherId);
+  const [low, high] = pair(user.id, target.id);
+  await run(
+    env,
+    `DELETE FROM personal_friends
+      WHERE pair_low = ? AND pair_high = ? AND status = 'accepted'`,
+    low,
+    high
+  );
+  return ok({
+    relationship: await relationshipFor(env, user.id, target.id),
+    message: `${target.name} removed from your friends. Old messages stay, but neither of you can send new personal messages until you are friends again.`
+  });
+}
+async function personalFriends(request, env) {
+  const user = await requirePersonal(request, env);
+  await ensurePresenceColumns(env);
+  const rows = await all(
+    env,
+    `SELECT f.status, f.requester_id, f.created_at, f.updated_at,
+       ${MEMBER_SELECT}
+     FROM personal_friends f
+     JOIN users u ON u.id = CASE WHEN f.pair_low = ?
+       THEN f.pair_high ELSE f.pair_low END
+     ${MEMBER_JOIN}
+     WHERE (f.pair_low = ? OR f.pair_high = ?)
+       AND u.status = 'approved'
+       AND f.status IN ('accepted','pending')
+     ORDER BY f.updated_at DESC LIMIT 400`,
+    user.id,
+    user.id,
+    user.id
+  );
+  const friends = [], sent = [], received = [];
+  for (const r of rows) {
+    const item = {
+      ...memberOut(r),
+      since: r.updated_at,
+      requestedAt: r.created_at
+    };
+    if (r.status === "accepted") friends.push(item);
+    else if (r.requester_id === user.id) sent.push(item);
+    else received.push(item);
+  }
+  friends.sort((a, b) => a.name.localeCompare(b.name));
+  return ok({
+    friends,
+    sent,
+    received,
+    counts: {
+      friends: friends.length,
+      sent: sent.length,
+      received: received.length
+    }
+  });
+}
+async function personalSearch(request, env, url) {
+  const user = await requirePersonal(request, env);
+  await ensurePresenceColumns(env);
+  const q = cleanString(url?.searchParams?.get("q") || "", 60);
+  if (q.length < 2) {
+    throw new ApiError(
+      400,
+      "search_too_short",
+      "Write at least 2 letters of the name, then search."
+    );
+  }
+  await rateLimit(env, `personal-search:${user.id}`, 30, 60);
+  const rows = await all(
+    env,
+    `SELECT ${MEMBER_SELECT} FROM users u ${MEMBER_JOIN}
+      WHERE u.status = 'approved' AND u.id != ?
+        AND u.name LIKE ? ESCAPE '\\'
+      ORDER BY u.name COLLATE NOCASE ASC LIMIT 30`,
+    user.id,
+    `%${q.replace(/[%_\\]/g, "\\$&")}%`
+  );
+  const members = [];
+  for (const r of rows) {
+    members.push({
+      ...memberOut(r),
+      relationship: await relationshipFor(env, user.id, r.user_id)
+    });
+  }
+  return ok({ members });
+}
+async function personalBlock(request, env, otherId) {
+  const user = await requirePersonal(request, env);
+  const target = await targetUser(env, otherId);
+  if (target.id === user.id) {
+    throw new ApiError(
+      400,
+      "block_self",
+      "You cannot block yourself."
+    );
+  }
+  const [low, high] = pair(user.id, target.id);
+  await run(
+    env,
+    `INSERT OR IGNORE INTO personal_blocks
+       (blocker_id, blocked_id, created_at) VALUES (?, ?, ?)`,
+    user.id,
+    target.id,
+    nowIso()
+  );
+  await run(
+    env,
+    "DELETE FROM personal_friends WHERE pair_low = ? AND pair_high = ?",
+    low,
+    high
+  );
+  return ok({
+    relationship: await relationshipFor(env, user.id, target.id),
+    message: `${target.name} blocked. They cannot send you friend requests or personal messages, and you cannot send to them. Unblock does not restore friendship.`
+  });
+}
+async function personalUnblock(request, env, otherId) {
+  const user = await requirePersonal(request, env);
+  const target = await targetUser(env, otherId);
+  await run(
+    env,
+    `DELETE FROM personal_blocks
+      WHERE blocker_id = ? AND blocked_id = ?`,
+    user.id,
+    target.id
+  );
+  return ok({
+    relationship: await relationshipFor(env, user.id, target.id),
+    message: `${target.name} unblocked. Send a friend request if you want to message each other again.`
+  });
+}
+async function personalSettings(request, env) {
+  const user = await requirePersonal(request, env);
+  if (request.method === "POST") {
+    const body = await readBody(request, 4096);
+    const value = cleanString(pick(body, "friendRequests"), 20);
+    if (!["everyone", "nobody"].includes(value)) {
+      throw new ApiError(
+        400,
+        "friend_requests_invalid",
+        "Choose everyone or nobody for friend requests."
+      );
+    }
+    await run(
+      env,
+      `INSERT INTO personal_settings (user_id, friend_requests, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         friend_requests = excluded.friend_requests,
+         updated_at = excluded.updated_at`,
+      user.id,
+      value,
+      nowIso()
+    );
+  }
+  const row = await first(
+    env,
+    "SELECT friend_requests FROM personal_settings WHERE user_id = ?",
+    user.id
+  );
+  const blocked = await all(
+    env,
+    `SELECT ${MEMBER_SELECT} FROM personal_blocks b
+     JOIN users u ON u.id = b.blocked_id ${MEMBER_JOIN}
+     WHERE b.blocker_id = ? AND u.status = 'approved'
+     ORDER BY u.name COLLATE NOCASE ASC LIMIT 200`,
+    user.id
+  );
+  return ok({
+    friendRequests: row?.friend_requests || "everyone",
+    blocked: blocked.map(memberOut)
+  });
+}
+function messageSummary(r) {
+  if (r.attach_kind) {
+    return attachmentSummary(r) + (r.body ? `, ${r.body}` : "");
+  }
+  if (r.audio_duration_ms) {
+    const secs = Math.round(r.audio_duration_ms / 1e3);
+    return `Voice note, ${secs} seconds` + (r.body ? `, ${r.body}` : "");
+  }
+  return r.body || "";
+}
+function messageOut(r, meId, otherName) {
+  const mine = r.sender_id === meId;
+  return {
+    id: r.id,
+    seq: r.seq,
+    senderId: r.sender_id,
+    mine,
+    name: mine ? "You" : otherName,
+    body: r.body || "",
+    createdAt: r.created_at,
+    readAt: r.read_at || "",
+    replyToId: r.reply_to_id || "",
+    replySnapshot: r.reply_snapshot || "",
+    hasAudio: Boolean(r.audio_duration_ms),
+    audioDurationMs: r.audio_duration_ms || 0,
+    voice: r.audio_duration_ms ? {
+      durationMs: r.audio_duration_ms,
+      sizeBytes: r.audio_size_bytes || 0,
+      expired: !(r.audio_key || r.audio_has_bytes)
+    } : null,
+    attachment: attachmentOut(r)
+  };
+}
+async function chatState(env, meId, otherId) {
+  return await first(
+    env,
+    `SELECT * FROM personal_chat_state
+      WHERE user_id = ? AND other_id = ?`,
+    meId,
+    otherId
+  ) || { cleared_before_seq: 0, hidden: 0, muted: 0 };
+}
+async function personalInbox(request, env) {
+  const user = await requirePersonal(request, env);
+  await ensurePresenceColumns(env);
+  const rows = await all(
+    env,
+    `SELECT m.*, ${MEMBER_SELECT},
+       COALESCE(s.cleared_before_seq, 0) AS cleared_seq,
+       COALESCE(s.muted, 0) AS muted
+     FROM personal_messages m
+     JOIN users u ON u.id = CASE WHEN m.pair_low = ?
+       THEN m.pair_high ELSE m.pair_low END
+     ${MEMBER_JOIN}
+     LEFT JOIN personal_chat_state s
+       ON s.user_id = ? AND s.other_id = u.id
+     WHERE (m.pair_low = ? OR m.pair_high = ?)
+       AND u.status = 'approved'
+       AND m.seq = (SELECT MAX(m2.seq) FROM personal_messages m2
+         WHERE m2.pair_low = m.pair_low
+           AND m2.pair_high = m.pair_high)
+     ORDER BY m.seq DESC LIMIT 200`,
+    user.id,
+    user.id,
+    user.id,
+    user.id
+  );
+  const conversations = [];
+  let unreadTotal = 0;
+  for (const r of rows) {
+    if (r.seq <= (r.cleared_seq || 0)) continue;
+    const [low, high] = pair(user.id, r.user_id);
+    const unreadRow = await first(
+      env,
+      `SELECT COUNT(*) AS n FROM personal_messages
+        WHERE pair_low = ? AND pair_high = ?
+          AND sender_id = ? AND read_at IS NULL AND seq > ?
+          AND id NOT IN (SELECT message_id FROM personal_hides
+            WHERE user_id = ?)`,
+      low,
+      high,
+      r.user_id,
+      r.cleared_seq || 0,
+      user.id
+    );
+    const unread = Number(unreadRow?.n || 0);
+    unreadTotal += unread;
+    conversations.push({
+      ...memberOut(r),
+      lastMessage: (r.sender_id === user.id ? "You: " : "") + messageSummary(r),
+      lastMessageAt: r.created_at,
+      unread,
+      muted: Boolean(r.muted),
+      relationship: await relationshipFor(env, user.id, r.user_id)
+    });
+  }
+  const pending = await first(
+    env,
+    `SELECT COUNT(*) AS n FROM personal_friends
+      WHERE status = 'pending' AND requester_id != ?
+        AND (pair_low = ? OR pair_high = ?)`,
+    user.id,
+    user.id,
+    user.id
+  );
+  return ok({
+    conversations,
+    unreadTotal,
+    pendingReceived: Number(pending?.n || 0)
+  });
+}
+async function personalMessages(request, env, otherId, url) {
+  const user = await requirePersonal(request, env);
+  const target = await targetUser(env, otherId);
+  const rel = await relationshipFor(env, user.id, target.id);
+  const [low, high] = pair(user.id, target.id);
+  const state = await chatState(env, user.id, target.id);
+  const before = Number(url?.searchParams?.get("before") || 0);
+  const after = Number(url?.searchParams?.get("after") || 0);
+  const floor = Math.max(state.cleared_before_seq || 0, after);
+  const rows = await all(
+    env,
+    `SELECT ${MSG_COLS} FROM personal_messages
+      WHERE pair_low = ? AND pair_high = ? AND seq > ?
+        ${before > 0 ? "AND seq < ?" : ""}
+        AND id NOT IN (SELECT message_id FROM personal_hides
+          WHERE user_id = ?)
+      ORDER BY seq ${after > 0 ? "ASC" : "DESC"} LIMIT ?`,
+    ...before > 0 ? [low, high, floor, before, user.id, PAGE2 + 1] : [low, high, floor, user.id, PAGE2 + 1]
+  );
+  const hasMore = rows.length > PAGE2;
+  const page = after > 0 ? rows.slice(0, PAGE2) : rows.slice(0, PAGE2).reverse();
+  const firstUnread = page.find(
+    (r) => r.sender_id === target.id && !r.read_at
+  );
+  const unreadRow = await first(
+    env,
+    `SELECT COUNT(*) AS n FROM personal_messages
+      WHERE pair_low = ? AND pair_high = ? AND sender_id = ?
+        AND read_at IS NULL AND seq > ?`,
+    low,
+    high,
+    target.id,
+    state.cleared_before_seq || 0
+  );
+  await run(
+    env,
+    `UPDATE personal_messages SET read_at = ?
+      WHERE pair_low = ? AND pair_high = ? AND sender_id = ?
+        AND read_at IS NULL`,
+    nowIso(),
+    low,
+    high,
+    target.id
+  );
+  await ensurePresenceColumns(env);
+  const memberRow = await first(
+    env,
+    `SELECT ${MEMBER_SELECT} FROM users u ${MEMBER_JOIN}
+      WHERE u.id = ?`,
+    target.id
+  );
+  return ok({
+    member: memberOut(memberRow),
+    relationship: rel,
+    muted: Boolean(state.muted),
+    messages: page.map((r) => messageOut(r, user.id, target.name)),
+    hasMore,
+    hasOlder: hasMore,
+    firstUnreadId: firstUnread ? firstUnread.id : "",
+    unreadCount: Number(unreadRow?.n || 0)
+  });
+}
+async function personalSeen(request, env, otherId) {
+  const user = await requirePersonal(request, env);
+  const target = await targetUser(env, otherId);
+  const [low, high] = pair(user.id, target.id);
+  await run(
+    env,
+    `UPDATE personal_messages SET read_at = ?
+      WHERE pair_low = ? AND pair_high = ? AND sender_id = ?
+        AND read_at IS NULL`,
+    nowIso(),
+    low,
+    high,
+    target.id
+  );
+  return ok({ seen: true });
+}
+async function requireCanSend(env, user, target) {
+  await requireOtherAccess(env, target.id);
+  const rel = await relationshipFor(env, user.id, target.id);
+  if (rel.state === "blocked_by_me") {
+    throw new ApiError(
+      403,
+      "personal_blocked_by_me",
+      "You have blocked this member. Unblock them and become friends again before messaging."
+    );
+  }
+  if (rel.state !== "friends") {
+    throw new ApiError(
+      403,
+      "personal_not_friends",
+      rel.state === "unavailable" ? UNAVAILABLE : "Only accepted friends can send personal messages. Send a friend request from their profile and wait for them to accept. \u0635\u0631\u0641 \u0642\u0628\u0648\u0644 \u0634\u062F\u06C1 \u062F\u0648\u0633\u062A \u0630\u0627\u062A\u06CC \u067E\u06CC\u063A\u0627\u0645 \u0628\u06BE\u06CC\u062C \u0633\u06A9\u062A\u06D2 \u06C1\u06CC\u06BA\u06D4"
+    );
+  }
+}
+async function replySnapshot(env, user, target, replyToId) {
+  if (!replyToId) return "";
+  const [low, high] = pair(user.id, target.id);
+  const row = await first(
+    env,
+    `SELECT sender_id, body, audio_duration_ms, attach_kind,
+       attach_name, attach_mime, attach_size, attach_key,
+       contact_name, contact_phone
+     FROM personal_messages
+     WHERE id = ? AND pair_low = ? AND pair_high = ?`,
+    replyToId,
+    low,
+    high
+  );
+  if (!row) return "";
+  const who = row.sender_id === user.id ? "You" : target.name;
+  return `${who}: ${messageSummary(row)}`.slice(0, 300);
+}
+async function insertMessage(env, user, target, fields) {
+  const [low, high] = pair(user.id, target.id);
+  const id = fields.id || crypto.randomUUID();
+  const now = nowIso();
+  const inserted = await first(
+    env,
+    `INSERT INTO personal_messages
+       (id, pair_low, pair_high, sender_id, body, created_at,
+        reply_to_id, reply_snapshot,
+        audio_base64, audio_key, audio_mime, audio_duration_ms,
+        audio_size_bytes, attach_kind, attach_name, attach_mime,
+        attach_size, attach_key, attach_base64, contact_name,
+        contact_phone)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     RETURNING seq`,
+    id,
+    low,
+    high,
+    user.id,
+    fields.body || "",
+    now,
+    fields.replyToId || "",
+    fields.replySnapshot || "",
+    fields.audioBase64 || null,
+    fields.audioKey || null,
+    fields.audioMime || "",
+    fields.audioDurationMs || null,
+    fields.audioSizeBytes || null,
+    fields.attachKind || "",
+    fields.attachName || "",
+    fields.attachMime || "",
+    fields.attachSize || null,
+    fields.attachKey || null,
+    fields.attachBase64 || null,
+    fields.contactName || "",
+    fields.contactPhone || ""
+  );
+  await run(
+    env,
+    `UPDATE personal_chat_state SET hidden = 0
+      WHERE other_id = ? AND user_id IN (?, ?)`,
+    target.id,
+    user.id,
+    target.id
+  );
+  return { id, seq: inserted?.seq || 0, createdAt: now };
+}
+async function pushNewMessage(env, ctx, user, target, id, text, voice) {
+  const state = await chatState(env, target.id, user.id);
+  if (state.muted) return;
+  await schedulePush(ctx, notifyPersonalMessage(env, {
+    sender: user,
+    recipientId: target.id,
+    text,
+    voice,
+    messageId: id,
+    conversationId: user.id
+  }));
+}
+async function personalSendText(request, env, otherId, ctx) {
+  const user = await requirePersonal(request, env);
+  const target = await targetUser(env, otherId);
+  await requireCanSend(env, user, target);
+  await rateLimit(env, `personal-send:${user.id}`, 30, 60);
+  const body = await readBody(request, 8192);
+  const text = cleanBody(body);
+  const replyToId = cleanString(pick(body, "replyToId"), 80);
+  const snap = await replySnapshot(env, user, target, replyToId);
+  const { id, seq, createdAt } = await insertMessage(env, user, target, {
+    body: text,
+    replyToId: snap ? replyToId : "",
+    replySnapshot: snap
+  });
+  await pushNewMessage(env, ctx, user, target, id, text, false);
+  return ok({ message: messageOut({
+    id,
+    seq,
+    sender_id: user.id,
+    body: text,
+    created_at: createdAt,
+    reply_to_id: snap ? replyToId : "",
+    reply_snapshot: snap
+  }, user.id, target.name) }, 201);
+}
+async function personalSendVoice(request, env, otherId, ctx) {
+  const user = await requirePersonal(request, env);
+  const target = await targetUser(env, otherId);
+  await requireCanSend(env, user, target);
+  await assertFeatureOn(
+    env,
+    "chat-voice-personal",
+    "Voice messages in Personal messages",
+    user.id
+  );
+  await rateLimit(env, `personal-voice:${user.id}`, 15, 60);
+  const privileged = Boolean(await adminTaggedRole(env, user.id));
+  const voice = await readVoiceUpload(request, privileged);
+  if (!privileged) {
+    await assertVoiceDailyLimit(env, user.id, voice.sizeBytes);
+  }
+  const id = crypto.randomUUID();
+  const stored = await storeVoiceAudio(env, id, voice);
+  const { seq, createdAt } = await insertMessage(env, user, target, {
+    id,
+    body: voice.caption || "",
+    audioBase64: stored.base64,
+    audioKey: stored.key,
+    audioMime: voice.mime,
+    audioDurationMs: voice.durationMs,
+    audioSizeBytes: voice.sizeBytes
+  });
+  await pushNewMessage(
+    env,
+    ctx,
+    user,
+    target,
+    id,
+    voice.caption || "Voice note",
+    true
+  );
+  return ok({ message: messageOut({
+    id,
+    seq,
+    sender_id: user.id,
+    body: voice.caption || "",
+    created_at: createdAt,
+    audio_duration_ms: voice.durationMs,
+    audio_size_bytes: voice.sizeBytes,
+    audio_key: stored.key,
+    audio_has_bytes: Boolean(stored.base64)
+  }, user.id, target.name) }, 201);
+}
+async function personalSendAttach(request, env, otherId, ctx) {
+  const user = await requirePersonal(request, env);
+  const target = await targetUser(env, otherId);
+  await requireCanSend(env, user, target);
+  const privileged = Boolean(await adminTaggedRole(env, user.id));
+  await assertAttachmentsAllowed(
+    env,
+    user.id,
+    false,
+    ATTACH_FEATURE_KEYS.personal
+  );
+  await rateLimit(env, `personal-attach:${user.id}`, 15, 60);
+  const id = crypto.randomUUID();
+  const type = (request.headers.get("content-type") || "").toLowerCase();
+  let caption = "", cols;
+  if (type.includes("application/json")) {
+    const body = await readBody(request, 8192);
+    const contact = cleanContact(body);
+    caption = cleanString(pick(body, "caption", "body"), 1001);
+    if (caption.length > CHAT_MAX_LENGTH) {
+      throw new ApiError(
+        400,
+        "message_too_long",
+        `Caption is too long. Keep it under ${CHAT_MAX_LENGTH} characters.`
+      );
+    }
+    cols = {
+      attachKind: "contact",
+      contactName: contact.name,
+      contactPhone: contact.phone
+    };
+  } else {
+    const bytes = new Uint8Array(await request.arrayBuffer());
+    assertAttachSize(bytes.length, privileged);
+    let fileName = "";
+    try {
+      fileName = decodeURIComponent(
+        request.headers.get("x-bcw-file-name") || ""
+      );
+    } catch {
+      fileName = "";
+    }
+    try {
+      caption = cleanString(decodeURIComponent(
+        request.headers.get("x-bcw-caption") || ""
+      ), 1001);
+    } catch {
+      caption = "";
+    }
+    if (caption.length > CHAT_MAX_LENGTH) {
+      throw new ApiError(
+        400,
+        "message_too_long",
+        `Caption is too long. Keep it under ${CHAT_MAX_LENGTH} characters.`
+      );
+    }
+    const valid = validateAttachment(
+      fileName,
+      bytes,
+      request.headers.get("x-bcw-as-document") === "1"
+    );
+    await assertAndCountAttachDaily(
+      env,
+      user.id,
+      bytes.length,
+      privileged
+    );
+    const stored = await storeAttachment(env, id, bytes, valid.mime);
+    cols = {
+      attachKind: valid.kind,
+      attachName: valid.name,
+      attachMime: valid.mime,
+      attachSize: bytes.length,
+      attachKey: stored.key,
+      attachBase64: stored.base64
+    };
+  }
+  const { seq, createdAt } = await insertMessage(env, user, target, {
+    id,
+    body: caption,
+    ...cols
+  });
+  const summaryRow = {
+    attach_kind: cols.attachKind,
+    attach_name: cols.attachName || "",
+    attach_mime: cols.attachMime || "",
+    attach_size: cols.attachSize || null,
+    attach_key: cols.attachKey || null,
+    attach_has_bytes: Boolean(cols.attachBase64),
+    contact_name: cols.contactName || "",
+    contact_phone: cols.contactPhone || ""
+  };
+  await pushNewMessage(
+    env,
+    ctx,
+    user,
+    target,
+    id,
+    attachmentSummary(summaryRow) || "Attachment",
+    false
+  );
+  return ok({ message: messageOut({
+    id,
+    seq,
+    sender_id: user.id,
+    body: caption,
+    created_at: createdAt,
+    ...summaryRow
+  }, user.id, target.name) }, 201);
+}
+async function ownConversationMessage(env, user, messageId) {
+  const row = await first(
+    env,
+    `SELECT * FROM personal_messages WHERE id = ?
+       AND (pair_low = ? OR pair_high = ?)`,
+    messageId,
+    user.id,
+    user.id
+  );
+  if (!row) {
+    throw new ApiError(
+      404,
+      "message_not_found",
+      "That message is no longer available."
+    );
+  }
+  return row;
+}
+function otherOf(row, meId) {
+  return row.pair_low === meId ? row.pair_high : row.pair_low;
+}
+async function personalVoiceAudio(request, env, messageId) {
+  const user = await requirePersonal(request, env);
+  const row = await ownConversationMessage(env, user, messageId);
+  const base64 = await voiceAudioBase64(env, row);
+  if (!base64) {
+    throw new ApiError(
+      410,
+      "voice_expired",
+      "This voice note is no longer available."
+    );
+  }
+  return ok({
+    audioBase64: base64,
+    mimeType: row.audio_mime || "audio/mp4",
+    durationMs: row.audio_duration_ms || 0
+  });
+}
+async function personalAttachDownload(request, env, messageId) {
+  const user = await requirePersonal(request, env);
+  const row = await ownConversationMessage(env, user, messageId);
+  if (!row.attach_kind || row.attach_kind === "contact") {
+    throw new ApiError(
+      404,
+      "attachment_not_found",
+      "That file is no longer available."
+    );
+  }
+  return attachmentDownload(env, row);
+}
+async function personalDeleteForMe(request, env, messageId) {
+  const user = await requirePersonal(request, env);
+  await ownConversationMessage(env, user, messageId);
+  await run(
+    env,
+    `INSERT OR IGNORE INTO personal_hides (user_id, message_id)
+     VALUES (?, ?)`,
+    user.id,
+    messageId
+  );
+  return ok({
+    deletedForMe: true,
+    message: "Deleted for you only. Your friend still has it."
+  });
+}
+async function personalDeleteForEveryone(request, env, messageId, ctx) {
+  const user = await requirePersonal(request, env);
+  const row = await ownConversationMessage(env, user, messageId);
+  if (row.sender_id !== user.id) {
+    throw new ApiError(
+      403,
+      "delete_not_own",
+      "You can delete for everyone only your own sent message. For your friend's message, use Delete for me."
+    );
+  }
+  const otherId = otherOf(row, user.id);
+  await run(env, "DELETE FROM personal_messages WHERE id = ?", messageId);
+  await run(
+    env,
+    "DELETE FROM personal_hides WHERE message_id = ?",
+    messageId
+  );
+  await deleteVoiceObjects(env, [row.audio_key]);
+  await deleteAttachmentObject(env, row);
+  await schedulePush(ctx, notifyDeletedPersonal(env, {
+    recipientId: otherId,
+    messageId,
+    conversationId: user.id
+  }));
+  return ok({
+    deletedForEveryone: true,
+    message: "Deleted for everyone."
+  });
+}
+async function personalClearForMe(request, env, otherId) {
+  const user = await requirePersonal(request, env);
+  const target = await targetUser(env, otherId);
+  const [low, high] = pair(user.id, target.id);
+  const max = await first(
+    env,
+    `SELECT COALESCE(MAX(seq), 0) AS seq FROM personal_messages
+      WHERE pair_low = ? AND pair_high = ?`,
+    low,
+    high
+  );
+  const body = await readBody(request, 4096).catch(() => ({}));
+  const hide = Boolean(pick(body, "deleteConversation"));
+  await run(
+    env,
+    `INSERT INTO personal_chat_state
+       (user_id, other_id, cleared_before_seq, hidden)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(user_id, other_id) DO UPDATE SET
+       cleared_before_seq = excluded.cleared_before_seq,
+       hidden = excluded.hidden`,
+    user.id,
+    target.id,
+    max.seq || 0,
+    hide ? 1 : 0
+  );
+  return ok({
+    clearedForMe: true,
+    message: hide ? "Conversation deleted for you only. Your friend still has it. A new message will bring it back." : "Chat cleared for you only. Your friend still has it."
+  });
+}
+async function personalMute(request, env, otherId) {
+  const user = await requirePersonal(request, env);
+  const target = await targetUser(env, otherId);
+  const body = await readBody(request, 4096);
+  const muted = pick(body, "muted") ? 1 : 0;
+  await run(
+    env,
+    `INSERT INTO personal_chat_state (user_id, other_id, muted)
+     VALUES (?, ?, ?)
+     ON CONFLICT(user_id, other_id) DO UPDATE SET
+       muted = excluded.muted`,
+    user.id,
+    target.id,
+    muted
+  );
+  return ok({
+    muted: Boolean(muted),
+    message: muted ? `Notifications muted for ${target.name}. Messages still arrive.` : `Notifications on for ${target.name}.`
+  });
+}
+async function personalReport(request, env, messageId, ctx) {
+  const user = await requirePersonal(request, env);
+  const row = await ownConversationMessage(env, user, messageId);
+  if (row.sender_id === user.id) {
+    throw new ApiError(
+      400,
+      "report_own_message",
+      "You cannot report your own message. Long press it and choose Delete for everyone if you do not want it seen."
+    );
+  }
+  const author = await targetUser(env, row.sender_id);
+  await ensureChatTables(env);
+  const already = await first(
+    env,
+    `SELECT id FROM admin_thread_messages
+      WHERE user_id = ? AND kind = 'report' AND report_message_id = ?
+      LIMIT 1`,
+    user.id,
+    messageId
+  );
+  if (already) {
+    return ok({
+      reported: true,
+      alreadyReported: true,
+      message: "You already reported this message. The admin team can see your report in Message Admin team."
+    });
+  }
+  const privileged = Boolean(await adminTaggedRole(env, user.id));
+  const body = await readBody(
+    request,
+    privileged ? 24e6 : 17e5
+  );
+  const reason = cleanString(
+    pick(body, "reason", "body", "text", "message"),
+    CHAT_MAX_LENGTH + 1
+  );
+  if (reason.length > CHAT_MAX_LENGTH) {
+    throw new ApiError(
+      400,
+      "message_too_long",
+      `Reason is too long. Keep it under ${CHAT_MAX_LENGTH} characters.`
+    );
+  }
+  const hasVoice = Boolean(String(
+    pick(body, "audioBase64", "audio_base64", "audio") ?? ""
+  ).trim());
+  if (!reason && !hasVoice) {
+    throw new ApiError(
+      400,
+      "report_reason_required",
+      "Write a reason or record a voice note first, then tap Send report to admin team."
+    );
+  }
+  const voice = hasVoice ? cleanVoice({ ...body, body: reason }, privileged) : null;
+  await rateLimit(env, `personal-report:${user.id}`, 5, 3600);
+  if (voice && !privileged) {
+    await assertVoiceDailyLimit(env, user.id, voice.sizeBytes);
+  }
+  const snapshot = messageSummary(row);
+  const reportText = "Personal message report. Reported message by " + author.name + ': "' + snapshot + '" Reason: ' + (reason || "given in the attached voice note.") + (voice && reason ? " Voice note attached." : "");
+  const id = crypto.randomUUID();
+  const now = nowIso();
+  const stored = voice ? await storeVoiceAudio(env, id, voice) : { key: null, base64: null };
+  try {
+    await run(
+      env,
+      `INSERT INTO admin_thread_messages
+         (id, user_id, sender_type, sender_name, body, created_at,
+          read_by_user_at, kind, report_message_id, report_author_id,
+          report_author_name, report_body, report_message_at,
+          audio_base64, audio_key, audio_mime, audio_duration_ms,
+          audio_size_bytes, report_source)
+       VALUES (?, ?, 'user', ?, ?, ?, ?, 'report', ?, ?, ?, ?, ?,
+         ?, ?, ?, ?, ?, 'personal')`,
+      id,
+      user.id,
+      user.name,
+      reportText,
+      now,
+      now,
+      row.id,
+      author.id,
+      author.name,
+      snapshot,
+      row.created_at || "",
+      stored.base64,
+      stored.key,
+      voice ? voice.mime : "",
+      voice ? voice.durationMs : null,
+      voice ? voice.sizeBytes : null
+    );
+  } catch (err) {
+    if (/unique|constraint/i.test(String(err?.message || err))) {
+      return ok({
+        reported: true,
+        alreadyReported: true,
+        message: "You already reported this message. The admin team can see your report in Message Admin team."
+      });
+    }
+    throw err;
+  }
+  await logSecurityEvent(
+    env,
+    "personal_message_reported",
+    row.id,
+    "",
+    user.id
+  );
+  await schedulePush(ctx, notifyMessageReport(env, {
+    reporter: user,
+    authorName: author.name,
+    reason,
+    voice: Boolean(voice),
+    personal: true
+  }));
+  return ok({
+    reported: true,
+    alreadyReported: false,
+    message: "Report sent to the admin team. You can see it in Message Admin team, and their reply will appear there."
+  }, 201);
+}
+async function deletePersonalDataForUser(env, userId) {
+  await ensurePersonalTables(env);
+  const rows = await all(
+    env,
+    `SELECT id, audio_key, attach_key FROM personal_messages
+      WHERE pair_low = ? OR pair_high = ?`,
+    userId,
+    userId
+  );
+  await deleteVoiceObjects(env, rows.map((r) => r.audio_key));
+  for (const r of rows) await deleteAttachmentObject(env, r);
+  await run(
+    env,
+    `DELETE FROM personal_messages
+      WHERE pair_low = ? OR pair_high = ?`,
+    userId,
+    userId
+  );
+  await run(
+    env,
+    `DELETE FROM personal_friends
+      WHERE pair_low = ? OR pair_high = ?`,
+    userId,
+    userId
+  );
+  await run(
+    env,
+    `DELETE FROM personal_blocks
+      WHERE blocker_id = ? OR blocked_id = ?`,
+    userId,
+    userId
+  );
+  await run(
+    env,
+    "DELETE FROM personal_settings WHERE user_id = ?",
+    userId
+  );
+  await run(
+    env,
+    `DELETE FROM personal_chat_state
+      WHERE user_id = ? OR other_id = ?`,
+    userId,
+    userId
+  );
+  await run(
+    env,
+    "DELETE FROM personal_hides WHERE user_id = ?",
+    userId
+  );
+}
+var PERSONAL_FEATURE, PAGE2, UNAVAILABLE, tablesReady, MEMBER_SELECT, MEMBER_JOIN, MSG_COLS;
+var init_personal = __esm({
+  "src/personal.js"() {
+    init_util();
+    init_db();
+    init_auth();
+    init_presence();
+    init_push();
+    init_attachments();
+    init_chat();
+    PERSONAL_FEATURE = "personal-messages";
+    PAGE2 = 50;
+    UNAVAILABLE = "This member is not receiving personal messages from you. \u06CC\u06C1 \u0645\u0645\u0628\u0631 \u0622\u067E \u0633\u06D2 \u0630\u0627\u062A\u06CC \u067E\u06CC\u063A\u0627\u0645\u0627\u062A \u0648\u0635\u0648\u0644 \u0646\u06C1\u06CC\u06BA \u06A9\u0631 \u0631\u06C1\u0627\u06D4";
+    tablesReady = false;
+    MEMBER_SELECT = `u.id AS user_id, u.name AS name,
+  u.last_seen_at AS last_seen_at,
+  u.presence_visibility AS presence_visibility,
+  u.presence_state AS presence_state,
+  (a.id IS NOT NULL) AS admin_tag, a.role AS admin_role`;
+    MEMBER_JOIN = `LEFT JOIN admins a ON a.linked_user_id = u.id
+  AND a.status = 'active' AND a.show_admin_tag = 1
+  AND a.identity_confirmed_at IS NOT NULL
+  AND u.email_verified_at IS NOT NULL`;
+    MSG_COLS = `seq, id, sender_id, body, created_at, read_at,
+  reply_to_id, reply_snapshot, audio_key, audio_mime,
+  audio_duration_ms, audio_size_bytes,
+  (audio_base64 IS NOT NULL AND audio_base64 != '') AS audio_has_bytes,
+  attach_kind, attach_name, attach_mime, attach_size, attach_key,
+  (attach_base64 IS NOT NULL AND attach_base64 != '') AS attach_has_bytes,
+  contact_name, contact_phone`;
+  }
+});
+
+// src/profile.js
+var profile_exports = {};
+__export(profile_exports, {
+  ABOUT_ME_MAX: () => ABOUT_ME_MAX,
+  CITY_MAX: () => CITY_MAX,
+  HOBBIES_MAX: () => HOBBIES_MAX,
+  NAME_MAX: () => NAME_MAX,
+  PROFILE_CHANGE_FIELDS: () => PROFILE_CHANGE_FIELDS,
+  PROFILE_FIELD_LABELS: () => PROFILE_FIELD_LABELS,
+  PROFILE_TEXT_MAX: () => PROFILE_TEXT_MAX,
+  QUALIFICATION_MAX: () => QUALIFICATION_MAX,
+  adminApproveProfileApproval: () => adminApproveProfileApproval,
+  adminProfileApprovals: () => adminProfileApprovals,
+  adminRejectProfileApproval: () => adminRejectProfileApproval,
+  applyProfileValues: () => applyProfileValues,
+  autoApproveOwnProfileChanges: () => autoApproveOwnProfileChanges,
+  currentProfileValues: () => currentProfileValues,
+  ensureProfileChangeTable: () => ensureProfileChangeTable,
+  memberProfile: () => memberProfile,
+  migrateLegacyNameChanges: () => migrateLegacyNameChanges,
+  myProfile: () => myProfile,
+  parseProfileChanges: () => parseProfileChanges,
+  pendingProfileApprovalCounts: () => pendingProfileApprovalCounts,
+  pendingProfileRequest: () => pendingProfileRequest,
+  saveMyProfile: () => saveMyProfile,
+  submitProfileChanges: () => submitProfileChanges
+});
+function currentProfileValues(user) {
+  return {
+    name: user.name || "",
+    email: user.email || "",
+    whatsapp: user.whatsapp || "",
+    gender: user.gender || "",
+    qualification: user.qualification || "",
+    aboutMe: user.about_me || "",
+    hobbies: user.hobbies || "",
+    ...parseProfileFields(user.profile_fields),
+    dateOfBirth: user.date_of_birth || "",
+    city: user.user_city || ""
+  };
+}
+function myProfileOut(user, pendingRequest = null, adminTag = false, publicChatNotifications = true) {
+  const visibility = parseProfileVisibility(user.profile_visibility);
+  return {
+    id: user.id,
+    name: user.name,
+    // Shown to the member themself only; never public, no toggle.
+    email: user.email,
+    whatsapp: user.whatsapp,
+    gender: user.gender || "",
+    city: user.user_city || "",
+    qualification: user.qualification || "",
+    aboutMe: user.about_me || "",
+    hobbies: user.hobbies || "",
+    ...parseProfileFields(user.profile_fields),
+    dateOfBirth: user.date_of_birth || "",
+    visibility,
+    profileVisibility: visibility,
+    // Tag shows the actual role: Owner for owner, Admin for team.
+    adminTag: Boolean(adminTag),
+    adminRole: adminTag === "owner" || adminTag === "admin" ? adminTag : adminTag ? "admin" : null,
+    adminTagLabel: tagLabelForRole(
+      adminTag === "owner" || adminTag === "admin" ? adminTag : adminTag ? "admin" : null
+    ),
+    // Own presence + visibility choice (everyone|admins|nobody).
+    presence: presenceOut(user, "self"),
+    presenceVisibility: presenceOut(user, "self").visibility,
+    publicChatNotifications: Boolean(publicChatNotifications),
+    // Bundled changes waiting for admin approval, or null. The
+    // fields above are the current approved values, not these.
+    pendingRequest
+  };
+}
+function publicProfileOut(user, adminTag = false) {
+  const visibility = parseProfileVisibility(user.profile_visibility);
+  const out2 = {
+    id: user.id,
+    name: user.name,
+    isSelf: false,
+    adminTag: Boolean(adminTag),
+    adminRole: adminTag === "owner" || adminTag === "admin" ? adminTag : adminTag ? "admin" : null,
+    adminTagLabel: tagLabelForRole(
+      adminTag === "owner" || adminTag === "admin" ? adminTag : adminTag ? "admin" : null
+    ),
+    // Presence under the member's own choice: hidden (visible:
+    // false, no last-seen) when they chose admins or nobody.
+    presence: presenceOut(user, "public")
+  };
+  const fields = {
+    qualification: user.qualification || "",
+    aboutMe: user.about_me || "",
+    hobbies: user.hobbies || "",
+    ...parseProfileFields(user.profile_fields),
+    dateOfBirth: user.date_of_birth || "",
+    city: user.user_city || "",
+    gender: user.gender || ""
+  };
+  for (const key of PROFILE_VISIBILITY_KEYS) {
+    const value = String(fields[key] ?? "").trim();
+    if (visibility[key] === "public" && value && value !== "prefer_not_to_say") {
+      out2[key] = fields[key];
+    }
+  }
+  return out2;
+}
+async function freshUser(env, userId) {
+  await ensureUsersProfileColumns(env);
+  await ensurePresenceColumns(env);
+  return await getUserById(env, userId) || null;
+}
+async function ensureProfileChangeTable(env) {
+  if (profileChangeTableReady) return;
+  await run(env, `CREATE TABLE IF NOT EXISTS profile_change_requests (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    changes TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'pending'
+      CHECK (status IN ('pending', 'approved', 'rejected')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT,
+    decided_at TEXT,
+    decided_by TEXT
+  )`);
+  await run(env, "CREATE INDEX IF NOT EXISTS idx_profile_change_status ON profile_change_requests (status, created_at)");
+  await run(env, "CREATE UNIQUE INDEX IF NOT EXISTS idx_profile_change_one_pending ON profile_change_requests (user_id) WHERE status = 'pending'");
+  profileChangeTableReady = true;
+}
+function parseProfileChanges(raw) {
+  let saved = raw;
+  if (typeof raw === "string") {
+    try {
+      saved = JSON.parse(raw);
+    } catch {
+      saved = null;
+    }
+  }
+  const out2 = {};
+  if (saved && typeof saved === "object" && !Array.isArray(saved)) {
+    for (const field of PROFILE_CHANGE_FIELDS) {
+      const entry = saved[field];
+      if (entry && typeof entry === "object" && entry.new !== void 0 && entry.new !== null) {
+        out2[field] = {
+          old: String(entry.old ?? ""),
+          new: String(entry.new)
+        };
+      }
+    }
+  }
+  return out2;
+}
+function pendingOut(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    userId: row.user_id,
+    status: row.status,
+    changes: parseProfileChanges(row.changes),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at || row.created_at,
+    decidedAt: row.decided_at || null
+  };
+}
+async function rawPendingRow(env, userId) {
+  await ensureProfileChangeTable(env);
+  return first(
+    env,
+    "SELECT * FROM profile_change_requests WHERE user_id = ? AND status = 'pending'",
+    userId
+  );
+}
+async function migrateLegacyNameChanges(env, onlyUserId = null) {
+  await ensureProfileChangeTable(env);
+  await run(env, `CREATE TABLE IF NOT EXISTS name_change_requests (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    old_name TEXT NOT NULL,
+    new_name TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending'
+      CHECK (status IN ('pending', 'approved', 'rejected')),
+    created_at TEXT NOT NULL,
+    decided_at TEXT,
+    decided_by TEXT
+  )`);
+  const rows = onlyUserId ? await all(
+    env,
+    `SELECT r.*, u.name AS current_name
+         FROM name_change_requests r JOIN users u ON u.id = r.user_id
+         WHERE r.status = 'pending' AND r.user_id = ?
+         ORDER BY r.created_at ASC`,
+    onlyUserId
+  ) : await all(
+    env,
+    `SELECT r.*, u.name AS current_name
+         FROM name_change_requests r JOIN users u ON u.id = r.user_id
+         WHERE r.status = 'pending' ORDER BY r.created_at ASC LIMIT 500`
+  );
+  for (const legacy of rows) {
+    const pending = await rawPendingRow(env, legacy.user_id);
+    const changes = pending ? parseProfileChanges(pending.changes) : {};
+    const bundleAt = pending ? pending.updated_at || pending.created_at : "";
+    if (!changes.name || legacy.created_at >= bundleAt) {
+      if (legacy.new_name === legacy.current_name) {
+        delete changes.name;
+      } else {
+        changes.name = { old: legacy.current_name, new: legacy.new_name };
+      }
+    }
+    const now = nowIso();
+    if (Object.keys(changes).length === 0) {
+      if (pending) {
+        await run(
+          env,
+          "DELETE FROM profile_change_requests WHERE id = ?",
+          pending.id
+        );
+      }
+    } else if (pending) {
+      await run(
+        env,
+        "UPDATE profile_change_requests SET changes = ?, updated_at = ? WHERE id = ?",
+        JSON.stringify(changes),
+        now,
+        pending.id
+      );
+    } else {
+      try {
+        await run(
+          env,
+          "INSERT INTO profile_change_requests (id, user_id, changes, status, created_at, updated_at) VALUES (?, ?, ?, 'pending', ?, ?)",
+          crypto.randomUUID(),
+          legacy.user_id,
+          JSON.stringify(changes),
+          legacy.created_at,
+          now
+        );
+      } catch (err) {
+        if (!/unique|constraint/i.test(String(err?.message || err))) throw err;
+        const raced = await rawPendingRow(env, legacy.user_id);
+        if (raced) {
+          const merged = { ...changes, ...parseProfileChanges(raced.changes) };
+          if (changes.name) merged.name = changes.name;
+          await run(
+            env,
+            "UPDATE profile_change_requests SET changes = ?, updated_at = ? WHERE id = ?",
+            JSON.stringify(merged),
+            now,
+            raced.id
+          );
+        }
+      }
+    }
+    await run(
+      env,
+      "DELETE FROM name_change_requests WHERE id = ?",
+      legacy.id
+    );
+  }
+}
+async function pendingProfileRequest(env, userId) {
+  await migrateLegacyNameChanges(env, userId);
+  return pendingOut(await rawPendingRow(env, userId));
+}
+async function submitProfileChanges(env, user, submitted, ctx) {
+  await ensureUsersProfileColumns(env);
+  await migrateLegacyNameChanges(env, user.id);
+  const current = currentProfileValues(
+    await getUserById(env, user.id) || user
+  );
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const pending = await rawPendingRow(env, user.id);
+    const changes = pending ? parseProfileChanges(pending.changes) : {};
+    for (const field of Object.keys(changes)) {
+      if (changes[field].new === current[field]) delete changes[field];
+      else changes[field] = { old: current[field], new: changes[field].new };
+    }
+    for (const [field, value] of Object.entries(submitted)) {
+      if (!PROFILE_CHANGE_FIELDS.includes(field)) continue;
+      const next = String(value ?? "");
+      if (next === current[field]) delete changes[field];
+      else changes[field] = { old: current[field], new: next };
+    }
+    const now = nowIso();
+    if (Object.keys(changes).length === 0) {
+      if (pending) {
+        await run(
+          env,
+          "DELETE FROM profile_change_requests WHERE id = ?",
+          pending.id
+        );
+      }
+      return { request: null, withdrew: Boolean(pending) };
+    }
+    if (pending) {
+      await run(
+        env,
+        "UPDATE profile_change_requests SET changes = ?, updated_at = ? WHERE id = ? AND status = 'pending'",
+        JSON.stringify(changes),
+        now,
+        pending.id
+      );
+      await schedulePush(ctx, notifyAdminApproval(env, {
+        permissionKey: "profileApprovals",
+        title: "Profile approval still waiting",
+        message: `${user.name || "A member"} updated profile changes that are still waiting for approval.`,
+        target: "profile-approvals"
+      }));
+      return {
+        request: pendingOut(await rawPendingRow(env, user.id)),
+        withdrew: false
+      };
+    }
+    try {
+      const id = crypto.randomUUID();
+      await run(
+        env,
+        "INSERT INTO profile_change_requests (id, user_id, changes, status, created_at, updated_at) VALUES (?, ?, ?, 'pending', ?, ?)",
+        id,
+        user.id,
+        JSON.stringify(changes),
+        now,
+        now
+      );
+      await schedulePush(ctx, notifyAdminApproval(env, {
+        permissionKey: "profileApprovals",
+        title: "Profile approval waiting",
+        message: `${user.name || "A member"} sent profile changes for approval.`,
+        target: "profile-approvals"
+      }));
+      return {
+        request: pendingOut(await rawPendingRow(env, user.id)),
+        withdrew: false
+      };
+    } catch (err) {
+      if (attempt === 0 && /unique|constraint/i.test(String(err?.message || err))) {
+        continue;
+      }
+      throw err;
+    }
+  }
+  return {
+    request: pendingOut(await rawPendingRow(env, user.id)),
+    withdrew: false
+  };
+}
+async function pendingProfileApprovalCounts(env) {
+  try {
+    await migrateLegacyNameChanges(env);
+    const rows = await all(
+      env,
+      "SELECT changes FROM profile_change_requests WHERE status = 'pending'"
+    );
+    return {
+      total: rows.length,
+      withNameChange: rows.filter(
+        (r) => parseProfileChanges(r.changes).name
+      ).length
+    };
+  } catch {
+    return { total: 0, withNameChange: 0 };
+  }
+}
+async function applyProfileValues(env, target, values) {
+  await ensureUsersProfileColumns(env);
+  const sets = [];
+  const params = [];
+  const jsonFields = parseProfileFields(target.profile_fields);
+  let jsonChanged = false;
+  const applied = [];
+  for (const field of PROFILE_CHANGE_FIELDS) {
+    if (!(field in values)) continue;
+    if (field === "email") continue;
+    if (PROFILE_JSON_FIELDS.includes(field)) {
+      let value2 = String(values[field] ?? "").trim();
+      if (PROFILE_YES_NO_FIELDS.includes(field) && value2 && !PROFILE_YES_NO_VALUES.includes(value2)) continue;
+      if (PROFILE_TEXT_MAX[field]) {
+        value2 = value2.slice(0, PROFILE_TEXT_MAX[field]);
+      }
+      jsonFields[field] = value2;
+      jsonChanged = true;
+      applied.push(field);
+      continue;
+    }
+    let value = String(values[field] ?? "");
+    if (field === "name") value = value.trim().slice(0, NAME_MAX);
+    if (field === "gender") value = normalizeGender(value);
+    if (field === "name" && value.length < 2 || field === "gender" && !value) continue;
+    sets.push(`${FIELD_COLUMNS[field]} = ?`);
+    params.push(field === "dateOfBirth" && !value ? null : value);
+    applied.push(field);
+  }
+  if (jsonChanged) {
+    sets.push("profile_fields = ?");
+    params.push(stringifyProfileFields(jsonFields));
+  }
+  if (sets.length) {
+    await run(
+      env,
+      `UPDATE users SET ${sets.join(", ")}, updated_at = ? WHERE id = ?`,
+      ...params,
+      nowIso(),
+      target.id
+    );
+    await refreshSearchText(env, await getUserById(env, target.id));
+  }
+  return applied;
+}
+async function autoApproveOwnProfileChanges(env, user, submitted, admin, ctx = null) {
+  await migrateLegacyNameChanges(env, user.id);
+  const pending = await rawPendingRow(env, user.id);
+  const values = {};
+  if (pending) {
+    for (const [field, entry] of Object.entries(parseProfileChanges(pending.changes))) {
+      values[field] = entry.new;
+    }
+  }
+  Object.assign(values, submitted);
+  const target = await getUserById(env, user.id) || user;
+  if (values.whatsapp && values.whatsapp !== target.whatsapp) {
+    const taken = await first(
+      env,
+      "SELECT id FROM users WHERE whatsapp = ? AND id != ?",
+      values.whatsapp,
+      user.id
+    );
+    if (taken) {
+      throw new ApiError(
+        409,
+        "whatsapp_taken",
+        "This WhatsApp number is already used by another BCW account. Use a different number."
+      );
+    }
+  }
+  const applied = await applyProfileValues(env, target, values);
+  if (values.email && values.email !== target.email) {
+    await approveProfileEmailChange(
+      env,
+      { email: admin.email, role: admin.role },
+      target,
+      values.email,
+      ctx
+    );
+    applied.push("emailCodeSent");
+  }
+  if (pending) {
+    await run(
+      env,
+      `UPDATE profile_change_requests SET status = 'approved',
+         decided_at = ?, decided_by = ? WHERE id = ?`,
+      nowIso(),
+      `auto:${admin.email}`,
+      pending.id
+    );
+  }
+  await logSecurityEvent(
+    env,
+    "admin_identity_profile_auto_approved",
+    `${user.name} (${applied.join(", ") || "none"}) via Admin tag`,
+    "",
+    user.id
+  );
+  return applied;
+}
+async function myProfile(request, env) {
+  const { user } = await requireApprovedUser(request, env);
+  const fresh = await freshUser(env, user.id);
+  const pendingRequest = await pendingProfileRequest(env, user.id);
+  return ok({
+    profile: myProfileOut(
+      fresh,
+      pendingRequest,
+      await adminRoleForUser(env, user.id),
+      (await getPushPreferences(env, "user", user.id, "public")).publicChat
+    ),
+    user: publicUser(fresh),
+    pendingRequest,
+    approvalBlocked: await approvalBlockedFor(env, user.id)
+  });
+}
+function textField(body, names, max, label) {
+  for (const name of names) {
+    if (body[name] !== void 0 && body[name] !== null) {
+      const value = String(body[name]).trim();
+      if (value.length > max) {
+        throw new ApiError(
+          400,
+          "profile_field_too_long",
+          `${label} is too long. Keep it under ${max} characters.`
+        );
+      }
+      return value;
+    }
+  }
+  return void 0;
+}
+function dateOfBirthField(body) {
+  let raw;
+  for (const name of ["dateOfBirth", "date_of_birth", "dob"]) {
+    if (body[name] !== void 0 && body[name] !== null) {
+      raw = String(body[name]).trim();
+      break;
+    }
+  }
+  if (raw === void 0) return void 0;
+  if (!raw) return "";
+  const bad2 = () => new ApiError(
+    400,
+    "date_of_birth_invalid",
+    "Date of birth must be written like 1990-05-17 (year, month, day), and must be a real date in the past. Leave it empty if you do not want to add it."
+  );
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+  if (!m) throw bad2();
+  const year = Number(m[1]), month = Number(m[2]), day = Number(m[3]);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (year < 1900 || date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day || raw >= pakistanDate()) {
+    throw bad2();
+  }
+  return raw;
+}
+function visibilityField(body, currentRaw) {
+  const saved = body.visibility !== void 0 ? body.visibility : body.profileVisibility;
+  const out2 = parseProfileVisibility(currentRaw);
+  if (saved === void 0 || saved === null) return out2;
+  if (typeof saved !== "object" || Array.isArray(saved)) {
+    throw new ApiError(
+      400,
+      "visibility_invalid",
+      "Profile privacy choices could not be read. Please try again."
+    );
+  }
+  const alias = {
+    about: "aboutMe",
+    about_me: "aboutMe",
+    date_of_birth: "dateOfBirth",
+    dob: "dateOfBirth"
+  };
+  for (const [key, value] of Object.entries(saved)) {
+    const k = alias[key] || key;
+    if (!PROFILE_VISIBILITY_KEYS.includes(k)) continue;
+    const v = value === true ? "public" : value === false ? "private" : String(value ?? "").trim().toLowerCase();
+    if (v !== "public" && v !== "private") {
+      throw new ApiError(
+        400,
+        "visibility_invalid",
+        "Each profile field must be public or private."
+      );
+    }
+    out2[k] = v;
+  }
+  return out2;
+}
+async function saveMyProfile(request, env, ctx) {
+  const { user } = await requireApprovedUser(request, env);
+  await rateLimit(env, `profile:${user.id}`, 60, 3600);
+  const current = await freshUser(env, user.id);
+  const body = await readBody(request, 16384);
+  const currentValues = currentProfileValues(current);
+  const submitted = {};
+  const qualification = textField(
+    body,
+    ["qualification"],
+    QUALIFICATION_MAX,
+    "Qualification"
+  );
+  if (qualification !== void 0) submitted.qualification = qualification;
+  const aboutMe = textField(
+    body,
+    ["aboutMe", "about_me", "about"],
+    ABOUT_ME_MAX,
+    "About me"
+  );
+  if (aboutMe !== void 0) submitted.aboutMe = aboutMe;
+  const hobbies = textField(body, ["hobbies"], HOBBIES_MAX, "Hobbies");
+  if (hobbies !== void 0) submitted.hobbies = hobbies;
+  for (const field of PROFILE_JSON_TEXT_FIELDS) {
+    const value = textField(
+      body,
+      [field],
+      PROFILE_TEXT_MAX[field],
+      PROFILE_FIELD_LABELS[field]
+    );
+    if (value !== void 0) submitted[field] = value;
+  }
+  for (const field of PROFILE_YES_NO_FIELDS) {
+    if (body[field] === void 0 || body[field] === null) continue;
+    const raw = String(body[field]).trim().toLowerCase().replace(/[\s-]+/g, "_");
+    const value = raw === "true" ? "yes" : raw === "false" ? "no" : raw;
+    if (value && !PROFILE_YES_NO_VALUES.includes(value)) {
+      throw new ApiError(
+        400,
+        "profile_yes_no_invalid",
+        `${PROFILE_FIELD_LABELS[field]} must be Yes, No or Prefer not to say.`
+      );
+    }
+    submitted[field] = value;
+  }
+  const city = textField(
+    body,
+    ["city", "userCity", "user_city"],
+    CITY_MAX,
+    "City"
+  );
+  if (city !== void 0) submitted.city = city;
+  const dateOfBirth = dateOfBirthField(body);
+  if (dateOfBirth !== void 0) submitted.dateOfBirth = dateOfBirth;
+  const name = textField(body, ["name", "newName"], NAME_MAX, "Name");
+  if (name !== void 0) {
+    if (name.length < 2) {
+      throw new ApiError(
+        400,
+        "name_required",
+        "Write your full name first."
+      );
+    }
+    submitted.name = name;
+  }
+  const emailInput = textField(
+    body,
+    ["email", "newEmail"],
+    254,
+    "Gmail"
+  );
+  if (emailInput !== void 0) {
+    if (!emailInput) {
+      throw new ApiError(
+        400,
+        "email_required",
+        "Write your Gmail address. It cannot be left empty, because your verification code and password help need it."
+      );
+    }
+    const email = validateGmailAddress(emailInput);
+    if (email !== currentValues.email) {
+      await assertEmailAvailable(env, email, user.id);
+    }
+    submitted.email = email;
+  }
+  const whatsappInput = textField(
+    body,
+    ["whatsapp", "whatsApp", "phone"],
+    32,
+    "WhatsApp number"
+  );
+  if (whatsappInput !== void 0) {
+    if (!whatsappInput) {
+      throw new ApiError(
+        400,
+        "whatsapp_required",
+        "Write your real WhatsApp number with country code. It cannot be left empty, because password help may need to contact you on it."
+      );
+    }
+    const corrected = correctWhatsapp(
+      whatsappInput,
+      current.last_country || ""
+    );
+    const whatsapp = corrected.valid ? corrected.number : normalizeWhatsapp(whatsappInput);
+    if (!corrected.valid || !isValidWhatsapp(whatsapp)) {
+      throw new ApiError(
+        400,
+        "whatsapp_invalid",
+        "Enter a valid WhatsApp number with country code, for example +92 300 1234567."
+      );
+    }
+    if (whatsapp !== currentValues.whatsapp) {
+      const taken = await first(
+        env,
+        "SELECT id FROM users WHERE whatsapp = ? AND id != ?",
+        whatsapp,
+        user.id
+      );
+      if (taken) {
+        throw new ApiError(
+          409,
+          "whatsapp_taken",
+          "This WhatsApp number is already used by another BCW account. Use a different number."
+        );
+      }
+    }
+    submitted.whatsapp = whatsapp;
+  }
+  let initialGender = "";
+  if (body.gender !== void 0 && body.gender !== null && String(body.gender).trim()) {
+    const gender = normalizeGender(body.gender);
+    if (!gender) {
+      throw new ApiError(
+        400,
+        "gender_invalid",
+        "Please select your gender: Male, Female or Other."
+      );
+    }
+    if (!currentValues.gender) initialGender = gender;
+    else submitted.gender = gender;
+  }
+  const visibility = visibilityField(body, current.profile_visibility);
+  const presenceVisibilityInput = body.presenceVisibility !== void 0 ? body.presenceVisibility : body.presence_visibility;
+  const publicChatNotificationsInput = body.publicChatNotifications !== void 0 ? body.publicChatNotifications : body.public_chat_notifications;
+  if (publicChatNotificationsInput !== void 0 && typeof publicChatNotificationsInput !== "boolean") {
+    throw new ApiError(
+      400,
+      "notification_choice_invalid",
+      "Choose On or Off for public chat notifications."
+    );
+  }
+  if (presenceVisibilityInput !== void 0 && !isPresenceVisibility(presenceVisibilityInput)) {
+    throw new ApiError(
+      400,
+      "presence_visibility_invalid",
+      "Choose who can see when you are online: everyone, admins or nobody."
+    );
+  }
+  const hasChanges = Object.entries(submitted).some(([field, value]) => value !== currentValues[field]);
+  const applyImmediate = async () => {
+    await run(
+      env,
+      `UPDATE users SET profile_visibility = ?,
+         gender = COALESCE(NULLIF(?, ''), gender), updated_at = ?
+       WHERE id = ?`,
+      JSON.stringify(visibility),
+      initialGender,
+      nowIso(),
+      user.id
+    );
+    if (presenceVisibilityInput !== void 0) {
+      await setUserPresenceVisibility(
+        env,
+        user.id,
+        String(presenceVisibilityInput).trim().toLowerCase()
+      );
+    }
+    if (publicChatNotificationsInput !== void 0) {
+      await setPushPreferences(
+        env,
+        "user",
+        user.id,
+        "public",
+        { publicChat: publicChatNotificationsInput }
+      );
+    }
+  };
+  const recognizedAdmin = hasChanges ? await recognizedAdminForUser(env, current) : null;
+  if (hasChanges && !recognizedAdmin) {
+    try {
+      await assertExtraControlOpen(env, "profileChangeRequestsOpen");
+    } catch (err) {
+      await applyImmediate();
+      throw err;
+    }
+  }
+  if (hasChanges && !recognizedAdmin && await approvalBlockedFor(env, user.id)) {
+    await applyImmediate();
+    throw new ApiError(
+      403,
+      "approval_blocked",
+      APPROVAL_BLOCKED_MESSAGE + " Your public/private choices were saved."
+    );
+  }
+  await applyImmediate();
+  let pendingRequest = null;
+  let withdrew = false;
+  if (recognizedAdmin) {
+    await autoApproveOwnProfileChanges(
+      env,
+      current,
+      submitted,
+      recognizedAdmin,
+      ctx
+    );
+  } else {
+    ({ request: pendingRequest, withdrew } = await submitProfileChanges(env, current, submitted, ctx));
+  }
+  const fresh = await getUserById(env, user.id);
+  if (initialGender) await refreshSearchText(env, fresh);
+  const message = recognizedAdmin ? "Profile saved. Your changes are showing now. \u067E\u0631\u0648\u0641\u0627\u0626\u0644 \u0645\u062D\u0641\u0648\u0638 \u06C1\u0648 \u06AF\u0626\u06CC \u0627\u0648\u0631 \u062A\u0628\u062F\u06CC\u0644\u06CC\u0627\u06BA \u0627\u0628 \u0646\u0638\u0631 \u0622 \u0631\u06C1\u06CC \u06C1\u06CC\u06BA\u06D4" : pendingRequest ? "Profile sent for approval. Your changes will show only after the admin approves them. Your public/private choices are saved now. \u067E\u0631\u0648\u0641\u0627\u0626\u0644 \u0645\u0646\u0638\u0648\u0631\u06CC \u06A9\u06D2 \u0644\u06CC\u06D2 \u0628\u06BE\u06CC\u062C \u062F\u06CC \u06AF\u0626\u06CC \u06C1\u06D2\u06D4 \u062A\u0628\u062F\u06CC\u0644\u06CC\u0627\u06BA \u0627\u06CC\u0688\u0645\u0646 \u06A9\u06CC \u0645\u0646\u0638\u0648\u0631\u06CC \u06A9\u06D2 \u0628\u0639\u062F \u0646\u0638\u0631 \u0622\u0626\u06CC\u06BA \u06AF\u06CC\u06D4" : withdrew ? "Pending profile changes withdrawn. Your profile stays as it was, and your public/private choices are saved now." : "Profile saved. No changes are waiting for approval. Your public/private choices are saved now. \u067E\u0631\u0648\u0641\u0627\u0626\u0644 \u0645\u062D\u0641\u0648\u0638 \u06C1\u0648 \u06AF\u0626\u06CC\u06D4";
+  return ok({
+    profile: myProfileOut(
+      fresh,
+      pendingRequest,
+      await adminRoleForUser(env, user.id),
+      (await getPushPreferences(env, "user", user.id, "public")).publicChat
+    ),
+    user: publicUser(fresh),
+    pendingRequest,
+    message
+  });
+}
+async function memberProfile(request, env, userId) {
+  const { user } = await requireApprovedUser(request, env);
+  const target = await freshUser(env, userId);
+  if (!target || target.status !== "approved") {
+    throw new ApiError(404, "user_not_found", "Member not found.");
+  }
+  const profile = publicProfileOut(
+    target,
+    await adminRoleForUser(env, target.id)
+  );
+  profile.isSelf = target.id === user.id;
+  try {
+    const { relationshipFor: relationshipFor2 } = await Promise.resolve().then(() => (init_personal(), personal_exports));
+    profile.relationship = await relationshipFor2(env, user.id, target.id);
+  } catch {
+    profile.relationship = { state: "none" };
+  }
+  if (profile.isSelf) profile.presence = presenceOut(target, "self");
+  return ok({ profile });
+}
+async function adminProfileApprovals(request, env) {
+  const admin = await requirePermission(request, env, "profileApprovals");
+  await ensureUsersProfileColumns(env);
+  await ensurePresenceColumns(env);
+  await migrateLegacyNameChanges(env);
+  const rows = await all(
+    env,
+    `SELECT r.*, u.name AS current_name, u.email AS email,
+       u.whatsapp AS whatsapp, u.last_country AS last_country,
+       u.last_seen_at AS last_seen_at,
+       u.presence_visibility AS presence_visibility,
+       u.presence_state AS presence_state
+     FROM profile_change_requests r JOIN users u ON u.id = r.user_id
+     WHERE r.status = 'pending' ORDER BY r.created_at ASC LIMIT 200`
+  );
+  return ok({
+    // Email/WhatsApp masked unless the admin holds viewEmail/viewPhone.
+    requests: rows.map((r) => {
+      const out2 = pendingOut(r);
+      const perms = {
+        email: hasPermission(admin, "viewEmail") || hasPermission(admin, "emailChange"),
+        whatsapp: hasPermission(admin, "viewPhone")
+      };
+      for (const field of ["email", "whatsapp"]) {
+        if (out2.changes[field] && !perms[field]) {
+          out2.changes[field] = {
+            old: "Hidden (no permission)",
+            new: "Hidden (no permission)"
+          };
+        }
+      }
+      return maskUserContact({
+        ...out2,
+        name: r.current_name,
+        currentName: r.current_name,
+        email: r.email,
+        whatsapp: r.whatsapp,
+        // Country (not masked; computed before masking, country only).
+        ...countryFields(resolveCountry({
+          connectionCode: r.last_country,
+          whatsapp: r.whatsapp
+        })),
+        presence: presenceOut(r, "admin")
+      }, admin);
+    }),
+    pendingCount: rows.length
+  });
+}
+async function decideProfileApproval(request, env, id, approve, ctx) {
+  const admin = await requirePermission(request, env, "profileApprovals");
+  await ensureUsersProfileColumns(env);
+  await migrateLegacyNameChanges(env);
+  const row = await first(
+    env,
+    "SELECT * FROM profile_change_requests WHERE id = ?",
+    id
+  );
+  if (!row) {
+    throw new ApiError(404, "not_found", "This request was not found.");
+  }
+  if (row.status !== "pending") {
+    throw new ApiError(
+      409,
+      "already_decided",
+      "This request was already " + row.status + "."
+    );
+  }
+  const target = await getUserById(env, row.user_id);
+  if (!target) {
+    throw new ApiError(404, "user_not_found", "Member not found.");
+  }
+  const changes = parseProfileChanges(row.changes);
+  const now = nowIso();
+  if (approve && changes.email && changes.email.new !== target.email && !hasPermission(admin, "emailChange")) {
+    throw new ApiError(
+      403,
+      "email_change_right_required",
+      "This profile request includes a Gmail change. Approving it needs the Gmail change right. Ask the Owner, or an admin with that right. The request stays waiting and nothing was changed."
+    );
+  }
+  if (approve && changes.whatsapp && changes.whatsapp.new !== target.whatsapp) {
+    const taken = await first(
+      env,
+      "SELECT id FROM users WHERE whatsapp = ? AND id != ?",
+      changes.whatsapp.new,
+      target.id
+    );
+    if (taken) {
+      throw new ApiError(
+        409,
+        "whatsapp_taken",
+        "This WhatsApp number is now used by another BCW account, so this request cannot be approved as it is. It stays waiting; ask the member to send a different number."
+      );
+    }
+  }
+  let emailCodeSent = false;
+  if (approve) {
+    const values = {};
+    for (const [field, entry] of Object.entries(changes)) {
+      values[field] = entry.new;
+    }
+    if (values.email && values.email !== target.email) {
+      await approveProfileEmailChange(
+        env,
+        admin,
+        target,
+        values.email,
+        ctx
+      );
+      emailCodeSent = true;
+    }
+    await applyProfileValues(env, target, values);
+  }
+  await run(
+    env,
+    "UPDATE profile_change_requests SET status = ?, decided_at = ?, decided_by = ? WHERE id = ? AND status = 'pending'",
+    approve ? "approved" : "rejected",
+    now,
+    admin.email,
+    id
+  );
+  const fields = Object.keys(changes).join(", ") || "none";
+  await logSecurityEvent(
+    env,
+    approve ? "profile_approval_approved" : "profile_approval_rejected",
+    `${target.name} (${fields}) by ${admin.email}`,
+    "",
+    row.user_id
+  );
+  await schedulePush(ctx, notifyUserApproval(env, {
+    userId: row.user_id,
+    title: approve ? "Profile approved" : "Profile request rejected",
+    message: approve ? emailCodeSent ? "Your profile changes are approved. A verification code was sent to your new Gmail; your Gmail changes only after you enter that code." : "Your profile changes are approved and now showing." : "Your profile request was rejected. Your profile stays as it was.",
+    target: "profile"
+  }));
+  return ok({
+    message: approve ? `Profile approved for ${changes.name ? changes.name.new : target.name}. ` + (emailCodeSent ? "A verification code was sent to the new Gmail; the Gmail changes only after the member enters that code. Other changes now show." : "All the changes now show on the profile.") : `Profile request rejected for ${target.name}. The profile stays as it was.`
+  });
+}
+function adminApproveProfileApproval(request, env, id, ctx) {
+  return decideProfileApproval(request, env, id, true, ctx);
+}
+function adminRejectProfileApproval(request, env, id, ctx) {
+  return decideProfileApproval(request, env, id, false, ctx);
+}
+var QUALIFICATION_MAX, ABOUT_ME_MAX, HOBBIES_MAX, CITY_MAX, PROFILE_TEXT_MAX, PROFILE_FIELD_LABELS, NAME_MAX, PROFILE_CHANGE_FIELDS, FIELD_COLUMNS, profileChangeTableReady;
+var init_profile = __esm({
+  "src/profile.js"() {
+    init_util();
+    init_accounts();
+    init_db();
+    init_auth();
+    init_admin();
+    init_country();
+    init_presence();
+    init_push();
+    init_extracontrols();
+    QUALIFICATION_MAX = 120;
+    ABOUT_ME_MAX = 500;
+    HOBBIES_MAX = 300;
+    CITY_MAX = 100;
+    PROFILE_TEXT_MAX = {
+      occupation: 120,
+      country: 100,
+      languages: 200,
+      favouriteBook: 200,
+      favouriteMusic: 200,
+      favouriteFood: 200,
+      favouriteSport: 200,
+      interests: 300,
+      skills: 300
+    };
+    PROFILE_FIELD_LABELS = {
+      occupation: "Occupation",
+      country: "Country",
+      languages: "Languages",
+      favouriteBook: "Favourite book",
+      favouriteMusic: "Favourite music",
+      favouriteFood: "Favourite food",
+      favouriteSport: "Favourite sport",
+      interests: "Interests",
+      skills: "Skills",
+      isStudent: "Student",
+      isEmployed: "Employed",
+      availableToHelp: "Available to help others",
+      interestedInVoiceChatRooms: "Interested in voice chat rooms"
+    };
+    NAME_MAX = 80;
+    PROFILE_CHANGE_FIELDS = [
+      // Name, Gmail and WhatsApp are ordinary fields of this one
+      // bundled approval (owner order 2026-12-24). No separate
+      // name-change feature or section exists any more. Gmail is
+      // special only at the end: approval sends a verification
+      // code to the new Gmail and the address changes only when
+      // the member enters that code.
+      "name",
+      "email",
+      "whatsapp",
+      "gender",
+      "qualification",
+      "aboutMe",
+      "hobbies",
+      ...PROFILE_JSON_FIELDS,
+      "dateOfBirth",
+      "city"
+    ];
+    FIELD_COLUMNS = {
+      name: "name",
+      whatsapp: "whatsapp",
+      gender: "gender",
+      qualification: "qualification",
+      aboutMe: "about_me",
+      hobbies: "hobbies",
+      dateOfBirth: "date_of_birth",
+      city: "user_city"
+    };
+    profileChangeTableReady = false;
+  }
+});
+
+// src/community.js
+var community_exports = {};
+__export(community_exports, {
+  MAX_PENDING_PER_USER: () => MAX_PENDING_PER_USER,
+  adminApproveCommunity: () => adminApproveCommunity,
+  adminListCommunity: () => adminListCommunity,
+  adminRecheckCommunity: () => adminRecheckCommunity,
+  adminRejectCommunity: () => adminRejectCommunity,
+  adminRemoveCommunity: () => adminRemoveCommunity,
+  adminSetCommunityMembers: () => adminSetCommunityMembers,
+  fetchVerifiedName: () => fetchVerifiedName,
+  listCommunity: () => listCommunity,
+  myCommunity: () => myCommunity,
+  pendingCommunityCounts: () => pendingCommunityCounts,
+  submitCommunity: () => submitCommunity,
+  validateCommunityLink: () => validateCommunityLink
+});
+function out(row) {
+  return {
+    id: row.id,
+    type: row.type,
+    submittedName: row.submitted_name || "",
+    verifiedName: row.verified_name || "",
+    // Display name: the verified real name when we have it, else what
+    // the submitter wrote. Clients should label verifiedName as the
+    // checked name and never present submittedName as verified.
+    name: row.verified_name || row.submitted_name || "",
+    link: row.link,
+    description: row.description || "",
+    approxMembers: row.approx_members === null || row.approx_members === void 0 ? null : Number(row.approx_members),
+    membersAsOf: row.members_as_of || null,
+    status: row.status,
+    userId: row.user_id,
+    createdAt: row.created_at,
+    reviewedBy: row.reviewed_by || null,
+    reviewedAt: row.reviewed_at || null,
+    failCount: Number(row.fail_count || 0),
+    lastCheckedAt: row.last_checked_at || null,
+    lastCheckOk: row.last_check_ok === null || row.last_check_ok === void 0 ? null : Boolean(row.last_check_ok)
+  };
+}
+function validateCommunityLink(type, rawLink) {
+  const raw = cleanString(rawLink, 1e3);
+  if (!raw || /\s/.test(raw) || (raw.match(/https?:\/\//g) || []).length !== 1) {
+    throw new ApiError(
+      400,
+      "link_invalid",
+      "Paste only the full link, alone, with no extra words."
+    );
+  }
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new ApiError(
+      400,
+      "link_invalid",
+      type === "whatsapp_group" ? "Paste the full WhatsApp group invite link, like https://chat.whatsapp.com/..." : type === "whatsapp_channel" ? "Paste the full WhatsApp Channel link, like https://whatsapp.com/channel/..." : "Paste the full YouTube channel link, like https://www.youtube.com/@channelname"
+    );
+  }
+  if (url.username || url.password || url.port) {
+    throw new ApiError(
+      400,
+      "link_invalid",
+      "Paste only the plain link, with nothing added to it."
+    );
+  }
+  if (url.protocol !== "https:") {
+    throw new ApiError(
+      400,
+      "link_invalid",
+      "The link must start with https://"
+    );
+  }
+  const host = url.hostname.toLowerCase();
+  const path = url.pathname.replace(/\/+$/, "");
+  if (type === "whatsapp_group") {
+    if ((host === "whatsapp.com" || host === "www.whatsapp.com") && path.startsWith("/channel")) {
+      throw new ApiError(
+        400,
+        "link_is_channel",
+        "This is a WhatsApp Channel link, not a group link. This section is only for WhatsApp groups. Open your group, tap Invite link, and paste that group link. \u06CC\u06C1 WhatsApp Channel \u06A9\u0627 \u0644\u0646\u06A9 \u06C1\u06D2\u060C \u06AF\u0631\u0648\u067E \u06A9\u0627 \u0646\u06C1\u06CC\u06BA\u06D4 \u06CC\u06C1\u0627\u06BA \u0635\u0631\u0641 WhatsApp \u06AF\u0631\u0648\u067E \u06A9\u0627 \u0644\u0646\u06A9 \u062F\u06CC\u06BA\u06D4"
+      );
+    }
+    if (!WHATSAPP_HOSTS.has(host)) {
+      throw new ApiError(
+        400,
+        "link_host_invalid",
+        YOUTUBE_HOSTS.has(host) ? "This is a YouTube link, not a WhatsApp group link. This list is only for WhatsApp groups." : "This must be a WhatsApp group invite link from chat.whatsapp.com. Open the group, tap Invite link, and copy that link."
+      );
+    }
+    const code = path.slice(1);
+    if (!/^[A-Za-z0-9_-]{16,30}$/.test(code)) {
+      throw new ApiError(
+        400,
+        "link_invalid",
+        "This WhatsApp invite link looks incomplete. Copy the full invite link from the group."
+      );
+    }
+    return `https://chat.whatsapp.com/${code}`;
+  }
+  if (type === "whatsapp_channel") {
+    if (WHATSAPP_HOSTS.has(host)) {
+      throw new ApiError(
+        400,
+        "link_is_group",
+        "This is a WhatsApp group invite link, not a WhatsApp Channel link. This section is only for WhatsApp Channels. Open your Channel, copy its link, and paste that link. \u06CC\u06C1 WhatsApp \u06AF\u0631\u0648\u067E \u06A9\u0627 \u0644\u0646\u06A9 \u06C1\u06D2\u060C WhatsApp Channel \u06A9\u0627 \u0646\u06C1\u06CC\u06BA\u06D4 \u06CC\u06C1\u0627\u06BA \u0635\u0631\u0641 WhatsApp Channel \u06A9\u0627 \u0644\u0646\u06A9 \u062F\u06CC\u06BA\u06D4"
+      );
+    }
+    if (!WHATSAPP_CHANNEL_HOSTS.has(host) || !path.startsWith("/channel/")) {
+      throw new ApiError(
+        400,
+        "link_host_invalid",
+        "This must be a WhatsApp Channel link, like https://whatsapp.com/channel/... Open your Channel and copy its link."
+      );
+    }
+    const code = path.slice("/channel/".length);
+    if (!/^[A-Za-z0-9_-]{16,30}$/.test(code)) {
+      throw new ApiError(
+        400,
+        "link_invalid",
+        "This WhatsApp Channel link looks incomplete. Copy the full Channel link."
+      );
+    }
+    return `https://whatsapp.com/channel/${code}`;
+  }
+  if (!YOUTUBE_HOSTS.has(host)) {
+    throw new ApiError(
+      400,
+      "link_host_invalid",
+      "This must be a YouTube channel link from youtube.com. Open the channel and copy its link."
+    );
+  }
+  if (host === "youtu.be") {
+    throw new ApiError(
+      400,
+      "link_not_channel",
+      "This is a video link, not a channel link. Open the channel page and copy the channel link, like https://www.youtube.com/@channelname"
+    );
+  }
+  if (host === "chat.whatsapp.com" || host === "whatsapp.com" || host === "www.whatsapp.com") {
+    throw new ApiError(
+      400,
+      "link_host_invalid",
+      "This is a WhatsApp link, not a YouTube channel link. This list is only for YouTube channels."
+    );
+  }
+  if (/^\/(watch|shorts|live|results|feed|playlist|embed|v)(\/|$)/.test(path)) {
+    throw new ApiError(
+      400,
+      "link_not_channel",
+      "This is a video link, not a channel link. Open the channel page and copy the channel link, like https://www.youtube.com/@channelname"
+    );
+  }
+  if (!/^\/(@[A-Za-z0-9._-]{3,30}|channel\/UC[A-Za-z0-9_-]{22}|c\/[A-Za-z0-9._-]{3,50}|user\/[A-Za-z0-9._-]{3,50})$/.test(path)) {
+    throw new ApiError(
+      400,
+      "link_not_channel",
+      "Copy the channel link, like https://www.youtube.com/@channelname or https://www.youtube.com/channel/..."
+    );
+  }
+  return `https://www.youtube.com${path}`;
+}
+function hostAllowed(type, host) {
+  const hosts = type === "whatsapp_group" ? WHATSAPP_HOSTS : type === "whatsapp_channel" ? WHATSAPP_CHANNEL_HOSTS : YOUTUBE_HOSTS;
+  return hosts.has(String(host || "").toLowerCase());
+}
+function decodeEntities(text) {
+  return String(text || "").replace(
+    /&#x([0-9a-fA-F]+);/g,
+    (_, h) => String.fromCodePoint(parseInt(h, 16))
+  ).replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d))).replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
+}
+function metaContent(html, property) {
+  const patterns = [
+    new RegExp(`<meta[^>]+(?:property|name)=["']${property}["'][^>]*content=["']([^"']*)["']`, "i"),
+    new RegExp(`<meta[^>]+content=["']([^"']*)["'][^>]*(?:property|name)=["']${property}["']`, "i")
+  ];
+  for (const re of patterns) {
+    const m = html.match(re);
+    if (m && m[1].trim()) return decodeEntities(m[1]);
+  }
+  return "";
+}
+async function fetchVerifiedName(type, link) {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+    let res;
+    try {
+      res = await fetch(link, {
+        redirect: "follow",
+        signal: controller.signal,
+        headers: {
+          accept: "text/html",
+          "accept-language": "en",
+          "user-agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
+        }
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+    if (!res.ok) return { ok: false, name: "" };
+    try {
+      if (!hostAllowed(type, new URL(res.url).hostname)) {
+        return { ok: false, name: "" };
+      }
+    } catch {
+    }
+    let html = "";
+    if (res.body && typeof res.body.getReader === "function") {
+      const reader = res.body.getReader();
+      const decoder2 = new TextDecoder();
+      let bytes = 0;
+      while (bytes < FETCH_MAX_BYTES) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        bytes += value.byteLength;
+        html += decoder2.decode(value, { stream: true });
+        if (html.includes("</head>")) break;
+      }
+      try {
+        await reader.cancel();
+      } catch {
+      }
+    } else {
+      html = (await res.text()).slice(0, FETCH_MAX_BYTES);
+    }
+    let name = metaContent(html, "og:title") || metaContent(html, "twitter:title");
+    if (!name && type === "whatsapp_channel") {
+      const h1 = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
+      if (h1) name = decodeEntities(h1[1].replace(/<[^>]+>/g, " "));
+    }
+    const description = cleanString(
+      metaContent(html, "og:description") || metaContent(html, "twitter:description") || metaContent(html, "description"),
+      1e3
+    );
+    if (!name) {
+      const m = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+      name = m ? decodeEntities(m[1]) : "";
+    }
+    if (type === "youtube_channel") {
+      name = name.replace(/\s*-\s*YouTube\s*$/i, "").trim();
+    }
+    if (type === "whatsapp_channel") {
+      name = name.replace(/\s*[|\-]\s*WhatsApp( Channel)?\s*$/i, "").trim();
+    }
+    let followers = null;
+    if (type === "whatsapp_channel") {
+      const text = `${description} ${decodeEntities(
+        html.replace(/<[^>]+>/g, " ")
+      )}`;
+      const m = text.match(
+        /([0-9][0-9.,]*)\s*([KMB])?\s+followers/i
+      );
+      if (m) {
+        let n = parseFloat(m[1].replace(/,/g, ""));
+        if (Number.isFinite(n)) {
+          const mult = { K: 1e3, M: 1e6, B: 1e9 }[(m[2] || "").toUpperCase()] || 1;
+          followers = Math.round(n * mult);
+        }
+      }
+    }
+    name = cleanString(name, 200);
+    if (!name || GENERIC_TITLES.has(name.toLowerCase())) {
+      return { ok: false, name: "", description: "", followers };
+    }
+    const cleanDescription = /followers/i.test(description) && description.length < 80 ? "" : description;
+    return {
+      ok: true,
+      name,
+      description: cleanDescription,
+      followers
+    };
+  } catch {
+    return { ok: false, name: "" };
+  }
+}
+function sameName(a, b) {
+  const norm = (v) => String(v || "").replace(/\s+/g, " ").trim().toLowerCase();
+  return norm(a) === norm(b);
+}
+async function recheckRow(env, row, actorEmail = "") {
+  const check = await fetchVerifiedName(row.type, row.link);
+  const now = nowIso();
+  if (row.type === "whatsapp_group" && check.ok && /community/i.test(check.description || "") && ["pending", "approved"].includes(row.status)) {
+    await run(
+      env,
+      `UPDATE community_submissions
+          SET last_checked_at = ?, last_check_ok = 0
+        WHERE id = ?`,
+      now,
+      row.id
+    );
+    await logSecurityEvent(
+      env,
+      "community_link_flagged",
+      `${row.type} ${row.link} identified as a WhatsApp Community link; flagged for Admin team, not removed`,
+      "",
+      row.user_id
+    );
+    const fresh2 = await first(
+      env,
+      "SELECT * FROM community_submissions WHERE id = ?",
+      row.id
+    );
+    return {
+      row: fresh2,
+      checkOk: false,
+      removed: false,
+      nameChanged: false,
+      newName: ""
+    };
+  }
+  const removed = false;
+  let nameChanged = false;
+  if (check.ok && row.status === "approved" && row.verified_name && !sameName(check.name, row.verified_name)) {
+    nameChanged = true;
+    await run(
+      env,
+      `UPDATE community_submissions
+          SET last_checked_at = ?, last_check_ok = 0
+        WHERE id = ?`,
+      now,
+      row.id
+    );
+    await logSecurityEvent(
+      env,
+      "community_name_changed_flagged",
+      `${row.type} ${row.link} name changed "${row.verified_name}" -> "${check.name}"; flagged for Admin team, not removed` + (actorEmail ? ` (recheck by ${actorEmail})` : " (lazy recheck)"),
+      "",
+      row.user_id
+    );
+  } else if (check.ok) {
+    await run(
+      env,
+      `UPDATE community_submissions
+         SET verified_name = ?, fail_count = 0,
+             last_checked_at = ?, last_check_ok = 1
+             ${row.type === "whatsapp_channel" && check.followers !== null && check.followers !== void 0 ? ", approx_members = ?, members_as_of = ?" : ""}
+       WHERE id = ?`,
+      ...row.type === "whatsapp_channel" && check.followers !== null && check.followers !== void 0 ? [check.name, now, check.followers, now, row.id] : [check.name, now, row.id]
+    );
+  } else {
+    const failCount = Number(row.fail_count || 0) + 1;
+    await run(
+      env,
+      `UPDATE community_submissions
+         SET fail_count = ?, last_checked_at = ?, last_check_ok = 0
+       WHERE id = ?`,
+      failCount,
+      now,
+      row.id
+    );
+    await logSecurityEvent(
+      env,
+      "community_check_failed_flagged",
+      `${row.type} ${row.link} check failed ${failCount} time(s); flagged for Admin team, not removed` + (actorEmail ? ` (recheck by ${actorEmail})` : " (lazy recheck)"),
+      "",
+      row.user_id
+    );
+  }
+  const fresh = await first(
+    env,
+    "SELECT * FROM community_submissions WHERE id = ?",
+    row.id
+  );
+  return {
+    row: fresh,
+    checkOk: check.ok && !nameChanged,
+    removed,
+    nameChanged,
+    newName: nameChanged ? check.name : ""
+  };
+}
+async function approvedItems(env, type) {
+  const rows = await all(
+    env,
+    `SELECT * FROM community_submissions
+      WHERE type = ? AND status = 'approved'
+      ORDER BY created_at ASC LIMIT 500`,
+    type
+  );
+  return rows.map(out);
+}
+async function listCommunity(request, env, url) {
+  await ensureCommunityTable(env);
+  const rawType = url.searchParams.get("type");
+  const type = rawType ? normalizeCommunityType(rawType) : "";
+  if (rawType && !type) {
+    throw new ApiError(
+      400,
+      "type_invalid",
+      "Type must be whatsapp_group, youtube_channel or whatsapp_channel."
+    );
+  }
+  const modes = await getCommunityModes(env);
+  const types = type ? [type] : COMMUNITY_TYPES;
+  const staleBefore = new Date(Date.now() - RECHECK_AFTER_MS).toISOString();
+  const stale = await all(
+    env,
+    `SELECT * FROM community_submissions
+      WHERE status = 'approved'
+        AND type IN (${types.map(() => "?").join(",")})
+        AND (last_checked_at IS NULL OR last_checked_at < ?)
+      ORDER BY COALESCE(last_checked_at, created_at) ASC LIMIT ?`,
+    ...types,
+    staleBefore,
+    LAZY_RECHECK_MAX
+  );
+  for (const row of stale) {
+    if (modes[row.type] === "hidden") continue;
+    await recheckRow(env, row);
+  }
+  const sections = {};
+  for (const t of types) {
+    sections[t] = {
+      type: t,
+      mode: modes[t],
+      comingSoon: modes[t] === "off",
+      items: modes[t] === "hidden" ? [] : await approvedItems(env, t)
+    };
+  }
+  if (type) {
+    return ok({ ...sections[type], modes });
+  }
+  return ok({
+    modes,
+    whatsapp: sections.whatsapp_group,
+    youtube: sections.youtube_channel,
+    whatsappChannel: sections.whatsapp_channel,
+    sections
+  });
+}
+function parseApproxMembers(value) {
+  if (value === void 0 || value === null || value === "") return null;
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0 || n > 1e9) {
+    throw new ApiError(
+      400,
+      "members_invalid",
+      "Approximate members must be a number, like 250. Leave it empty if you do not know."
+    );
+  }
+  return Math.round(n);
+}
+async function submitCommunity(request, env, ctx) {
+  const { user } = await requireApprovedUser(request, env);
+  await assertApprovalRequestsAllowed(env, user);
+  if (!await isAdminTaggedUser(env, user.id)) {
+    await assertExtraControlOpen(env, "communitySubmissionsOpen");
+  }
+  await ensureCommunityTable(env);
+  await rateLimit(env, `community-submit:${user.id}`, 10, 3600);
+  const body = await readBody(request);
+  const type = normalizeCommunityType(pick(body, "type", "kind"));
+  if (!type) {
+    throw new ApiError(
+      400,
+      "type_invalid",
+      "Choose WhatsApp group, YouTube channel or WhatsApp Channel first."
+    );
+  }
+  const modes = await getCommunityModes(env);
+  if (modes[type] !== "on" && !await isAdminTaggedUser(env, user.id)) {
+    throw new ApiError(
+      403,
+      "community_coming_soon",
+      COMING_SOON_MESSAGE,
+      { mode: modes[type], type }
+    );
+  }
+  const link = validateCommunityLink(
+    type,
+    pick(body, "link", "url", "inviteLink", "channelLink")
+  );
+  const submittedName = cleanString(
+    pick(body, "submittedName", "submitted_name", "name", "title"),
+    200
+  );
+  const rawDescription = pick(body, "description", "about");
+  if (typeof rawDescription === "string" && rawDescription.trim().length > 1e3) {
+    throw new ApiError(
+      400,
+      "description_too_long",
+      "Description is too long. Keep it up to 1000 characters."
+    );
+  }
+  const description = cleanString(rawDescription, 1e3);
+  const approxMembers = parseApproxMembers(
+    pick(body, "approxMembers", "approx_members", "members")
+  );
+  const pending = await first(
+    env,
+    `SELECT COUNT(*) AS n FROM community_submissions
+      WHERE user_id = ? AND status = 'pending'`,
+    user.id
+  );
+  if ((pending?.n || 0) >= MAX_PENDING_PER_USER) {
+    throw new ApiError(
+      409,
+      "too_many_pending",
+      `You already have ${MAX_PENDING_PER_USER} submissions waiting for approval. Please wait for the admin to check them first.`
+    );
+  }
+  const duplicate = await first(
+    env,
+    `SELECT id, status FROM community_submissions
+      WHERE link = ? AND status IN ('pending', 'approved') LIMIT 1`,
+    link
+  );
+  if (duplicate) {
+    throw new ApiError(
+      409,
+      "already_submitted",
+      duplicate.status === "approved" ? "This link is already in the list." : "This link was already submitted and is waiting for approval."
+    );
+  }
+  if (type === "whatsapp_group" && pick(body, "confirmGroup", "confirm_group") !== true) {
+    throw new ApiError(
+      400,
+      "confirm_group_required",
+      "Please confirm this is a WhatsApp group link, not a WhatsApp Community link. Community links cannot be added here; only group invite links. \u0628\u0631\u0627\u06C1 \u06A9\u0631\u0645 \u062A\u0635\u062F\u06CC\u0642 \u06A9\u0631\u06CC\u06BA \u06A9\u06C1 \u06CC\u06C1 WhatsApp \u06AF\u0631\u0648\u067E \u06A9\u0627 \u0644\u0646\u06A9 \u06C1\u06D2\u060C Community \u06A9\u0627 \u0646\u06C1\u06CC\u06BA\u06D4 \u06CC\u06C1\u0627\u06BA \u0635\u0631\u0641 \u06AF\u0631\u0648\u067E \u06A9\u0627 \u0644\u0646\u06A9 \u0634\u0627\u0645\u0644 \u06C1\u0648 \u0633\u06A9\u062A\u0627 \u06C1\u06D2\u06D4"
+    );
+  }
+  const check = await fetchVerifiedName(type, link);
+  if (type === "whatsapp_group" && check.ok && /community/i.test(check.description || "")) {
+    throw new ApiError(
+      400,
+      "link_is_community",
+      "This is a WhatsApp Community link, not a group link. Community links cannot be added here. Open your group, tap Invite link, and paste that group link. \u06CC\u06C1 WhatsApp Community \u06A9\u0627 \u0644\u0646\u06A9 \u06C1\u06D2\u060C \u06AF\u0631\u0648\u067E \u06A9\u0627 \u0646\u06C1\u06CC\u06BA\u06D4 \u06CC\u06C1\u0627\u06BA \u0635\u0631\u0641 \u06AF\u0631\u0648\u067E \u06A9\u0627 \u0644\u0646\u06A9 \u062F\u06CC\u06BA\u06D4"
+    );
+  }
+  if (!submittedName && !check.ok) {
+    throw new ApiError(
+      400,
+      "name_required",
+      type === "whatsapp_group" ? "Write the group name. We could not read it from the link." : "We could not read the channel name from this link. Check the link, or write the channel name and send again."
+    );
+  }
+  const finalDescription = description || (type !== "whatsapp_group" && check.ok ? check.description || "" : "");
+  const finalMembers = approxMembers !== null ? approxMembers : type === "whatsapp_channel" && check.followers ? check.followers : null;
+  const now = nowIso();
+  const id = crypto.randomUUID();
+  await run(
+    env,
+    `INSERT INTO community_submissions
+       (id, type, submitted_name, verified_name, link, description,
+        approx_members, members_as_of, status, user_id, created_at,
+        fail_count, last_checked_at, last_check_ok)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, 0, ?, ?)`,
+    id,
+    type,
+    submittedName,
+    check.ok ? check.name : "",
+    link,
+    finalDescription,
+    finalMembers,
+    finalMembers === null ? null : now,
+    user.id,
+    now,
+    now,
+    check.ok ? 1 : 0
+  );
+  await logSecurityEvent(
+    env,
+    "community_submitted",
+    `${type} ${link} by ${user.email}`,
+    clientIp(request),
+    user.id
+  );
+  await schedulePush(ctx, notifyAdminApproval(env, {
+    permissionKey: "communityModeration",
+    title: type === "youtube_channel" ? "YouTube channel waiting for approval" : type === "whatsapp_channel" ? "WhatsApp Channel waiting for approval" : "WhatsApp group waiting for approval",
+    message: `${user.name || "A member"} submitted ${check.ok ? check.name : submittedName || "a link"} for approval.`,
+    target: "community-approvals"
+  }));
+  const row = await first(
+    env,
+    "SELECT * FROM community_submissions WHERE id = ?",
+    id
+  );
+  return ok({
+    submission: out(row),
+    verified: check.ok,
+    warning: !check.ok,
+    warningMessage: check.ok ? "" : "We could not read the name from this link, so it is saved without a verified name. The admin will check the link. \u0627\u0633 \u0644\u0646\u06A9 \u0633\u06D2 \u0646\u0627\u0645 \u0646\u06C1\u06CC\u06BA \u067E\u0691\u06BE\u0627 \u062C\u0627 \u0633\u06A9\u0627\u060C \u0627\u0633 \u0644\u06CC\u06D2 \u062A\u0635\u062F\u06CC\u0642 \u0634\u062F\u06C1 \u0646\u0627\u0645 \u06A9\u06D2 \u0628\u063A\u06CC\u0631 \u0645\u062D\u0641\u0648\u0638 \u06C1\u0648\u0627 \u06C1\u06D2\u06D4 \u0645\u0646\u062A\u0638\u0645 \u0644\u0646\u06A9 \u06A9\u06CC \u062C\u0627\u0646\u0686 \u06A9\u0631\u06D2 \u06AF\u0627\u06D4",
+    message: "Submitted. It will appear in the list after the admin approves it. \u062C\u0645\u0639 \u06C1\u0648 \u06AF\u06CC\u0627 \u06C1\u06D2\u06D4 \u0645\u0646\u062A\u0638\u0645 \u06A9\u06CC \u0645\u0646\u0638\u0648\u0631\u06CC \u06A9\u06D2 \u0628\u0639\u062F \u0641\u06C1\u0631\u0633\u062A \u0645\u06CC\u06BA \u0646\u0638\u0631 \u0622\u0626\u06D2 \u06AF\u0627\u06D4"
+  }, 201);
+}
+async function myCommunity(request, env) {
+  const { user } = await requireApprovedUser(request, env);
+  await ensureCommunityTable(env);
+  const rows = await all(
+    env,
+    `SELECT * FROM community_submissions WHERE user_id = ?
+      ORDER BY created_at DESC LIMIT 100`,
+    user.id
+  );
+  return ok({
+    submissions: rows.map(out),
+    // Submit form shows the notice + disables sending when true.
+    approvalBlocked: await approvalBlockedFor(env, user.id),
+    modes: await getCommunityModes(env),
+    pendingCount: rows.filter((r) => r.status === "pending").length,
+    maxPending: MAX_PENDING_PER_USER
+  });
+}
+async function adminListCommunity(request, env, url) {
+  const admin = await requirePermission(request, env, "communityModeration");
+  await ensureCommunityTable(env);
+  await ensureUsersApprovalBlockedColumn(env);
+  await ensurePresenceColumns(env);
+  const status = cleanString(url.searchParams.get("status") || "pending", 20).toLowerCase();
+  if (!ADMIN_STATUSES.includes(status)) {
+    throw new ApiError(
+      400,
+      "status_invalid",
+      "Status must be pending, approved, rejected, removed or all."
+    );
+  }
+  const rawType = url.searchParams.get("type");
+  const type = rawType ? normalizeCommunityType(rawType) : "";
+  if (rawType && !type) {
+    throw new ApiError(
+      400,
+      "type_invalid",
+      "Type must be whatsapp_group, youtube_channel or whatsapp_channel."
+    );
+  }
+  const where = [];
+  const params = [];
+  if (status !== "all") {
+    where.push("c.status = ?");
+    params.push(status);
+  }
+  if (type) {
+    where.push("c.type = ?");
+    params.push(type);
+  }
+  const rows = await all(
+    env,
+    `SELECT c.*, u.name AS submitter_name, u.email AS submitter_email,
+            u.whatsapp AS submitter_whatsapp,
+            u.last_country AS submitter_last_country,
+            u.last_seen_at AS submitter_last_seen_at,
+            u.presence_visibility AS submitter_presence_visibility,
+            u.presence_state AS submitter_presence_state,
+            u.approval_requests_blocked AS submitter_approval_blocked
+       FROM community_submissions c
+       LEFT JOIN users u ON u.id = c.user_id
+      ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+      ORDER BY c.created_at ASC LIMIT 500`,
+    ...params
+  );
+  const counts = await pendingCommunityCounts(env);
+  return ok({
+    submissions: rows.map((r) => {
+      const masked = maskUserContact({
+        ...out(r),
+        submitterName: r.submitter_name || "",
+        email: r.submitter_email || "",
+        whatsapp: r.submitter_whatsapp || "",
+        phone: r.submitter_whatsapp || "",
+        // Submitter's approval-request block state, so the
+        // moderation item can show Block/Unblock approval requests.
+        presence: presenceOut({
+          last_seen_at: r.submitter_last_seen_at,
+          presence_visibility: r.submitter_presence_visibility,
+          presence_state: r.submitter_presence_state
+        }, "admin"),
+        submitterApprovalBlocked: Boolean(r.submitter_approval_blocked),
+        approvalBlocked: Boolean(r.submitter_approval_blocked),
+        // Submitter country (not masked; country only, see country.js).
+        ...countryFields(resolveCountry({
+          connectionCode: r.submitter_last_country,
+          whatsapp: r.submitter_whatsapp || ""
+        }), "submitter")
+      }, admin);
+      masked.submitterEmail = masked.email;
+      masked.submitterWhatsapp = masked.whatsapp;
+      return masked;
+    }),
+    status,
+    type: type || "all",
+    modes: await getCommunityModes(env),
+    pendingWhatsapp: counts.whatsapp_group,
+    pendingYoutube: counts.youtube_channel,
+    pendingWhatsappChannel: counts.whatsapp_channel,
+    pendingTotal: counts.total
+  });
+}
+async function loadSubmission(env, id) {
+  await ensureCommunityTable(env);
+  const row = await first(
+    env,
+    "SELECT * FROM community_submissions WHERE id = ?",
+    id
+  );
+  if (!row) {
+    throw new ApiError(404, "not_found", "This submission was not found.");
+  }
+  return row;
+}
+async function adminDecide(request, env, id, action, ctx) {
+  const admin = await requirePermission(request, env, "communityModeration");
+  const row = await loadSubmission(env, id);
+  const next = { approve: "approved", reject: "rejected", remove: "removed" }[action];
+  if (row.status === next) {
+    throw new ApiError(
+      409,
+      "already_decided",
+      `This submission is already ${next}.`
+    );
+  }
+  if (action === "reject" && row.status === "removed") {
+    throw new ApiError(
+      409,
+      "already_decided",
+      "This submission was already removed."
+    );
+  }
+  const now = nowIso();
+  await run(
+    env,
+    `UPDATE community_submissions
+        SET status = ?, reviewed_by = ?, reviewed_at = ?
+            ${action === "approve" ? ", fail_count = 0" : ""}
+      WHERE id = ?`,
+    next,
+    admin.email,
+    now,
+    id
+  );
+  await logSecurityEvent(
+    env,
+    `community_${next}`,
+    `${row.type} ${row.link} by ${admin.email}`,
+    clientIp(request),
+    row.user_id
+  );
+  await alertOwnerOfAdminAction(
+    env,
+    admin,
+    `${next} a community submission: ${row.verified_name || row.submitted_name || row.link}`
+  );
+  if (action === "approve" || action === "reject") {
+    const label2 = row.verified_name || row.submitted_name || row.link;
+    await schedulePush(ctx, notifyUserApproval(env, {
+      userId: row.user_id,
+      title: action === "approve" ? "Submission approved" : "Submission rejected",
+      message: action === "approve" ? `${label2} is approved and now shows in the list.` : `${label2} was rejected and will not be shown.`,
+      target: "community"
+    }));
+  }
+  const fresh = await first(
+    env,
+    "SELECT * FROM community_submissions WHERE id = ?",
+    id
+  );
+  const label = row.verified_name || row.submitted_name || row.link;
+  const messages = {
+    approve: `Approved: ${label}. It now shows in the public list.`,
+    reject: `Rejected: ${label}. It will not be shown.`,
+    remove: `Removed: ${label}. It no longer shows in the public list.`
+  };
+  return ok({ submission: out(fresh), message: messages[action] });
+}
+function adminApproveCommunity(request, env, id, ctx) {
+  return adminDecide(request, env, id, "approve", ctx);
+}
+function adminRejectCommunity(request, env, id, ctx) {
+  return adminDecide(request, env, id, "reject", ctx);
+}
+function adminRemoveCommunity(request, env, id, ctx) {
+  return adminDecide(request, env, id, "remove", ctx);
+}
+async function adminSetCommunityMembers(request, env, id) {
+  const admin = await requirePermission(request, env, "communityModeration");
+  const row = await loadSubmission(env, id);
+  const body = await readBody(request);
+  const value = body.approxMembers !== void 0 ? body.approxMembers : body.approx_members !== void 0 ? body.approx_members : body.members;
+  if (value === void 0) {
+    throw new ApiError(
+      400,
+      "members_required",
+      "Send approxMembers, or null to clear the count."
+    );
+  }
+  const approxMembers = parseApproxMembers(value);
+  await run(
+    env,
+    `UPDATE community_submissions
+        SET approx_members = ?, members_as_of = ? WHERE id = ?`,
+    approxMembers,
+    approxMembers === null ? null : nowIso(),
+    id
+  );
+  await logSecurityEvent(
+    env,
+    "community_members_set",
+    `${row.type} ${row.link} members=${approxMembers ?? "cleared"} by ${admin.email}`,
+    clientIp(request),
+    row.user_id
+  );
+  const fresh = await first(
+    env,
+    "SELECT * FROM community_submissions WHERE id = ?",
+    id
+  );
+  return ok({
+    submission: out(fresh),
+    message: approxMembers === null ? "Member count cleared." : `Approximate members saved: ${approxMembers}.`
+  });
+}
+async function adminRecheckCommunity(request, env, id) {
+  const admin = await requirePermission(request, env, "communityModeration");
+  await rateLimit(env, `community-recheck:${admin.id}`, 60, 3600);
+  const row = await loadSubmission(env, id);
+  const { row: fresh, checkOk, removed, nameChanged, newName } = await recheckRow(env, row, admin.email);
+  await logSecurityEvent(
+    env,
+    "community_rechecked",
+    `${row.type} ${row.link} ok=${checkOk ? 1 : 0} by ${admin.email}`,
+    clientIp(request),
+    row.user_id
+  );
+  return ok({
+    submission: out(fresh),
+    checkOk,
+    removed,
+    nameChanged,
+    newName,
+    message: nameChanged ? `The name has changed from "${row.verified_name}" to "${newName}". It has NOT been removed. Delete it yourself if it should no longer be listed.` : checkOk ? `Link checked. Verified name: ${fresh.verified_name}.` : "The link could not be checked this time. It has NOT been removed. Delete it yourself if it should no longer be listed."
+  });
+}
+async function pendingCommunityCounts(env) {
+  try {
+    await ensureCommunityTable(env);
+    const rows = await all(
+      env,
+      `SELECT type, COUNT(*) AS n FROM community_submissions
+        WHERE status = 'pending' GROUP BY type`
+    );
+    const counts = {
+      whatsapp_group: 0,
+      youtube_channel: 0,
+      whatsapp_channel: 0,
+      total: 0
+    };
+    for (const r of rows) {
+      if (r.type in counts) counts[r.type] = r.n;
+      counts.total += r.n;
+    }
+    return counts;
+  } catch {
+    return {
+      whatsapp_group: 0,
+      youtube_channel: 0,
+      whatsapp_channel: 0,
+      total: 0
+    };
+  }
+}
+var MAX_PENDING_PER_USER, RECHECK_AFTER_MS, LAZY_RECHECK_MAX, FETCH_TIMEOUT_MS, FETCH_MAX_BYTES, COMING_SOON_MESSAGE, WHATSAPP_HOSTS, WHATSAPP_CHANNEL_HOSTS, YOUTUBE_HOSTS, GENERIC_TITLES, ADMIN_STATUSES;
+var init_community = __esm({
+  "src/community.js"() {
+    init_util();
+    init_db();
+    init_auth();
+    init_admin();
+    init_country();
+    init_push();
+    init_presence();
+    init_extracontrols();
+    MAX_PENDING_PER_USER = 3;
+    RECHECK_AFTER_MS = 24 * 60 * 60 * 1e3;
+    LAZY_RECHECK_MAX = 3;
+    FETCH_TIMEOUT_MS = 6e3;
+    FETCH_MAX_BYTES = 512 * 1024;
+    COMING_SOON_MESSAGE = "This section is coming soon. Submissions are not open yet. \u06CC\u06C1 \u0633\u06CC\u06A9\u0634\u0646 \u062C\u0644\u062F \u0622 \u0631\u06C1\u0627 \u06C1\u06D2\u06D4 \u0627\u0628\u06BE\u06CC \u062C\u0645\u0639 \u06A9\u0631\u0627\u0646\u0627 \u0634\u0631\u0648\u0639 \u0646\u06C1\u06CC\u06BA \u06C1\u0648\u0627\u06D4";
+    WHATSAPP_HOSTS = /* @__PURE__ */ new Set(["chat.whatsapp.com"]);
+    WHATSAPP_CHANNEL_HOSTS = /* @__PURE__ */ new Set([
+      "whatsapp.com",
+      "www.whatsapp.com"
+    ]);
+    YOUTUBE_HOSTS = /* @__PURE__ */ new Set([
+      "youtube.com",
+      "www.youtube.com",
+      "m.youtube.com",
+      "youtu.be"
+    ]);
+    GENERIC_TITLES = /* @__PURE__ */ new Set([
+      "whatsapp",
+      "whatsapp group invite",
+      "whatsapp group",
+      "whatsapp channel",
+      "youtube",
+      "- youtube",
+      "sign in",
+      "before you continue"
+    ]);
+    ADMIN_STATUSES = ["pending", "approved", "rejected", "removed", "all"];
   }
 });
 
@@ -14662,10 +18122,10 @@ function formatLabel(format, overs) {
   return format === "t20" ? "T20" : format === "odi" ? `ODI (${overs} overs)` : `Custom (${overs} overs)`;
 }
 async function ensureCricketTables(env) {
-  if (tablesReady) return;
+  if (tablesReady2) return;
   try {
     if (await getSetting(env, "cricket_schema_v3") === "done") {
-      tablesReady = true;
+      tablesReady2 = true;
       return;
     }
   } catch {
@@ -14967,7 +18427,7 @@ async function ensureCricketTables(env) {
     "ground_condition",
     "TEXT NOT NULL DEFAULT ''"
   );
-  tablesReady = true;
+  tablesReady2 = true;
   try {
     await setSetting(env, "cricket_schema_v3", "done");
   } catch {
@@ -18788,7 +22248,7 @@ async function pendingCricketRequestCount(env) {
   );
   return Number(row?.n || 0);
 }
-var CRICKET_FEATURE_KEY, CRICKET_LABEL, DISMISSAL_TYPES, BLIND_DISMISSAL_TYPES, WICKET_TYPES, NO_BOWLER_WICKET, NO_BALL_REASONS, BLIND_NO_BALL_REASONS, EXTRA_TYPES, PLAYER_ROLES, BATTING_HANDS, BOWLING_STYLES, BOWLING_ACTIONS, tablesReady, STAGES, MATCH_SELECT;
+var CRICKET_FEATURE_KEY, CRICKET_LABEL, DISMISSAL_TYPES, BLIND_DISMISSAL_TYPES, WICKET_TYPES, NO_BOWLER_WICKET, NO_BALL_REASONS, BLIND_NO_BALL_REASONS, EXTRA_TYPES, PLAYER_ROLES, BATTING_HANDS, BOWLING_STYLES, BOWLING_ACTIONS, tablesReady2, STAGES, MATCH_SELECT;
 var init_cricket = __esm({
   "src/cricket.js"() {
     init_util();
@@ -18887,7 +22347,7 @@ var init_cricket = __esm({
       "Other bowling style"
     ];
     BOWLING_ACTIONS = ["Run-up bowler", "Standing bowler"];
-    tablesReady = false;
+    tablesReady2 = false;
     STAGES = {
       league: "League or Group",
       group: "League or Group",
@@ -18923,990 +22383,6 @@ var init_cricket = __esm({
   }
 });
 
-// src/accounts.js
-var accounts_exports = {};
-__export(accounts_exports, {
-  EMAIL_CHANGE_APPROVAL_DAYS: () => EMAIL_CHANGE_APPROVAL_DAYS,
-  EMAIL_CHANGE_CODE_HOURS: () => EMAIL_CHANGE_CODE_HOURS,
-  EMAIL_CHANGE_MAX_ATTEMPTS: () => EMAIL_CHANGE_MAX_ATTEMPTS,
-  EMAIL_CHANGE_RESEND_COOLDOWN_SECONDS: () => EMAIL_CHANGE_RESEND_COOLDOWN_SECONDS,
-  adminDeleteUser: () => adminDeleteUser,
-  adminEmailChangeApprove: () => adminEmailChangeApprove,
-  adminEmailChangeList: () => adminEmailChangeList,
-  adminEmailChangeReject: () => adminEmailChangeReject,
-  cancelEmailChange: () => cancelEmailChange,
-  createEmailChangeRequest: () => createEmailChangeRequest,
-  deleteAccountData: () => deleteAccountData,
-  deleteMyAccount: () => deleteMyAccount,
-  emailChangeStateForUser: () => emailChangeStateForUser,
-  ensureEmailChangeTable: () => ensureEmailChangeTable,
-  myEmailChange: () => myEmailChange,
-  pendingEmailChangeCount: () => pendingEmailChangeCount,
-  requestEmailChange: () => requestEmailChange,
-  resendEmailChangeCode: () => resendEmailChangeCode,
-  validateGmailAddress: () => validateGmailAddress,
-  verifyEmailChange: () => verifyEmailChange
-});
-async function ensureEmailChangeTable(env) {
-  if (tableReady) return;
-  await run(env, `CREATE TABLE IF NOT EXISTS email_change_requests (
-    id TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL,
-    old_email TEXT NOT NULL DEFAULT '',
-    new_email TEXT NOT NULL,
-    reason TEXT NOT NULL DEFAULT '',
-    source TEXT NOT NULL DEFAULT 'profile',
-    status TEXT NOT NULL DEFAULT 'pending',
-    code_hash TEXT,
-    code_attempts INTEGER NOT NULL DEFAULT 0,
-    code_sent_at TEXT,
-    code_expires_at TEXT,
-    approved_expires_at TEXT,
-    created_at TEXT NOT NULL,
-    decided_by TEXT,
-    decided_at TEXT,
-    completed_at TEXT
-  )`);
-  await run(env, "CREATE INDEX IF NOT EXISTS idx_email_change_user ON email_change_requests (user_id, created_at DESC)");
-  await run(env, "CREATE INDEX IF NOT EXISTS idx_email_change_status ON email_change_requests (status, created_at DESC)");
-  tableReady = true;
-}
-async function pendingEmailChangeCount(env) {
-  await ensureEmailChangeTable(env);
-  const row = await first(
-    env,
-    "SELECT COUNT(*) AS n FROM email_change_requests WHERE status = 'pending'"
-  );
-  return row ? row.n : 0;
-}
-async function requireMember(request, env, { allowBlocked = false } = {}) {
-  const session = await getSession(env, bearerToken(request));
-  if (!session || session.role !== "user") {
-    throw new ApiError(
-      401,
-      "not_logged_in",
-      "Please log in again. \u0628\u0631\u0627\u06C1 \u06A9\u0631\u0645 \u062F\u0648\u0628\u0627\u0631\u06C1 \u0644\u0627\u06AF \u0627\u0646 \u06A9\u0631\u06CC\u06BA\u06D4"
-    );
-  }
-  const user = await getUserById(env, session.user_id);
-  if (!user) {
-    throw new ApiError(
-      401,
-      "not_logged_in",
-      "Please log in again. \u0628\u0631\u0627\u06C1 \u06A9\u0631\u0645 \u062F\u0648\u0628\u0627\u0631\u06C1 \u0644\u0627\u06AF \u0627\u0646 \u06A9\u0631\u06CC\u06BA\u06D4"
-    );
-  }
-  if (user.status === "blocked" && !allowBlocked) {
-    throw new ApiError(
-      403,
-      "blocked",
-      "This account is blocked. \u06CC\u06C1 \u0627\u06A9\u0627\u0624\u0646\u0679 \u0628\u0644\u0627\u06A9 \u06C1\u06D2\u06D4",
-      { status: "blocked" }
-    );
-  }
-  return { session, user };
-}
-function validateGmailAddress(value) {
-  const email = normalizeEmail(value);
-  if (!isValidEmail(email) || !email.endsWith("@gmail.com")) {
-    throw new ApiError(
-      400,
-      "gmail_only",
-      "Please use a Gmail address ending in @gmail.com. \u0628\u0631\u0627\u06C1 \u06A9\u0631\u0645 @gmail.com \u067E\u0631 \u062E\u062A\u0645 \u06C1\u0648\u0646\u06D2 \u0648\u0627\u0644\u0627 Gmail \u0627\u06CC\u0688\u0631\u06CC\u0633 \u0644\u06A9\u06BE\u06CC\u06BA\u06D4"
-    );
-  }
-  return email;
-}
-async function assertEmailAvailable(env, newEmail, userId) {
-  const taken = await first(
-    env,
-    "SELECT id FROM users WHERE email = ? AND id != ?",
-    newEmail,
-    userId
-  );
-  if (taken) {
-    throw new ApiError(
-      409,
-      "email_taken",
-      "This Gmail is already used by another BCW account. Use a different Gmail. \u06CC\u06C1 Gmail \u06A9\u0633\u06CC \u0627\u0648\u0631 BCW \u0627\u06A9\u0627\u0624\u0646\u0679 \u067E\u0631 \u067E\u06C1\u0644\u06D2 \u0633\u06D2 \u0627\u0633\u062A\u0639\u0645\u0627\u0644 \u06C1\u0648 \u0631\u06C1\u06CC \u06C1\u06D2\u06D4 \u062F\u0648\u0633\u0631\u06CC Gmail \u0644\u06A9\u06BE\u06CC\u06BA\u06D4"
-    );
-  }
-  try {
-    await ensureAdminsTable(env);
-    const adminRow = await first(
-      env,
-      `SELECT id, linked_user_id FROM admins
-        WHERE email = ? AND status = 'active'`,
-      newEmail
-    );
-    if (adminRow && adminRow.linked_user_id !== userId) {
-      throw new ApiError(
-        409,
-        "email_taken",
-        "This Gmail cannot be used for this account. Use a different Gmail. \u06CC\u06C1 Gmail \u0627\u0633 \u0627\u06A9\u0627\u0624\u0646\u0679 \u06A9\u06D2 \u0644\u06CC\u06D2 \u0627\u0633\u062A\u0639\u0645\u0627\u0644 \u0646\u06C1\u06CC\u06BA \u06C1\u0648 \u0633\u06A9\u062A\u06CC\u06D4 \u062F\u0648\u0633\u0631\u06CC Gmail \u0644\u06A9\u06BE\u06CC\u06BA\u06D4"
-      );
-    }
-  } catch (err) {
-    if (err instanceof ApiError) throw err;
-  }
-  await ensureEmailChangeTable(env);
-  const reserved = await first(
-    env,
-    `SELECT id FROM email_change_requests
-      WHERE new_email = ? AND user_id != ?
-        AND status IN ('pending', 'approved')`,
-    newEmail,
-    userId
-  );
-  if (reserved) {
-    throw new ApiError(
-      409,
-      "email_taken",
-      "This Gmail is already in a Gmail change request. Use a different Gmail. \u06CC\u06C1 Gmail \u067E\u06C1\u0644\u06D2 \u0633\u06D2 \u0627\u06CC\u06A9 Gmail \u062A\u0628\u062F\u06CC\u0644\u06CC \u06A9\u06CC \u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0645\u06CC\u06BA \u06C1\u06D2\u06D4 \u062F\u0648\u0633\u0631\u06CC Gmail \u0644\u06A9\u06BE\u06CC\u06BA\u06D4"
-    );
-  }
-}
-async function activeRequest(env, userId) {
-  await ensureEmailChangeTable(env);
-  return first(
-    env,
-    `SELECT * FROM email_change_requests
-      WHERE user_id = ? AND status IN ('pending', 'approved')
-      ORDER BY created_at DESC LIMIT 1`,
-    userId
-  );
-}
-async function latestRequest(env, userId) {
-  await ensureEmailChangeTable(env);
-  return first(
-    env,
-    `SELECT * FROM email_change_requests
-      WHERE user_id = ? ORDER BY created_at DESC LIMIT 1`,
-    userId
-  );
-}
-function publicState(row) {
-  if (!row) return null;
-  let status = row.status;
-  if (status === "approved" && row.approved_expires_at && row.approved_expires_at <= nowIso()) {
-    status = "expired";
-  }
-  return {
-    id: row.id,
-    status,
-    newEmail: row.new_email,
-    source: row.source || "profile",
-    createdAt: row.created_at,
-    decidedAt: row.decided_at || null,
-    codeExpiresAt: row.code_expires_at || null,
-    approvalExpiresAt: row.approved_expires_at || null,
-    codeHours: EMAIL_CHANGE_CODE_HOURS
-  };
-}
-async function emailChangeStateForUser(env, userId) {
-  try {
-    const row = await activeRequest(env, userId) || await latestRequest(env, userId);
-    if (!row) return null;
-    const state = publicState(row);
-    if (["completed", "cancelled"].includes(state.status)) {
-      return null;
-    }
-    return state;
-  } catch {
-    return null;
-  }
-}
-async function assertNotAdminAccount(env, admin, userId, what) {
-  if (admin.role === "owner") return;
-  await ensureAdminsTable(env);
-  const linked = await first(
-    env,
-    `SELECT role FROM admins
-      WHERE linked_user_id = ? AND status = 'active'`,
-    userId
-  ).catch(() => null);
-  if (linked) {
-    throw new ApiError(
-      403,
-      "owner_only",
-      `This account belongs to the admin team. Only the owner can decide its ${what}.`
-    );
-  }
-}
-async function createEmailChangeRequest(env, user, {
-  newEmail,
-  reason = "",
-  source = "profile",
-  request = null,
-  ctx = null
-} = {}) {
-  const email = validateGmailAddress(newEmail);
-  if (email === normalizeEmail(user.email)) {
-    throw new ApiError(
-      400,
-      "email_same",
-      "This is already your Gmail. Write the new Gmail. \u06CC\u06C1 \u067E\u06C1\u0644\u06D2 \u0633\u06D2 \u0622\u067E \u06A9\u06CC Gmail \u06C1\u06D2\u06D4 \u0646\u0626\u06CC Gmail \u0644\u06A9\u06BE\u06CC\u06BA\u06D4"
-    );
-  }
-  await assertEmailAvailable(env, email, user.id);
-  const existing = await activeRequest(env, user.id);
-  if (existing) {
-    if (existing.new_email === email) {
-      await schedulePush(ctx, notifyAdminApproval(env, {
-        permissionKey: "emailChange",
-        title: "Gmail change request still waiting",
-        message: `${user.name || "A member"} asked again to change their Gmail. The earlier request is still waiting.`,
-        target: "approvals"
-      }));
-      return existing;
-    }
-    throw new ApiError(
-      409,
-      "email_change_active",
-      "You already have a Gmail change request waiting. Cancel it first if you want a different Gmail. \u0622\u067E \u06A9\u06CC \u0627\u06CC\u06A9 Gmail \u062A\u0628\u062F\u06CC\u0644\u06CC \u06A9\u06CC \u062F\u0631\u062E\u0648\u0627\u0633\u062A \u067E\u06C1\u0644\u06D2 \u0633\u06D2 \u0645\u0648\u062C\u0648\u062F \u06C1\u06D2\u06D4 \u062F\u0648\u0633\u0631\u06CC Gmail \u0686\u0627\u06C1\u06CC\u06D2 \u062A\u0648 \u067E\u06C1\u0644\u06D2 \u0648\u06C1 \u0645\u0646\u0633\u0648\u062E \u06A9\u0631\u06CC\u06BA\u06D4"
-    );
-  }
-  const id = crypto.randomUUID();
-  await run(
-    env,
-    `INSERT INTO email_change_requests
-       (id, user_id, old_email, new_email, reason, source,
-        status, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`,
-    id,
-    user.id,
-    user.email,
-    email,
-    cleanString(reason, 500),
-    source,
-    nowIso()
-  );
-  await logSecurityEvent(
-    env,
-    "email_change_requested",
-    `${user.name || "Member"} asked to change Gmail` + (source === "recovery" ? " (account recovery)" : ""),
-    request ? clientIp(request) : "",
-    user.id
-  );
-  await schedulePush(ctx, notifyAdminApproval(env, {
-    permissionKey: "emailChange",
-    title: "Gmail change request",
-    message: `${user.name || "A member"} asked to change their Gmail.`,
-    target: "approvals"
-  }));
-  return first(
-    env,
-    "SELECT * FROM email_change_requests WHERE id = ?",
-    id
-  );
-}
-async function requestEmailChange(request, env, ctx) {
-  const { user } = await requireMember(request, env);
-  await rateLimit(env, `email-change:${user.id}`, 10, 3600);
-  const body = await readBody(request);
-  const row = await createEmailChangeRequest(env, user, {
-    newEmail: pick(body, "newEmail", "email"),
-    reason: pick(body, "reason"),
-    source: "profile",
-    request,
-    ctx
-  });
-  return ok({
-    emailChange: publicState(row),
-    message: "Your Gmail change request has been sent to the Admin team. No code has been sent yet. When the Admin team approves, a code will go to your new Gmail and you will get a notification. You can close the app; when you open it again, Enter Gmail change code will be waiting on Home. \u0622\u067E \u06A9\u06CC Gmail \u062A\u0628\u062F\u06CC\u0644\u06CC \u06A9\u06CC \u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0627\u06CC\u0688\u0645\u0646 \u0679\u06CC\u0645 \u06A9\u0648 \u0628\u06BE\u06CC\u062C \u062F\u06CC \u06AF\u0626\u06CC \u06C1\u06D2\u06D4 \u0627\u0628\u06BE\u06CC \u06A9\u0648\u0626\u06CC \u06A9\u0648\u0688 \u0646\u06C1\u06CC\u06BA \u0628\u06BE\u06CC\u062C\u0627 \u06AF\u06CC\u0627\u06D4 \u0645\u0646\u0638\u0648\u0631\u06CC \u06A9\u06D2 \u0628\u0639\u062F \u06A9\u0648\u0688 \u0646\u0626\u06CC Gmail \u067E\u0631 \u062C\u0627\u0626\u06D2 \u06AF\u0627 \u0627\u0648\u0631 \u0622\u067E \u06A9\u0648 \u0627\u0637\u0644\u0627\u0639 \u0645\u0644\u06D2 \u06AF\u06CC\u06D4"
-  });
-}
-async function myEmailChange(request, env) {
-  const { user } = await requireMember(request, env);
-  const row = await activeRequest(env, user.id) || await latestRequest(env, user.id);
-  return ok({ emailChange: publicState(row) });
-}
-async function cancelEmailChange(request, env) {
-  const { user } = await requireMember(request, env);
-  const row = await activeRequest(env, user.id);
-  if (!row) {
-    return ok({
-      emailChange: null,
-      message: "No Gmail change request is waiting."
-    });
-  }
-  await run(
-    env,
-    `UPDATE email_change_requests
-        SET status = 'cancelled', code_hash = NULL
-      WHERE id = ?`,
-    row.id
-  );
-  await logSecurityEvent(
-    env,
-    "email_change_cancelled",
-    `${user.name || "Member"} cancelled their Gmail change request`,
-    clientIp(request),
-    user.id
-  );
-  return ok({
-    emailChange: null,
-    message: "Gmail change request cancelled. Gmail \u062A\u0628\u062F\u06CC\u0644\u06CC \u06A9\u06CC \u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0645\u0646\u0633\u0648\u062E \u06C1\u0648 \u06AF\u0626\u06CC\u06D4"
-  });
-}
-async function issueCode(env, row) {
-  const code = randomCode();
-  const now = nowIso();
-  await run(
-    env,
-    `UPDATE email_change_requests
-        SET code_hash = ?, code_attempts = 0,
-            code_sent_at = ?, code_expires_at = ?
-      WHERE id = ?`,
-    await hashCode(env, `email-change:${row.id}`, code),
-    now,
-    addMinutesIso(EMAIL_CHANGE_CODE_HOURS * 60),
-    row.id
-  );
-  let emailSent = true;
-  let emailError = null;
-  try {
-    await sendEmailChangeCode(env, row.new_email, code);
-  } catch (err) {
-    emailSent = false;
-    emailError = err instanceof ApiError ? err.message : "Email could not be sent.";
-  }
-  return {
-    emailSent,
-    emailError,
-    ...env.DEV_RETURN_CODES === "true" ? { devCode: code } : {}
-  };
-}
-async function resendEmailChangeCode(request, env) {
-  const { user } = await requireMember(request, env);
-  await rateLimit(env, `email-change-resend:${user.id}`, 10, 3600);
-  const row = await activeRequest(env, user.id);
-  if (!row || row.status !== "approved") {
-    throw new ApiError(
-      409,
-      "not_approved_yet",
-      "Your Gmail change is not approved yet. The code is sent only after Admin approval. \u0622\u067E \u06A9\u06CC Gmail \u062A\u0628\u062F\u06CC\u0644\u06CC \u0627\u0628\u06BE\u06CC \u0645\u0646\u0638\u0648\u0631 \u0646\u06C1\u06CC\u06BA \u06C1\u0648\u0626\u06CC\u06D4 \u06A9\u0648\u0688 \u0645\u0646\u0638\u0648\u0631\u06CC \u06A9\u06D2 \u0628\u0639\u062F \u06C1\u06CC \u0628\u06BE\u06CC\u062C\u0627 \u062C\u0627\u0626\u06D2 \u06AF\u0627\u06D4"
-    );
-  }
-  if (row.approved_expires_at && row.approved_expires_at <= nowIso()) {
-    throw new ApiError(
-      409,
-      "approval_expired",
-      "This Gmail change approval has ended. Please send a new Gmail change request from My profile. \u0627\u0633 Gmail \u062A\u0628\u062F\u06CC\u0644\u06CC \u06A9\u06CC \u0645\u0646\u0638\u0648\u0631\u06CC \u062E\u062A\u0645 \u06C1\u0648 \u06AF\u0626\u06CC \u06C1\u06D2\u06D4 My profile \u0633\u06D2 \u0646\u0626\u06CC \u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0628\u06BE\u06CC\u062C\u06CC\u06BA\u06D4"
-    );
-  }
-  if (row.code_sent_at) {
-    const wait = EMAIL_CHANGE_RESEND_COOLDOWN_SECONDS - Math.floor((Date.now() - Date.parse(row.code_sent_at)) / 1e3);
-    if (wait > 0) {
-      throw new ApiError(
-        429,
-        "resend_cooldown",
-        `Please wait ${wait} seconds before asking for a new code. \u0646\u06CC\u0627 \u06A9\u0648\u0688 \u0645\u0627\u0646\u06AF\u0646\u06D2 \u0633\u06D2 \u067E\u06C1\u0644\u06D2 \u062A\u06BE\u0648\u0691\u0627 \u0627\u0646\u062A\u0638\u0627\u0631 \u06A9\u0631\u06CC\u06BA\u06D4`,
-        { retryAfterSeconds: wait }
-      );
-    }
-  }
-  await assertEmailAvailable(env, row.new_email, user.id);
-  const sent = await issueCode(env, row);
-  await logSecurityEvent(
-    env,
-    "email_change_code_resent",
-    `${user.name || "Member"} asked for a new Gmail change code`,
-    clientIp(request),
-    user.id
-  );
-  const fresh = await first(
-    env,
-    "SELECT * FROM email_change_requests WHERE id = ?",
-    row.id
-  );
-  return ok({
-    emailChange: publicState(fresh),
-    ...sent,
-    message: sent.emailSent ? "A new code was sent to your new Gmail. It is valid for 24 hours. The old code no longer works. Check Spam and All Mail, and search for BCW, if you cannot find it. \u0646\u06CC\u0627 \u06A9\u0648\u0688 \u0622\u067E \u06A9\u06CC \u0646\u0626\u06CC Gmail \u067E\u0631 \u0628\u06BE\u06CC\u062C \u062F\u06CC\u0627 \u06AF\u06CC\u0627 \u06C1\u06D2\u06D4 \u06CC\u06C1 24 \u06AF\u06BE\u0646\u0679\u06D2 \u06A9\u0627\u0631\u0622\u0645\u062F \u06C1\u06D2\u06D4 \u067E\u0631\u0627\u0646\u0627 \u06A9\u0648\u0688 \u0627\u0628 \u0646\u06C1\u06CC\u06BA \u0686\u0644\u06D2 \u06AF\u0627\u06D4" : "The code email could not be sent just now. Please tap Resend code again in a little while."
-  });
-}
-async function verifyEmailChange(request, env) {
-  const { session, user } = await requireMember(request, env);
-  await rateLimit(env, `email-change-verify:${user.id}`, 30, 3600);
-  const body = await readBody(request);
-  const code = String(pick(body, "code") ?? "").replace(/\D/g, "");
-  if (code.length !== 6) {
-    throw new ApiError(
-      400,
-      "code_required",
-      "Enter the 6-digit code from your new Gmail. \u0627\u067E\u0646\u06CC \u0646\u0626\u06CC Gmail \u0633\u06D2 \u0622\u06CC\u0627 \u06C1\u0648\u0627 6 \u06C1\u0646\u062F\u0633\u0648\u06BA \u06A9\u0627 \u06A9\u0648\u0688 \u0644\u06A9\u06BE\u06CC\u06BA\u06D4"
-    );
-  }
-  const row = await activeRequest(env, user.id);
-  if (!row || row.status !== "approved") {
-    throw new ApiError(
-      409,
-      "not_approved_yet",
-      "Your Gmail change is not approved yet. \u0622\u067E \u06A9\u06CC Gmail \u062A\u0628\u062F\u06CC\u0644\u06CC \u0627\u0628\u06BE\u06CC \u0645\u0646\u0638\u0648\u0631 \u0646\u06C1\u06CC\u06BA \u06C1\u0648\u0626\u06CC\u06D4"
-    );
-  }
-  if (row.approved_expires_at && row.approved_expires_at <= nowIso()) {
-    throw new ApiError(
-      409,
-      "approval_expired",
-      "This Gmail change approval has ended. Please send a new Gmail change request from My profile."
-    );
-  }
-  if (!row.code_hash || !row.code_expires_at || row.code_expires_at <= nowIso()) {
-    throw new ApiError(
-      400,
-      "code_expired",
-      "This code has expired. Tap Resend code to get a new one. \u06CC\u06C1 \u06A9\u0648\u0688 \u062E\u062A\u0645 \u06C1\u0648 \u06AF\u06CC\u0627 \u06C1\u06D2\u06D4 \u0646\u06CC\u0627 \u06A9\u0648\u0688 \u0644\u06CC\u0646\u06D2 \u06A9\u06D2 \u0644\u06CC\u06D2 Resend code \u067E\u0631 \u0679\u06CC\u067E \u06A9\u0631\u06CC\u06BA\u06D4"
-    );
-  }
-  if (row.code_attempts >= EMAIL_CHANGE_MAX_ATTEMPTS) {
-    throw new ApiError(
-      429,
-      "too_many_attempts",
-      "Too many wrong codes. Tap Resend code to get a new one. \u0628\u06C1\u062A \u0632\u06CC\u0627\u062F\u06C1 \u063A\u0644\u0637 \u06A9\u0648\u0688 \u0644\u06A9\u06BE\u06D2 \u06AF\u0626\u06D2\u06D4 \u0646\u06CC\u0627 \u06A9\u0648\u0688 \u0644\u06CC\u0646\u06D2 \u06A9\u06D2 \u0644\u06CC\u06D2 Resend code \u067E\u0631 \u0679\u06CC\u067E \u06A9\u0631\u06CC\u06BA\u06D4"
-    );
-  }
-  const expected = await hashCode(
-    env,
-    `email-change:${row.id}`,
-    code
-  );
-  if (!timingSafeEqual(expected, row.code_hash)) {
-    const attempts = row.code_attempts + 1;
-    await run(
-      env,
-      "UPDATE email_change_requests SET code_attempts = ? WHERE id = ?",
-      attempts,
-      row.id
-    );
-    const left = Math.max(
-      0,
-      EMAIL_CHANGE_MAX_ATTEMPTS - attempts
-    );
-    throw new ApiError(
-      400,
-      "code_wrong",
-      left > 0 ? `Wrong code. ${left} ${left === 1 ? "try" : "tries"} left. \u06A9\u0648\u0688 \u063A\u0644\u0637 \u06C1\u06D2\u06D4 \u0646\u0626\u06CC Gmail \u0648\u0627\u0644\u0627 \u06A9\u0648\u0688 \u062F\u0648\u0628\u0627\u0631\u06C1 \u062F\u06CC\u06A9\u06BE \u06A9\u0631 \u0644\u06A9\u06BE\u06CC\u06BA\u06D4` : "Wrong code. Tap Resend code to get a new one. \u06A9\u0648\u0688 \u063A\u0644\u0637 \u06C1\u06D2\u06D4 \u0646\u06CC\u0627 \u06A9\u0648\u0688 \u0644\u06CC\u0646\u06D2 \u06A9\u06D2 \u0644\u06CC\u06D2 Resend code \u067E\u0631 \u0679\u06CC\u067E \u06A9\u0631\u06CC\u06BA\u06D4",
-      { attemptsLeft: left }
-    );
-  }
-  await assertEmailAvailable(env, row.new_email, user.id);
-  const now = nowIso();
-  const nextStatus = user.status === "unverified" ? "waiting" : user.status;
-  await run(
-    env,
-    `UPDATE users SET email = ?, status = ?,
-       email_verified_at = ?, updated_at = ? WHERE id = ?`,
-    row.new_email,
-    nextStatus,
-    now,
-    now,
-    user.id
-  );
-  await run(
-    env,
-    `UPDATE email_change_requests
-        SET status = 'completed', code_hash = NULL,
-            completed_at = ? WHERE id = ?`,
-    now,
-    row.id
-  );
-  const fresh = await getUserById(env, user.id);
-  await refreshSearchText(env, fresh);
-  await run(
-    env,
-    `DELETE FROM sessions
-      WHERE user_id = ? AND role = 'user' AND id != ?`,
-    user.id,
-    session.id
-  );
-  await logSecurityEvent(
-    env,
-    "email_change_completed",
-    `${user.name || "Member"} changed their Gmail`,
-    clientIp(request),
-    user.id
-  );
-  return ok({
-    user: publicUser(fresh),
-    status: fresh.status,
-    emailChange: null,
-    message: "Your Gmail has been changed. From now on, log in with your new Gmail. \u0622\u067E \u06A9\u06CC Gmail \u0628\u062F\u0644 \u06AF\u0626\u06CC \u06C1\u06D2\u06D4 \u0627\u0628 \u0633\u06D2 \u0646\u0626\u06CC Gmail \u0633\u06D2 \u0644\u0627\u06AF \u0627\u0646 \u06A9\u0631\u06CC\u06BA\u06D4"
-  });
-}
-async function adminEmailChangeList(request, env) {
-  const admin = await requirePermission(request, env, "emailChange");
-  await ensureEmailChangeTable(env);
-  const rows = await all(
-    env,
-    `SELECT r.*, u.name, u.email AS current_email, u.whatsapp,
-            u.status AS user_status
-       FROM email_change_requests r
-       JOIN users u ON u.id = r.user_id
-      ORDER BY CASE r.status WHEN 'pending' THEN 0
-               WHEN 'approved' THEN 1 ELSE 2 END,
-               r.created_at DESC
-      LIMIT 50`
-  );
-  return ok({
-    requests: rows.map((r) => {
-      const masked = maskUserContact(
-        { email: r.current_email, whatsapp: r.whatsapp },
-        admin
-      );
-      return {
-        id: r.id,
-        status: publicState(r).status,
-        name: r.name,
-        email: masked.email,
-        whatsapp: masked.whatsapp,
-        newEmail: r.new_email,
-        reason: r.reason || "",
-        source: r.source || "profile",
-        userStatus: r.user_status,
-        createdAt: r.created_at,
-        decidedBy: r.decided_by,
-        decidedAt: r.decided_at,
-        codeExpiresAt: r.code_expires_at
-      };
-    }),
-    warning: "Approve only when you are sure this is the member's own new Gmail. The code then goes to the new Gmail and is valid for 24 hours."
-  });
-}
-async function adminEmailChangeApprove(request, env, id, ctx) {
-  const admin = await requirePermission(request, env, "emailChange");
-  await ensureEmailChangeTable(env);
-  const row = await first(
-    env,
-    `SELECT r.*, u.name, u.email AS current_email
-       FROM email_change_requests r
-       JOIN users u ON u.id = r.user_id WHERE r.id = ?`,
-    id
-  );
-  if (!row) throw new ApiError(404, "not_found", "Request not found.");
-  if (row.status !== "pending") {
-    throw new ApiError(
-      409,
-      "already_decided",
-      "This request was already decided."
-    );
-  }
-  await assertNotAdminAccount(env, admin, row.user_id, "Gmail change");
-  await assertEmailAvailable(env, row.new_email, row.user_id);
-  const now = nowIso();
-  await run(
-    env,
-    `UPDATE email_change_requests
-        SET status = 'approved', decided_by = ?, decided_at = ?,
-            approved_expires_at = ?
-      WHERE id = ?`,
-    admin.email,
-    now,
-    addMinutesIso(EMAIL_CHANGE_APPROVAL_DAYS * 24 * 60),
-    id
-  );
-  const fresh = await first(
-    env,
-    "SELECT * FROM email_change_requests WHERE id = ?",
-    id
-  );
-  const sent = await issueCode(env, fresh);
-  await logSecurityEvent(
-    env,
-    "email_change_approved",
-    `Gmail change approved for ${row.name || "member"} by ${admin.email}`,
-    clientIp(request),
-    row.user_id
-  );
-  await alertOwnerOfAdminAction(
-    env,
-    admin,
-    `approved a Gmail change for ${row.name || "a member"}`
-  );
-  await schedulePush(ctx, notifyUserApproval(env, {
-    userId: row.user_id,
-    title: "Gmail change approved",
-    message: "Your Gmail change is approved. A code was sent to your new Gmail. Open BCW Tools Pro and tap Enter Gmail change code. The code is valid for 24 hours.",
-    target: "email-change"
-  }));
-  return ok({
-    emailSent: sent.emailSent,
-    message: sent.emailSent ? "Approved. A code was sent to the member's new Gmail, valid for 24 hours, and the member was notified. When they open the app, Enter Gmail change code will be waiting on Home." : "Approved, but the code email could not be sent just now. The member was notified and can tap Resend code inside the app."
-  });
-}
-async function adminEmailChangeReject(request, env, id, ctx) {
-  const admin = await requirePermission(request, env, "emailChange");
-  await ensureEmailChangeTable(env);
-  const row = await first(
-    env,
-    `SELECT r.*, u.name FROM email_change_requests r
-       JOIN users u ON u.id = r.user_id WHERE r.id = ?`,
-    id
-  );
-  if (!row) throw new ApiError(404, "not_found", "Request not found.");
-  if (!["pending", "approved"].includes(row.status)) {
-    throw new ApiError(
-      409,
-      "already_decided",
-      "This request was already decided."
-    );
-  }
-  await assertNotAdminAccount(env, admin, row.user_id, "Gmail change");
-  await run(
-    env,
-    `UPDATE email_change_requests
-        SET status = 'rejected', code_hash = NULL,
-            decided_by = ?, decided_at = ?
-      WHERE id = ?`,
-    admin.email,
-    nowIso(),
-    id
-  );
-  await logSecurityEvent(
-    env,
-    "email_change_rejected",
-    `Gmail change rejected for ${row.name || "member"} by ${admin.email}`,
-    clientIp(request),
-    row.user_id
-  );
-  await schedulePush(ctx, notifyUserApproval(env, {
-    userId: row.user_id,
-    title: "Gmail change request",
-    message: "Your Gmail change request was not approved. Please contact the Admin team.",
-    target: "email-change"
-  }));
-  return ok({ message: "Gmail change request rejected." });
-}
-async function tableNames(env) {
-  const rows = await all(
-    env,
-    "SELECT name FROM sqlite_master WHERE type = 'table'"
-  );
-  return new Set(rows.map((r) => r.name));
-}
-async function columnNames(env, table) {
-  const rows = await all(env, `PRAGMA table_info(${table})`);
-  return new Set(rows.map((r) => r.name));
-}
-async function deleteAccountData(env, user, {
-  actorLabel,
-  request = null
-} = {}) {
-  const userId = user.id;
-  const tables = await tableNames(env);
-  const has = (t) => tables.has(t);
-  const del = async (table, where, ...params) => {
-    if (has(table)) {
-      await run(env, `DELETE FROM ${table} WHERE ${where}`, ...params);
-    }
-  };
-  const upd = async (table, set, where, ...params) => {
-    if (has(table)) {
-      await run(
-        env,
-        `UPDATE ${table} SET ${set} WHERE ${where}`,
-        ...params
-      );
-    }
-  };
-  const objectKeys = [];
-  for (const [table, column, where] of [
-    ["chat_messages", "audio_key", "user_id = ?"],
-    ["admin_thread_messages", "audio_key", "user_id = ?"],
-    ["files", "storage_key", "user_id = ?"]
-  ]) {
-    if (!has(table)) continue;
-    const cols = await columnNames(env, table);
-    if (!cols.has(column)) continue;
-    const rows = await all(
-      env,
-      `SELECT ${column} AS k FROM ${table} WHERE ${where}`,
-      userId
-    );
-    for (const r of rows) if (r.k) objectKeys.push(r.k);
-  }
-  if (has("chat_messages")) {
-    await run(
-      env,
-      `UPDATE chat_messages
-          SET reply_to_name = 'Deleted member', reply_to_body = ''
-        WHERE reply_to_id IN
-          (SELECT id FROM chat_messages WHERE user_id = ?)`,
-      userId
-    );
-  }
-  if (has("admin_thread_messages")) {
-    const cols = await columnNames(env, "admin_thread_messages");
-    if (cols.has("report_author_id")) {
-      await del(
-        "admin_thread_messages",
-        "report_author_id = ?",
-        userId
-      );
-    }
-  }
-  await del("cricket_followers", "user_id = ?", userId);
-  await del("cricket_event_managers", "user_id = ?", userId);
-  if (has("cricket_requests")) {
-    await del(
-      "cricket_requests",
-      "(requester_id = ? OR scorer_user_id = ?) AND status != 'approved'",
-      userId,
-      userId
-    );
-    await upd(
-      "cricket_requests",
-      "contact_phone = '', payload_json = '{}', verification_note = '', rejection_reason = '', requester_id = CASE WHEN requester_id = ? THEN 'deleted' ELSE requester_id END, scorer_user_id = CASE WHEN scorer_user_id = ? THEN 'deleted' ELSE scorer_user_id END",
-      "requester_id = ? OR scorer_user_id = ?",
-      userId,
-      userId,
-      userId,
-      userId
-    );
-  }
-  await upd(
-    "cricket_events",
-    "organizer_id = 'deleted'",
-    "organizer_id = ?",
-    userId
-  );
-  await upd(
-    "cricket_matches",
-    "scorer_user_id = 'deleted'",
-    "scorer_user_id = ?",
-    userId
-  );
-  await upd(
-    "cricket_balls",
-    "recorded_by = 'deleted'",
-    "recorded_by = ?",
-    userId
-  );
-  await upd(
-    "cricket_audit",
-    "actor_id = 'deleted', detail = ''",
-    "actor_id = ?",
-    userId
-  );
-  for (const t of [
-    "voice_room_presence",
-    "voice_room_seats",
-    "voice_room_hosts",
-    "voice_room_bans",
-    "voice_room_messages",
-    "voice_room_mic_sessions",
-    "voice_room_event_requests"
-  ]) await del(t, "user_id = ?", userId);
-  await del(
-    "voice_room_reports",
-    "reporter_id = ? OR target_user_id = ?",
-    userId,
-    userId
-  );
-  await del(
-    "public_message_receipts",
-    "message_id IN (SELECT id FROM chat_messages WHERE user_id = ?)",
-    userId
-  );
-  for (const [t, where] of [
-    ["chat_messages", "user_id = ?"],
-    ["public_message_receipts", "user_id = ?"],
-    ["chat_mutes", "user_id = ?"],
-    ["admin_thread_messages", "user_id = ?"],
-    ["admin_thread_blocks", "user_id = ?"],
-    ["community_submissions", "user_id = ?"],
-    ["name_change_requests", "user_id = ?"],
-    ["profile_change_requests", "user_id = ?"],
-    ["notes", "user_id = ?"],
-    ["files", "user_id = ?"],
-    ["tool_events", "user_id = ?"],
-    ["visits", "user_id = ?"],
-    ["email_verifications", "user_id = ?"],
-    ["password_resets", "user_id = ?"],
-    ["password_help_requests", "user_id = ?"],
-    ["email_change_requests", "user_id = ?"],
-    ["sessions", "user_id = ? AND role = 'user'"]
-  ]) await del(t, where, userId);
-  await del(
-    "push_tokens",
-    "owner_type = 'user' AND owner_id = ?",
-    userId
-  );
-  await del(
-    "push_preferences",
-    "owner_type = 'user' AND owner_id = ?",
-    userId
-  );
-  if (has("admins")) {
-    const cols = await columnNames(env, "admins");
-    if (cols.has("linked_user_id")) {
-      await run(
-        env,
-        `UPDATE admins SET linked_user_id = NULL,
-           identity_confirmed_at = NULL,
-           identity_confirmed_by = NULL, show_admin_tag = 0
-         WHERE linked_user_id = ?`,
-        userId
-      );
-    }
-  }
-  try {
-    const ids = await getJsonSetting(env, "update_testers", []);
-    if (Array.isArray(ids) && ids.map(String).includes(String(userId))) {
-      await setSetting(env, "update_testers", JSON.stringify(
-        ids.filter((x) => String(x) !== String(userId))
-      ));
-    }
-  } catch {
-  }
-  await del("security_events", "user_id = ?", userId);
-  if (has("security_events")) {
-    for (const needle of [user.email, user.whatsapp]) {
-      if (needle) {
-        await run(
-          env,
-          "DELETE FROM security_events WHERE instr(detail, ?) > 0",
-          needle
-        );
-      }
-    }
-  }
-  if (has("rate_limits")) {
-    for (const needle of [userId, user.email, user.whatsapp]) {
-      if (needle) {
-        await run(
-          env,
-          "DELETE FROM rate_limits WHERE instr(key, ?) > 0",
-          String(needle).toLowerCase()
-        );
-      }
-    }
-  }
-  await run(env, "DELETE FROM users WHERE id = ?", userId);
-  if (env.BCW_FILES) {
-    for (const key of objectKeys) {
-      try {
-        await env.BCW_FILES.delete(key);
-      } catch {
-      }
-    }
-  }
-  await logSecurityEvent(
-    env,
-    actorLabel === "member" ? "account_deleted_by_member" : "account_deleted_by_admin",
-    actorLabel === "member" ? `${user.name || "Member"} deleted their own account` : `${user.name || "Member"} deleted by ${actorLabel}`,
-    request ? clientIp(request) : "",
-    null
-  );
-}
-async function deleteMyAccount(request, env) {
-  const { user } = await requireMember(
-    request,
-    env,
-    { allowBlocked: true }
-  );
-  await rateLimit(env, `delete-account:${user.id}`, 5, 3600);
-  const body = await readBody(request);
-  const password = pick(body, "password");
-  const confirm = cleanString(pick(body, "confirm"), 20).toUpperCase();
-  if (confirm !== "DELETE") {
-    throw new ApiError(
-      400,
-      "confirm_required",
-      "Type DELETE to confirm. This cannot be undone. \u062A\u0635\u062F\u06CC\u0642 \u06A9\u06D2 \u0644\u06CC\u06D2 DELETE \u0644\u06A9\u06BE\u06CC\u06BA\u06D4 \u06CC\u06C1 \u0648\u0627\u067E\u0633 \u0646\u06C1\u06CC\u06BA \u06C1\u0648 \u0633\u06A9\u062A\u0627\u06D4"
-    );
-  }
-  const passwordOk = password && (await verifyPassword(
-    password,
-    user.password_hash
-  ) || await verifyPassword(
-    String(password).trim(),
-    user.password_hash
-  ));
-  if (!passwordOk) {
-    throw new ApiError(
-      401,
-      "password_wrong",
-      "Password is wrong. Your account was not deleted. \u067E\u0627\u0633 \u0648\u0631\u0688 \u063A\u0644\u0637 \u06C1\u06D2\u06D4 \u0622\u067E \u06A9\u0627 \u0627\u06A9\u0627\u0624\u0646\u0679 \u062D\u0630\u0641 \u0646\u06C1\u06CC\u06BA \u06C1\u0648\u0627\u06D4"
-    );
-  }
-  await deleteAccountData(
-    env,
-    user,
-    { actorLabel: "member", request }
-  );
-  return ok({
-    deleted: true,
-    message: "Your account and your personal data have been deleted. \u0622\u067E \u06A9\u0627 \u0627\u06A9\u0627\u0624\u0646\u0679 \u0627\u0648\u0631 \u0622\u067E \u06A9\u06CC \u0630\u0627\u062A\u06CC \u0645\u0639\u0644\u0648\u0645\u0627\u062A \u062D\u0630\u0641 \u06A9\u0631 \u062F\u06CC \u06AF\u0626\u06CC \u06C1\u06CC\u06BA\u06D4"
-  });
-}
-async function adminDeleteUser(request, env, userId) {
-  const admin = await requirePermission(request, env, "deleteUsers");
-  const body = await readBody(request).catch(() => ({}));
-  const confirm = cleanString(pick(body, "confirm"), 20).toUpperCase();
-  if (confirm !== "DELETE") {
-    throw new ApiError(
-      400,
-      "confirm_required",
-      "Confirm the deletion first. It cannot be undone."
-    );
-  }
-  const user = await getUserById(env, userId);
-  if (!user) throw new ApiError(404, "user_not_found", "User not found.");
-  await ensureAdminsTable(env);
-  const linked = await first(
-    env,
-    `SELECT role FROM admins
-      WHERE linked_user_id = ? AND status = 'active'`,
-    userId
-  ).catch(() => null);
-  if (linked && linked.role === "owner") {
-    throw new ApiError(
-      403,
-      "owner_protected",
-      "This is the owner's member account. It cannot be deleted from BCW Admin."
-    );
-  }
-  if (linked && admin.role !== "owner") {
-    throw new ApiError(
-      403,
-      "owner_only",
-      "This account belongs to the admin team. Only the owner can delete it."
-    );
-  }
-  const name = user.name || "Member";
-  await deleteAccountData(
-    env,
-    user,
-    { actorLabel: admin.email, request }
-  );
-  await alertOwnerOfAdminAction(
-    env,
-    admin,
-    `deleted member account ${name}`
-  );
-  return ok({
-    deleted: true,
-    message: `${name}'s account and personal data have been deleted. This cannot be undone.`
-  });
-}
-var EMAIL_CHANGE_CODE_HOURS, EMAIL_CHANGE_APPROVAL_DAYS, EMAIL_CHANGE_MAX_ATTEMPTS, EMAIL_CHANGE_RESEND_COOLDOWN_SECONDS, tableReady;
-var init_accounts = __esm({
-  "src/accounts.js"() {
-    init_util();
-    init_db();
-    init_admin();
-    init_email();
-    init_push();
-    EMAIL_CHANGE_CODE_HOURS = 24;
-    EMAIL_CHANGE_APPROVAL_DAYS = 7;
-    EMAIL_CHANGE_MAX_ATTEMPTS = 5;
-    EMAIL_CHANGE_RESEND_COOLDOWN_SECONDS = 60;
-    tableReady = false;
-  }
-});
-
 // src/development.js
 var development_exports = {};
 __export(development_exports, {
@@ -19937,7 +22413,7 @@ __export(development_exports, {
   submitPackage: () => submitPackage
 });
 async function ensureDevelopmentTables(env) {
-  if (tablesReady2) return;
+  if (tablesReady3) return;
   await run(env, `CREATE TABLE IF NOT EXISTS dev_submissions (
     id TEXT PRIMARY KEY,
     admin_id TEXT NOT NULL,
@@ -19971,7 +22447,7 @@ async function ensureDevelopmentTables(env) {
   )`);
   await run(env, "CREATE INDEX IF NOT EXISTS idx_dev_submissions_admin ON dev_submissions (admin_id, status, created_at)");
   await run(env, "CREATE INDEX IF NOT EXISTS idx_dev_files_submission ON dev_submission_files (submission_id)");
-  tablesReady2 = true;
+  tablesReady3 = true;
 }
 function extOf(name) {
   const dot = String(name || "").lastIndexOf(".");
@@ -20973,7 +23449,7 @@ async function developmentDelete(request, env, id) {
     message: "Submission and its files are deleted."
   });
 }
-var DEV_RIGHT, DEV_MAX_FILES, DEV_MAX_FILE_BYTES, DEV_MAX_TOTAL_BYTES, DEV_MAX_PENDING, DEV_DAILY_SUBMISSIONS, ALLOWED_EXT, EXECUTABLE_EXT, TEXT_EXT, tablesReady2, SCAN_RULES, RISK_ORDER;
+var DEV_RIGHT, DEV_MAX_FILES, DEV_MAX_FILE_BYTES, DEV_MAX_TOTAL_BYTES, DEV_MAX_PENDING, DEV_DAILY_SUBMISSIONS, ALLOWED_EXT, EXECUTABLE_EXT, TEXT_EXT, tablesReady3, SCAN_RULES, RISK_ORDER;
 var init_development = __esm({
   "src/development.js"() {
     init_util();
@@ -20989,7 +23465,7 @@ var init_development = __esm({
     ALLOWED_EXT = new Set("java kt kts xml gradle properties pro json js mjs cjs ts tsx jsx html htm css scss py rb php go rs c h cpp hpp cs swift m mm sh bash zsh bat cmd ps1 sql md txt csv yml yaml toml ini cfg zip tar gz tgz 7z rar apk aab jar dex class exe dll so dylib bin pdf png jpg jpeg webp gif svg".split(" "));
     EXECUTABLE_EXT = new Set("apk aab jar dex class exe dll so dylib bin sh bash zsh bat cmd ps1".split(" "));
     TEXT_EXT = new Set("java kt kts xml gradle properties pro json js mjs cjs ts tsx jsx html htm css scss py rb php go rs c h cpp hpp cs swift m mm sh bash zsh bat cmd ps1 sql md txt csv yml yaml toml ini cfg svg".split(" "));
-    tablesReady2 = false;
+    tablesReady3 = false;
     SCAN_RULES = [
       // [category, severity, label, regex]
       [
@@ -21136,78 +23612,6 @@ var init_development = __esm({
 });
 
 // src/admin.js
-var admin_exports = {};
-__export(admin_exports, {
-  DEFAULT_PERMISSIONS: () => DEFAULT_PERMISSIONS,
-  HIDDEN_CONTACT: () => HIDDEN_CONTACT,
-  MEMBER_CATEGORY_GROUPS: () => MEMBER_CATEGORY_GROUPS,
-  PERMISSION_KEYS: () => PERMISSION_KEYS,
-  adminActivityLog: () => adminActivityLog,
-  adminAddAdmin: () => adminAddAdmin,
-  adminApprove: () => adminApprove,
-  adminBlock: () => adminBlock,
-  adminChangePassword: () => adminChangePassword,
-  adminClearActivityLog: () => adminClearActivityLog,
-  adminDisableAdmin: () => adminDisableAdmin,
-  adminDisplayName: () => adminDisplayName,
-  adminEmailDiagnostics: () => adminEmailDiagnostics,
-  adminEnableAdmin: () => adminEnableAdmin,
-  adminGetEmailSettings: () => adminGetEmailSettings,
-  adminGetSettings: () => adminGetSettings,
-  adminGetUpdateStage: () => adminGetUpdateStage,
-  adminIdentityCandidates: () => adminIdentityCandidates,
-  adminLinkIdentity: () => adminLinkIdentity,
-  adminListAdmins: () => adminListAdmins,
-  adminListTesters: () => adminListTesters,
-  adminLogin: () => adminLogin,
-  adminMarkEmailVerified: () => adminMarkEmailVerified,
-  adminMe: () => adminMe,
-  adminMemberCategories: () => adminMemberCategories,
-  adminRecover: () => adminRecover,
-  adminRemoveAdmin: () => adminRemoveAdmin,
-  adminResetAdminPassword: () => adminResetAdminPassword,
-  adminRoleForUser: () => adminRoleForUser,
-  adminSaveEmailSettings: () => adminSaveEmailSettings,
-  adminSetAdminPermissions: () => adminSetAdminPermissions,
-  adminSetAdminRole: () => adminSetAdminRole,
-  adminSetAdminStatus: () => adminSetAdminStatus,
-  adminSetAdminTag: () => adminSetAdminTag,
-  adminSetAppVersion: () => adminSetAppVersion,
-  adminSetApprovalBlock: () => adminSetApprovalBlock,
-  adminSetRecoveryKey: () => adminSetRecoveryKey,
-  adminSetSettings: () => adminSetSettings,
-  adminSetTester: () => adminSetTester,
-  adminSetUpdateStage: () => adminSetUpdateStage,
-  adminSetup: () => adminSetup,
-  adminSetupStatus: () => adminSetupStatus,
-  adminStats: () => adminStats,
-  adminTagForUser: () => adminTagForUser,
-  adminTestEmail: () => adminTestEmail,
-  adminUnblock: () => adminUnblock,
-  adminUnlinkIdentity: () => adminUnlinkIdentity,
-  adminUserDetail: () => adminUserDetail,
-  adminUsers: () => adminUsers,
-  adminVisits: () => adminVisits,
-  alertOwnerOfAdminAction: () => alertOwnerOfAdminAction,
-  buildMemberCategories: () => buildMemberCategories,
-  effectiveExtraControlRights: () => effectiveExtraControlRights,
-  effectivePermissions: () => effectivePermissions,
-  ensureAdminsTable: () => ensureAdminsTable,
-  hasExtraControlRight: () => hasExtraControlRight,
-  hasPermission: () => hasPermission,
-  isUpdateTester: () => isUpdateTester,
-  maskContact: () => maskContact,
-  maskUserContact: () => maskUserContact,
-  memberCategoryValue: () => memberCategoryValue,
-  publicAdmin: () => publicAdmin,
-  recognizedAdminForUser: () => recognizedAdminForUser,
-  requireAdmin: () => requireAdmin,
-  requireOwner: () => requireOwner,
-  requirePermission: () => requirePermission,
-  sanitizeExtraControlRights: () => sanitizeExtraControlRights,
-  sanitizePermissions: () => sanitizePermissions,
-  tagLabelForRole: () => tagLabelForRole
-});
 function adminEmail(env) {
   return normalizeEmail(env.ADMIN_EMAIL || "");
 }
@@ -21325,7 +23729,8 @@ function sanitizePermissions(input, actor, current) {
       "memberSurvey",
       "chatDeleteAll",
       "pollDelete",
-      "chatBroadcast"
+      "chatBroadcast",
+      "personalReports"
     ]) {
       out2[k] = current ? Boolean(effectivePermissions(current)[k]) : false;
     }
@@ -21434,9 +23839,6 @@ async function recognizedAdminForUser(env, user) {
     user.id
   );
   return row || null;
-}
-async function adminTagForUser(env, userId) {
-  return Boolean(await adminRoleForUser(env, userId));
 }
 async function adminRoleForUser(env, userId) {
   await ensureAdminsTable(env);
@@ -23902,7 +26304,12 @@ var init_admin = __esm({
       // to every approved user. Owner only at first; this right
       // defaults OFF for every admin and only the Owner may give
       // or take it. Without it the writing box is not shown.
-      "chatBroadcast"
+      "chatBroadcast",
+      // Personal-message reports (owner order 2026-12-24): view
+      // and handle reports about personal 1-to-1 messages in the
+      // Reports hub. Default OFF for every admin; otherwise Owner
+      // only. Only the Owner may give or take it.
+      "personalReports"
     ];
     DEFAULT_PERMISSIONS = Object.freeze(
       // Owner order 2026-12-21: a new team admin starts with NO
@@ -24651,6 +27058,21 @@ async function requireUser(request, env) {
 }
 async function requireApprovedUser(request, env) {
   const { session, user } = await requireUser(request, env);
+  if (user.status === "blocked" && user.suspended_until && user.suspended_until <= (/* @__PURE__ */ new Date()).toISOString()) {
+    const restore = ["approved", "waiting", "unverified"].includes(user.status_before_block) ? user.status_before_block : "approved";
+    await run(
+      env,
+      `UPDATE users SET status = ?, status_before_block = NULL,
+         blocked_at = NULL, suspended_until = NULL,
+         updated_at = ? WHERE id = ?`,
+      restore,
+      (/* @__PURE__ */ new Date()).toISOString(),
+      user.id
+    ).catch(() => {
+    });
+    user.status = restore;
+    user.suspended_until = null;
+  }
   if (user.status === "blocked") {
     throw new ApiError(403, "blocked", "This account is blocked. \u06CC\u06C1 \u0627\u06A9\u0627\u0624\u0646\u0679 \u0628\u0644\u0627\u06A9 \u06C1\u06D2\u06D4", { status: user.status });
   }
@@ -25560,7 +27982,6 @@ async function myNameChange(request, env) {
 }
 async function requestNameChange(request, env, ctx) {
   const { user } = await requireApprovedUser(request, env);
-  await assertFeatureOn(env, "name-change", "Name change", user.id);
   const recognizedAdmin = await recognizedAdminForUser(env, user);
   if (!recognizedAdmin) {
     await assertExtraControlOpen(env, "profileChangeRequestsOpen");
@@ -25639,6 +28060,7 @@ function adminRejectNameChange(request, env, id, ctx) {
 
 // src/index.js
 init_profile();
+init_personal();
 init_community();
 init_voiceroom();
 init_cricket();
@@ -26603,9 +29025,9 @@ var TOOL_MAX_TOTAL_BYTES = 5 * 1024 * 1024;
 var CODE_MINUTES = 5;
 var SESSION_MINUTES = 120;
 var TEXT_EXT2 = new Set("java kt kts xml gradle properties pro json js mjs cjs ts tsx jsx html htm css scss py rb php go rs c h cpp hpp cs swift m mm sql md txt csv yml yaml toml ini cfg svg".split(" "));
-var tablesReady3 = false;
+var tablesReady4 = false;
 async function ensureDevToolTables(env) {
-  if (tablesReady3) return;
+  if (tablesReady4) return;
   await run(env, `CREATE TABLE IF NOT EXISTS dev_tool_sessions (
     id TEXT PRIMARY KEY,
     admin_id TEXT NOT NULL,
@@ -26637,7 +29059,7 @@ async function ensureDevToolTables(env) {
   )`);
   await run(env, "CREATE INDEX IF NOT EXISTS idx_dev_projects_admin ON dev_projects (admin_id, updated_at)");
   await run(env, "CREATE INDEX IF NOT EXISTS idx_dev_pfiles_project ON dev_project_files (project_id)");
-  tablesReady3 = true;
+  tablesReady4 = true;
 }
 function extOf2(name) {
   const dot = String(name || "").lastIndexOf(".");
@@ -27884,6 +30306,32 @@ var routes = [
   ["GET", /^\/api\/chat\/admin-thread\/messages\/([^/]+)\/attachment$/, (req, env, url, m) => adminThreadAttachDownload(req, env, decodeURIComponent(m[1]))],
   ["GET", /^\/api\/chat\/admin-thread\/messages\/([^/]+)\/audio$/, (req, env, url, m) => adminThreadVoiceAudio(req, env, decodeURIComponent(m[1]))],
   ["GET", /^\/api\/chat\/summary$/, chatSummary],
+  // Personal 1-to-1 messages (friend request mandatory).
+  ["GET", /^\/api\/personal\/inbox$/, personalInbox],
+  ["GET", /^\/api\/personal\/friends$/, personalFriends],
+  ["GET", /^\/api\/personal\/search$/, (req, env, url) => personalSearch(req, env, url)],
+  ["GET", /^\/api\/personal\/settings$/, personalSettings],
+  ["POST", /^\/api\/personal\/settings$/, personalSettings],
+  ["GET", /^\/api\/personal\/relationship\/([^/]+)$/, (req, env, url, m) => personalRelationship(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/personal\/friends\/([^/]+)\/request$/, (req, env, url, m, ctx) => personalSendRequest(req, env, decodeURIComponent(m[1]), ctx)],
+  ["POST", /^\/api\/personal\/friends\/([^/]+)\/accept$/, (req, env, url, m, ctx) => personalAcceptRequest(req, env, decodeURIComponent(m[1]), ctx)],
+  ["POST", /^\/api\/personal\/friends\/([^/]+)\/decline$/, (req, env, url, m) => personalDeclineRequest(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/personal\/friends\/([^/]+)\/cancel$/, (req, env, url, m) => personalCancelRequest(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/personal\/friends\/([^/]+)\/unfriend$/, (req, env, url, m) => personalUnfriend(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/personal\/block\/([^/]+)$/, (req, env, url, m) => personalBlock(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/personal\/unblock\/([^/]+)$/, (req, env, url, m) => personalUnblock(req, env, decodeURIComponent(m[1]))],
+  ["GET", /^\/api\/personal\/conversations\/([^/]+)$/, (req, env, url, m) => personalMessages(req, env, decodeURIComponent(m[1]), url)],
+  ["POST", /^\/api\/personal\/conversations\/([^/]+)\/seen$/, (req, env, url, m) => personalSeen(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/personal\/conversations\/([^/]+)\/messages$/, (req, env, url, m, ctx) => personalSendText(req, env, decodeURIComponent(m[1]), ctx)],
+  ["POST", /^\/api\/personal\/conversations\/([^/]+)\/voice$/, (req, env, url, m, ctx) => personalSendVoice(req, env, decodeURIComponent(m[1]), ctx)],
+  ["POST", /^\/api\/personal\/conversations\/([^/]+)\/attach$/, (req, env, url, m, ctx) => personalSendAttach(req, env, decodeURIComponent(m[1]), ctx)],
+  ["POST", /^\/api\/personal\/conversations\/([^/]+)\/clear-for-me$/, (req, env, url, m) => personalClearForMe(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/personal\/conversations\/([^/]+)\/mute$/, (req, env, url, m) => personalMute(req, env, decodeURIComponent(m[1]))],
+  ["GET", /^\/api\/personal\/messages\/([^/]+)\/audio$/, (req, env, url, m) => personalVoiceAudio(req, env, decodeURIComponent(m[1]))],
+  ["GET", /^\/api\/personal\/messages\/([^/]+)\/attachment$/, (req, env, url, m) => personalAttachDownload(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/personal\/messages\/([^/]+)\/delete-for-me$/, (req, env, url, m) => personalDeleteForMe(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/personal\/messages\/([^/]+)\/delete-for-everyone$/, (req, env, url, m, ctx) => personalDeleteForEveryone(req, env, decodeURIComponent(m[1]), ctx)],
+  ["POST", /^\/api\/personal\/messages\/([^/]+)\/report$/, (req, env, url, m, ctx) => personalReport(req, env, decodeURIComponent(m[1]), ctx)],
   ["POST", /^\/api\/chat\/public\/([^/]+)\/receipt$/, (req, env, url, m) => publicChatReceipt(req, env, decodeURIComponent(m[1]))],
   ["GET", /^\/api\/chat\/public\/([^/]+)\/info$/, (req, env, url, m) => publicChatMessageInfo(req, env, decodeURIComponent(m[1]))],
   // Presence + push (notifications.js / push.js / presence.js).
@@ -27925,7 +30373,10 @@ var routes = [
   ["POST", /^\/api\/admin\/name-changes\/([^/]+)\/reject$/, (req, env, url, m, ctx) => adminRejectNameChange(req, env, decodeURIComponent(m[1]), ctx)],
   ["GET", /^\/api\/admin\/chat\/threads$/, adminChatThreads],
   ["GET", /^\/api\/admin\/reports$/, adminReports],
-  ["POST", /^\/api\/admin\/reports\/([^/]+)\/([^/]+)\/(seen|resolve)$/, (req, env, url, m, ctx) => adminReportAction(req, env, decodeURIComponent(m[1]), decodeURIComponent(m[2]), m[3], ctx)],
+  ["POST", /^\/api\/admin\/reports\/([^/]+)\/([^/]+)\/(seen|resolve|dismiss|warn|delete-message|mute|suspend|ban)$/, (req, env, url, m, ctx) => adminReportAction(req, env, decodeURIComponent(m[1]), decodeURIComponent(m[2]), m[3], ctx)],
+  ["GET", /^\/api\/admin\/reports\/([^/]+)\/([^/]+)\/media$/, (req, env, url, m) => adminReportMedia(req, env, decodeURIComponent(m[1]), decodeURIComponent(m[2]))],
+  ["POST", /^\/api\/admin\/reports\/clear-resolved$/, (req, env) => adminReportsClearResolved(req, env)],
+  ["POST", /^\/api\/admin\/reports\/([^/]+)\/([^/]+)\/delete$/, (req, env, url, m) => adminReportDelete(req, env, decodeURIComponent(m[1]), decodeURIComponent(m[2]))],
   ["GET", /^\/api\/admin\/chat\/threads\/([^/]+)$/, (req, env, url, m, ctx) => adminChatThread(req, env, url, decodeURIComponent(m[1]), ctx)],
   ["GET", /^\/api\/admin\/chat\/threads\/([^/]+)\/search$/, (req, env, url, m) => adminChatThreadSearch(req, env, url, decodeURIComponent(m[1]))],
   ["POST", /^\/api\/admin\/chat\/threads\/([^/]+)\/reply$/, (req, env, url, m, ctx) => adminChatReply(req, env, decodeURIComponent(m[1]), ctx)],
@@ -27933,20 +30384,20 @@ var routes = [
   ["POST", /^\/api\/admin\/chat\/threads\/([^/]+)\/attach$/, (req, env, url, m, ctx) => adminChatAttachReply(req, env, decodeURIComponent(m[1]), ctx)],
   ["GET", /^\/api\/admin\/chat\/threads\/([^/]+)\/messages\/([^/]+)\/attachment$/, (req, env, url, m) => adminChatAttachDownload(req, env, decodeURIComponent(m[1]), decodeURIComponent(m[2]))],
   ["GET", /^\/api\/admin\/chat\/threads\/([^/]+)\/messages\/([^/]+)\/audio$/, (req, env, url, m) => adminChatVoiceAudio(req, env, decodeURIComponent(m[1]), decodeURIComponent(m[2]))],
-  ["POST", /^\/api\/admin\/chat\/threads\/([^/]+)\/messages\/([^/]+)\/delete$/, (req, env, url, m) => adminChatDeleteThreadMessage(req, env, decodeURIComponent(m[1]), decodeURIComponent(m[2]))],
+  ["POST", /^\/api\/admin\/chat\/threads\/([^/]+)\/messages\/([^/]+)\/delete$/, (req, env, url, m, ctx) => adminChatDeleteThreadMessage(req, env, decodeURIComponent(m[1]), decodeURIComponent(m[2]), ctx)],
   ["GET", /^\/api\/admin\/chat\/public$/, (req, env, url) => adminPublicChatList(req, env, url)],
   ["GET", /^\/api\/admin\/chat\/public\/messages\/([^/]+)\/audio$/, (req, env, url, m) => adminPublicChatVoiceAudio(req, env, decodeURIComponent(m[1]))],
   ["GET", /^\/api\/admin\/chat\/public\/messages\/([^/]+)\/attachment$/, (req, env, url, m) => adminPublicChatAttachDownload(req, env, decodeURIComponent(m[1]))],
-  ["POST", /^\/api\/admin\/chat\/public\/([^/]+)\/delete$/, (req, env, url, m) => adminDeletePublicMessage(req, env, decodeURIComponent(m[1]))],
-  ["POST", /^\/api\/admin\/chat\/public\/clear$/, adminClearPublicChat],
-  ["POST", /^\/api\/admin\/chat\/threads\/([^/]+)\/clear$/, (req, env, url, m) => adminClearThread(req, env, decodeURIComponent(m[1]))],
-  ["POST", /^\/api\/admin\/chat\/threads-clear-all$/, adminClearAllThreads],
+  ["POST", /^\/api\/admin\/chat\/public\/([^/]+)\/delete$/, (req, env, url, m, ctx) => adminDeletePublicMessage(req, env, decodeURIComponent(m[1]), ctx)],
+  ["POST", /^\/api\/admin\/chat\/public\/clear$/, (req, env, url, m, ctx) => adminClearPublicChat(req, env, ctx)],
+  ["POST", /^\/api\/admin\/chat\/threads\/([^/]+)\/clear$/, (req, env, url, m, ctx) => adminClearThread(req, env, decodeURIComponent(m[1]), ctx)],
+  ["POST", /^\/api\/admin\/chat\/threads-clear-all$/, (req, env, url, m, ctx) => adminClearAllThreads(req, env, ctx)],
   ["GET", /^\/api\/admin\/chat\/feed$/, adminChatFeed],
   ["POST", /^\/api\/admin\/chat\/feed\/send$/, (req, env, url, m, ctx) => adminChatBroadcast(req, env, ctx)],
   ["POST", /^\/api\/admin\/chat\/feed\/voice$/, (req, env, url, m, ctx) => adminChatBroadcastVoice(req, env, ctx)],
   ["POST", /^\/api\/admin\/chat\/feed\/attach$/, (req, env, url, m, ctx) => adminChatBroadcastAttach(req, env, ctx)],
-  ["POST", /^\/api\/admin\/chat\/public\/clear-for-users$/, adminClearPublicChatForUsers],
-  ["POST", /^\/api\/admin\/chat\/threads-delete-all$/, adminDeleteAllThreads],
+  ["POST", /^\/api\/admin\/chat\/public\/clear-for-users$/, (req, env, url, m, ctx) => adminClearPublicChatForUsers(req, env, ctx)],
+  ["POST", /^\/api\/admin\/chat\/threads-delete-all$/, (req, env, url, m, ctx) => adminDeleteAllThreads(req, env, ctx)],
   ["POST", /^\/api\/admin\/chat\/public\/send$/, (req, env, url, m, ctx) => adminPublicChatSend(req, env, ctx)],
   ["GET", /^\/api\/admin\/chat\/public\/search$/, adminPublicChatSearch],
   ["POST", /^\/api\/admin\/chat\/public\/attach$/, (req, env, url, m, ctx) => adminPublicChatAttachSend(req, env, ctx)],
@@ -28115,38 +30566,171 @@ var index_default = {
         const match = path.match(pattern);
         if (match) {
           const clientMsgId = request.method === "POST" ? String(request.headers.get("x-bcw-client-msg-id") || "") : "";
+          let dedupeKey = "";
+          let dedupeClaimed = false;
           if (clientMsgId) {
             try {
+              const auth = String(
+                request.headers.get("authorization") || ""
+              );
+              const digest = await crypto.subtle.digest(
+                "SHA-256",
+                new TextEncoder().encode(
+                  `${auth}
+${path}
+${clientMsgId}`
+                )
+              );
+              dedupeKey = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
               await run(env, `CREATE TABLE IF NOT EXISTS
                 client_msg_dedupe (id TEXT PRIMARY KEY,
                 status INTEGER, body TEXT,
                 created_at TEXT DEFAULT (datetime('now')))`);
-              const seen = await first(
+              const legacy = await first(
                 env,
                 "SELECT status, body FROM client_msg_dedupe WHERE id = ?",
                 clientMsgId
               );
-              if (seen && seen.body) {
-                return withCors(new Response(seen.body, {
-                  status: seen.status || 200,
-                  headers: { "content-type": "application/json" }
+              if (legacy && legacy.body) {
+                return withCors(new Response(legacy.body, {
+                  status: legacy.status || 200,
+                  headers: {
+                    "content-type": "application/json"
+                  }
                 }), request, env);
+              }
+              await run(
+                env,
+                `DELETE FROM client_msg_dedupe WHERE id = ?
+                 AND body = ''
+                 AND created_at < datetime('now', '-10 minutes')`,
+                dedupeKey
+              );
+              const claim = await run(
+                env,
+                `INSERT OR IGNORE INTO client_msg_dedupe
+                 (id, status, body) VALUES (?, 0, '')`,
+                dedupeKey
+              );
+              dedupeClaimed = Number(claim?.meta?.changes || 0) === 1;
+              if (!dedupeClaimed) {
+                for (let i = 0; i < 40; i++) {
+                  const seen = await first(
+                    env,
+                    "SELECT status, body FROM client_msg_dedupe WHERE id = ?",
+                    dedupeKey
+                  );
+                  if (!seen) break;
+                  if (seen.body) {
+                    return withCors(new Response(seen.body, {
+                      status: seen.status || 200,
+                      headers: {
+                        "content-type": "application/json"
+                      }
+                    }), request, env);
+                  }
+                  await new Promise((r) => setTimeout(r, 250));
+                }
+                const still = await first(
+                  env,
+                  "SELECT body FROM client_msg_dedupe WHERE id = ?",
+                  dedupeKey
+                );
+                if (still && !still.body) {
+                  return withCors(
+                    new Response(JSON.stringify({
+                      ok: false,
+                      error: {
+                        code: "send_in_progress",
+                        message: "This message is already sending. Please wait a moment."
+                      }
+                    }), {
+                      status: 429,
+                      headers: {
+                        "content-type": "application/json"
+                      }
+                    }),
+                    request,
+                    env
+                  );
+                }
+                if (still && still.body) {
+                  const seen = await first(
+                    env,
+                    "SELECT status, body FROM client_msg_dedupe WHERE id = ?",
+                    dedupeKey
+                  );
+                  return withCors(new Response(seen.body, {
+                    status: seen.status || 200,
+                    headers: {
+                      "content-type": "application/json"
+                    }
+                  }), request, env);
+                }
+                const reclaim = await run(
+                  env,
+                  `INSERT OR IGNORE INTO client_msg_dedupe
+                   (id, status, body) VALUES (?, 0, '')`,
+                  dedupeKey
+                );
+                dedupeClaimed = Number(reclaim?.meta?.changes || 0) === 1;
+                if (!dedupeClaimed) {
+                  return withCors(
+                    new Response(JSON.stringify({
+                      ok: false,
+                      error: {
+                        code: "send_in_progress",
+                        message: "This message is already sending. Please wait a moment."
+                      }
+                    }), {
+                      status: 429,
+                      headers: {
+                        "content-type": "application/json"
+                      }
+                    }),
+                    request,
+                    env
+                  );
+                }
               }
             } catch {
             }
           }
-          const response = await handler(request, env, url, match, ctx);
-          if (clientMsgId && response.status < 300) {
+          let response;
+          try {
+            response = await handler(request, env, url, match, ctx);
+          } catch (err) {
+            if (dedupeClaimed && dedupeKey) {
+              try {
+                await run(
+                  env,
+                  "DELETE FROM client_msg_dedupe WHERE id = ? AND body = ''",
+                  dedupeKey
+                );
+              } catch {
+              }
+            }
+            throw err;
+          }
+          if (dedupeClaimed && dedupeKey) {
             try {
-              const text = await response.clone().text();
-              await run(
-                env,
-                `INSERT OR REPLACE INTO client_msg_dedupe
-                 (id, status, body) VALUES (?, ?, ?)`,
-                clientMsgId,
-                response.status,
-                text
-              );
+              if (response.status < 300) {
+                const text = await response.clone().text();
+                await run(
+                  env,
+                  `UPDATE client_msg_dedupe
+                   SET status = ?, body = ? WHERE id = ?`,
+                  response.status,
+                  text,
+                  dedupeKey
+                );
+              } else {
+                await run(
+                  env,
+                  "DELETE FROM client_msg_dedupe WHERE id = ? AND body = ''",
+                  dedupeKey
+                );
+              }
             } catch {
             }
           }
