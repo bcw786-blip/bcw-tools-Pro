@@ -422,6 +422,7 @@ public interface ChatPushHandler {
     public static void unregister(final Context ctx,
                                   final String authToken) {
         if (ctx == null) return;
+        FriendPresence.clear();
         final String pushToken = ApiClient.pref(ctx, PREF_TOKEN);
         ApiClient.prefs(ctx).edit()
             .putBoolean(PREF_ACTIVE, false).apply();
@@ -534,6 +535,16 @@ public interface ChatPushHandler {
                 messageId, first(data, "conversationId"), clearAll);
             // An open chat screen refreshes itself too.
             applyChatPush(data);
+            return;
+        }
+        if ("friend_presence".equals(type)) {
+            // Silent: spoken by the member's own screen reader
+            // while the app is in front, dropped otherwise.
+            // Never a shade notification (owner 2026-12-24).
+            FriendPresence.onPush(ctx,
+                first(data, "senderId", "conversationId"),
+                sender, "online".equals(
+                    first(data, "presenceState")));
             return;
         }
         if (wasDeleted(ctx, messageId)) return;

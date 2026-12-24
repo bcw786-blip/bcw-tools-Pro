@@ -1,5 +1,6 @@
 package __PACKAGE__;
 
+import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -23,10 +24,13 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
 import android.telecom.Call;
 import android.telecom.CallAudioState;
 import android.telecom.InCallService;
 import android.telecom.PhoneAccountHandle;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityManager;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.RandomAccessFile;
@@ -53,6 +57,17 @@ public class BcwCallService extends InCallService {
     private AudioManager audioManager;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private Runnable announceRunnable;
+    private Runnable announceFinishRunnable;
+    private Call announceCall;
+    private String announceText;
+    private int announceRepeats;
+    private int announceGapSeconds;
+    private int announceCount;
+    private int announceWaits;
+    private int announceGeneration;
+    private boolean announcerDuckHeld;
+    private String currentUtteranceId;
+    private int currentUtteranceGeneration;
     private boolean quickReplyOpen;
     private CallRecorder recorder;
     private Call ringingFor;
@@ -63,9 +78,13 @@ public class BcwCallService extends InCallService {
         instance = this;
         audioManager = (AudioManager) getSystemService(AUDIO_SERVICE);
         ensureChannel(this);
-        // Warm the announcer voice now, so it can speak with
-        // the first ring instead of after engine start-up.
-        ensureTts();
+        // Warm the direct announcer voice now, so it can speak
+        // with the first ring instead of after engine start-up.
+        // Only with NO screen reader running: with one, the
+        // announcer goes through the screen reader itself and
+        // a direct engine must never also speak (owner heard
+        // Google female over his Eloquence screen reader).
+        if (!screenReaderEnabled()) ensureTts();
     }
     @Override public void onDestroy() {
         stopRinging();
@@ -278,8 +297,14 @@ public class BcwCallService extends InCallService {
             ringPlayer = null;
         }
     }
-    /** Ringtone very low (announcer / TalkBack / quick replies). */
+    /** Ringtone very low (announcer / TalkBack / quick replies).
+     *  While the announcer is speaking its duck is held: an
+     *  unduck from elsewhere (call-screen focus timer, quick
+     *  replies closing) must not raise the ringtone over the
+     *  announcement; the announcer restores it itself the
+     *  moment speech ends. */
     public void duckRing(boolean duck) {
+        if (!duck && announcerDuckHeld) return;
         if (ringPlayer == null) return;
         try {
             float volume = duck ? 0.08f : 1f;
@@ -293,6 +318,26 @@ public class BcwCallService extends InCallService {
     public boolean isQuickReplyOpen() { return quickReplyOpen; }
 
     // ---------- call announcer ----------
+    /**
+     * One voice only (owner phone test 2026-12-24: he heard
+     * Google female AND his Eloquence screen reader together).
+     * Cause: the announcer spoke through a direct TextToSpeech
+     * on TTS_DEFAULT_SYNTH, while the running screen reader
+     * also spoke the incoming screen in its own voice setup.
+     * Fix: with a screen reader running, announce ONLY as an
+     * accessibility announcement, so the running screen
+     * reader speaks it in its own default route (Eloquence /
+     * Easy Voice switching exactly as the member set it) and
+     * no direct engine is even started. Direct default TTS is
+     * the fallback only when no screen reader is running.
+     * Ringtone ducks while the announcement speaks and is
+     * restored immediately when it ends: utterance callback
+     * for direct TTS, best duration estimate for the
+     * accessibility route (Android gives no end callback).
+     * Settled repeats (2-4) and gap (4-5 seconds of ring
+     * between announcements) are unchanged, ducking again
+     * for every repeat.
+     */
     private void startAnnouncer(final Call call) {
         stopAnnouncer();
         if (!BcwPhone.prefBool(this, "announcer", true)) return;
@@ -301,45 +346,173 @@ public class BcwCallService extends InCallService {
         final int slot = slotOf(this, call);
         final boolean announceSim =
             BcwPhone.prefBool(this, "announcer_sim", true);
-        final String text = (announceSim && slot > 0
+        announceCall = call;
+        announceText = (announceSim && slot > 0
                 ? "Incoming call SIM " + slot + ". " : "Incoming call. ")
             + BcwPhone.identity(this, name, number);
-        final int repeats = Math.max(2, Math.min(4,
+        announceRepeats = Math.max(2, Math.min(4,
             BcwPhone.prefInt(this, "announcer_repeat", 3)));
-        final int gapSeconds = Math.max(4, Math.min(5,
+        announceGapSeconds = Math.max(4, Math.min(5,
             BcwPhone.prefInt(this, "announcer_gap", 5)));
-        ensureTts();
+        announceCount = 0;
+        announceWaits = 0;
+        if (!screenReaderEnabled()) ensureTts();
+        scheduleAnnouncement(announceGeneration, 150);
+    }
+    private void scheduleAnnouncement(final int generation,
+            long delayMs) {
+        if (announceRunnable != null) {
+            handler.removeCallbacks(announceRunnable);
+        }
         announceRunnable = new Runnable() {
-            int count = 0;
-            public void run() {
-                if (call.getState() != Call.STATE_RINGING
-                        || count >= repeats) {
-                    duckRing(quickReplyOpen);
-                    return;
-                }
-                count++;
-                duckRing(true);
-                if (ttsReady && tts != null) {
-                    tts.speak(text, TextToSpeech.QUEUE_FLUSH, null,
-                        "bcw_call_announcer");
-                }
-                handler.postDelayed(new Runnable() {
-                    public void run() {
-                        if (!quickReplyOpen) duckRing(false);
-                    }
-                }, 3500);
-                handler.postDelayed(this, gapSeconds * 1000L + 3500L);
-            }
+            public void run() { runAnnouncement(generation); }
         };
-        handler.postDelayed(announceRunnable, 150);
+        handler.postDelayed(announceRunnable, delayMs);
+    }
+    private void runAnnouncement(int generation) {
+        if (generation != announceGeneration) return;
+        if (announceCall == null
+                || announceCall.getState() != Call.STATE_RINGING
+                || announceCount >= announceRepeats) {
+            releaseAnnouncerDuck();
+            return;
+        }
+        if (screenReaderEnabled()) {
+            // Screen-reader route only. Stop any direct engine
+            // left from before the screen reader was turned on,
+            // so two voices can never overlap.
+            currentUtteranceId = null;
+            if (tts != null) tts.stop();
+            announceCount++;
+            holdAnnouncerDuck();
+            sendAccessibilityAnnouncement(announceText);
+            long estimate = estimateSpeechMs(announceText)
+                // First repeat may queue behind the incoming
+                // heading the screen reader is already speaking.
+                + (announceCount == 1 ? 700 : 0);
+            scheduleAnnouncementFinish(generation, estimate);
+            return;
+        }
+        // No screen reader: direct default TTS fallback.
+        ensureTts();
+        if (!ttsReady || tts == null) {
+            // Engine still starting: wait briefly without
+            // ducking or using up a repeat, so the first
+            // announcement is not silently lost.
+            if (announceWaits < 8) {
+                announceWaits++;
+                scheduleAnnouncement(generation, 600);
+            } else if (announceCount + 1 < announceRepeats) {
+                announceCount++;
+                announceWaits = 0;
+                scheduleAnnouncement(generation,
+                    announceGapSeconds * 1000L);
+            }
+            return;
+        }
+        announceWaits = 0;
+        announceCount++;
+        holdAnnouncerDuck();
+        currentUtteranceGeneration = generation;
+        currentUtteranceId = "bcw_call_announcer_" + generation
+            + "_" + announceCount;
+        int result = tts.speak(announceText,
+            TextToSpeech.QUEUE_FLUSH, null, currentUtteranceId);
+        if (result == TextToSpeech.ERROR) {
+            finishAnnouncement(generation);
+        } else {
+            // Safety only: the utterance callback normally
+            // restores the ringtone the moment speech ends.
+            scheduleAnnouncementFinish(generation,
+                estimateSpeechMs(announceText) + 4000);
+        }
+    }
+    private void scheduleAnnouncementFinish(final int generation,
+            long delayMs) {
+        if (announceFinishRunnable != null) {
+            handler.removeCallbacks(announceFinishRunnable);
+        }
+        announceFinishRunnable = new Runnable() {
+            public void run() { finishAnnouncement(generation); }
+        };
+        handler.postDelayed(announceFinishRunnable, delayMs);
+    }
+    /** Speech ended: ringtone back up at once, next repeat
+     *  after the settled gap, ducking again then. */
+    private void finishAnnouncement(int generation) {
+        if (generation != announceGeneration) return;
+        if (announceFinishRunnable != null) {
+            handler.removeCallbacks(announceFinishRunnable);
+            announceFinishRunnable = null;
+        }
+        currentUtteranceId = null;
+        releaseAnnouncerDuck();
+        if (announceCall != null
+                && announceCall.getState() == Call.STATE_RINGING
+                && announceCount < announceRepeats) {
+            scheduleAnnouncement(generation,
+                announceGapSeconds * 1000L);
+        }
+    }
+    private void holdAnnouncerDuck() {
+        announcerDuckHeld = true;
+        duckRing(true);
+    }
+    private void releaseAnnouncerDuck() {
+        announcerDuckHeld = false;
+        if (!quickReplyOpen) duckRing(false);
+    }
+    /** Best estimate of spoken length: ordinary words plus
+     *  extra for digits, which are spoken one by one. */
+    private static long estimateSpeechMs(String text) {
+        if (text == null) return 2000;
+        int digits = 0;
+        for (int i = 0; i < text.length(); i++) {
+            if (Character.isDigit(text.charAt(i))) digits++;
+        }
+        long estimate = 600 + text.length() * 45L + digits * 120L;
+        return Math.max(2000, Math.min(6500, estimate));
+    }
+    /** True when a spoken-feedback accessibility service
+     *  (TalkBack, CSR, Jieshuo and the like) is running, or
+     *  touch exploration is on. A magnifier alone does not
+     *  count, so sighted members keep the direct announcer. */
+    private boolean screenReaderEnabled() {
+        try {
+            AccessibilityManager am = (AccessibilityManager)
+                getSystemService(ACCESSIBILITY_SERVICE);
+            if (am == null || !am.isEnabled()) return false;
+            if (am.isTouchExplorationEnabled()) return true;
+            List<AccessibilityServiceInfo> spoken =
+                am.getEnabledAccessibilityServiceList(
+                    AccessibilityServiceInfo.FEEDBACK_SPOKEN);
+            return spoken != null && !spoken.isEmpty();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+    /** Announce through the running screen reader, which
+     *  speaks it in the member's own voice/switching setup.
+     *  Never falls back to direct TTS here: that second voice
+     *  over the screen reader is the fault being fixed. */
+    private void sendAccessibilityAnnouncement(String text) {
+        try {
+            AccessibilityManager am = (AccessibilityManager)
+                getSystemService(ACCESSIBILITY_SERVICE);
+            if (am == null) return;
+            AccessibilityEvent event = AccessibilityEvent.obtain(
+                AccessibilityEvent.TYPE_ANNOUNCEMENT);
+            event.setPackageName(getPackageName());
+            event.setClassName(getClass().getName());
+            event.getText().add(text);
+            am.sendAccessibilityEvent(event);
+        } catch (Exception ignored) {}
     }
     /**
-     * Announcer voice: the user's own default text-to-speech
-     * engine (their screen-reader voice setup, e.g. Eloquence
-     * for English with Google for Urdu through their switching
-     * engine), never forced to Google. Google voices are only
-     * the fallback when no default engine is set (sighted user
-     * with no screen reader/TTS choice).
+     * Direct announcer voice, fallback only with no screen
+     * reader: the user's own default text-to-speech engine,
+     * never forced to Google. Google is only the fallback
+     * when no default engine is set or it fails to start.
      */
     private void ensureTts() {
         if (tts != null) return;
@@ -355,28 +528,79 @@ public class BcwCallService extends InCallService {
                 if (!ttsReady && tts != null) {
                     // Chosen engine failed: fall back to Google.
                     try { tts.shutdown(); } catch (Exception ignored) {}
-                    tts = new TextToSpeech(BcwCallService.this,
+                    tts = makeTts("com.google.android.tts",
                         new TextToSpeech.OnInitListener() {
                         public void onInit(int s2) {
                             ttsReady = s2 == TextToSpeech.SUCCESS;
                         }
-                    }, "com.google.android.tts");
+                    });
                 }
             }
         };
         if (engine != null && !engine.isEmpty()) {
-            tts = new TextToSpeech(this, listener, engine);
+            tts = makeTts(engine, listener);
         } else {
-            tts = new TextToSpeech(this, listener,
-                "com.google.android.tts");
+            tts = makeTts("com.google.android.tts", listener);
         }
     }
+    private TextToSpeech makeTts(String engine,
+            TextToSpeech.OnInitListener listener) {
+        TextToSpeech engineTts =
+            new TextToSpeech(this, listener, engine);
+        // Restore the ringtone the moment the announcement
+        // actually ends (or errors), not on a fixed timer.
+        engineTts.setOnUtteranceProgressListener(
+            new UtteranceProgressListener() {
+            @Override public void onStart(String utteranceId) {
+                if (utteranceId != null
+                        && utteranceId.equals(currentUtteranceId)) {
+                    handler.post(new Runnable() {
+                        public void run() { holdAnnouncerDuck(); }
+                    });
+                }
+            }
+            @Override public void onDone(String utteranceId) {
+                utteranceEnded(utteranceId);
+            }
+            @Override public void onError(String utteranceId) {
+                utteranceEnded(utteranceId);
+            }
+            @Override public void onStop(String utteranceId,
+                    boolean interrupted) {
+                utteranceEnded(utteranceId);
+            }
+            private void utteranceEnded(String utteranceId) {
+                if (utteranceId == null
+                        || !utteranceId.equals(currentUtteranceId)) {
+                    return;
+                }
+                final int generation = currentUtteranceGeneration;
+                handler.post(new Runnable() {
+                    public void run() {
+                        finishAnnouncement(generation);
+                    }
+                });
+            }
+        });
+        return engineTts;
+    }
     private void stopAnnouncer() {
+        // Invalidate every pending repeat/finish/utterance
+        // callback first, so nothing speaks or re-ducks for a
+        // call that has already been answered or ended.
+        announceGeneration++;
         if (announceRunnable != null) {
             handler.removeCallbacks(announceRunnable);
             announceRunnable = null;
         }
+        if (announceFinishRunnable != null) {
+            handler.removeCallbacks(announceFinishRunnable);
+            announceFinishRunnable = null;
+        }
+        currentUtteranceId = null;
+        announceCall = null;
         if (tts != null) tts.stop();
+        releaseAnnouncerDuck();
     }
 
     // ---------- notification (banner / full screen) ----------

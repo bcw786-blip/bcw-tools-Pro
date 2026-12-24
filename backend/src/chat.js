@@ -1662,18 +1662,23 @@ export async function chatSummary(request, env) {
   let personalUnread = 0, personalPending = 0;
   try {
     const { featureAllowedForUser } = await import("./db.js");
+    // Separate controls: unread chats need Personal messages,
+    // waiting friend requests need Friend requests (On for
+    // ordinary members while Personal messages is Off).
     if (await featureAllowedForUser(env, "personal-messages", user.id)) {
       const pu = await first(env,
         `SELECT COUNT(*) AS n FROM personal_messages
           WHERE sender_id != ? AND read_at IS NULL
             AND (pair_low = ? OR pair_high = ?)`,
         user.id, user.id, user.id);
+      personalUnread = Number(pu?.n || 0);
+    }
+    if (await featureAllowedForUser(env, "friend-requests", user.id)) {
       const pp = await first(env,
         `SELECT COUNT(*) AS n FROM personal_friends
           WHERE status = 'pending' AND requester_id != ?
             AND (pair_low = ? OR pair_high = ?)`,
         user.id, user.id, user.id);
-      personalUnread = Number(pu?.n || 0);
       personalPending = Number(pp?.n || 0);
     }
   } catch { /* personal tables not created yet */ }

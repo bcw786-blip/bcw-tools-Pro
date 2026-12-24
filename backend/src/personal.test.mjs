@@ -11,14 +11,34 @@ import assert from "node:assert";
 import worker from "./index.js";
 import { sha256Hex } from "./util.js";
 import {
-  FEATURE_DEFAULTS, FEATURE_KEYS,
+  FEATURE_DEFAULTS, FEATURE_KEYS, FEATURE_TESTER_DEFAULTS,
+  NEW_BUNDLE_FEATURE_KEYS,
 } from "./db.js";
-import { pushDataPayload, versionAtLeast } from "./push.js";
+import {
+  pushDataPayload, versionAtLeast, notifyFriendPresence,
+  FRIEND_PRESENCE_MIN_VERSION,
+} from "./push.js";
+import {
+  setUserPresenceState, ensurePresenceColumns,
+} from "./presence.js";
 import {
   effectivePermissions, sanitizePermissions,
 } from "./admin.js";
 
 assert.equal(FEATURE_DEFAULTS["personal-messages"], "off");
+// Friend requests: own fourth control, ON ordinary from the
+// start, not a new-bundle Off key; testers default On too.
+assert.equal(FEATURE_DEFAULTS["friend-requests"], "on");
+assert.equal(FEATURE_KEYS.includes("friend-requests"), true);
+assert.equal(
+  NEW_BUNDLE_FEATURE_KEYS.includes("friend-requests"), false);
+assert.equal(FEATURE_TESTER_DEFAULTS["friend-requests"], true);
+assert.equal(FRIEND_PRESENCE_MIN_VERSION, "2.11.8");
+const presencePayload = pushDataPayload({
+  kind: "friend_presence", presenceState: "online",
+  senderId: "u1", name: "Ahmad",
+});
+assert.equal(presencePayload.presenceState, "online");
 assert.equal(FEATURE_DEFAULTS["chat-files-personal"], "off");
 assert.equal(FEATURE_DEFAULTS["chat-voice-personal"], "off");
 assert.equal(FEATURE_KEYS.includes("name-change"), false);
@@ -144,15 +164,74 @@ async function call(method, path, { as, body } = {}) {
   return { status: res.status, data };
 }
 
-// Ordinary member: Coming soon everywhere.
+// Ordinary member: Personal messages Coming soon, but
+// Friend requests / My friends open now.
 let r = await call("GET", "/api/personal/inbox", { as: "u3" });
 assert.equal(r.status, 403);
 assert.match(r.data.message || r.data.error?.message || "",
   /coming soon/i);
-// Tester cannot request an ordinary member.
+r = await call("GET", "/api/personal/friends", { as: "u3" });
+assert.equal(r.status, 200);
+assert.equal(r.data.counts.friends, 0);
+// Tester CAN friend-request an ordinary member now.
 r = await call("POST", "/api/personal/friends/u3/request",
   { as: "u1", body: {} });
+assert.equal(r.status, 201);
+assert.equal(r.data.relationship.friendFeatureAllowedOther,
+  true);
+assert.equal(r.data.relationship.featureAllowedOther, false);
+assert.equal(r.data.relationship.canMessage, false);
+// Ordinary member sees the waiting request in chat summary
+// even though Personal messages is Off.
+r = await call("GET", "/api/chat/summary", { as: "u3" });
+assert.equal(r.data.personalPendingRequests, 1);
+assert.equal(r.data.personalUnread, 0);
+// Ordinary accepts: friends, but still no messaging either way.
+r = await call("POST", "/api/personal/friends/u1/accept",
+  { as: "u3", body: {} });
+assert.equal(r.status, 200);
+assert.equal(r.data.relationship.state, "friends");
+assert.equal(r.data.relationship.canMessage, false);
+assert.match(r.data.message, /coming soon/i);
+r = await call("GET", "/api/personal/friends", { as: "u3" });
+assert.equal(r.data.friends.length, 1);
+assert.equal(r.data.friends[0].canMessage, false);
+r = await call("POST", "/api/personal/conversations/u3/messages",
+  { as: "u1", body: { body: "salam" } });
 assert.equal(r.status, 403);
+r = await call("POST", "/api/personal/conversations/u1/messages",
+  { as: "u3", body: { body: "salam" } });
+assert.equal(r.status, 403);
+// Presence transition: first online is a change, heartbeat
+// repeat is not, offline is, repeat offline is not. Silent
+// push reaches accepted friends only (counted here; FCM is
+// not configured in tests so nothing is attempted).
+await ensurePresenceColumns(env);
+sqlite.prepare("UPDATE users SET presence_state='offline', "
+  + "last_seen_at=? WHERE id='u1'")
+  .run(new Date(Date.now() - 3600000).toISOString());
+let pres = await setUserPresenceState(env,
+  { id: "u1", name: "Ahmad Tester" }, "online");
+assert.equal(pres.changed, true);
+pres = await setUserPresenceState(env,
+  { id: "u1", name: "Ahmad Tester" }, "online");
+assert.equal(pres.changed, false);
+let fp = await notifyFriendPresence(env, {
+  sender: { id: "u1", name: "Ahmad Tester" },
+  online: true, visibility: "everyone",
+});
+assert.equal(fp.recipients, 1); // only u3 so far
+fp = await notifyFriendPresence(env, {
+  sender: { id: "u1", name: "Ahmad Tester" },
+  online: true, visibility: "nobody",
+});
+assert.equal(fp.recipients, 0);
+pres = await setUserPresenceState(env,
+  { id: "u1", name: "Ahmad Tester" }, "offline");
+assert.equal(pres.changed, true);
+pres = await setUserPresenceState(env,
+  { id: "u1", name: "Ahmad Tester" }, "offline");
+assert.equal(pres.changed, false);
 // Message before friendship: refused.
 r = await call("POST", "/api/personal/conversations/u2/messages",
   { as: "u1", body: { body: "salam" } });

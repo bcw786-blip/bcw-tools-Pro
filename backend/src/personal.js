@@ -1,11 +1,17 @@
 // Personal 1-to-1 messages (owner order 2026-12-24).
 //
 // Friend request is MANDATORY: only accepted friends can message
-// each other. Feature "personal-messages" starts Off/Coming soon
-// for ordinary members; Owner/Admin-tagged members and owner-made
-// Testers (For-testers toggle) can test it. BOTH sides must have
-// feature access, so a tester can never message an ordinary member
-// into a Coming soon screen.
+// each other. Two separate feature controls (owner order
+// 2026-12-24 night): "friend-requests" (friend requests, My
+// friends, search, block/settings) is ON for ordinary members
+// from the start, so people can make friends now;
+// "personal-messages" (the 1-to-1 chats themselves) starts
+// Off/Coming soon for ordinary members, open for Owner/Admin-
+// tagged members and owner-made Testers (For-testers toggle).
+// BOTH sides must have the relevant feature access, so a tester
+// can never message (or friend-request) an ordinary member into
+// a Coming soon screen. Accepted friends get no Message button
+// and no chat access until Personal messages is On for them.
 //
 // Privacy: email/WhatsApp are never in any response here; member
 // search is by name only. A member may refuse friend requests
@@ -28,6 +34,7 @@ import {
 import {
   all, first, run, rateLimit, logSecurityEvent, getUserById,
   assertFeatureOn, featureAllowedForUser, adminTaggedRole,
+  getFeatureStates,
 } from "./db.js";
 import { requireApprovedUser } from "./auth.js";
 import { presenceOut, ensurePresenceColumns } from "./presence.js";
@@ -48,6 +55,7 @@ import {
 } from "./chat.js";
 
 export const PERSONAL_FEATURE = "personal-messages";
+export const FRIEND_FEATURE = "friend-requests";
 const PAGE = 50;
 const UNAVAILABLE = "This member is not receiving personal "
   + "messages from you. یہ ممبر آپ سے ذاتی پیغامات وصول نہیں "
@@ -129,11 +137,14 @@ async function blockState(env, a, b) {
 export async function relationshipFor(env, meId, otherId) {
   await ensurePersonalTables(env);
   if (String(meId) === String(otherId)) return { state: "self" };
-  const [row, blocks, meAllowed, otherAllowed] = await Promise.all([
+  const [row, blocks, meAllowed, otherAllowed,
+    friendMeAllowed, friendOtherAllowed] = await Promise.all([
     friendRow(env, meId, otherId),
     blockState(env, meId, otherId),
     featureAllowedForUser(env, PERSONAL_FEATURE, meId),
     featureAllowedForUser(env, PERSONAL_FEATURE, otherId),
+    featureAllowedForUser(env, FRIEND_FEATURE, meId),
+    featureAllowedForUser(env, FRIEND_FEATURE, otherId),
   ]);
   let state = "none";
   if (blocks.blockedByMe) state = "blocked_by_me";
@@ -144,8 +155,11 @@ export async function relationshipFor(env, meId, otherId) {
   }
   return {
     state,
+    // featureAllowed* keeps its old meaning: Personal messages.
     featureAllowedMe: meAllowed,
     featureAllowedOther: otherAllowed,
+    friendFeatureAllowedMe: friendMeAllowed,
+    friendFeatureAllowedOther: friendOtherAllowed,
     canMessage: state === "friends" && meAllowed && otherAllowed,
   };
 }
@@ -155,6 +169,16 @@ async function requirePersonal(request, env) {
   await ensurePersonalTables(env);
   await assertFeatureOn(env, PERSONAL_FEATURE,
     "Personal messages", user.id);
+  return user;
+}
+/** Friend-request side only: requests, My friends, search,
+ *  block/unblock and friend settings. Separate control, On
+ *  for ordinary members while Personal messages is Off. */
+async function requireFriends(request, env) {
+  const { user } = await requireApprovedUser(request, env);
+  await ensurePersonalTables(env);
+  await assertFeatureOn(env, FRIEND_FEATURE,
+    "Friend requests", user.id);
   return user;
 }
 async function targetUser(env, userId) {
@@ -168,9 +192,18 @@ async function requireOtherAccess(env, otherId) {
   if (!(await featureAllowedForUser(env, PERSONAL_FEATURE, otherId))) {
     throw new ApiError(403, "personal_coming_soon_for_member",
       "Personal messages are coming soon for this member. "
-      + "They cannot receive friend requests or personal "
-      + "messages yet. اس ممبر کے لیے ذاتی پیغامات جلد آ رہے "
-      + "ہیں، ابھی وہ درخواست یا پیغام وصول نہیں کر سکتا۔");
+      + "They cannot receive personal messages yet. "
+      + "اس ممبر کے لیے ذاتی پیغامات جلد آ رہے ہیں، ابھی وہ "
+      + "پیغام وصول نہیں کر سکتا۔");
+  }
+}
+async function requireOtherFriendAccess(env, otherId) {
+  if (!(await featureAllowedForUser(env, FRIEND_FEATURE, otherId))) {
+    throw new ApiError(403, "friends_coming_soon_for_member",
+      "Friend requests are coming soon for this member. "
+      + "They cannot receive friend requests yet. "
+      + "اس ممبر کے لیے دوست درخواستیں جلد آ رہی ہیں، ابھی وہ "
+      + "درخواست وصول نہیں کر سکتا۔");
   }
 }
 
@@ -203,13 +236,13 @@ export async function personalRelationship(request, env, otherId) {
 }
 
 export async function personalSendRequest(request, env, otherId, ctx) {
-  const user = await requirePersonal(request, env);
+  const user = await requireFriends(request, env);
   const target = await targetUser(env, otherId);
   if (target.id === user.id) {
     throw new ApiError(400, "friend_self",
       "You cannot send a friend request to yourself.");
   }
-  await requireOtherAccess(env, target.id);
+  await requireOtherFriendAccess(env, target.id);
   await rateLimit(env, `personal-friend-req:${user.id}`, 20, 86400);
   const blocks = await blockState(env, user.id, target.id);
   if (blocks.blockedByMe) {
@@ -267,15 +300,19 @@ async function acceptRequest(env, user, target, ctx) {
   await schedulePush(ctx, notifyFriendEvent(env, {
     sender: user, recipientId: target.id, accepted: true,
   }));
-  return ok({ relationship: await relationshipFor(env, user.id, target.id),
+  const rel = await relationshipFor(env, user.id, target.id);
+  return ok({ relationship: rel,
     message: `You and ${target.name} are now friends. `
-      + "You can message each other in Personal messages." });
+      + (rel.canMessage
+        ? "You can message each other in Personal messages."
+        : "Personal messages are coming soon; you will be "
+          + "able to message each other when they open.") });
 }
 
 export async function personalAcceptRequest(request, env, otherId, ctx) {
-  const user = await requirePersonal(request, env);
+  const user = await requireFriends(request, env);
   const target = await targetUser(env, otherId);
-  await requireOtherAccess(env, target.id);
+  await requireOtherFriendAccess(env, target.id);
   const row = await friendRow(env, user.id, target.id);
   if (!row || row.status !== "pending" || row.requester_id !== target.id) {
     throw new ApiError(404, "friend_request_not_found",
@@ -289,7 +326,7 @@ export async function personalAcceptRequest(request, env, otherId, ctx) {
 }
 
 export async function personalDeclineRequest(request, env, otherId) {
-  const user = await requirePersonal(request, env);
+  const user = await requireFriends(request, env);
   const target = await targetUser(env, otherId);
   const [low, high] = pair(user.id, target.id);
   await run(env,
@@ -302,7 +339,7 @@ export async function personalDeclineRequest(request, env, otherId) {
 }
 
 export async function personalCancelRequest(request, env, otherId) {
-  const user = await requirePersonal(request, env);
+  const user = await requireFriends(request, env);
   const target = await targetUser(env, otherId);
   const [low, high] = pair(user.id, target.id);
   await run(env,
@@ -315,7 +352,7 @@ export async function personalCancelRequest(request, env, otherId) {
 }
 
 export async function personalUnfriend(request, env, otherId) {
-  const user = await requirePersonal(request, env);
+  const user = await requireFriends(request, env);
   const target = await targetUser(env, otherId);
   const [low, high] = pair(user.id, target.id);
   await run(env,
@@ -330,7 +367,7 @@ export async function personalUnfriend(request, env, otherId) {
 
 /** My friends: Friends / Sent / Received pending, one response. */
 export async function personalFriends(request, env) {
-  const user = await requirePersonal(request, env);
+  const user = await requireFriends(request, env);
   await ensurePresenceColumns(env);
   const rows = await all(env,
     `SELECT f.status, f.requester_id, f.created_at, f.updated_at,
@@ -344,10 +381,20 @@ export async function personalFriends(request, env) {
        AND f.status IN ('accepted','pending')
      ORDER BY f.updated_at DESC LIMIT 400`,
     user.id, user.id, user.id);
+  // Message access per friend: Personal messages must be
+  // allowed for BOTH sides, so an accepted friend gets no
+  // Message button while it is still Coming soon for either.
+  const states = await getFeatureStates(env);
+  const personalOnForAll = states[PERSONAL_FEATURE] === "on";
+  const meCanMessage = personalOnForAll
+    || await featureAllowedForUser(env, PERSONAL_FEATURE, user.id);
   const friends = [], sent = [], received = [];
   for (const r of rows) {
     const item = { ...memberOut(r), since: r.updated_at,
-      requestedAt: r.created_at };
+      requestedAt: r.created_at,
+      canMessage: r.status === "accepted" && meCanMessage
+        && (personalOnForAll || await featureAllowedForUser(
+          env, PERSONAL_FEATURE, r.user_id)) };
     if (r.status === "accepted") friends.push(item);
     else if (r.requester_id === user.id) sent.push(item);
     else received.push(item);
@@ -360,7 +407,7 @@ export async function personalFriends(request, env) {
 
 /** Search members by name only (never email/WhatsApp). */
 export async function personalSearch(request, env, url) {
-  const user = await requirePersonal(request, env);
+  const user = await requireFriends(request, env);
   await ensurePresenceColumns(env);
   const q = cleanString(url?.searchParams?.get("q") || "", 60);
   if (q.length < 2) {
@@ -385,7 +432,7 @@ export async function personalSearch(request, env, url) {
 // ---------- Block / settings ----------
 
 export async function personalBlock(request, env, otherId) {
-  const user = await requirePersonal(request, env);
+  const user = await requireFriends(request, env);
   const target = await targetUser(env, otherId);
   if (target.id === user.id) {
     throw new ApiError(400, "block_self",
@@ -406,7 +453,7 @@ export async function personalBlock(request, env, otherId) {
 }
 
 export async function personalUnblock(request, env, otherId) {
-  const user = await requirePersonal(request, env);
+  const user = await requireFriends(request, env);
   const target = await targetUser(env, otherId);
   await run(env,
     `DELETE FROM personal_blocks
@@ -417,7 +464,7 @@ export async function personalUnblock(request, env, otherId) {
 }
 
 export async function personalSettings(request, env) {
-  const user = await requirePersonal(request, env);
+  const user = await requireFriends(request, env);
   if (request.method === "POST") {
     const body = await readBody(request, 4096);
     const value = cleanString(pick(body, "friendRequests"), 20);

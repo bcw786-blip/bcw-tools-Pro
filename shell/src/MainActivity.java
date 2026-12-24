@@ -107,6 +107,22 @@ public class MainActivity extends Activity {
     private View restoreAppliedView;
     private static volatile boolean foreground;
     boolean isForeground() { return foreground && !isFinishing(); }
+    // The one activity in front, for silent-push spoken
+    // announcements (friend presence): screen reader only,
+    // never a shade notification.
+    private static volatile MainActivity foregroundActivity;
+    static void announceIfForeground(final String message) {
+        final MainActivity act = foregroundActivity;
+        if (act == null || !act.isForeground()
+                || message == null || message.isEmpty()) return;
+        act.handler.post(new Runnable() {
+            public void run() {
+                if (act.isForeground()) {
+                    act.announceCurrent(message);
+                }
+            }
+        });
+    }
     private ScrollView scrollView;
 
     // ---------- web fallback ----------
@@ -521,6 +537,7 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         foreground = true;
+        foregroundActivity = this;
         // Returning from Settings / a permission dialog: if storage
         // was just allowed, the blocking gate lets boot proceed.
         if (!ApiClient.isAdmin()) StorageGate.onActivityResume(this);
@@ -529,6 +546,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         foreground = false;
+        if (foregroundActivity == this) foregroundActivity = null;
         super.onPause();
     }
     /** Location ask answered: VPN + storage gates already passed

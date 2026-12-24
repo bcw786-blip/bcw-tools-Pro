@@ -622,6 +622,13 @@ export const FEATURE_KEYS = [
   // Voice notes there have their own control too (owner
   // order 2026-12-24): ordinary members start text-only.
   "chat-voice-personal",
+  // Friend requests / My friends (owner order 2026-12-24
+  // night): its OWN fourth control, separate from Personal
+  // messages, and ON for ordinary members from the start so
+  // people can make friends while Personal messages stays
+  // Off / Coming soon. Deliberately NOT in the new bundle
+  // below, whose keys default Off.
+  "friend-requests",
   "community-youtube-channels", "community-whatsapp-channels",
   "join-section", "latest-videos",
   // No separate "name-change" feature (owner order
@@ -758,6 +765,7 @@ export async function getFeatureStatesForClient(env, request) {
 export const FEATURE_TESTER_DEFAULTS = Object.fromEntries(
   FEATURE_KEYS.map((k) => [k, k === "tool:cash-reader"
     || k === "online-members-list"
+    || k === "friend-requests"
     || NEW_BUNDLE_FEATURE_KEYS.includes(k)]));
 export async function getFeatureTesterAccess(env) {
   const saved = await getJsonSetting(env, "feature_tester_access", {});

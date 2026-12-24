@@ -7904,8 +7904,10 @@ public final class AdminScreens {
         return screen;
     }
 
-    /** Cached per-feature tester toggle; Cash Reader defaults
-     *  On for testers, everything else Off (server default). */
+    /** Cached per-feature tester toggle; Cash Reader, the
+     *  online list, Friend requests and the new bundle
+     *  default On for testers, everything else Off (server
+     *  default, until fresh states land). */
     private static boolean testerFeatureOn(MainActivity act,
             String key) {
         String pref = "bcw_admin_tester_feature_"
@@ -7927,7 +7929,10 @@ public final class AdminScreens {
                 return ApiClient.prefBool(act, legacyPref);
             }
         }
-        return "tool:cash-reader".equals(key);
+        return "tool:cash-reader".equals(key)
+            || "online-members-list".equals(key)
+            || FeatureStates.FRIEND_REQUESTS.equals(key)
+            || FeatureStates.isNewBundleKey(key);
     }
 
     private static Ui.Screen featureStatePick(final MainActivity act,

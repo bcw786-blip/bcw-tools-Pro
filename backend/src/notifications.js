@@ -49,7 +49,7 @@ import {
   pushClientConfig,
   pushStatus, registerPushToken, unregisterPushToken,
   getPushPreferences, setPushPreferences, notifyAppUpdate,
-  schedulePush,
+  notifyFriendPresence, schedulePush,
 } from "./push.js";
 
 /**
@@ -273,7 +273,7 @@ export { schedulePush };
 /** App foreground/leaving word (owner order 2026-12-22):
  *  online while the app is in front, offline + last seen the
  *  moment it leaves, quiet heartbeat while silent. */
-export async function userPresenceState(request, env) {
+export async function userPresenceState(request, env, ctx) {
   const { user } = await requireUser(request, env);
   await rateLimit(env, `presence-state:${user.id}`, 180, 3600);
   const body = await readBody(request, 4096);
@@ -283,10 +283,16 @@ export async function userPresenceState(request, env) {
       "Presence state must be online or offline.");
   }
   const result = await setUserPresenceState(env, user, state);
+  if (result.changed) {
+    await schedulePush(ctx, notifyFriendPresence(env, {
+      sender: { id: result.userId, name: result.name },
+      online: result.online, visibility: result.visibility,
+    }));
+  }
   return ok({ presence: result });
 }
 
-export async function adminPresenceState(request, env) {
+export async function adminPresenceState(request, env, ctx) {
   const admin = await requireAdmin(request, env);
   await rateLimit(env, `presence-state-admin:${admin.id}`, 180, 3600);
   const body = await readBody(request, 4096);
@@ -296,5 +302,11 @@ export async function adminPresenceState(request, env) {
       "Presence state must be online or offline.");
   }
   const result = await setAdminPresenceState(env, admin, state);
+  if (result.changed && result.userId) {
+    await schedulePush(ctx, notifyFriendPresence(env, {
+      sender: { id: result.userId, name: result.name },
+      online: result.online, visibility: result.visibility,
+    }));
+  }
   return ok({ presence: result });
 }

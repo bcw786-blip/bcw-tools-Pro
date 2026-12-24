@@ -131,6 +131,35 @@ public final class AppSettings {
                 }
             });
         }
+        if (!ApiClient.isAdmin()) {
+            // Friend presence (owner 2026-12-24 night): spoken
+            // by the member's own screen reader only, never a
+            // shade notification. Default On.
+            final boolean[] friendPresenceOn = {
+                FriendPresence.enabled(act)};
+            final Button[] friendPresenceBtn = new Button[1];
+            friendPresenceBtn[0] = screen.button(
+                friendPresenceLabel(friendPresenceOn[0]),
+                new Ui.Action() {
+                public void run() {
+                    friendPresenceOn[0] = !friendPresenceOn[0];
+                    FriendPresence.setEnabled(act,
+                        friendPresenceOn[0]);
+                    Ui.relabel(friendPresenceBtn[0],
+                        friendPresenceLabel(
+                            friendPresenceOn[0]));
+                    screen.announce(
+                        "Friend online and offline "
+                        + "announcements "
+                        + (friendPresenceOn[0]
+                            ? "on." : "off."));
+                }
+            });
+            screen.hint("When a friend comes online or goes "
+                + "offline while BCW is open, your screen "
+                + "reader speaks it. There is no notification "
+                + "in the notification shade for this.");
+        }
         addPollRows(act, screen, publicChatBtn);
         screen.button("Notification sounds", new Ui.Action() {
             public void run() {
@@ -253,6 +282,12 @@ public final class AppSettings {
                 public void run() { PublicScreens.logout(act); }
             });
         }
+    }
+
+    private static String friendPresenceLabel(boolean on) {
+        return "Friend online and offline announcements, "
+            + (on ? "On" : "Off") + ". Tap to turn "
+            + (on ? "off" : "on");
     }
 
     private static String personalLabel(boolean on) {

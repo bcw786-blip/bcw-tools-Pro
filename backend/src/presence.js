@@ -44,7 +44,7 @@
 // Columns are added additively on first use, same pattern as
 // users.gender, so the live D1 needs no manual migration. They are
 // also in schema.sql for fresh databases.
-import { all, run } from "./db.js";
+import { all, first, run } from "./db.js";
 import { nowIso } from "./util.js";
 
 export const PRESENCE_VISIBILITIES = ["everyone", "admins", "nobody"];
@@ -240,6 +240,15 @@ export async function setUserPresenceState(env, user, state) {
   await ensurePresenceColumns(env);
   const value = state === "online" ? "online" : "offline";
   const iso = nowIso();
+  // Effective state BEFORE this word, heartbeat window and
+  // all: a repeated "online" heartbeat is not a transition,
+  // and "online" after the window expired is one. Friend
+  // presence announcements ride only real transitions.
+  const before = await first(env,
+    `SELECT name, last_seen_at, presence_state,
+       presence_visibility FROM users WHERE id = ?`, user.id);
+  const wasOnline = isOnline(before?.last_seen_at,
+    Date.now(), before?.presence_state ?? null);
   await run(env,
     "UPDATE users SET presence_state = ?, last_seen_at = ? "
     + "WHERE id = ?", value, iso, user.id);
@@ -247,13 +256,26 @@ export async function setUserPresenceState(env, user, state) {
     `UPDATE admins SET presence_state = ?, last_seen_at = ?
       WHERE linked_user_id = ? AND status = 'active'`,
     value, iso, user.id);
-  return { online: value === "online", lastSeenAt: iso };
+  const online = value === "online";
+  return { online, lastSeenAt: iso,
+    changed: wasOnline !== online,
+    userId: user.id, name: before?.name || user.name || "",
+    visibility: normalizePresenceVisibility(
+      before?.presence_visibility) };
 }
 
 export async function setAdminPresenceState(env, admin, state) {
   await ensurePresenceColumns(env);
   const value = state === "online" ? "online" : "offline";
   const iso = nowIso();
+  // Friend announcements follow the linked MEMBER identity
+  // and that member row's visibility choice.
+  const before = admin.linked_user_id ? await first(env,
+    `SELECT name, last_seen_at, presence_state,
+       presence_visibility FROM users WHERE id = ?`,
+    admin.linked_user_id) : null;
+  const wasOnline = before ? isOnline(before.last_seen_at,
+    Date.now(), before.presence_state ?? null) : false;
   await run(env,
     "UPDATE admins SET presence_state = ?, last_seen_at = ? "
     + "WHERE id = ?", value, iso, admin.id);
@@ -262,5 +284,11 @@ export async function setAdminPresenceState(env, admin, state) {
       "UPDATE users SET presence_state = ?, last_seen_at = ? "
       + "WHERE id = ?", value, iso, admin.linked_user_id);
   }
-  return { online: value === "online", lastSeenAt: iso };
+  const online = value === "online";
+  return { online, lastSeenAt: iso,
+    changed: Boolean(before) && wasOnline !== online,
+    userId: admin.linked_user_id || "",
+    name: before?.name || "",
+    visibility: normalizePresenceVisibility(
+      before?.presence_visibility) };
 }

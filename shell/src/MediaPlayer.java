@@ -239,6 +239,8 @@ public final class MediaPlayer {
         float speed = 1.0f;
         MediaSession session;
         AudioFocusRequest focusRequest;
+        AudioManager.OnAudioFocusChangeListener focusListener;
+        boolean focusHeld;
         boolean receiverRegistered;
         // Screen currently showing this playback, if any.
         Ui.Screen screen;
@@ -2190,11 +2192,19 @@ public final class MediaPlayer {
     // ================= audio focus (ducking) =================
 
     private static void requestAudioFocus(final State st) {
+        // One focus request per playback (owner fault
+        // 2026-12-24): creating a NEW request on every Play
+        // made Android send AUDIOFOCUS_LOSS to the previous
+        // request, whose listener then paused the playback
+        // that had just resumed -- so Pause then Play never
+        // played again, audio and video alike.
+        if (st.focusHeld) return;
         try {
             AudioManager am = (AudioManager) st.act.getSystemService(
                 Context.AUDIO_SERVICE);
             if (am == null) return;
-            AudioManager.OnAudioFocusChangeListener listener =
+            if (st.focusListener == null) {
+            st.focusListener =
                 new AudioManager.OnAudioFocusChangeListener() {
                     public void onAudioFocusChange(int change) {
                         if (state != st) return;
@@ -2209,6 +2219,7 @@ public final class MediaPlayer {
                             } catch (Exception ignored) {}
                         } else if (change
                                 == AudioManager.AUDIOFOCUS_GAIN) {
+                            st.focusHeld = true;
                             try {
                                 if (st.vlc != null) {
                                     st.vlc.setVolumePercent(
@@ -2230,11 +2241,15 @@ public final class MediaPlayer {
                             pausePlaying(st);
                         } else if (change
                                 == AudioManager.AUDIOFOCUS_LOSS) {
+                            st.focusHeld = false;
                             st.resumeWhenFocusReturns = false;
                             pausePlaying(st);
                         }
                     }
                 };
+            }
+            AudioManager.OnAudioFocusChangeListener listener =
+                st.focusListener;
             if (Build.VERSION.SDK_INT >= 26) {
                 AudioAttributes attrs = new AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -2242,17 +2257,22 @@ public final class MediaPlayer {
                         ? AudioAttributes.CONTENT_TYPE_MOVIE
                         : AudioAttributes.CONTENT_TYPE_MUSIC)
                     .build();
-                st.focusRequest = new AudioFocusRequest.Builder(
-                        AudioManager.AUDIOFOCUS_GAIN)
-                    .setAudioAttributes(attrs)
-                    .setWillPauseWhenDucked(false)
-                    .setOnAudioFocusChangeListener(listener)
-                    .build();
-                am.requestAudioFocus(st.focusRequest);
+                if (st.focusRequest == null) {
+                    st.focusRequest = new AudioFocusRequest.Builder(
+                            AudioManager.AUDIOFOCUS_GAIN)
+                        .setAudioAttributes(attrs)
+                        .setWillPauseWhenDucked(false)
+                        .setOnAudioFocusChangeListener(listener)
+                        .build();
+                }
+                st.focusHeld = am.requestAudioFocus(
+                        st.focusRequest)
+                    == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
             } else {
-                am.requestAudioFocus(listener,
+                st.focusHeld = am.requestAudioFocus(listener,
                     AudioManager.STREAM_MUSIC,
-                    AudioManager.AUDIOFOCUS_GAIN);
+                    AudioManager.AUDIOFOCUS_GAIN)
+                    == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
             }
         } catch (Exception ignored) {}
     }
@@ -2265,7 +2285,10 @@ public final class MediaPlayer {
             if (Build.VERSION.SDK_INT >= 26
                     && st.focusRequest != null) {
                 am.abandonAudioFocusRequest(st.focusRequest);
+            } else if (st.focusListener != null) {
+                am.abandonAudioFocus(st.focusListener);
             }
+            st.focusHeld = false;
         } catch (Exception ignored) {}
     }
 

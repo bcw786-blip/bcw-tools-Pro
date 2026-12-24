@@ -20,11 +20,16 @@ import org.json.JSONObject;
  * between accepted friends only. A friend request is
  * mandatory; only accepted friends can message. The section
  * sits in Chat beside Public chat and Message Admin team,
- * and My friends sits in My profile. Feature control
+ * and My friends sits in My profile. Two separate feature
+ * controls (owner order 2026-12-24 night): "friend-requests"
+ * (requests, My friends, search, block/settings) is On for
+ * ordinary members so people can make friends now, while
  * "personal-messages" starts Off / Coming soon for ordinary
  * members; Owner/Admin-tagged members and owner-made testers
- * test it. Sending files and voice notes have their own
- * controls (ordinary members start text-only).
+ * test it. An accepted friend gets NO Message button until
+ * Personal messages is On for both sides. Sending files and
+ * voice notes have their own controls (ordinary members
+ * start text-only).
  *
  * Same settled chat behaviour as the other chats: fixed
  * header and edit box, oldest at top, newest just above the
@@ -44,6 +49,18 @@ public final class PersonalMessages {
         String label = ApiClient.s(m, "name")
             + ApiClient.tagSuffix(m) + Presence.suffix(m);
         return label;
+    }
+
+    /** Feed one accepted friend's presence into the spoken
+     *  announcement dedupe (first sight seeds silently). */
+    private static void observeFriendPresence(
+            MainActivity act, JSONObject m) {
+        JSONObject presence = ApiClient.obj(m, "presence");
+        if (presence.length() == 0
+                || !ApiClient.b(presence, "visible")) return;
+        FriendPresence.observeSnapshot(act,
+            ApiClient.s(m, "userId"), ApiClient.s(m, "name"),
+            ApiClient.b(presence, "online"), true);
     }
 
     private static void openProfile(final MainActivity act,
@@ -77,8 +94,12 @@ public final class PersonalMessages {
      * Friend-state buttons on a member profile, right after
      * the name (owner order 2026-12-24): Send friend request,
      * or Request sent with Cancel, or Accept and Decline, or
-     * Message when already friends. Coming soon while the
-     * feature is Off for this member or the other member.
+     * Message when already friends AND Personal messages is
+     * open for both sides. Friend actions follow the
+     * friend-requests control (On for ordinary members);
+     * the Message button follows personal-messages alone, so
+     * accepted friends see no Message button while Personal
+     * messages is still Coming soon (owner 2026-12-24 night).
      */
     public static void addRelationshipButtons(
             final MainActivity act, final Ui.Screen screen,
@@ -93,52 +114,85 @@ public final class PersonalMessages {
             "featureAllowedMe");
         boolean otherAllowed = ApiClient.b(relationship,
             "featureAllowedOther");
-        if (!meAllowed || FeatureStates.isHidden(act,
-                FeatureStates.PERSONAL_MESSAGES)) {
-            if (!FeatureStates.isHidden(act,
-                    FeatureStates.PERSONAL_MESSAGES)) {
-                screen.buttonIn(body,
-                    "Personal messages, coming soon", 0,
-                    new Ui.Action() {
-                    public void run() {
-                        screen.info(FeatureStates
-                            .comingSoonNotice("Personal messages"));
-                    }
-                });
-            }
-            return;
-        }
-        if (!otherAllowed) {
-            screen.buttonIn(body,
-                "Personal messages coming soon for " + name, 0,
-                new Ui.Action() {
-                public void run() {
-                    screen.info("Personal messages are coming "
-                        + "soon for " + name + ". They cannot "
-                        + "receive friend requests yet.");
-                }
-            });
-            return;
-        }
-        final Runnable reload = new Runnable() {
+        boolean friendMeAllowed = relationship.has(
+                "friendFeatureAllowedMe")
+            ? ApiClient.b(relationship, "friendFeatureAllowedMe")
+            : FeatureStates.isOn(act,
+                FeatureStates.FRIEND_REQUESTS);
+        boolean friendOtherAllowed = !relationship.has(
+                "friendFeatureAllowedOther")
+            || ApiClient.b(relationship,
+                "friendFeatureAllowedOther");
+        boolean canMessage = ApiClient.b(relationship,
+            "canMessage");
+        final Runnable reloadProfile = new Runnable() {
             public void run() {
                 act.replaceCurrent(PublicScreens.memberProfile(
                     act, userId, name));
             }
         };
         if ("friends".equals(state)) {
-            screen.buttonIn(body, "Message " + name, 0,
+            if (canMessage) {
+                screen.buttonIn(body, "Message " + name, 0,
+                    new Ui.Action() {
+                    public void run() {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return conversationScreen(act,
+                                    userId, name);
+                            }
+                        });
+                    }
+                });
+            } else if (!FeatureStates.isHidden(act,
+                    FeatureStates.PERSONAL_MESSAGES)) {
+                // Friends already, messaging not open yet:
+                // plain Coming soon, never a Message button.
+                screen.buttonIn(body, meAllowed
+                        ? "Personal messages coming soon for "
+                            + name
+                        : "Personal messages, coming soon", 0,
+                    new Ui.Action() {
+                    public void run() {
+                        screen.info(meAllowed
+                            ? "Personal messages are coming "
+                                + "soon for " + name + "."
+                            : FeatureStates.comingSoonNotice(
+                                "Personal messages"));
+                    }
+                });
+            }
+            return;
+        }
+        if (!friendMeAllowed || FeatureStates.isHidden(act,
+                FeatureStates.FRIEND_REQUESTS)) {
+            if (!FeatureStates.isHidden(act,
+                    FeatureStates.FRIEND_REQUESTS)) {
+                screen.buttonIn(body,
+                    "Friend requests, coming soon", 0,
+                    new Ui.Action() {
+                    public void run() {
+                        screen.info(FeatureStates
+                            .comingSoonNotice("Friend requests"));
+                    }
+                });
+            }
+            return;
+        }
+        if (!friendOtherAllowed) {
+            screen.buttonIn(body,
+                "Friend requests coming soon for " + name, 0,
                 new Ui.Action() {
                 public void run() {
-                    act.navShow(new Ui.Factory() {
-                        public Ui.Screen create() {
-                            return conversationScreen(act, userId,
-                                name);
-                        }
-                    });
+                    screen.info("Friend requests are coming "
+                        + "soon for " + name + ". They cannot "
+                        + "receive friend requests yet.");
                 }
             });
-        } else if ("sent".equals(state)) {
+            return;
+        }
+        final Runnable reload = reloadProfile;
+        if ("sent".equals(state)) {
             screen.buttonIn(body,
                 "Friend request sent to " + name
                     + ". Tap to cancel request", 0,
@@ -229,16 +283,28 @@ public final class PersonalMessages {
                 });
             }
         });
-        screen.button("My friends", new Ui.Action() {
-            public void run() {
-                act.navShow(new Ui.Factory() {
-                    public Ui.Screen create() {
-                        return friendsScreen(act);
+        if (!FeatureStates.isHidden(act,
+                FeatureStates.FRIEND_REQUESTS)) {
+            final boolean friendsOff = !FeatureStates.isOn(act,
+                FeatureStates.FRIEND_REQUESTS);
+            screen.button(friendsOff
+                    ? "My friends, coming soon" : "My friends",
+                new Ui.Action() {
+                public void run() {
+                    if (friendsOff) {
+                        screen.info(FeatureStates
+                            .comingSoonNotice("Friend requests"));
+                        return;
                     }
-                });
-            }
-        });
-        screen.button("Personal messages settings",
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return friendsScreen(act);
+                        }
+                    });
+                }
+            });
+        }
+        screen.button("Friend requests settings",
             new Ui.Action() {
             public void run() {
                 act.navShow(new Ui.Factory() {
@@ -299,6 +365,12 @@ public final class PersonalMessages {
                                 ApiClient.s(c, "userId");
                             final String name =
                                 ApiClient.s(c, "name");
+                            if ("friends".equals(ApiClient.s(
+                                    ApiClient.obj(c,
+                                        "relationship"),
+                                    "state"))) {
+                                observeFriendPresence(act, c);
+                            }
                             int unread = ApiClient.i(c, "unread");
                             String label = memberLabel(c);
                             if (unread > 0) {
@@ -584,8 +656,31 @@ public final class PersonalMessages {
 
     public static Ui.Screen friendsScreen(final MainActivity act) {
         final Ui.Screen screen = new Ui.Screen(act, "My friends");
-        screen.hint("Only accepted friends can send personal "
-            + "messages to each other.");
+        screen.hint("Make friends here. Only accepted friends "
+            + "can send personal messages to each other"
+            + (FeatureStates.isOn(act,
+                    FeatureStates.PERSONAL_MESSAGES)
+                ? "."
+                : ", and Personal messages are coming soon."));
+        screen.button("Find a member", new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return searchScreen(act);
+                    }
+                });
+            }
+        });
+        screen.button("Friend requests settings",
+            new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return settingsScreen(act);
+                    }
+                });
+            }
+        });
         final LinearLayout body = new LinearLayout(act);
         body.setOrientation(LinearLayout.VERTICAL);
         screen.add(body);
@@ -698,9 +793,8 @@ public final class PersonalMessages {
                         if (friends.length() == 0) {
                             body.addView(Ui.lineText(act,
                                 "No friends yet. Tap Find a "
-                                + "member in Personal messages, "
-                                + "open a profile and send a "
-                                + "friend request."));
+                                + "member above, open a profile "
+                                + "and send a friend request."));
                         }
                         for (int i = 0; i < friends.length(); i++) {
                             final JSONObject m =
@@ -710,6 +804,7 @@ public final class PersonalMessages {
                                 ApiClient.s(m, "userId");
                             final String name =
                                 ApiClient.s(m, "name");
+                            observeFriendPresence(act, m);
                             screen.buttonIn(body,
                                 memberLabel(m)
                                     + ". Tap to open profile", 0,
@@ -718,18 +813,31 @@ public final class PersonalMessages {
                                     openProfile(act, userId, name);
                                 }
                             });
-                            screen.buttonIn(body,
-                                "Message " + name, 0,
-                                new Ui.Action() {
-                                public void run() {
-                                    act.navShow(new Ui.Factory() {
-                                        public Ui.Screen create() {
-                                            return conversationScreen(
-                                                act, userId, name);
-                                        }
-                                    });
-                                }
-                            });
+                            // No Message button until Personal
+                            // messages is open for both sides.
+                            boolean canMessage = m.has("canMessage")
+                                ? ApiClient.b(m, "canMessage")
+                                : FeatureStates.isOn(act,
+                                    FeatureStates
+                                        .PERSONAL_MESSAGES);
+                            if (canMessage) {
+                                screen.buttonIn(body,
+                                    "Message " + name, 0,
+                                    new Ui.Action() {
+                                    public void run() {
+                                        act.navShow(
+                                            new Ui.Factory() {
+                                            public Ui.Screen
+                                                    create() {
+                                                return
+                                                  conversationScreen(
+                                                    act, userId,
+                                                    name);
+                                            }
+                                        });
+                                    }
+                                });
+                            }
                         }
                     }
                     public void onError(ApiClient.ApiException e) {
@@ -763,7 +871,7 @@ public final class PersonalMessages {
 
     public static Ui.Screen settingsScreen(final MainActivity act) {
         final Ui.Screen screen = new Ui.Screen(act,
-            "Personal messages settings");
+            "Friend requests settings");
         screen.subheading("Who can send me friend requests");
         final Button[] choiceBtns = new Button[2];
         final String[][] choices = {
@@ -797,7 +905,7 @@ public final class PersonalMessages {
             });
         }
         screen.hint("Nobody means no new friend requests. "
-            + "Your existing friends can still message you. "
+            + "Your existing friends stay your friends. "
             + "Blocking a member is stronger: they cannot "
             + "request or message you at all.");
         screen.subheading("Blocked members");

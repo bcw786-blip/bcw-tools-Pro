@@ -60,7 +60,9 @@
 // send promise to schedulePush(ctx, promise): with a Worker ctx it
 // runs in waitUntil after the response; without one (tests, direct
 // handler calls) the caller awaits it, which keeps tests exact.
-import { all, first, run } from "./db.js";
+import {
+  all, first, run, featureAllowedForUser,
+} from "./db.js";
 import { ApiError, cleanString, nowIso } from "./util.js";
 import { ensurePresenceColumns } from "./presence.js";
 
@@ -473,6 +475,7 @@ export function pushDataPayload(input = {}) {
     action: input.action, scope: input.scope,
     broadcastId: input.broadcastId,
     conversationId: input.conversationId,
+    presenceState: input.presenceState,
     clearAll: input.clearAll,
     app: input.app,
   };
@@ -1098,7 +1101,7 @@ export async function notifyFriendEvent(env,
     group: "personal-friends", target: "personal-friends",
     name: sender.name || "Member",
     message: accepted
-      ? `${sender.name || "A member"} accepted your friend request. You can message each other now.`
+      ? `${sender.name || "A member"} accepted your friend request.`
       : `${sender.name || "A member"} sent you a friend request.`,
     title: "Personal messages",
     senderId: sender.id, conversationId: sender.id,
@@ -1117,6 +1120,67 @@ export async function notifyDeletedPersonal(env,
       group: `personal:${conversationId}`,
       target: `personal:${conversationId}`,
     }), { ...DELETION_OPTS, ...opts });
+}
+
+/**
+ * Friend online/offline (owner order 2026-12-24 night): a
+ * SILENT data push to accepted friends only, on a real
+ * presence transition only. It is never a shade
+ * notification: the receiving app speaks it through the
+ * member's own screen reader while the app is in front
+ * (Settings can turn the speaking off) and drops it
+ * otherwise. Sent only to builds that understand it
+ * (public 2.11.8+); an older build would show unknown kinds
+ * in the shade, so it is never sent there. Short TTL +
+ * collapse key: a stale "online" must not arrive late.
+ * The sender's presence visibility rules: admins/nobody
+ * means friends are told nothing. Friend requests feature
+ * must be allowed for sender and each recipient.
+ */
+export const FRIEND_PRESENCE_MIN_VERSION = "2.11.8";
+export async function notifyFriendPresence(env,
+    { sender, online, visibility = "everyone" }, opts = {}) {
+  const skipped = { configured: fcmConfigured(env),
+    attempted: 0, sent: 0, failed: 0, removedInvalid: 0,
+    recipients: 0 };
+  if (!sender?.id || visibility !== "everyone") return skipped;
+  if (!(await featureAllowedForUser(
+      env, "friend-requests", sender.id))) return skipped;
+  let friends;
+  try {
+    friends = await all(env,
+      `SELECT u.id AS user_id FROM personal_friends f
+       JOIN users u ON u.id = CASE WHEN f.pair_low = ?
+         THEN f.pair_high ELSE f.pair_low END
+       WHERE (f.pair_low = ? OR f.pair_high = ?)
+         AND f.status = 'accepted' AND u.status = 'approved'
+       LIMIT 400`, sender.id, sender.id, sender.id);
+  } catch { return skipped; } // friend tables not created yet
+  const recipientIds = [];
+  for (const f of friends) {
+    if (await featureAllowedForUser(
+        env, "friend-requests", f.user_id)) {
+      recipientIds.push(f.user_id);
+    }
+  }
+  if (!recipientIds.length) return skipped;
+  const tokenRows = [];
+  for (const id of recipientIds) {
+    const rows = await userTokensAnyPref(env, id);
+    tokenRows.push(...rows.filter((r) => versionAtLeast(
+      r.app_version, FRIEND_PRESENCE_MIN_VERSION)));
+  }
+  const result = await sendPushToTokens(env, tokenRows, {
+    kind: "friend_presence", group: "friend-presence",
+    target: "personal-friends",
+    name: sender.name || "Member",
+    title: "Friend presence", message: "",
+    senderId: sender.id, conversationId: sender.id,
+    presenceState: online ? "online" : "offline",
+    createdAt: nowIso(), app: "public",
+  }, { ttl: "120s",
+    collapseKey: `friend-presence:${sender.id}`, ...opts });
+  return { ...result, recipients: recipientIds.length };
 }
 
 // Presence columns ride along with push setup in a few places.

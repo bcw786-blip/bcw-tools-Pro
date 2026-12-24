@@ -62,6 +62,14 @@ public final class FeatureStates {
         "chat-files-personal";
     public static final String CHAT_VOICE_PERSONAL =
         "chat-voice-personal";
+    /** Friend requests / My friends (owner order 2026-12-24
+     *  night): its OWN fourth control, separate from Personal
+     *  messages, and ON for ordinary members from the start
+     *  so people can make friends while Personal messages
+     *  stays Off / Coming soon. Not a new-bundle key (those
+     *  default Off); defaultState below leaves it On. */
+    public static final String FRIEND_REQUESTS =
+        "friend-requests";
     /** The old single control, kept only so a phone that has
      *  not fetched the new keys yet falls back to the state
      *  the owner last set for sending files. */
@@ -161,6 +169,8 @@ public final class FeatureStates {
             "App features"},
         {CHAT_VOICE_PERSONAL, "Voice messages in Personal messages",
             "App features"},
+        {FRIEND_REQUESTS, "Friend requests / Friends section",
+            "App features"},
         {BETTER_READING, "Better reading in Document Reader",
             "App features"},
     };
@@ -249,6 +259,7 @@ public final class FeatureStates {
         }
         return "tool:cash-reader".equals(key)
             || "online-members-list".equals(key)
+            || FRIEND_REQUESTS.equals(key)
             || isNewBundleKey(key);
     }
 

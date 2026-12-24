@@ -1612,16 +1612,39 @@ public final class PublicScreens {
         // 150dp (was 168) + smaller top margin in Ui: My
         // profile moves up about one line, logo never cut
         // (fit-centre inside its box).
-        screen.brandLogo(150);
+        // Rechecked 2026-12-24 (owner: empty space above My
+        // profile): the 1024px logo picture itself carries
+        // white padding inside its box (about 15dp above the
+        // artwork and 11dp below it at 150dp), so the layout
+        // margins around it can come down without touching
+        // the logo size, design or colours. Logo top margin
+        // 6dp -> 0 and My profile top margin 12dp -> 6dp
+        // move My profile a further 12dp up; visible gaps
+        // stay balanced (about 15dp tagline-to-artwork, 17dp
+        // artwork-to-button, 6dp white card-to-button in
+        // dark mode), nothing is cut or cramped.
+        final View homeLogo = screen.brandLogo(150);
+        if (homeLogo.getLayoutParams()
+                instanceof android.widget.LinearLayout.LayoutParams) {
+            ((android.widget.LinearLayout.LayoutParams)
+                homeLogo.getLayoutParams()).topMargin = 0;
+        }
         // My profile at the very top of Home, label only
         // (owner 2026-12-18); details are inside.
-        screen.button("My profile", new Ui.Action() {
+        final Button myProfileBtn = screen.button("My profile",
+            new Ui.Action() {
             public void run() {
                 act.navShow(new Ui.Factory() {
                     public Ui.Screen create() { return myProfile(act); }
                 });
             }
         });
+        if (myProfileBtn.getLayoutParams()
+                instanceof android.widget.LinearLayout.LayoutParams) {
+            ((android.widget.LinearLayout.LayoutParams)
+                myProfileBtn.getLayoutParams()).topMargin =
+                Ui.dp(act, 6);
+        }
         // Gmail change state stays clear on Home until it is
         // finished: approved means the code screen is one tap
         // away even after closing and reopening the app.
@@ -2428,21 +2451,23 @@ public final class PublicScreens {
             + ". " + Lang.t(act, "privateNeverShown"));
         final android.widget.TextView pendingLine = screen.line("");
         pendingLine.setVisibility(View.GONE);
-        // My friends (owner order 2026-12-24): Friends / Sent /
-        // Received pending. Visibility follows the Personal
-        // messages feature: Hidden removes it, Off shows
+        // My friends (owner order 2026-12-24, decoupled
+        // 2026-12-24 night): Friends / Sent / Received
+        // pending. Visibility follows the Friend requests
+        // feature alone (On for ordinary members), NOT
+        // Personal messages: Hidden removes it, Off shows
         // Coming soon, On (or tester/Admin testing) opens it.
         if (!FeatureStates.isHidden(act,
-                FeatureStates.PERSONAL_MESSAGES)) {
+                FeatureStates.FRIEND_REQUESTS)) {
             final boolean friendsOff = !FeatureStates.isOn(act,
-                FeatureStates.PERSONAL_MESSAGES);
+                FeatureStates.FRIEND_REQUESTS);
             screen.button(friendsOff
                     ? "My friends, coming soon" : "My friends",
                 new Ui.Action() {
                 public void run() {
                     if (friendsOff) {
                         screen.info(FeatureStates
-                            .comingSoonNotice("Personal messages"));
+                            .comingSoonNotice("Friend requests"));
                         return;
                     }
                     act.navShow(new Ui.Factory() {
@@ -4069,6 +4094,38 @@ public final class PublicScreens {
                 }
             });
         }
+        // While Personal messages is Coming soon, My friends
+        // sits in Chat too (Friend requests is On), so people
+        // can start making friends now. Once Personal
+        // messages opens, My friends lives inside it and in
+        // My profile, and this extra button goes away.
+        final Button myFriendsBtn;
+        if (FeatureStates.isOn(act,
+                FeatureStates.PERSONAL_MESSAGES)
+                || FeatureStates.isHidden(act,
+                    FeatureStates.FRIEND_REQUESTS)) {
+            myFriendsBtn = null;
+        } else {
+            final boolean friendsOff = !FeatureStates.isOn(act,
+                FeatureStates.FRIEND_REQUESTS);
+            myFriendsBtn = screen.button(friendsOff
+                    ? "My friends, coming soon" : "My friends",
+                new Ui.Action() {
+                public void run() {
+                    if (friendsOff) {
+                        screen.info(FeatureStates
+                            .comingSoonNotice("Friend requests"));
+                        return;
+                    }
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return PersonalMessages
+                                .friendsScreen(act);
+                        }
+                    });
+                }
+            });
+        }
         final Button adminBtn;
         if (FeatureStates.isHidden(act, "message-admin-team")) {
             adminBtn = null;
@@ -4098,6 +4155,15 @@ public final class PublicScreens {
                 int pu = ApiClient.i(data, "personalUnread");
                 int pp = ApiClient.i(data,
                     "personalPendingRequests");
+                if (myFriendsBtn != null && act.isCurrent(screen)
+                        && FeatureStates.isOn(act,
+                            FeatureStates.FRIEND_REQUESTS)
+                        && pp > 0) {
+                    myFriendsBtn.setText("My friends, " + pp
+                        + (pp == 1
+                            ? " friend request waiting"
+                            : " friend requests waiting"));
+                }
                 if (personalBtn != null && act.isCurrent(screen)
                         && FeatureStates.isOn(act,
                             FeatureStates.PERSONAL_MESSAGES)
