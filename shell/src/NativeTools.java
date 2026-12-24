@@ -673,9 +673,13 @@ public final class NativeTools {
         final ToolEntry[] all = visibleTools(act);
         final Ui.Screen screen =
             new Ui.Screen(act, Lang.t(act, "tools"));
+        final String toolsSig = FeatureStates.signature(act);
         FeatureStates.refresh(act, new Runnable() {
             public void run() {
-                if (act.isCurrent(screen)) act.replaceCurrent(list(act));
+                if (!act.isCurrent(screen)) return;
+                if (FeatureStates.signature(act)
+                        .equals(toolsSig)) return;
+                act.replaceCurrentPreservingFocus(list(act));
             }
         });
         int visibleCategories = 0;
@@ -728,18 +732,9 @@ public final class NativeTools {
             }
         });
 
-        Ui.compactListItem(act, screen.button(
-            "Favourite tools, " + favouriteCount(act)
-                + ". Your favourite tools in one place",
-            android.R.drawable.btn_star_big_on, new Ui.Action() {
-            public void run() {
-                act.navShow(new Ui.Factory() {
-                    public Ui.Screen create() {
-                        return favouriteScreen(act);
-                    }
-                });
-            }
-        }));
+        // No Favourite tools button here (owner order
+        // 2026-12-24): it lives on Home only, not duplicated
+        // inside Tools. Favourites themselves are unchanged.
         Ui.compactListItem(act, screen.button(
             "Add tool shortcut to Home screen",
             new Ui.Action() {

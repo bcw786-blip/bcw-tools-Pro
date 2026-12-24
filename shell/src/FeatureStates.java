@@ -83,7 +83,10 @@ public final class FeatureStates {
             || PACKAGE_INSTALLER.equals(key)
             || SHARE_OPEN_WITH.equals(key)
             || BCW_PHONE.equals(key)
-            || HELP_CENTRE.equals(key);
+            || HELP_CENTRE.equals(key)
+            // WhatsApp Channels list (owner order 2026-12-24):
+            // new section, tester default On like the bundle.
+            || "community-whatsapp-channels".equals(key);
     }
 
     private static boolean isSplitChatKey(String key) {
@@ -137,6 +140,7 @@ public final class FeatureStates {
             "App features"},
         {"community-whatsapp-groups", "Public WhatsApp Groups", "App features"},
         {"community-youtube-channels", "YouTube Channels", "App features"},
+        {"community-whatsapp-channels", "WhatsApp Channels", "App features"},
         {"join-section", "Join Blind Communication World section", "App features"},
         {"latest-videos", "Latest videos", "App features"},
         {"name-change", "Name change request", "App features"},
@@ -259,6 +263,30 @@ public final class FeatureStates {
     }
 
     /**
+     * Everything Home/Tools paint from the cached settings:
+     * each feature's effective state, the announcement and the
+     * extra-controls copy. A screen captures this when it is
+     * built and compares after a refresh; equal means the
+     * screen already shows the fresh data, so it must NOT be
+     * rebuilt under the member's TalkBack focus (owner report
+     * 2026-12-24: Home rebuilt itself about 400 ms after
+     * opening and threw swiping back to the top).
+     */
+    public static String signature(Context act) {
+        StringBuilder sb = new StringBuilder();
+        for (String[] item : ITEMS) {
+            sb.append(item[0]).append('=')
+              .append(state(act, item[0])).append('\n');
+        }
+        sb.append("announcement=")
+          .append(ApiClient.pref(act, "bcw_announcement"))
+          .append('\n');
+        sb.append("extraControls=")
+          .append(ApiClient.pref(act, "bcw_extra_controls"));
+        return sb.toString();
+    }
+
+    /**
      * Fetch the latest states and cache them. Calls onChanged only
      * when something actually changed, so screens can rebuild once.
      */
@@ -295,7 +323,13 @@ public final class FeatureStates {
                     if (!ON.equals(value) && !OFF.equals(value)
                             && !HIDDEN.equals(value)) continue;
                     if (!value.equals(state(act, key))) changed = true;
-                    ApiClient.putPref(act, prefKey(key), value);
+                    // Write only a real change: rewriting every
+                    // state on every fetch made the cached copy
+                    // look new even when nothing had moved.
+                    if (!value.equals(
+                            ApiClient.pref(act, prefKey(key)))) {
+                        ApiClient.putPref(act, prefKey(key), value);
+                    }
                 }
                 if (changed && onChanged != null) onChanged.run();
             }

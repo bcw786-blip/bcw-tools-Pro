@@ -30,7 +30,7 @@ export const GMAIL_ONLY_MESSAGE =
   "براہ کرم @gmail.com پر ختم ہونے والا Gmail ایڈریس استعمال کریں۔";
 export const GENDER_REQUIRED_MESSAGE =
   "Please select your gender: Male, Female or Other. " +
-  "براہ کرم اپنی جنس منتخب کریں: مرد، عورت یا دیگر۔";
+  "براہ کرم اپنی جنس منتخب کریں: Male، Female یا Other۔";
 
 export const CODE_TTL_MINUTES = 15;
 export const RESEND_COOLDOWN_SECONDS = 60;

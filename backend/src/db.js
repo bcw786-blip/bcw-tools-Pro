@@ -88,7 +88,7 @@ export async function getBoolSetting(env, key, fallback = false) {
 // Gender (required at registration since 2026-12-17; existing users may
 // have NULL until they set it via POST /api/me/gender).
 export const GENDER_VALUES = ["male", "female", "other"];
-export const GENDER_URDU = { male: "مرد", female: "عورت", other: "دیگر" };
+export const GENDER_URDU = { male: "", female: "", other: "" };
 
 /** "Male" / " female " -> "male" / "female"; anything else -> "". */
 export function normalizeGender(value) {
@@ -543,11 +543,13 @@ export async function logSecurityEvent(env, type, detail = "", ip = "", userId =
 // list not shown). Table created additively, same pattern as chat /
 // name-change tables, so the live database needs no manual migration.
 
-export const COMMUNITY_TYPES = ["whatsapp_group", "youtube_channel"];
+export const COMMUNITY_TYPES = ["whatsapp_group", "youtube_channel",
+  "whatsapp_channel"];
 export const COMMUNITY_MODES = ["off", "on", "hidden"];
 export const COMMUNITY_MODE_KEYS = {
   whatsapp_group: "community_whatsapp_mode",
   youtube_channel: "community_youtube_mode",
+  whatsapp_channel: "community_whatsapp_channel_mode",
 };
 
 /** "whatsapp" / "youtube" / full type -> full type, else "". */
@@ -555,6 +557,10 @@ export function normalizeCommunityType(value) {
   const t = String(value ?? "").trim().toLowerCase();
   if (["whatsapp_group", "whatsapp", "whatsapp-group", "group"].includes(t)) {
     return "whatsapp_group";
+  }
+  if (["whatsapp_channel", "whatsapp-channel", "wa_channel",
+      "wa-channel"].includes(t)) {
+    return "whatsapp_channel";
   }
   if (["youtube_channel", "youtube", "youtube-channel", "channel"].includes(t)) {
     return "youtube_channel";
@@ -567,7 +573,8 @@ export function normalizeCommunityMode(value) {
   return COMMUNITY_MODES.includes(m) ? m : "off";
 }
 
-/** { whatsapp_group: mode, youtube_channel: mode }, default "off". */
+/** { whatsapp_group, youtube_channel, whatsapp_channel: mode },
+ *  default "off" (a new section starts Coming soon). */
 export async function getCommunityModes(env) {
   const map = await getSettingsMap(env,
     COMMUNITY_TYPES.map((type) => COMMUNITY_MODE_KEYS[type]));
@@ -606,7 +613,8 @@ export const FEATURE_KEYS = [
   // and an older Admin build toggling it sets all four.
   "chat-files-public", "chat-files-voiceroom",
   "chat-files-adminteam", "public-chat-polls",
-  "community-youtube-channels", "join-section", "latest-videos",
+  "community-youtube-channels", "community-whatsapp-channels",
+  "join-section", "latest-videos",
   "name-change", "better-document-reading",
   // Live Voice Room (voiceroom.js): starts OFF (coming soon) until
   // the owner finishes the voice server setup and turns it on.
@@ -635,6 +643,9 @@ export const FEATURE_KEYS = [
 export const NEW_BUNDLE_FEATURE_KEYS = [
   "tool:media-player", "tool:package-installer",
   "share-open-with", "tool:bcw-phone", "tool:help-centre",
+  // WhatsApp Channels list (owner order 2026-12-24): new
+  // section, Off / Coming soon ordinary, tester default On.
+  "community-whatsapp-channels",
 ];
 export const SPLIT_FEATURE_KEYS = [
   "chat-files-public", "chat-files-voiceroom",
@@ -691,6 +702,9 @@ export async function getFeatureStates(env) {
   }
   if (!saved || saved["community-youtube-channels"] === undefined) {
     states["community-youtube-channels"] = modes.youtube_channel;
+  }
+  if (!saved || saved["community-whatsapp-channels"] === undefined) {
+    states["community-whatsapp-channels"] = modes.whatsapp_channel;
   }
   return states;
 }
@@ -802,6 +816,10 @@ export async function setFeatureStates(env, partial) {
   if (next["community-youtube-channels"] !== undefined) {
     await setSetting(env, COMMUNITY_MODE_KEYS.youtube_channel,
       next["community-youtube-channels"]);
+  }
+  if (next["community-whatsapp-channels"] !== undefined) {
+    await setSetting(env, COMMUNITY_MODE_KEYS.whatsapp_channel,
+      next["community-whatsapp-channels"]);
   }
   return getFeatureStates(env);
 }

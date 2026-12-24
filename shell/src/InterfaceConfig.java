@@ -23,13 +23,28 @@ public final class InterfaceConfig {
     private static String memoRaw;
     private static JSONObject memo;
 
-    /** Cache a fresh copy; returns true when it changed. */
+    /** Cache a fresh copy; returns true when it changed.
+     *  Compared value by value, not as raw JSON text: key
+     *  order or number formatting in the copy must never
+     *  count as a change and rebuild Home under the member. */
     public static boolean cache(Context act, JSONObject controls) {
         if (controls == null || controls.length() == 0) return false;
-        String next = controls.toString();
-        String before = ApiClient.pref(act, PREF);
-        if (next.equals(before)) return false;
-        ApiClient.putPref(act, PREF, next);
+        JSONObject before = cached(act);
+        boolean same = before.length() == controls.length();
+        if (same) {
+            java.util.Iterator<String> keys = controls.keys();
+            while (keys.hasNext()) {
+                String key = keys.next();
+                if (!before.has(key)
+                        || !String.valueOf(before.opt(key)).equals(
+                            String.valueOf(controls.opt(key)))) {
+                    same = false;
+                    break;
+                }
+            }
+        }
+        if (same) return false;
+        ApiClient.putPref(act, PREF, controls.toString());
         memoRaw = null; memo = null;
         return true;
     }

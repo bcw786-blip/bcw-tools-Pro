@@ -1,5 +1,7 @@
-// Community sections (2026-12-17): approved users submit WhatsApp
-// group invite links and YouTube channel links; nothing shows
+// Community sections (2026-12-17; WhatsApp Channels added
+// 2026-12-24, same system): approved users submit WhatsApp
+// group invite links, YouTube channel links and WhatsApp
+// Channel links; nothing shows
 // publicly until an admin with the communityModeration right (owner
 // always) approves it. Each section is controlled by a mode setting
 // (off = visible "coming soon", submissions closed, the default;
@@ -73,6 +75,9 @@ function out(row) {
 // ---------- Link validation ----------
 
 const WHATSAPP_HOSTS = new Set(["chat.whatsapp.com"]);
+const WHATSAPP_CHANNEL_HOSTS = new Set([
+  "whatsapp.com", "www.whatsapp.com",
+]);
 const YOUTUBE_HOSTS = new Set([
   "youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be",
 ]);
@@ -85,6 +90,13 @@ const YOUTUBE_HOSTS = new Set([
  */
 export function validateCommunityLink(type, rawLink) {
   const raw = cleanString(rawLink, 1000);
+  // Strict per type (owner order 2026-12-24): junk, pasted
+  // text around the link, credentials and wrong-type links
+  // are refused, never quietly cleaned into a listing.
+  if (!raw || /\s/.test(raw) || (raw.match(/https?:\/\//g) || []).length !== 1) {
+    throw new ApiError(400, "link_invalid",
+      "Paste only the full link, alone, with no extra words.");
+  }
   let url;
   try {
     url = new URL(raw);
@@ -92,7 +104,13 @@ export function validateCommunityLink(type, rawLink) {
     throw new ApiError(400, "link_invalid",
       type === "whatsapp_group"
         ? "Paste the full WhatsApp group invite link, like https://chat.whatsapp.com/..."
-        : "Paste the full YouTube channel link, like https://www.youtube.com/@channelname");
+        : type === "whatsapp_channel"
+          ? "Paste the full WhatsApp Channel link, like https://whatsapp.com/channel/..."
+          : "Paste the full YouTube channel link, like https://www.youtube.com/@channelname");
+  }
+  if (url.username || url.password || url.port) {
+    throw new ApiError(400, "link_invalid",
+      "Paste only the plain link, with nothing added to it.");
   }
   if (url.protocol !== "https:") {
     throw new ApiError(400, "link_invalid",
@@ -119,15 +137,45 @@ export function validateCommunityLink(type, rawLink) {
     }
     if (!WHATSAPP_HOSTS.has(host)) {
       throw new ApiError(400, "link_host_invalid",
-        "This must be a WhatsApp group invite link from chat.whatsapp.com. "
-        + "Open the group, tap Invite link, and copy that link.");
+        YOUTUBE_HOSTS.has(host)
+          ? "This is a YouTube link, not a WhatsApp group link. "
+            + "This list is only for WhatsApp groups."
+          : "This must be a WhatsApp group invite link from chat.whatsapp.com. "
+            + "Open the group, tap Invite link, and copy that link.");
     }
     const code = path.slice(1);
-    if (!/^[A-Za-z0-9_-]{8,}$/.test(code)) {
+    if (!/^[A-Za-z0-9_-]{16,30}$/.test(code)) {
       throw new ApiError(400, "link_invalid",
         "This WhatsApp invite link looks incomplete. Copy the full invite link from the group.");
     }
     return `https://chat.whatsapp.com/${code}`;
+  }
+  if (type === "whatsapp_channel") {
+    // A group invite link is a different thing and is refused
+    // with a clear message, so the three lists never mix.
+    if (WHATSAPP_HOSTS.has(host)) {
+      throw new ApiError(400, "link_is_group",
+        "This is a WhatsApp group invite link, not a WhatsApp "
+        + "Channel link. This section is only for WhatsApp "
+        + "Channels. Open your Channel, copy its link, and "
+        + "paste that link. "
+        + "یہ WhatsApp گروپ کا لنک ہے، WhatsApp Channel کا نہیں۔ "
+        + "یہاں صرف WhatsApp Channel کا لنک دیں۔");
+    }
+    if (!WHATSAPP_CHANNEL_HOSTS.has(host)
+        || !path.startsWith("/channel/")) {
+      throw new ApiError(400, "link_host_invalid",
+        "This must be a WhatsApp Channel link, like "
+        + "https://whatsapp.com/channel/... Open your Channel "
+        + "and copy its link.");
+    }
+    const code = path.slice("/channel/".length);
+    if (!/^[A-Za-z0-9_-]{16,30}$/.test(code)) {
+      throw new ApiError(400, "link_invalid",
+        "This WhatsApp Channel link looks incomplete. Copy the "
+        + "full Channel link.");
+    }
+    return `https://whatsapp.com/channel/${code}`;
   }
   if (!YOUTUBE_HOSTS.has(host)) {
     throw new ApiError(400, "link_host_invalid",
@@ -135,18 +183,23 @@ export function validateCommunityLink(type, rawLink) {
       + "Open the channel and copy its link.");
   }
   if (host === "youtu.be") {
-    if (!/^\/[A-Za-z0-9_-]{4,}$/.test(path)) {
-      throw new ApiError(400, "link_invalid",
-        "This YouTube link looks incomplete. Copy the full channel link.");
-    }
-    return `https://youtu.be${path}`;
+    throw new ApiError(400, "link_not_channel",
+      "This is a video link, not a channel link. Open the "
+      + "channel page and copy the channel link, like "
+      + "https://www.youtube.com/@channelname");
+  }
+  if (host === "chat.whatsapp.com" || host === "whatsapp.com"
+      || host === "www.whatsapp.com") {
+    throw new ApiError(400, "link_host_invalid",
+      "This is a WhatsApp link, not a YouTube channel link. "
+      + "This list is only for YouTube channels.");
   }
   if (/^\/(watch|shorts|live|results|feed|playlist|embed|v)(\/|$)/.test(path)) {
     throw new ApiError(400, "link_not_channel",
       "This is a video link, not a channel link. Open the channel page "
       + "and copy the channel link, like https://www.youtube.com/@channelname");
   }
-  if (!/^\/(@[^/]+|channel\/[^/]+|c\/[^/]+|user\/[^/]+)$/.test(path)) {
+  if (!/^\/(@[A-Za-z0-9._-]{3,30}|channel\/UC[A-Za-z0-9_-]{22}|c\/[A-Za-z0-9._-]{3,50}|user\/[A-Za-z0-9._-]{3,50})$/.test(path)) {
     throw new ApiError(400, "link_not_channel",
       "Copy the channel link, like https://www.youtube.com/@channelname "
       + "or https://www.youtube.com/channel/...");
@@ -155,8 +208,10 @@ export function validateCommunityLink(type, rawLink) {
 }
 
 function hostAllowed(type, host) {
-  return (type === "whatsapp_group" ? WHATSAPP_HOSTS : YOUTUBE_HOSTS)
-    .has(String(host || "").toLowerCase());
+  const hosts = type === "whatsapp_group" ? WHATSAPP_HOSTS
+    : type === "whatsapp_channel" ? WHATSAPP_CHANNEL_HOSTS
+    : YOUTUBE_HOSTS;
+  return hosts.has(String(host || "").toLowerCase());
 }
 
 // ---------- Verified name from og:title ----------
@@ -192,6 +247,7 @@ function metaContent(html, property) {
 // failed check.
 const GENERIC_TITLES = new Set([
   "whatsapp", "whatsapp group invite", "whatsapp group",
+  "whatsapp channel",
   "youtube", "- youtube", "sign in", "before you continue",
 ]);
 
@@ -249,10 +305,15 @@ export async function fetchVerifiedName(type, link) {
     }
     let name = metaContent(html, "og:title")
       || metaContent(html, "twitter:title");
+    if (!name && type === "whatsapp_channel") {
+      // The public Channel page carries the name as its h1.
+      const h1 = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
+      if (h1) name = decodeEntities(h1[1].replace(/<[^>]+>/g, " "));
+    }
     const description = cleanString(
       metaContent(html, "og:description")
         || metaContent(html, "twitter:description")
-        || metaContent(html, "description"), 500);
+        || metaContent(html, "description"), 1000);
     if (!name) {
       const m = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
       name = m ? decodeEntities(m[1]) : "";
@@ -260,11 +321,38 @@ export async function fetchVerifiedName(type, link) {
     if (type === "youtube_channel") {
       name = name.replace(/\s*-\s*YouTube\s*$/i, "").trim();
     }
+    if (type === "whatsapp_channel") {
+      name = name.replace(/\s*[|\-]\s*WhatsApp( Channel)?\s*$/i, "")
+        .trim();
+    }
+    // Followers from the public page ("Channel \u2022 593K
+    // followers" / og:description), when it prints one.
+    // Rounded by WhatsApp itself; never invented when absent.
+    let followers = null;
+    if (type === "whatsapp_channel") {
+      const text = `${description} ${decodeEntities(
+        html.replace(/<[^>]+>/g, " "))}`;
+      const m = text.match(
+        /([0-9][0-9.,]*)\s*([KMB])?\s+followers/i);
+      if (m) {
+        let n = parseFloat(m[1].replace(/,/g, ""));
+        if (Number.isFinite(n)) {
+          const mult = { K: 1e3, M: 1e6, B: 1e9 }[
+            (m[2] || "").toUpperCase()] || 1;
+          followers = Math.round(n * mult);
+        }
+      }
+    }
     name = cleanString(name, 200);
     if (!name || GENERIC_TITLES.has(name.toLowerCase())) {
-      return { ok: false, name: "", description: "" };
+      return { ok: false, name: "", description: "", followers };
     }
-    return { ok: true, name, description };
+    // A followers line is not a description.
+    const cleanDescription =
+      /followers/i.test(description) && description.length < 80
+        ? "" : description;
+    return { ok: true, name, description: cleanDescription,
+      followers };
   } catch {
     return { ok: false, name: "" };
   }
@@ -326,8 +414,15 @@ async function recheckRow(env, row, actorEmail = "") {
       `UPDATE community_submissions
          SET verified_name = ?, fail_count = 0,
              last_checked_at = ?, last_check_ok = 1
+             ${row.type === "whatsapp_channel"
+               && check.followers !== null
+               && check.followers !== undefined
+               ? ", approx_members = ?, members_as_of = ?" : ""}
        WHERE id = ?`,
-      check.name, now, row.id);
+      ...(row.type === "whatsapp_channel"
+        && check.followers !== null && check.followers !== undefined
+        ? [check.name, now, check.followers, now, row.id]
+        : [check.name, now, row.id]));
   } else {
     const failCount = Number(row.fail_count || 0) + 1;
     await run(env,
@@ -362,7 +457,7 @@ async function approvedItems(env, type) {
 }
 
 /**
- * GET /api/community?type=whatsapp_group|youtube_channel
+ * GET /api/community?type=whatsapp_group|youtube_channel|whatsapp_channel
  * Public list of approved items plus the section mode. Without a
  * type, both sections are returned. mode "hidden" returns no items;
  * mode "off" still returns approved items (submissions closed) with
@@ -376,7 +471,7 @@ export async function listCommunity(request, env, url) {
   const type = rawType ? normalizeCommunityType(rawType) : "";
   if (rawType && !type) {
     throw new ApiError(400, "type_invalid",
-      "Type must be whatsapp_group or youtube_channel.");
+      "Type must be whatsapp_group, youtube_channel or whatsapp_channel.");
   }
   const modes = await getCommunityModes(env);
   const types = type ? [type] : COMMUNITY_TYPES;
@@ -410,6 +505,7 @@ export async function listCommunity(request, env, url) {
     modes,
     whatsapp: sections.whatsapp_group,
     youtube: sections.youtube_channel,
+    whatsappChannel: sections.whatsapp_channel,
     sections,
   });
 }
@@ -444,7 +540,7 @@ export async function submitCommunity(request, env, ctx) {
   const type = normalizeCommunityType(pick(body, "type", "kind"));
   if (!type) {
     throw new ApiError(400, "type_invalid",
-      "Choose WhatsApp group or YouTube channel first.");
+      "Choose WhatsApp group, YouTube channel or WhatsApp Channel first.");
   }
   const modes = await getCommunityModes(env);
   if (modes[type] !== "on"
@@ -456,7 +552,13 @@ export async function submitCommunity(request, env, ctx) {
     pick(body, "link", "url", "inviteLink", "channelLink"));
   const submittedName = cleanString(
     pick(body, "submittedName", "submitted_name", "name", "title"), 200);
-  const description = cleanString(pick(body, "description", "about"), 500);
+  const rawDescription = pick(body, "description", "about");
+  if (typeof rawDescription === "string"
+      && rawDescription.trim().length > 1000) {
+    throw new ApiError(400, "description_too_long",
+      "Description is too long. Keep it up to 1000 characters.");
+  }
+  const description = cleanString(rawDescription, 1000);
   const approxMembers = parseApproxMembers(
     pick(body, "approxMembers", "approx_members", "members"));
 
@@ -507,17 +609,20 @@ export async function submitCommunity(request, env, ctx) {
   }
   if (!submittedName && !check.ok) {
     throw new ApiError(400, "name_required",
-      type === "youtube_channel"
-        ? "We could not read the channel name from this link. "
-          + "Check the link, or write the channel name in the "
-          + "optional name field and send again."
-        : "Write the group name. We could not read it from the link.");
+      type === "whatsapp_group"
+        ? "Write the group name. We could not read it from the link."
+        : "We could not read the channel name from this link. "
+          + "Check the link, or write the channel name and "
+          + "send again.");
   }
   // YouTube form is link-only: description comes from the link
   // itself when the submitter left it empty.
   const finalDescription = description
-    || (type === "youtube_channel" && check.ok
+    || (type !== "whatsapp_group" && check.ok
       ? (check.description || "") : "");
+  const finalMembers = approxMembers !== null ? approxMembers
+    : (type === "whatsapp_channel" && check.followers
+      ? check.followers : null);
   const now = nowIso();
   const id = crypto.randomUUID();
   await run(env,
@@ -528,7 +633,7 @@ export async function submitCommunity(request, env, ctx) {
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, 0, ?, ?)`,
     id, type, submittedName, check.ok ? check.name : "", link,
     finalDescription,
-    approxMembers, approxMembers === null ? null : now,
+    finalMembers, finalMembers === null ? null : now,
     user.id, now, now, check.ok ? 1 : 0);
   await logSecurityEvent(env, "community_submitted",
     `${type} ${link} by ${user.email}`, clientIp(request), user.id);
@@ -536,7 +641,9 @@ export async function submitCommunity(request, env, ctx) {
     permissionKey: "communityModeration",
     title: type === "youtube_channel"
       ? "YouTube channel waiting for approval"
-      : "WhatsApp group waiting for approval",
+      : type === "whatsapp_channel"
+        ? "WhatsApp Channel waiting for approval"
+        : "WhatsApp group waiting for approval",
     message: `${user.name || "A member"} submitted `
       + `${check.ok ? check.name : (submittedName || "a link")} `
       + "for approval.",
@@ -599,7 +706,7 @@ export async function adminListCommunity(request, env, url) {
   const type = rawType ? normalizeCommunityType(rawType) : "";
   if (rawType && !type) {
     throw new ApiError(400, "type_invalid",
-      "Type must be whatsapp_group or youtube_channel.");
+      "Type must be whatsapp_group, youtube_channel or whatsapp_channel.");
   }
   const where = [];
   const params = [];
@@ -652,6 +759,7 @@ export async function adminListCommunity(request, env, url) {
     modes: await getCommunityModes(env),
     pendingWhatsapp: counts.whatsapp_group,
     pendingYoutube: counts.youtube_channel,
+    pendingWhatsappChannel: counts.whatsapp_channel,
     pendingTotal: counts.total,
   });
 }
@@ -796,13 +904,15 @@ export async function pendingCommunityCounts(env) {
     const rows = await all(env,
       `SELECT type, COUNT(*) AS n FROM community_submissions
         WHERE status = 'pending' GROUP BY type`);
-    const counts = { whatsapp_group: 0, youtube_channel: 0, total: 0 };
+    const counts = { whatsapp_group: 0, youtube_channel: 0,
+      whatsapp_channel: 0, total: 0 };
     for (const r of rows) {
       if (r.type in counts) counts[r.type] = r.n;
       counts.total += r.n;
     }
     return counts;
   } catch {
-    return { whatsapp_group: 0, youtube_channel: 0, total: 0 };
+    return { whatsapp_group: 0, youtube_channel: 0,
+      whatsapp_channel: 0, total: 0 };
   }
 }

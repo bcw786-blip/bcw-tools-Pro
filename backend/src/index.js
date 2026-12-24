@@ -97,6 +97,7 @@ async function publicSettings(env, request) {
     // on (submissions open) / hidden (section not shown).
     communityWhatsappMode: communityModes.whatsapp_group,
     communityYoutubeMode: communityModes.youtube_channel,
+    communityWhatsappChannelMode: communityModes.whatsapp_channel,
     communityModes,
     featureStates,
     // Push: only whether FCM is set up on the server (never secret

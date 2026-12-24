@@ -113,11 +113,11 @@ public final class PublicScreens {
 
     // ---------- gender (register and one-time gate only) ----------
     static final String[][] GENDERS = {
-        {"male", "Male, \u0645\u0631\u062f"},
-        {"female", "Female, \u0639\u0648\u0631\u062a"},
-        {"other", "Other, \u062f\u06cc\u06af\u0631"},
+        {"male", "Male"},
+        {"female", "Female"},
+        {"other", "Other"},
     };
-    /** "Male, مرد" etc, or "" for empty/unknown. */
+    /** "Male" / "Female" / "Other", or "" for empty/unknown. */
     static String genderLabel(String value) {
         if (value == null) return "";
         String v = value.trim().toLowerCase(Locale.ENGLISH);
@@ -1562,16 +1562,25 @@ public final class PublicScreens {
         if (!welcomeUr.isEmpty()) screen.line(welcomeUr);
         // Background refresh starts after Home is on screen:
         // cached Home paints and speaks first, fresh data
-        // updates behind it (rebuild only if something changed).
+        // updates behind it. Rebuild ONLY when the settings
+        // Home paints from actually changed (signature
+        // compared, owner report 2026-12-24: the whole Home
+        // rebuilt about 400 ms after opening even when
+        // nothing had changed, throwing TalkBack swiping
+        // back to the top). A real change rebuilds in place
+        // keeping the member's swipe stop.
+        final String homeSig = FeatureStates.signature(act);
         new Handler(Looper.getMainLooper()).postDelayed(
                 new Runnable() {
             public void run() {
                 if (!act.isCurrent(screen)) return;
                 FeatureStates.refresh(act, new Runnable() {
                     public void run() {
-                        if (act.isCurrent(screen)) {
-                            act.replaceCurrent(home(act, offline));
-                        }
+                        if (!act.isCurrent(screen)) return;
+                        if (FeatureStates.signature(act)
+                                .equals(homeSig)) return;
+                        act.replaceCurrentPreservingFocus(
+                            home(act, offline));
                     }
                 });
             }
@@ -1806,94 +1815,38 @@ public final class PublicScreens {
         }
         final int toolsEnd = screen.childCount();
         final int joinStart = screen.childCount();
+        // One Community button above Settings (owner order
+        // 2026-12-24). Inside it: BCW on social media first,
+        // then separate members' lists, each named by its
+        // link type: YouTube channels, WhatsApp groups,
+        // WhatsApp Channels. Settings/Latest videos below.
         final boolean joinHidden =
             FeatureStates.isHidden(act, "join-section");
-        final boolean joinComingSoon =
-            !FeatureStates.isOn(act, "join-section");
-        if (!joinHidden) {
-        String joinHeading = InterfaceConfig.joinHeadingText(act);
-        screen.subheading(joinHeading.isEmpty()
-            ? Lang.t(act, "joinHeading") : joinHeading);
-        if (joinComingSoon) {
-            screen.line(FeatureStates.comingSoonNotice(
-                "Join Blind Communication World"));
-        } else {
-        screen.button("Open Blind Communication World on YouTube "
-                + "and subscribe",
-            new Ui.Action() {
-            public void run() {
-                openExternal(act, CHANNEL_URL + "?sub_confirmation=1");
-            }
-        });
-        screen.button(Lang.t(act, "joinWhatsappChannel"),
-            new Ui.Action() {
-            public void run() {
-                openExternal(act,
-                    "https://whatsapp.com/channel/0029VaC4LCD4dTnG7AWQlS2a");
-            }
-        });
-        screen.button(Lang.t(act, "joinWhatsappCommunity"),
-            new Ui.Action() {
-            public void run() {
-                openExternal(act,
-                    "https://chat.whatsapp.com/GdiPEZUJaSeK3O4hQbQaeU");
-            }
-        });
-        if (InterfaceConfig.showHomeHints(act)) {
-            screen.hint(Lang.t(act, "joinHintLater"));
-        }
-        }
-        }
-
-        final int joinEnd = screen.childCount();
-        final int communityStart = screen.childCount();
-        // Community sections follow Feature control: hidden sections
-        // are left out, off sections show a Coming soon label.
         final boolean groupsHidden = FeatureStates.isHidden(
             act, "community-whatsapp-groups");
         final boolean channelsHidden = FeatureStates.isHidden(
             act, "community-youtube-channels");
-        if (!groupsHidden || !channelsHidden) {
+        final boolean waChannelsHidden = FeatureStates.isHidden(
+            act, "community-whatsapp-channels");
+        if (!joinHidden || !groupsHidden || !channelsHidden
+                || !waChannelsHidden) {
             String communityHeading =
                 InterfaceConfig.communityHeadingText(act);
-            screen.subheading(communityHeading.isEmpty()
-                ? Lang.t(act, "communityHeading") : communityHeading);
-            if (!groupsHidden) {
-                final boolean off = !FeatureStates.isOn(
-                    act, "community-whatsapp-groups");
-                screen.button(off
-                        ? Lang.t(act, "publicWhatsappGroups")
-                            + Lang.t(act, "comingSoon")
-                        : Lang.t(act, "publicWhatsappGroups"),
-                        new Ui.Action() {
-                    public void run() {
-                        act.navShow(new Ui.Factory() {
-                            public Ui.Screen create() {
-                                return community(act, "whatsapp_group");
-                            }
-                        });
-                    }
-                });
-            }
-            if (!channelsHidden) {
-                final boolean off = !FeatureStates.isOn(
-                    act, "community-youtube-channels");
-                screen.button(off
-                        ? Lang.t(act, "youtubeChannels")
-                            + Lang.t(act, "comingSoon")
-                        : Lang.t(act, "youtubeChannels"),
-                        new Ui.Action() {
-                    public void run() {
-                        act.navShow(new Ui.Factory() {
-                            public Ui.Screen create() {
-                                return community(act, "youtube_channel");
-                            }
-                        });
-                    }
-                });
-            }
+            screen.button(communityHeading.isEmpty()
+                    ? Lang.t(act, "communityHeading")
+                    : communityHeading,
+                    new Ui.Action() {
+                public void run() {
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return communityHub(act);
+                        }
+                    });
+                }
+            });
         }
-
+        final int joinEnd = screen.childCount();
+        final int communityStart = screen.childCount();
         final int communityEnd = screen.childCount();
         // Language and Dark mode live in Settings only
         // (owner order 2026-12-23); Home keeps no duplicates.
@@ -2032,12 +1985,18 @@ public final class PublicScreens {
         sections.put("videos", takeRange(screen, videosStart, videosEnd));
         sections.put("language",
             takeRange(screen, languageStart, languageEnd));
-        sections.put("community",
-            takeRange(screen, communityStart, communityEnd));
-        sections.put("join", takeRange(screen, joinStart, joinEnd));
+        // BCW's own links + members' lists are one Community
+        // section and move together, own links first.
+        java.util.List<View> communityViews =
+            takeRange(screen, communityStart, communityEnd);
+        java.util.List<View> joinViews =
+            takeRange(screen, joinStart, joinEnd);
+        joinViews.addAll(communityViews);
+        sections.put("community", joinViews);
+        sections.put("join", new java.util.ArrayList<View>());
         sections.put("tools", takeRange(screen, toolsStart, toolsEnd));
         sections.put("chat", takeRange(screen, chatStart, toolsStart));
-        String[] order = {"chat", "tools", "join", "community",
+        String[] order = {"chat", "tools", "community",
             "language", "videos"};
         String wanted = InterfaceConfig.homeSectionOrder(act);
         String first = "chatFirst".equals(wanted) ? "chat"
@@ -2067,7 +2026,8 @@ public final class PublicScreens {
                 // button, before the first movable section:
                 // handled below by moving it to profileEnd.
             }
-            if ("afterJoin".equals(position) && "join".equals(name)) {
+            if ("afterJoin".equals(position)
+                    && "community".equals(name)) {
                 insertViews(screen, announcement, insertAt);
                 insertAt += announcement.size();
             }
@@ -3197,21 +3157,32 @@ public final class PublicScreens {
     private static boolean isWhatsappCommunity(String type) {
         return "whatsapp_group".equals(type);
     }
+    private static boolean isWhatsappChannel(String type) {
+        return "whatsapp_channel".equals(type);
+    }
+    /** Link type in plain words, spoken with every item so a
+     *  WhatsApp group, WhatsApp Channel and YouTube channel
+     *  are never confused with each other. */
+    private static String communityTypeWords(String type) {
+        return isWhatsappCommunity(type) ? "WhatsApp group"
+            : isWhatsappChannel(type) ? "WhatsApp Channel"
+            : "YouTube channel";
+    }
     private static String communityTitle(String type) {
         return isWhatsappCommunity(type)
-            ? "Public WhatsApp Groups" : "YouTube Channels";
+            ? "Public WhatsApp Groups"
+            : isWhatsappChannel(type) ? "WhatsApp Channels"
+            : "YouTube Channels";
     }
     private static String communityName(JSONObject item, String type) {
         String name = ApiClient.s(item, "verifiedName").trim();
         if (name.isEmpty()) name = ApiClient.s(item, "submittedName").trim();
-        if (name.isEmpty()) {
-            name = isWhatsappCommunity(type)
-                ? "WhatsApp group" : "YouTube channel";
-        }
+        if (name.isEmpty()) name = communityTypeWords(type);
         return name;
     }
     /** "about N members, as told by owner", or "" when not given. */
-    private static String approxMembersText(JSONObject item) {
+    private static String approxMembersText(JSONObject item,
+            String type) {
         if (item == null || !item.has("approxMembers")
                 || item.isNull("approxMembers")) {
             return "";
@@ -3226,7 +3197,9 @@ public final class PublicScreens {
         } catch (Exception ignored) {
             // Keep the owner's own words/number as sent by the server.
         }
-        return "about " + raw + " members, as told by owner";
+        return "about " + raw + (isWhatsappCommunity(type)
+            ? " members, as told by owner"
+            : " followers");
     }
     private static void addSentence(StringBuilder sb, String text) {
         if (text == null) return;
@@ -3240,9 +3213,10 @@ public final class PublicScreens {
     /** One swipe: "Name. Description. Added by X." Tap opens the link. */
     private static String communityItemLabel(JSONObject item, String type) {
         StringBuilder sb = new StringBuilder();
-        addSentence(sb, communityName(item, type));
+        addSentence(sb, communityTypeWords(type) + ": "
+            + communityName(item, type));
         addSentence(sb, ApiClient.s(item, "description"));
-        addSentence(sb, approxMembersText(item));
+        addSentence(sb, approxMembersText(item, type));
         String addedBy = ApiClient.s(item, "addedBy").trim();
         if (!addedBy.isEmpty()) addSentence(sb, "Added by " + addedBy);
         return sb.toString();
@@ -3254,6 +3228,123 @@ public final class PublicScreens {
         if ("removed".equals(status)) return "removed";
         return status == null || status.isEmpty() ? "waiting for approval"
             : status;
+    }
+
+
+    /** Community hub (owner order 2026-12-24): first BCW on
+     *  social media (BCW's own platform links, future
+     *  platforms added here), then the members' lists as
+     *  separate sections, each accepting only its own link
+     *  type, add option inside each section only. */
+    public static Ui.Screen communityHub(final MainActivity act) {
+        String communityHeading =
+            InterfaceConfig.communityHeadingText(act);
+        final Ui.Screen screen = new Ui.Screen(act,
+            communityHeading.isEmpty()
+                ? Lang.t(act, "communityHeading")
+                : communityHeading);
+        final boolean joinHidden =
+            FeatureStates.isHidden(act, "join-section");
+        final boolean joinComingSoon =
+            !FeatureStates.isOn(act, "join-section");
+        if (!joinHidden) {
+            String joinHeading = InterfaceConfig.joinHeadingText(act);
+            screen.subheading(joinHeading.isEmpty()
+                ? "BCW on social media" : joinHeading);
+            if (joinComingSoon) {
+                screen.line(FeatureStates.comingSoonNotice(
+                    "BCW on social media"));
+            } else {
+                screen.button("BCW's own YouTube channel: Open "
+                        + "Blind Communication World on YouTube "
+                        + "and subscribe",
+                    new Ui.Action() {
+                    public void run() {
+                        openExternal(act,
+                            CHANNEL_URL + "?sub_confirmation=1");
+                    }
+                });
+                screen.button("BCW's own WhatsApp Channel: "
+                        + Lang.t(act, "joinWhatsappChannel"),
+                    new Ui.Action() {
+                    public void run() {
+                        openExternal(act, "https://whatsapp.com/"
+                            + "channel/0029VaC4LCD4dTnG7AWQlS2a");
+                    }
+                });
+                screen.button("BCW's own WhatsApp Community: "
+                        + Lang.t(act, "joinWhatsappCommunity"),
+                    new Ui.Action() {
+                    public void run() {
+                        openExternal(act, "https://chat.whatsapp.com/"
+                            + "GdiPEZUJaSeK3O4hQbQaeU");
+                    }
+                });
+                screen.hint(Lang.t(act, "joinHintLater"));
+            }
+        }
+        if (!FeatureStates.isHidden(
+                act, "community-youtube-channels")) {
+            final boolean off = !FeatureStates.isOn(
+                act, "community-youtube-channels");
+            screen.button(off
+                    ? "YouTube channels list. Members' YouTube "
+                        + "channels" + Lang.t(act, "comingSoon")
+                    : "YouTube channels list. Members' YouTube "
+                        + "channels",
+                    new Ui.Action() {
+                public void run() {
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return community(act, "youtube_channel");
+                        }
+                    });
+                }
+            });
+        }
+        if (!FeatureStates.isHidden(
+                act, "community-whatsapp-groups")) {
+            final boolean off = !FeatureStates.isOn(
+                act, "community-whatsapp-groups");
+            screen.button(off
+                    ? "WhatsApp groups list. Members' WhatsApp "
+                        + "groups" + Lang.t(act, "comingSoon")
+                    : "WhatsApp groups list. Members' WhatsApp "
+                        + "groups",
+                    new Ui.Action() {
+                public void run() {
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return community(act, "whatsapp_group");
+                        }
+                    });
+                }
+            });
+        }
+        if (!FeatureStates.isHidden(
+                act, "community-whatsapp-channels")) {
+            final boolean off = !FeatureStates.isOn(
+                act, "community-whatsapp-channels");
+            screen.button(off
+                    ? "WhatsApp Channels list. Members' WhatsApp "
+                        + "Channels" + Lang.t(act, "comingSoon")
+                    : "WhatsApp Channels list. Members' WhatsApp "
+                        + "Channels",
+                    new Ui.Action() {
+                public void run() {
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return community(act, "whatsapp_channel");
+                        }
+                    });
+                }
+            });
+        }
+        screen.placeStatus();
+        screen.button("Back", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        return screen;
     }
 
     public static Ui.Screen community(final MainActivity act,
@@ -3311,6 +3402,7 @@ public final class PublicScreens {
                                              final JSONArray items,
                                              int page) {
         final boolean whatsapp = isWhatsappCommunity(type);
+        final boolean waChannel = isWhatsappChannel(type);
         final Ui.Screen screen = new Ui.Screen(act, communityTitle(type));
         if ("hidden".equals(mode)) {
             screen.line("This section is not available right now.");
@@ -3324,6 +3416,7 @@ public final class PublicScreens {
         if (on) {
             screen.button(whatsapp
                     ? "Add your WhatsApp group"
+                    : waChannel ? "Add your WhatsApp Channel"
                     : "Add your YouTube channel",
                 new Ui.Action() {
                     public void run() {
@@ -3337,12 +3430,14 @@ public final class PublicScreens {
         } else {
             screen.line("Coming soon. Very soon this will open for "
                 + "you. You will be able to add your own WhatsApp "
-                + "group/channel here after admin approval. "
+                + "group or channel here after admin approval. "
                 + "\u062c\u0644\u062f \u0622 \u0631\u06c1\u0627 \u06c1\u06d2\u06d4 \u0628\u06c1\u062a \u062c\u0644\u062f \u06cc\u06c1 \u0622\u067e \u06a9\u06d2 \u0644\u06cc\u06d2 \u06a9\u06be\u0644\u06d2 \u06af\u0627\u06d4 \u067e\u06be\u0631 \u0622\u067e \u0627\u067e\u0646\u0627 WhatsApp \u06af\u0631\u0648\u067e \u06cc\u0627 \u0686\u06cc\u0646\u0644 \u0627\u06cc\u0688\u0645\u0646 \u06a9\u06cc \u0645\u0646\u0638\u0648\u0631\u06cc \u06a9\u06d2 \u0628\u0639\u062f \u06cc\u06c1\u0627\u06ba \u0634\u0627\u0645\u0644 \u06a9\u0631 \u0633\u06a9\u06cc\u06ba \u06af\u06d2\u06d4");
         }
         if (items.length() > 0 || on) {
             screen.subheading(whatsapp
-                ? "Approved WhatsApp groups" : "Approved YouTube channels");
+                ? "Approved WhatsApp groups"
+                : waChannel ? "Approved WhatsApp Channels"
+                : "Approved YouTube channels");
             final int perPage = 20;
             final int totalPages = Math.max(1,
                 (items.length() + perPage - 1) / perPage);
@@ -3352,7 +3447,9 @@ public final class PublicScreens {
                     ? " groups" : " channels"));
             if (items.length() == 0) {
                 screen.line(whatsapp
-                    ? "No WhatsApp groups yet." : "No YouTube channels yet.");
+                    ? "No WhatsApp groups yet."
+                    : waChannel ? "No WhatsApp Channels yet."
+                    : "No YouTube channels yet.");
             }
             int from = (cur - 1) * perPage;
             int to = Math.min(items.length(), from + perPage);
@@ -3441,7 +3538,8 @@ public final class PublicScreens {
                                     && !type.equals(itemType)) continue;
                             shown++;
                             StringBuilder sb = new StringBuilder();
-                            addSentence(sb, communityName(item, type));
+                            addSentence(sb, communityTypeWords(type)
+                                + ": " + communityName(item, type));
                             addSentence(sb, "Status: "
                                 + communityStatusText(
                                     ApiClient.s(item, "status")));
@@ -3467,8 +3565,11 @@ public final class PublicScreens {
                         if (shown == 0) {
                             mineBox.addView(Ui.lineText(act, whatsapp
                                 ? "You have not sent any WhatsApp group yet."
-                                : "You have not sent any YouTube channel "
-                                    + "yet."));
+                                : waChannel
+                                    ? "You have not sent any WhatsApp "
+                                        + "Channel yet."
+                                    : "You have not sent any YouTube "
+                                        + "channel yet."));
                         }
                     }
                     public void onError(ApiClient.ApiException e) {
@@ -3487,12 +3588,138 @@ public final class PublicScreens {
         return screen;
     }
 
+
+    /**
+     * Strict link check per list type (owner order
+     * 2026-12-24): a WhatsApp group list takes only group
+     * invite links, a WhatsApp Channels list only Channel
+     * links, a YouTube list only channel links. Wrong-type
+     * and junk links are refused here with a plain reason,
+     * and the server checks again the same way.
+     * Returns "" when the link fits, else the error to speak.
+     */
+    private static String communityLinkError(String type, String link) {
+        String l = link == null ? "" : link.trim();
+        if (l.isEmpty()) return "Paste the full link first.";
+        if (l.contains(" ") || l.contains("\n") || l.contains("\t")) {
+            return "This link has spaces in it. Copy the full "
+                + "link exactly and paste it alone.";
+        }
+        if (!l.startsWith("https://")) {
+            return "The link must start with https:// "
+                + "Paste the full link.";
+        }
+        String rest = l.substring("https://".length());
+        int slash = rest.indexOf('/');
+        String host = (slash < 0 ? rest : rest.substring(0, slash))
+            .toLowerCase(java.util.Locale.ROOT);
+        String path = slash < 0 ? "" : rest.substring(slash);
+        int q = path.indexOf('?');
+        if (q >= 0) path = path.substring(0, q);
+        int hash = path.indexOf('#');
+        if (hash >= 0) path = path.substring(0, hash);
+        while (path.endsWith("/")) {
+            path = path.substring(0, path.length() - 1);
+        }
+        boolean waGroupLink = "chat.whatsapp.com".equals(host);
+        boolean waChannelLink = ("whatsapp.com".equals(host)
+                || "www.whatsapp.com".equals(host))
+            && path.startsWith("/channel/");
+        boolean youtubeLink = "youtube.com".equals(host)
+            || "www.youtube.com".equals(host)
+            || "m.youtube.com".equals(host)
+            || "youtu.be".equals(host);
+        if (isWhatsappCommunity(type)) {
+            if (waChannelLink) {
+                return "This is a WhatsApp Channel link, not a "
+                    + "group link. This list is only for WhatsApp "
+                    + "groups. Add it in the WhatsApp Channels "
+                    + "list instead.";
+            }
+            if (youtubeLink) {
+                return "This is a YouTube link, not a WhatsApp "
+                    + "group link. This list is only for WhatsApp "
+                    + "groups.";
+            }
+            if (!waGroupLink
+                    || !path.matches("/[A-Za-z0-9_-]{16,30}")) {
+                return "This must be a WhatsApp group invite "
+                    + "link, like https://chat.whatsapp.com/ "
+                    + "followed by the group code. Open the "
+                    + "group, tap Invite link, and copy that link.";
+            }
+            return "";
+        }
+        if (isWhatsappChannel(type)) {
+            if (waGroupLink) {
+                return "This is a WhatsApp group invite link, "
+                    + "not a WhatsApp Channel link. This list "
+                    + "is only for WhatsApp Channels. Add a "
+                    + "group in the WhatsApp groups list instead.";
+            }
+            if (youtubeLink) {
+                return "This is a YouTube link, not a WhatsApp "
+                    + "Channel link. This list is only for "
+                    + "WhatsApp Channels.";
+            }
+            if (!waChannelLink
+                    || !path.matches("/channel/[A-Za-z0-9_-]{16,30}")) {
+                return "This must be a WhatsApp Channel link, "
+                    + "like https://whatsapp.com/channel/ "
+                    + "followed by the Channel code. Open your "
+                    + "Channel and copy its link.";
+            }
+            return "";
+        }
+        // YouTube channels list.
+        if (waGroupLink || waChannelLink
+                || "whatsapp.com".equals(host)
+                || "www.whatsapp.com".equals(host)) {
+            return "This is a WhatsApp link, not a YouTube "
+                + "channel link. This list is only for YouTube "
+                + "channels.";
+        }
+        if ("youtu.be".equals(host)
+                || path.matches("/(watch|shorts|live|results|feed"
+                    + "|playlist|embed|v)(/.*)?")) {
+            return "This is a video link, not a channel link. "
+                + "Open the channel page and copy the channel "
+                + "link, like https://www.youtube.com/@channelname";
+        }
+        if (!youtubeLink
+                || !path.matches("/(@[A-Za-z0-9._-]{3,30}"
+                    + "|channel/UC[A-Za-z0-9_-]{22}"
+                    + "|c/[A-Za-z0-9._-]{3,50}"
+                    + "|user/[A-Za-z0-9._-]{3,50})")) {
+            return "Copy the YouTube channel link, like "
+                + "https://www.youtube.com/@channelname or "
+                + "https://www.youtube.com/channel/ followed "
+                + "by the channel code.";
+        }
+        return "";
+    }
+
     /** Submission form: opens only from the Add button. */
     private static Ui.Screen communityAddForm(final MainActivity act,
                                               final String type) {
+        return communityAddForm(act, type, false, "", "");
+    }
+
+    // WhatsApp Channel form is minimal (owner order 2026-12-24):
+    // link + optional description only; BCW reads name and
+    // followers from the link. The name box appears only when
+    // the name could not be read (showName, after name_required).
+    private static Ui.Screen communityAddForm(final MainActivity act,
+                                              final String type,
+                                              final boolean showName,
+                                              final String prefillLink,
+                                              final String prefillDesc) {
         final boolean whatsapp = isWhatsappCommunity(type);
+        final boolean waChannel = isWhatsappChannel(type);
         final Ui.Screen screen = new Ui.Screen(act, whatsapp
-            ? "Add your WhatsApp group" : "Add your YouTube channel");
+            ? "Add your WhatsApp group"
+            : waChannel ? "Add your WhatsApp Channel"
+            : "Add your YouTube channel");
         screen.hint(whatsapp
             ? "Only a simple WhatsApp group is allowed here, "
                 + "without a Community. A WhatsApp Community "
@@ -3501,18 +3728,27 @@ public final class PublicScreens {
                 + "name and link, and if it is a Community link "
                 + "the admin will remove it. It will appear in "
                 + "the list only after approval."
-            : "Write your channel name and paste your channel "
-                + "link. An admin will check it, and it will "
-                + "appear in the list only after approval.");
-        screen.line(whatsapp
-            ? "If you revoke or change the invite link, or change "
-                + "the group name, tell the Admin team. If the "
-                + "Admin team finds the group is not by this name, "
-                + "the group can be deleted from the list."
-            : "If the Admin team later finds this channel is "
-                + "not by this name, or the channel does not "
-                + "exist, the channel can be deleted from the "
-                + "list.");
+            : waChannel
+                ? "Paste your WhatsApp Channel link. BCW reads "
+                    + "the name and followers from the link "
+                    + "itself. Description is optional. An admin "
+                    + "will check it before it appears in the list."
+                : "Paste your YouTube channel link. BCW reads "
+                    + "the name and description from the link "
+                    + "itself. Description is optional. An admin "
+                    + "will check it before it appears in the list.");
+        if (whatsapp) {
+            screen.line(whatsapp
+                ? "If you revoke or change the invite link, or "
+                    + "change the group name, tell the Admin team. "
+                    + "If the Admin team finds the group is not by "
+                    + "this name, the group can be deleted from "
+                    + "the list."
+                : "If the Admin team later finds this channel is "
+                    + "not by this name, or the channel does not "
+                    + "exist, the channel can be deleted from the "
+                    + "list.");
+        }
         final android.widget.TextView approvalNotice =
             Ui.lineText(act, APPROVAL_BLOCKED_NOTICE);
         approvalNotice.setVisibility(View.GONE);
@@ -3520,23 +3756,40 @@ public final class PublicScreens {
         // YouTube: member writes the channel name himself; the
         // app does not claim to fill it from the link.
         final EditText linkField = whatsapp ? null : screen.field(
-            "YouTube channel link", Ui.INPUT_TEXT,
-            "Paste the full link, for example "
-                + "https://www.youtube.com/@yourchannel");
-        final EditText nameField = screen.field(whatsapp
+            waChannel ? "WhatsApp Channel link"
+                : "YouTube channel link", Ui.INPUT_TEXT,
+            waChannel
+                ? "Paste the full link, for example "
+                    + "https://whatsapp.com/channel/0029Va..."
+                : "Paste the full link, for example "
+                    + "https://www.youtube.com/@yourchannel");
+        final EditText nameField = (!whatsapp && !showName) ? null
+            : screen.field(whatsapp
                 ? "WhatsApp group name"
-                : "Channel name",
+                : waChannel ? "WhatsApp Channel name"
+                : "YouTube channel name",
             Ui.INPUT_TEXT, whatsapp ? null
-                : "Write the exact name of your channel.");
+                : "BCW could not read the name from the link. "
+                    + "Write the exact channel name.");
         final EditText waLinkField = whatsapp ? screen.field(
             "WhatsApp group invite link", Ui.INPUT_TEXT,
             "Paste the full link, for example "
                 + "https://chat.whatsapp.com/AbCdEfGh") : null;
+        if (linkField != null && !prefillLink.isEmpty()) {
+            linkField.setText(prefillLink);
+        }
         final EditText descriptionField = screen.field(whatsapp
-                ? "Description" : "Description, optional",
+                ? "Description, up to 1000 characters"
+                : "Description, optional, up to 1000 characters",
             Ui.INPUT_MULTILINE, whatsapp
-                ? "What is this group about? Who can join?"
-                : "Write a short description if you want.");
+                ? "What is this group about? Who can join? "
+                    + "Up to 1000 characters."
+                : "Leave empty and BCW will read the description "
+                    + "from the link itself, or write your own, "
+                    + "up to 1000 characters.");
+        if (!prefillDesc.isEmpty()) {
+            descriptionField.setText(prefillDesc);
+        }
         final EditText membersField = whatsapp ? screen.field(
             "Approximate members, optional", Ui.INPUT_NUMBER,
             "Only if you know. For example, 250.") : null;
@@ -3551,11 +3804,14 @@ public final class PublicScreens {
         final Button[] sendBtn = new Button[1];
         sendBtn[0] = screen.button("Send for approval", new Ui.Action() {
             public void run() {
-                String name = nameField.getText().toString().trim();
+                String name = nameField == null ? ""
+                    : nameField.getText().toString().trim();
                 final EditText linkBox = whatsapp ? waLinkField : linkField;
                 String link = linkBox.getText().toString().trim();
+                final String sentLink = link;
                 String description =
                     descriptionField.getText().toString().trim();
+                final String sentDesc = description;
                 String members = membersField == null ? ""
                     : membersField.getText().toString().trim();
                 if (whatsapp && (name.isEmpty() || link.isEmpty()
@@ -3565,15 +3821,34 @@ public final class PublicScreens {
                         + "All three are needed.");
                     return;
                 }
-                if (!whatsapp && name.isEmpty()) {
-                    screen.err("Channel name. Write the exact "
-                        + "name of your channel.");
-                    nameField.requestFocus();
+                if (description.length() > 1000) {
+                    screen.err("Description is too long. Keep it "
+                        + "up to 1000 characters. It is now "
+                        + description.length() + " characters.");
+                    descriptionField.requestFocus();
+                    return;
+                }
+                if (!whatsapp && name.isEmpty() && showName) {
+                    screen.err(waChannel
+                        ? "WhatsApp Channel name. Write the exact "
+                            + "name of your Channel."
+                        : "Channel name. Write the exact "
+                            + "name of your channel.");
+                    if (nameField != null) nameField.requestFocus();
                     return;
                 }
                 if (!whatsapp && link.isEmpty()) {
-                    screen.err("YouTube channel link. Paste the "
-                        + "full link of your channel.");
+                    screen.err(waChannel
+                        ? "WhatsApp Channel link. Paste the full "
+                            + "link of your Channel."
+                        : "YouTube channel link. Paste the "
+                            + "full link of your channel.");
+                    linkBox.requestFocus();
+                    return;
+                }
+                String linkError = communityLinkError(type, link);
+                if (!linkError.isEmpty()) {
+                    screen.err(linkError);
                     linkBox.requestFocus();
                     return;
                 }
@@ -3584,22 +3859,6 @@ public final class PublicScreens {
                         + "link. Community links cannot be added "
                         + "here; only group invite links.");
                     confirmGroup.requestFocus();
-                    return;
-                }
-                if (whatsapp && link.contains("whatsapp.com/channel")) {
-                    screen.err("This is a WhatsApp Channel link, "
-                        + "not a group link. This section is only "
-                        + "for WhatsApp groups. Open your group, "
-                        + "tap Invite link, and paste that group "
-                        + "link.");
-                    linkBox.requestFocus();
-                    return;
-                }
-                if (!link.startsWith("https://")
-                        && !link.startsWith("http://")) {
-                    screen.err("The link must start with https:// "
-                        + "Paste the full link.");
-                    linkBox.requestFocus();
                     return;
                 }
                 JSONObject payload = ApiClient.body(
@@ -3636,9 +3895,26 @@ public final class PublicScreens {
                                 : msg);
                         }
                         public void onError(ApiClient.ApiException e) {
+                            if (!whatsapp && !showName
+                                    && "name_required".equals(e.code)) {
+                                // Name undetectable from the
+                                // link: only now show the name
+                                // box, link/description kept.
+                                act.replaceCurrent(communityAddForm(
+                                    act, type, true, sentLink,
+                                    sentDesc));
+                                act.announceCurrent(
+                                    "We could not read the channel "
+                                    + "name from this link. Write "
+                                    + "the channel name and send "
+                                    + "again.");
+                                return;
+                            }
                             if ("approval_blocked".equals(e.code)) {
                                 approvalNotice.setVisibility(View.VISIBLE);
-                                nameField.setEnabled(false);
+                                if (nameField != null) {
+                                    nameField.setEnabled(false);
+                                }
                                 if (linkField != null) {
                                     linkField.setEnabled(false);
                                 }

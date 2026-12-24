@@ -81,6 +81,23 @@ public final class BcwPhone {
     static final java.util.concurrent.ExecutorService BG =
         java.util.concurrent.Executors.newSingleThreadExecutor();
 
+    // Last loaded phone lists (owner freeze report 2026-12-24):
+    // Contacts/Recents/Messages paint from these at once and
+    // refresh on BG, instead of querying on the UI thread
+    // before the screen can even appear. A refresh that finds
+    // the same rows leaves the screen and TalkBack focus alone.
+    private static volatile List<Contact> contactsCache;
+    private static volatile List<CallRow> recentsCache;
+    private static volatile List<SmsThread> threadsCache;
+
+    static void invalidateContactsCache() {
+        contactsCache = null;
+        nameCache.clear();
+        keypadIndex = null;
+        keypadIndexAt = 0;
+    }
+    static void invalidateThreadsCache() { threadsCache = null; }
+
     // ---------- preferences ----------
     static String pref(Context ctx, String key, String def) {
         String v = ApiClient.pref(ctx, "bcw_phone_" + key);
@@ -353,7 +370,8 @@ public final class BcwPhone {
         return countryNumber(ctx, number);
     }
     private static final java.util.Map<String, String> nameCache =
-        new java.util.HashMap<String, String>();
+        Collections.synchronizedMap(
+            new java.util.HashMap<String, String>());
     public static String contactNameFor(Context ctx, String number) {
         if (number == null || number.isEmpty()) return "";
         String cached = nameCache.get(number);
@@ -512,6 +530,7 @@ public final class BcwPhone {
                 ctx.getContentResolver().insert(
                     Telephony.Sms.Sent.CONTENT_URI, values);
             } catch (Exception ignored) {}
+            invalidateThreadsCache();
             return true;
         } catch (Exception e) {
             return false;
@@ -764,42 +783,23 @@ public final class BcwPhone {
         return sb.toString();
     }
 
-    private static Ui.Screen recentsScreen(final MainActivity act,
+
+    private static String recentsSignature(List<CallRow> rows) {
+        StringBuilder sb = new StringBuilder();
+        for (CallRow r : rows) {
+            sb.append(r.id).append('|').append(r.number).append('|')
+              .append(r.name).append('|').append(r.type).append('|')
+              .append(r.date).append('|').append(r.duration)
+              .append('|').append(r.slot).append('|')
+              .append(r.video ? 1 : 0).append('\n');
+        }
+        return sb.toString();
+    }
+    private static void paintRecents(final MainActivity act,
+            final Ui.Screen screen, LinearLayout box,
+            List<CallRow> rows, final String q,
             final String query) {
-        final Ui.Screen screen = new Ui.Screen(act, "BCW Phone");
-        preloadKeypadIndex(act);
-        topActions(act, screen, false, TAB_RECENTS);
-        addTabs(act, screen, TAB_RECENTS);
-        screen.subheadingStop("Recents").setLayoutParams(
-            Ui.matchWrapParams(act, 10));
-        if (needPermission(act, screen, Manifest.permission.READ_CALL_LOG,
-                "BCW Phone needs the call log permission to show your "
-                    + "recent calls.",
-                new Ui.Factory() {
-                    public Ui.Screen create() {
-                        return recentsScreen(act, query);
-                    }
-                })) {
-            return screen;
-        }
-        final boolean searching = query != null && !query.isEmpty();
-        final EditText searchField;
-        if (searching) {
-            searchField = screen.field("Search recents by name or number",
-                Ui.INPUT_TEXT);
-            if (!"\u0001".equals(query)) searchField.setText(query);
-            screen.searchButton(searchField, "Search", new Ui.Action() {
-                public void run() {
-                    act.replaceCurrent(recentsScreen(act,
-                        searchField.getText().toString().trim()));
-                }
-            });
-        } else {
-            searchField = null;
-        }
-        String q = searching && !"\u0001".equals(query)
-            ? query.toLowerCase(Locale.ROOT) : "";
-        List<CallRow> rows = callLog(act, 150);
+        box.removeAllViews();
         // Same person again and again, with nobody in between:
         // one row with the count, never the name repeated.
         List<CallRow> grouped = new ArrayList<CallRow>();
@@ -819,13 +819,16 @@ public final class BcwPhone {
             }
         }
         if (grouped.isEmpty()) {
-            screen.line(q.isEmpty() ? "No calls yet."
+            TextView line = Ui.lineText(act, q.isEmpty()
+                ? "No calls yet."
                 : "No calls found for " + query + ".");
+            box.addView(line, Ui.matchWrapParams(act, 10));
         }
         for (int i = 0; i < grouped.size(); i++) {
             final CallRow r = grouped.get(i);
-            Button rowButton = Ui.compactListItem(act, screen.button(
-                callRowLabel(act, r, counts.get(i)),
+            Button rowButton = Ui.compactListItem(act,
+                screen.buttonIn(box,
+                callRowLabel(act, r, counts.get(i)), 0,
                 new Ui.Action() {
                     public void run() {
                         act.navShow(new Ui.Factory() {
@@ -917,10 +920,86 @@ public final class BcwPhone {
             });
         }
         if (!grouped.isEmpty()) {
-            screen.hint("Hold a call, with TalkBack double tap and "
+            TextView hint = Ui.lineText(act,
+                "Hold a call, with TalkBack double tap and "
                 + "hold, to delete that call or clear that "
                 + "person's history.");
+            hint.setTextSize(15);
+            hint.setTag("bcw_muted");
+            box.addView(hint, Ui.matchWrapParams(act, 4));
         }
+    }
+
+    private static Ui.Screen recentsScreen(final MainActivity act,
+            final String query) {
+        final Ui.Screen screen = new Ui.Screen(act, "BCW Phone");
+        preloadKeypadIndex(act);
+        topActions(act, screen, false, TAB_RECENTS);
+        addTabs(act, screen, TAB_RECENTS);
+        screen.subheadingStop("Recents").setLayoutParams(
+            Ui.matchWrapParams(act, 10));
+        if (needPermission(act, screen, Manifest.permission.READ_CALL_LOG,
+                "BCW Phone needs the call log permission to show your "
+                    + "recent calls.",
+                new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return recentsScreen(act, query);
+                    }
+                })) {
+            return screen;
+        }
+        final boolean searching = query != null && !query.isEmpty();
+        final EditText searchField;
+        if (searching) {
+            searchField = screen.field("Search recents by name or number",
+                Ui.INPUT_TEXT);
+            if (!"\u0001".equals(query)) searchField.setText(query);
+            screen.searchButton(searchField, "Search", new Ui.Action() {
+                public void run() {
+                    act.replaceCurrent(recentsScreen(act,
+                        searchField.getText().toString().trim()));
+                }
+            });
+        } else {
+            searchField = null;
+        }
+        final String q = searching && !"\u0001".equals(query)
+            ? query.toLowerCase(Locale.ROOT) : "";
+        // Instant shell + cached rows, refresh on BG and fill
+        // this same box only if the call log changed (same
+        // freeze pattern as Contacts: callLog ran on the UI
+        // thread, with a name query per unnamed row).
+        final LinearLayout listBox = new LinearLayout(act);
+        listBox.setOrientation(LinearLayout.VERTICAL);
+        screen.add(listBox, 4);
+        final String[] shownSig = {null};
+        List<CallRow> cached = recentsCache;
+        if (cached != null) {
+            paintRecents(act, screen, listBox, cached, q, query);
+            shownSig[0] = recentsSignature(cached);
+        } else {
+            loadingLine(act, listBox, "Loading recents, please wait");
+        }
+        final Context app = act.getApplicationContext();
+        BG.execute(new Runnable() {
+            public void run() {
+                final List<CallRow> fresh = callLog(app, 150);
+                recentsCache = fresh;
+                act.runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (!act.isCurrent(screen)) return;
+                        String sig = recentsSignature(fresh);
+                        if (sig.equals(shownSig[0])) return;
+                        Ui.FocusKey keep =
+                            focusKeyInBox(screen, listBox);
+                        paintRecents(act, screen, listBox, fresh,
+                            q, query);
+                        shownSig[0] = sig;
+                        if (keep != null) act.restoreFocus(keep);
+                    }
+                });
+            }
+        });
         return screen;
     }
     static boolean sameNumber(String a, String b) {
@@ -1242,6 +1321,7 @@ public final class BcwPhone {
                     ContentUris.withAppendedId(
                         CallLog.Calls.CONTENT_URI, r.id), null, null);
             }
+            recentsCache = null;
         } catch (Exception ignored) {}
     }
     /** Delete ONE call-log entry only (owner 2026-12-24).
@@ -1271,6 +1351,7 @@ public final class BcwPhone {
             putPref(ctx, "stats_offset_" + slot, offset.toCsv());
         }
         statsCache = null;
+        recentsCache = null;
         return true;
     }
     private static Ui.Screen confirmDeleteCallScreen(
@@ -1475,21 +1556,33 @@ public final class BcwPhone {
             }
         } catch (Exception ignored) {
         } finally { if (c != null) c.close(); }
-        // Account + email for each contact's first raw contact.
-        for (Contact contact : byId.values()) {
+        // Account + email for every contact in two queries
+        // total (owner freeze report 2026-12-24: this used to
+        // run two extra queries per contact, on the UI thread,
+        // so Contacts froze before it could appear).
+        if (!byId.isEmpty()) {
+            Map<Long, Contact> byRawId = new HashMap<Long, Contact>();
+            for (Contact contact : byId.values()) {
+                if (!byRawId.containsKey(contact.rawId)) {
+                    byRawId.put(contact.rawId, contact);
+                }
+            }
             Cursor rc = null;
             try {
                 rc = ctx.getContentResolver().query(
                     ContactsContract.RawContacts.CONTENT_URI,
-                    new String[]{ContactsContract.RawContacts.ACCOUNT_NAME,
+                    new String[]{ContactsContract.RawContacts._ID,
+                        ContactsContract.RawContacts.ACCOUNT_NAME,
                         ContactsContract.RawContacts.ACCOUNT_TYPE},
-                    ContactsContract.RawContacts._ID + "=?",
-                    new String[]{String.valueOf(contact.rawId)}, null);
-                if (rc != null && rc.moveToFirst()) {
-                    contact.accountName = rc.getString(0) == null
-                        ? "" : rc.getString(0);
-                    contact.accountType = rc.getString(1) == null
+                    ContactsContract.RawContacts.DELETED + "=0",
+                    null, null);
+                while (rc != null && rc.moveToNext()) {
+                    Contact contact = byRawId.get(rc.getLong(0));
+                    if (contact == null) continue;
+                    contact.accountName = rc.getString(1) == null
                         ? "" : rc.getString(1);
+                    contact.accountType = rc.getString(2) == null
+                        ? "" : rc.getString(2);
                 }
             } catch (Exception ignored) {
             } finally { if (rc != null) rc.close(); }
@@ -1497,17 +1590,31 @@ public final class BcwPhone {
             try {
                 ec = ctx.getContentResolver().query(
                     ContactsContract.CommonDataKinds.Email.CONTENT_URI,
-                    new String[]{ContactsContract.CommonDataKinds.Email.ADDRESS},
-                    ContactsContract.CommonDataKinds.Email.CONTACT_ID + "=?",
-                    new String[]{String.valueOf(contact.id)}, null);
-                if (ec != null && ec.moveToFirst()) {
-                    contact.email = ec.getString(0) == null
-                        ? "" : ec.getString(0);
+                    new String[]{
+                        ContactsContract.CommonDataKinds.Email.CONTACT_ID,
+                        ContactsContract.CommonDataKinds.Email.ADDRESS},
+                    null, null, null);
+                while (ec != null && ec.moveToNext()) {
+                    Contact contact = byId.get(ec.getLong(0));
+                    if (contact == null || !contact.email.isEmpty()) {
+                        continue;
+                    }
+                    contact.email = ec.getString(1) == null
+                        ? "" : ec.getString(1);
                 }
             } catch (Exception ignored) {
             } finally { if (ec != null) ec.close(); }
         }
-        return new ArrayList<Contact>(byId.values());
+        List<Contact> out = new ArrayList<Contact>(byId.values());
+        contactsCache = out;
+        // Name lookups for Recents/Messages then hit memory,
+        // not one PhoneLookup query per row.
+        for (Contact contact : out) {
+            for (String num : contact.numbers) {
+                if (!num.isEmpty()) nameCache.put(num, contact.name);
+            }
+        }
+        return out;
     }
     static String storageLabel(Contact c) {
         if (c.accountName.isEmpty()) return "Phone storage";
@@ -1569,6 +1676,152 @@ public final class BcwPhone {
     private static Set<Long> selectedContacts = new HashSet<Long>();
     private static boolean selectingContacts;
 
+
+    // ----- instant shell + background fill (2026-12-24) -----
+    private static TextView loadingLine(MainActivity act,
+            LinearLayout box, String text) {
+        // Visible only, never a swipe stop or announcement
+        // (same rule as Ui.Screen.loading()).
+        TextView tv = Ui.lineText(act, text);
+        tv.setFocusable(false);
+        tv.setImportantForAccessibility(
+            View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        box.addView(tv, Ui.matchWrapParams(act, 10));
+        return tv;
+    }
+    private static Ui.FocusKey focusKeyInBox(Ui.Screen screen,
+            LinearLayout box) {
+        View focused = screen.accessibilityFocusedStop();
+        if (focused == null) return null;
+        View v = focused;
+        while (v != null && v != box) {
+            v = v.getParent() instanceof View
+                ? (View) v.getParent() : null;
+        }
+        return v == box ? screen.captureFocusKey(focused) : null;
+    }
+    private static List<Contact> visibleContacts(MainActivity act,
+            List<Contact> all, boolean favouritesOnly, String q) {
+        List<Contact> visible = new ArrayList<Contact>();
+        for (Contact c : all) {
+            if (favouritesOnly && !c.starred) continue;
+            if (!matchesDisplay(act, c)) continue;
+            if (!q.isEmpty()
+                    && !c.name.toLowerCase(Locale.ROOT).contains(q)
+                    && !digitsOnly(c.number).contains(digitsOnly(q))) {
+                continue;
+            }
+            visible.add(c);
+        }
+        return visible;
+    }
+    private static String contactsSignature(MainActivity act,
+            List<Contact> visible) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(selectingContacts ? "sel" : "list")
+          .append('|').append(pref(act, "display_contacts", "all"));
+        for (Contact c : visible) {
+            sb.append('\n').append(c.id).append('|').append(c.name)
+              .append('|').append(c.number).append('|')
+              .append(c.starred ? 1 : 0).append('|')
+              .append(c.accountName).append('|').append(c.email)
+              .append('|').append(c.numbers.size());
+        }
+        return sb.toString();
+    }
+    private static void paintContacts(final MainActivity act,
+            final Ui.Screen screen, LinearLayout box,
+            final List<Contact> visible,
+            final boolean favouritesOnly, final String query) {
+        box.removeAllViews();
+        if (selectingContacts) {
+            TextView line = Ui.lineText(act,
+                selectedContacts.size() + " selected. "
+                    + "Tick or untick contacts, then open More options "
+                    + "for selected contacts.");
+            box.addView(line, Ui.matchWrapParams(act, 10));
+            screen.buttonIn(box, "Select all", 0, new Ui.Action() {
+                public void run() {
+                    for (Contact c : visible) selectedContacts.add(c.id);
+                    act.replaceCurrent(
+                        contactsScreen(act, favouritesOnly, query));
+                }
+            });
+            screen.buttonIn(box, "More options for selected contacts",
+                0, new Ui.Action() {
+                    public void run() {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return selectedContactsScreen(act, visible);
+                            }
+                        });
+                    }
+                });
+            screen.buttonIn(box, "Stop selecting", 0, new Ui.Action() {
+                public void run() {
+                    selectingContacts = false;
+                    selectedContacts.clear();
+                    act.replaceCurrent(
+                        contactsScreen(act, favouritesOnly, query));
+                }
+            });
+        }
+        if (visible.isEmpty()) {
+            TextView line = Ui.lineText(act, favouritesOnly
+                ? "No favourite contacts yet. Open a contact and "
+                    + "choose Add to favourites."
+                : "No contacts to show.");
+            box.addView(line, Ui.matchWrapParams(act, 10));
+        }
+        for (final Contact c : visible) {
+            String label = (c.name.isEmpty() ? "No name" : c.name)
+                + ", " + countryNumber(act, c.number)
+                + (c.starred ? ", favourite" : "");
+            if (selectingContacts) {
+                final CheckBox check = new CheckBox(act);
+                check.setText(label);
+                check.setTextSize(17);
+                check.setChecked(selectedContacts.contains(c.id));
+                check.setSoundEffectsEnabled(true);
+                check.setMinHeight(Ui.dp(act, 52));
+                box.addView(check, Ui.matchWrapParams(act, 6));
+                check.setOnCheckedChangeListener(
+                    new android.widget.CompoundButton
+                        .OnCheckedChangeListener() {
+                        public void onCheckedChanged(
+                                android.widget.CompoundButton v,
+                                boolean checked) {
+                            if (checked) selectedContacts.add(c.id);
+                            else selectedContacts.remove(c.id);
+                        }
+                    });
+            } else {
+                Button b = Ui.compactListItem(act,
+                    screen.buttonIn(box, label, 0, new Ui.Action() {
+                    public void run() {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return contactDetailScreen(act, c.id);
+                            }
+                        });
+                    }
+                }));
+                b.setOnLongClickListener(new View.OnLongClickListener() {
+                    public boolean onLongClick(View v) {
+                        selectingContacts = true;
+                        selectedContacts.clear();
+                        selectedContacts.add(c.id);
+                        act.replaceCurrent(
+                            contactsScreen(act, favouritesOnly, query));
+                        act.announceCurrent("Selecting contacts. "
+                            + c.name + " selected.");
+                        return true;
+                    }
+                });
+            }
+        }
+    }
+
     private static Ui.Screen contactsScreen(final MainActivity act,
             final boolean favouritesOnly, final String query) {
         final Ui.Screen screen = new Ui.Screen(act, "BCW Phone");
@@ -1606,104 +1859,55 @@ public final class BcwPhone {
                 });
             }
         });
-        String q = searching && !"\u0001".equals(query)
+        final String q = searching && !"\u0001".equals(query)
             ? query.toLowerCase(Locale.ROOT) : "";
-        final List<Contact> visible = new ArrayList<Contact>();
-        for (Contact c : loadContacts(act)) {
-            if (favouritesOnly && !c.starred) continue;
-            if (!matchesDisplay(act, c)) continue;
-            if (!q.isEmpty()
-                    && !c.name.toLowerCase(Locale.ROOT).contains(q)
-                    && !digitsOnly(c.number).contains(digitsOnly(q))) {
-                continue;
-            }
-            visible.add(c);
-        }
-        if (selectingContacts) {
-            screen.line(selectedContacts.size() + " selected. "
-                + "Tick or untick contacts, then open More options "
-                + "for selected contacts.");
-            screen.button("Select all", new Ui.Action() {
-                public void run() {
-                    for (Contact c : visible) selectedContacts.add(c.id);
-                    act.replaceCurrent(
-                        contactsScreen(act, favouritesOnly, query));
-                }
-            });
-            screen.button("More options for selected contacts",
-                new Ui.Action() {
-                    public void run() {
-                        act.navShow(new Ui.Factory() {
-                            public Ui.Screen create() {
-                                return selectedContactsScreen(act, visible);
-                            }
-                        });
-                    }
-                });
-            screen.button("Stop selecting", new Ui.Action() {
-                public void run() {
-                    selectingContacts = false;
-                    selectedContacts.clear();
-                    act.replaceCurrent(
-                        contactsScreen(act, favouritesOnly, query));
-                }
-            });
-        }
-        if (visible.isEmpty()) {
-            screen.line(favouritesOnly
-                ? "No favourite contacts yet. Open a contact and "
-                    + "choose Add to favourites."
-                : "No contacts to show.");
-        }
-        for (final Contact c : visible) {
-            String label = (c.name.isEmpty() ? "No name" : c.name)
-                + ", " + countryNumber(act, c.number)
-                + (c.starred ? ", favourite" : "");
-            if (selectingContacts) {
-                final CheckBox box = screen.check(label,
-                    selectedContacts.contains(c.id));
-                box.setOnCheckedChangeListener(
-                    new android.widget.CompoundButton
-                        .OnCheckedChangeListener() {
-                        public void onCheckedChanged(
-                                android.widget.CompoundButton v,
-                                boolean checked) {
-                            if (checked) selectedContacts.add(c.id);
-                            else selectedContacts.remove(c.id);
-                        }
-                    });
-            } else {
-                Button b = Ui.compactListItem(act,
-                    screen.button(label, new Ui.Action() {
-                    public void run() {
-                        act.navShow(new Ui.Factory() {
-                            public Ui.Screen create() {
-                                return contactDetailScreen(act, c.id);
-                            }
-                        });
-                    }
-                }));
-                b.setOnLongClickListener(new View.OnLongClickListener() {
-                    public boolean onLongClick(View v) {
-                        selectingContacts = true;
-                        selectedContacts.clear();
-                        selectedContacts.add(c.id);
-                        act.replaceCurrent(
-                            contactsScreen(act, favouritesOnly, query));
-                        act.announceCurrent("Selecting contacts. "
-                            + c.name + " selected.");
-                        return true;
-                    }
-                });
-            }
-        }
+        // Instant shell: heading, tabs, search and Add contact
+        // are already above; rows paint from the last loaded
+        // list at once, then refresh behind the screen and
+        // fill this same box only if something changed.
+        final LinearLayout listBox = new LinearLayout(act);
+        listBox.setOrientation(LinearLayout.VERTICAL);
+        screen.add(listBox, 4);
         screen.hint("Hold a contact, with TalkBack double tap and hold, "
             + "to select it and others.");
+        final String[] shownSig = {null};
+        List<Contact> cached = contactsCache;
+        if (cached != null) {
+            List<Contact> visible =
+                visibleContacts(act, cached, favouritesOnly, q);
+            paintContacts(act, screen, listBox, visible,
+                favouritesOnly, query);
+            shownSig[0] = contactsSignature(act, visible);
+        } else {
+            loadingLine(act, listBox, "Loading contacts, please wait");
+        }
+        final Context app = act.getApplicationContext();
+        BG.execute(new Runnable() {
+            public void run() {
+                final List<Contact> fresh = loadContacts(app);
+                act.runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (!act.isCurrent(screen)) return;
+                        List<Contact> visible = visibleContacts(
+                            act, fresh, favouritesOnly, q);
+                        String sig = contactsSignature(act, visible);
+                        if (sig.equals(shownSig[0])) return;
+                        Ui.FocusKey keep =
+                            focusKeyInBox(screen, listBox);
+                        paintContacts(act, screen, listBox, visible,
+                            favouritesOnly, query);
+                        shownSig[0] = sig;
+                        if (keep != null) act.restoreFocus(keep);
+                    }
+                });
+            }
+        });
         return screen;
     }
 
     private static Contact findContact(Context ctx, long id) {
-        for (Contact c : loadContacts(ctx)) {
+        List<Contact> cached = contactsCache;
+        for (Contact c : cached != null ? cached : loadContacts(ctx)) {
             if (c.id == id) return c;
         }
         return null;
@@ -1768,6 +1972,7 @@ public final class BcwPhone {
                             ContentUris.withAppendedId(
                                 ContactsContract.Contacts.CONTENT_URI, c.id),
                             values, null, null);
+                        invalidateContactsCache();
                         act.replaceCurrent(contactDetailScreen(act, c.id));
                     } catch (Exception e) {
                         screen.err("Favourite could not be changed.");
@@ -1857,6 +2062,7 @@ public final class BcwPhone {
                 ContentUris.withAppendedId(
                     ContactsContract.Contacts.CONTENT_URI, c.id),
                 null, null);
+            invalidateContactsCache();
         } catch (Exception ignored) {}
     }
 
@@ -2022,6 +2228,7 @@ public final class BcwPhone {
             }
             ctx.getContentResolver().applyBatch(
                 ContactsContract.AUTHORITY, ops);
+            invalidateContactsCache();
             return true;
         } catch (Exception e) {
             return false;
@@ -2064,6 +2271,7 @@ public final class BcwPhone {
                 ctx.getContentResolver().insert(
                     ContactsContract.Data.CONTENT_URI, values);
             }
+            invalidateContactsCache();
             return true;
         } catch (Exception e) {
             return false;
@@ -2453,6 +2661,7 @@ public final class BcwPhone {
         } finally { if (c != null) c.close(); }
         List<SmsThread> out = new ArrayList<SmsThread>(byAddress.values());
         for (SmsThread t : out) t.name = contactNameFor(ctx, t.address);
+        threadsCache = out;
         return out;
     }
     // SIM conversation facilities (owner 2026-12-24), only
@@ -2554,6 +2763,16 @@ public final class BcwPhone {
     private static Set<String> selectedThreads =
         new HashSet<String>();
     private static boolean selectingThreads;
+    private static String threadsSignature(List<SmsThread> threads) {
+        StringBuilder sb = new StringBuilder();
+        for (SmsThread t : threads) {
+            sb.append(t.address).append('|').append(t.name)
+              .append('|').append(t.date).append('|')
+              .append(t.unread).append('|').append(t.count)
+              .append('|').append(t.body.hashCode()).append('\n');
+        }
+        return sb.toString();
+    }
     private static Ui.Screen messagesScreen(final MainActivity act,
             final String query) {
         return messagesScreen(act, query, 0);
@@ -2581,7 +2800,62 @@ public final class BcwPhone {
         final boolean searching0 = query != null && !query.isEmpty();
         final String q0 = searching0 && !"\u0001".equals(query)
             ? query.toLowerCase(Locale.ROOT) : "";
-        final List<SmsThread> allThreads = loadThreads(act);
+        // Instant shell + cached conversations (same freeze
+        // pattern as Contacts: loadThreads scanned up to 3000
+        // messages on the UI thread, then one name query per
+        // conversation). First open shows the shell and fills
+        // in from BG; later opens paint the cached list at
+        // once and refresh behind it, rebuilding only when
+        // the conversations actually changed.
+        List<SmsThread> cachedThreads = threadsCache;
+        if (cachedThreads == null) {
+            LinearLayout loadBox = new LinearLayout(act);
+            loadBox.setOrientation(LinearLayout.VERTICAL);
+            screen.add(loadBox, 4);
+            loadingLine(act, loadBox,
+                "Loading messages, please wait");
+            screen.button("New message", new Ui.Action() {
+                public void run() {
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return newMessageScreen(act);
+                        }
+                    });
+                }
+            });
+            final Context app = act.getApplicationContext();
+            BG.execute(new Runnable() {
+                public void run() {
+                    loadThreads(app);
+                    act.runOnUiThread(new Runnable() {
+                        public void run() {
+                            if (!act.isCurrent(screen)) return;
+                            act.replaceCurrentPreservingFocus(
+                                messagesScreen(act, query, folder));
+                        }
+                    });
+                }
+            });
+            return screen;
+        }
+        final List<SmsThread> allThreads = cachedThreads;
+        final String shownThreadsSig = threadsSignature(allThreads);
+        final Context appCtx = act.getApplicationContext();
+        BG.execute(new Runnable() {
+            public void run() {
+                final List<SmsThread> fresh = loadThreads(appCtx);
+                act.runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (!act.isCurrent(screen)) return;
+                        if (selectingThreads) return;
+                        if (threadsSignature(fresh)
+                                .equals(shownThreadsSig)) return;
+                        act.replaceCurrentPreservingFocus(
+                            messagesScreen(act, query, folder));
+                    }
+                });
+            }
+        });
         final Set<String> archivedSet =
             smsAddressSet(act, "sms_archived");
         final Set<String> spamSet = smsAddressSet(act, "sms_spam");
@@ -2658,6 +2932,7 @@ public final class BcwPhone {
                                                     new String[]{address});
                                         } catch (Exception ignored) {}
                                     }
+                                    invalidateThreadsCache();
                                     selectingThreads = false;
                                     selectedThreads.clear();
                                     act.navBack();
@@ -2694,6 +2969,7 @@ public final class BcwPhone {
                                 new String[]{address});
                         } catch (Exception ignored) {}
                     }
+                    invalidateThreadsCache();
                     selectingThreads = false;
                     selectedThreads.clear();
                     act.replaceCurrent(messagesScreen(act, query, folder));
@@ -2718,6 +2994,7 @@ public final class BcwPhone {
                                     new String[]{address});
                         } catch (Exception ignored) {}
                     }
+                    invalidateThreadsCache();
                     selectingThreads = false;
                     selectedThreads.clear();
                     act.replaceCurrent(
@@ -2998,7 +3275,9 @@ public final class BcwPhone {
     private static Ui.Screen pickContactScreen(final MainActivity act,
             Ui.Action unused, final EditText target) {
         Ui.Screen screen = new Ui.Screen(act, "Choose contact");
-        for (final Contact c : loadContacts(act)) {
+        List<Contact> cached = contactsCache;
+        for (final Contact c
+                : cached != null ? cached : loadContacts(act)) {
             screen.button(c.name + ", " + countryNumber(act, c.number),
                 new Ui.Action() {
                     public void run() {
@@ -3158,6 +3437,7 @@ public final class BcwPhone {
                                 new Ui.Action() {
                                     public void run() {
                                         int deleted = 0;
+                                        invalidateThreadsCache();
                                         try {
                                             deleted = act
                                                 .getContentResolver()
@@ -3296,6 +3576,7 @@ public final class BcwPhone {
                                                 new Ui.Action() {
                                                 public void run() {
                                                     int deleted = 0;
+                                                    invalidateThreadsCache();
                                                     try {
                                                         deleted = act
                                                             .getContentResolver()
@@ -3583,6 +3864,7 @@ public final class BcwPhone {
                             "Delete message", new Ui.Action() {
                                 public void run() {
                                     int deleted = 0;
+                                    invalidateThreadsCache();
                                     try {
                                         deleted = act
                                             .getContentResolver()

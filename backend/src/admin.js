@@ -1369,7 +1369,8 @@ export async function adminStats(request, env) {
       : Promise.resolve({ total: 0, withNameChange: 0 }),
     hasPermission(me, "communityModeration")
       ? (await import("./community.js")).pendingCommunityCounts(env)
-      : Promise.resolve({ whatsapp_group: 0, youtube_channel: 0, total: 0 }),
+      : Promise.resolve({ whatsapp_group: 0, youtube_channel: 0,
+          whatsapp_channel: 0, total: 0 }),
     hasPermission(me, "reportsModeration")
       ? safe(async () => (await import("./chat.js")).unreadReportCount(env))
       : Promise.resolve(0),
@@ -1449,6 +1450,7 @@ export async function adminStats(request, env) {
     unreadVoiceRoomReports,
     pendingCommunityWhatsapp: pendingCommunity.whatsapp_group,
     pendingCommunityYoutube: pendingCommunity.youtube_channel,
+    pendingCommunityWhatsappChannel: pendingCommunity.whatsapp_channel,
     pendingCommunity: pendingCommunity.total,
     pendingEventRequests,
     pendingCricketRequests,
@@ -1464,6 +1466,7 @@ export async function adminStats(request, env) {
       profileApprovals: pendingProfileApprovals,
       whatsappGroups: pendingCommunity.whatsapp_group,
       youtubeChannels: pendingCommunity.youtube_channel,
+      whatsappChannels: pendingCommunity.whatsapp_channel,
       eventRequests: pendingEventRequests,
       cricketRequests: pendingCricketRequests,
       passwordHelp: pendingPasswordHelp,
@@ -1629,8 +1632,8 @@ export function memberCategoryValue(user, group, admin = null,
     }
     case "gender": {
       const v = cleanCatText(user.gender).toLowerCase();
-      const labels = { male: "Male, مرد", female: "Female, عورت",
-        other: "Other, دیگر" };
+      const labels = { male: "Male", female: "Female",
+        other: "Other" };
       return labels[v] ? { value: v, label: labels[v] }
         : unknown("Gender not given");
     }
@@ -1860,8 +1863,8 @@ export async function adminUsers(request, env, url) {
     // search_text predates the column.
     where.push(`(instr(search_text, ?) > 0
       OR instr(lower(coalesce(gender, '')), ?) > 0
-      OR instr(CASE gender WHEN 'male' THEN 'مرد' WHEN 'female' THEN 'عورت'
-             WHEN 'other' THEN 'دیگر' ELSE '' END, ?) > 0
+      OR instr(CASE gender WHEN 'male' THEN 'male' WHEN 'female' THEN 'female'
+             WHEN 'other' THEN 'other' ELSE '' END, ?) > 0
       ${countryClause ? `OR ${countryClause.sql}` : ""})`);
     params.push(search, search, search, ...(countryClause?.params || []));
   } else if (search) {
@@ -1877,8 +1880,8 @@ export async function adminUsers(request, env, url) {
       ...(perms.viewPhone ? ["whatsapp"] : []),
       "status", "blocked_at", "gender", "qualification", "about_me", "hobbies",
       "user_city", "profile_fields",
-      `CASE gender WHEN 'male' THEN 'مرد' WHEN 'female' THEN 'عورت'
-         WHEN 'other' THEN 'دیگر' ELSE '' END`,
+      `CASE gender WHEN 'male' THEN 'male' WHEN 'female' THEN 'female'
+         WHEN 'other' THEN 'other' ELSE '' END`,
       "device_id", "device_name", "device_company", "os", "os_version",
       "app_version", "language", "last_city", "last_region", "last_country",
     ];
@@ -2192,6 +2195,7 @@ export async function adminGetSettings(request, env) {
     .includes(String(map.allow_vpn || "").trim().toLowerCase());
   const communityWhatsappMode = communityModes.whatsapp_group;
   const communityYoutubeMode = communityModes.youtube_channel;
+  const communityWhatsappChannelMode = communityModes.whatsapp_channel;
   const parseJson = (raw, fallback) => {
     if (raw === undefined || raw === null) return fallback;
     try { return JSON.parse(raw); } catch { return fallback; }
@@ -2201,9 +2205,11 @@ export async function adminGetSettings(request, env) {
     allowVpn,
     communityWhatsappMode,
     communityYoutubeMode,
+    communityWhatsappChannelMode,
     communityModes,
     settings: { announcementTitle, announcementBody, emailVerificationEnabled, allowVpn,
-      communityWhatsappMode, communityYoutubeMode },
+      communityWhatsappMode, communityYoutubeMode,
+      communityWhatsappChannelMode },
     toolVisibility: parseJson(map.tool_visibility, {}),
     featureStates,
     featureTesterAccess,
@@ -2235,6 +2241,7 @@ export async function adminSetSettings(request, env, ctx) {
   }
   if (["communityWhatsappMode", "community_whatsapp_mode",
         "communityYoutubeMode", "community_youtube_mode",
+        "communityWhatsappChannelMode", "community_whatsapp_channel_mode",
         "toolVisibility", "tool_visibility", "tools",
         "featureStates", "feature_states", "featureTesterAccess"]
         .some((k) => body[k] !== undefined)
@@ -2273,6 +2280,7 @@ export async function adminSetSettings(request, env, ctx) {
     "emailVerificationEnabled", "allowVpn", "allow_vpn",
     "communityWhatsappMode", "community_whatsapp_mode",
     "communityYoutubeMode", "community_youtube_mode",
+    "communityWhatsappChannelMode", "community_whatsapp_channel_mode",
     "toolVisibility", "tool_visibility", "tools",
     "featureStates", "feature_states", "featureTesterAccess",
     "extraControls"]
@@ -2326,6 +2334,8 @@ export async function adminSetSettings(request, env, ctx) {
   for (const [field, snake, key] of [
     ["communityWhatsappMode", "community_whatsapp_mode", "community_whatsapp_mode"],
     ["communityYoutubeMode", "community_youtube_mode", "community_youtube_mode"],
+    ["communityWhatsappChannelMode", "community_whatsapp_channel_mode",
+      "community_whatsapp_channel_mode"],
   ]) {
     const value = body[field] !== undefined ? body[field] : body[snake];
     if (value !== undefined) {

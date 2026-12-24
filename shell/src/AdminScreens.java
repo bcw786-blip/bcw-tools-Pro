@@ -1450,6 +1450,8 @@ public final class AdminScreens {
         return pendingProfileApprovals(stats)
             + Math.max(0, stats.optInt("pendingCommunityWhatsapp", 0))
             + Math.max(0, stats.optInt("pendingCommunityYoutube", 0))
+            + Math.max(0,
+                stats.optInt("pendingCommunityWhatsappChannel", 0))
             + Math.max(0, stats.optInt("pendingEventRequests", 0))
             + Math.max(0, stats.optInt("pendingPasswordHelp", 0))
             + Math.max(0, stats.optInt("pendingEmailChange", 0))
@@ -1510,6 +1512,19 @@ public final class AdminScreens {
                                     public Ui.Screen create() {
                                         return communityModeration(act,
                                             "youtube_channel");
+                                    }
+                                });
+                            }
+                        });
+                    addButton(act, body, "WhatsApp Channels, "
+                        + Math.max(0, stats.optInt(
+                            "pendingCommunityWhatsappChannel", 0))
+                        + " waiting", new Ui.Action() {
+                            public void run() {
+                                act.navShow(new Ui.Factory() {
+                                    public Ui.Screen create() {
+                                        return communityModeration(act,
+                                            "whatsapp_channel");
                                     }
                                 });
                             }
@@ -1671,6 +1686,9 @@ public final class AdminScreens {
         if ("youtube-channels".equals(section)) {
             return communityModeration(act, "youtube_channel");
         }
+        if ("whatsapp-channels".equals(section)) {
+            return communityModeration(act, "whatsapp_channel");
+        }
         if ("chat".equals(section)) return chatHub(act);
         if ("approvals".equals(section)) return approvals(act, null);
         if ("cricket-requests".equals(section)) {
@@ -1684,11 +1702,15 @@ public final class AdminScreens {
         return "whatsapp_group".equals(type);
     }
     private static String communityKind(String type) {
-        return isWhatsappCommunity(type) ? "WhatsApp group" : "YouTube channel";
+        return isWhatsappCommunity(type) ? "WhatsApp group"
+            : "whatsapp_channel".equals(type) ? "WhatsApp Channel"
+            : "YouTube channel";
     }
     private static String communityKindPlural(String type) {
         return isWhatsappCommunity(type)
-            ? "WhatsApp groups" : "YouTube channels";
+            ? "WhatsApp groups"
+            : "whatsapp_channel".equals(type) ? "WhatsApp Channels"
+            : "YouTube channels";
     }
     private static String communityDisplayName(JSONObject item, String type) {
         String name = ApiClient.s(item, "verifiedName").trim();
