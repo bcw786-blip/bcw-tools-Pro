@@ -344,6 +344,7 @@ public final class PlayerHome {
                 row.addView(btn, Ui.barParams(act, 1f));
             } else {
                 box.addView(btn, Ui.matchWrapParams(act, 6));
+                Ui.compactListItem(act, btn);
             }
         }
     }
@@ -479,6 +480,7 @@ public final class PlayerHome {
                 row.addView(btn, Ui.barParams(act, 1f));
             } else {
                 box.addView(btn, Ui.matchWrapParams(act, 6));
+                Ui.compactListItem(act, btn);
             }
         }
     }

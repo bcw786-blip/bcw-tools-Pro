@@ -773,6 +773,24 @@ public final class Ui {
             return input;
         }
 
+        /** Search button at the RIGHT of its edit box, same row
+         *  (owner 2026-12-24, every search screen in both apps):
+         *  visible "Search", spoken full label, swipe order edit
+         *  box then Search, never a full-width button below the
+         *  box pushing the list down. */
+        public Button searchButton(EditText field, String label,
+                final Action action) {
+            Button btn = barButton(act, label, action);
+            btn.setText("Search");
+            btn.setContentDescription(label);
+            btn.setTextSize(15);
+            btn.setPadding(dp(act, 10), dp(act, 6),
+                dp(act, 10), dp(act, 6));
+            btn.setMinHeight(dp(act, 54));
+            composeRow(act, this, field, btn);
+            return btn;
+        }
+
         /** Checkbox with its full label; native checked state is spoken. */
         public CheckBox check(String label, boolean checked) {
             CheckBox box = new CheckBox(act);
@@ -1100,6 +1118,24 @@ public final class Ui {
             ViewGroup.LayoutParams.WRAP_CONTENT);
         rp.topMargin = dp(act, 4);
         screen.root.addView(row, Math.max(0, at), rp);
+    }
+
+    /** Compact list item (owner 2026-12-24): one swipe still
+     *  speaks the whole item, but visually it takes at most two
+     *  lines with a small top gap, so many items are visible and
+     *  the list starts near the top. Order and labels unchanged. */
+    public static Button compactListItem(MainActivity act, Button btn) {
+        if (btn == null) return btn;
+        btn.setMaxLines(2);
+        btn.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        btn.setMinHeight(dp(act, 50));
+        btn.setPadding(dp(act, 16), dp(act, 6),
+            dp(act, 16), dp(act, 6));
+        ViewGroup.LayoutParams lp = btn.getLayoutParams();
+        if (lp instanceof LinearLayout.LayoutParams) {
+            ((LinearLayout.LayoutParams) lp).topMargin = dp(act, 6);
+        }
+        return btn;
     }
 
     /** A labelled edit box not added to a screen root (poll

@@ -465,9 +465,9 @@ public final class NativeTools {
         String label = off
             ? tool.name + ", coming soon. " + tool.description
             : tool.label();
-        Button btn = box == null
+        Button btn = Ui.compactListItem(screen.act, box == null
             ? screen.button(label, tool.icon, action)
-            : screen.buttonIn(box, label, tool.icon, action);
+            : screen.buttonIn(box, label, tool.icon, action));
         btn.setOnLongClickListener(new View.OnLongClickListener() {
             public boolean onLongClick(View v) {
                 boolean now = toggleFavourite(screen.act, tool.id);
@@ -637,7 +637,8 @@ public final class NativeTools {
             + "directly.");
         langBackButton(screen);
         for (final ToolEntry t : visibleTools(act)) {
-            screen.button("Add shortcut: " + t.name, t.icon,
+            Ui.compactListItem(act, screen.button(
+                "Add shortcut: " + t.name, t.icon,
                 new Ui.Action() {
                 public void run() {
                     if ("tool:bcw-phone".equals(t.id)) {
@@ -652,7 +653,7 @@ public final class NativeTools {
                     addPinnedShortcut(act, "bcw-" + t.id, t.name,
                         t.icon, intent);
                 }
-            });
+            }));
         }
         langBackButton(screen);
         return screen;
@@ -727,7 +728,8 @@ public final class NativeTools {
             }
         });
 
-        screen.button("Favourite tools, " + favouriteCount(act)
+        Ui.compactListItem(act, screen.button(
+            "Favourite tools, " + favouriteCount(act)
                 + ". Your favourite tools in one place",
             android.R.drawable.btn_star_big_on, new Ui.Action() {
             public void run() {
@@ -737,8 +739,9 @@ public final class NativeTools {
                     }
                 });
             }
-        });
-        screen.button("Add tool shortcut to Home screen",
+        }));
+        Ui.compactListItem(act, screen.button(
+            "Add tool shortcut to Home screen",
             new Ui.Action() {
             public void run() {
                 act.navShow(new Ui.Factory() {
@@ -747,9 +750,11 @@ public final class NativeTools {
                     }
                 });
             }
-        });
-        screen.subheading(Lang.t(act, "categories"));
-        screen.button(Lang.t(act, "allTools") + ", "
+        }));
+        screen.subheadingStop(Lang.t(act, "categories"))
+            .setLayoutParams(Ui.matchWrapParams(act, 12));
+        Ui.compactListItem(act, screen.button(
+            Lang.t(act, "allTools") + ", "
                 + Lang.totalTools(act, all.length)
                 + ". " + Lang.t(act, "everyToolOneList"),
             android.R.drawable.ic_menu_search, new Ui.Action() {
@@ -760,11 +765,12 @@ public final class NativeTools {
                         }
                     });
                 }
-            });
+            }));
         for (final Category cat : CATEGORIES) {
             int n = countIn(all, cat.name);
             if (n == 0) continue;
-            screen.button(Lang.categoryName(act, cat.name) + ", "
+            Ui.compactListItem(act, screen.button(
+                Lang.categoryName(act, cat.name) + ", "
                     + Lang.countTools(act, n) + ". "
                     + Lang.categoryDescription(act, cat.name),
                 cat.icon, new Ui.Action() {
@@ -775,7 +781,7 @@ public final class NativeTools {
                             }
                         });
                     }
-                });
+                }));
         }
         langBackButton(screen);
         return screen;

@@ -423,15 +423,29 @@ public final class PublicScreens {
     /** First main screen: remembered login check, or login. */
     public static Ui.Screen boot(final MainActivity act) {
         if (ApiClient.token(act).isEmpty()) return login(act);
-        final Ui.Screen screen = new Ui.Screen(act, "BCW Tools Pro");
-        screen.loading();
         // Instant start: last known own account opens Home at
-        // once; the fresh check below only re-routes if the
-        // status actually changed (blocked/waiting/401 still act).
+        // once, as the very first screen (no loading screen,
+        // no second build); the fresh check below only
+        // re-routes if the status actually changed
+        // (blocked/waiting/401 still act). The one-time gender
+        // ask and an approved Gmail change keep the old route.
         final JSONObject cachedMe = ApiClient.cached(act, "/api/me");
         final String cachedStatus = cachedMe == null ? ""
             : statusOf(ApiClient.obj(cachedMe, "user"));
-        if (cachedMe != null && "approved".equals(cachedStatus)) {
+        boolean directHome = cachedMe != null
+            && "approved".equals(cachedStatus)
+            && (!genderLabel(ApiClient.s(
+                    ApiClient.obj(cachedMe, "user"),
+                    "gender")).isEmpty()
+                || !genderLabel(ApiClient.pref(act,
+                    "bcw_user_gender")).isEmpty())
+            && !"approved".equals(ApiClient.pref(act,
+                "bcw_email_change_status"));
+        final Ui.Screen screen = directHome ? home(act)
+            : new Ui.Screen(act, "BCW Tools Pro");
+        if (!directHome) screen.loading();
+        if (!directHome && cachedMe != null
+                && "approved".equals(cachedStatus)) {
             act.runOnUiThread(new Runnable() {
                 public void run() {
                     if (act.isCurrent(screen)) routeAfterAuth(act, cachedMe);
@@ -940,11 +954,16 @@ public final class PublicScreens {
         final Ui.Action check = new Ui.Action() {
             public void run() { checkApproval(act, screen, stopped, false); }
         };
+        final long[] waitMs = {5000L};
         poll[0] = new Runnable() {
             public void run() {
                 if (stopped[0]) return;
                 checkApproval(act, screen, stopped, true);
-                handler.postDelayed(poll[0], 5000);
+                // Fewest requests: check less and less often
+                // (5s, 10s, 20s, then every 30s); approval
+                // push/manual Check again still act at once.
+                waitMs[0] = Math.min(waitMs[0] * 2L, 30000L);
+                handler.postDelayed(poll[0], waitMs[0]);
             }
         };
         screen.button(Lang.t(act, "checkAgain"), new Ui.Action() {
@@ -1541,13 +1560,22 @@ public final class PublicScreens {
         if (!welcome.isEmpty()) screen.line(welcome);
         String welcomeUr = InterfaceConfig.homeWelcomeTextUr(act);
         if (!welcomeUr.isEmpty()) screen.line(welcomeUr);
-        FeatureStates.refresh(act, new Runnable() {
+        // Background refresh starts after Home is on screen:
+        // cached Home paints and speaks first, fresh data
+        // updates behind it (rebuild only if something changed).
+        new Handler(Looper.getMainLooper()).postDelayed(
+                new Runnable() {
             public void run() {
-                if (act.isCurrent(screen)) {
-                    act.replaceCurrent(home(act, offline));
-                }
+                if (!act.isCurrent(screen)) return;
+                FeatureStates.refresh(act, new Runnable() {
+                    public void run() {
+                        if (act.isCurrent(screen)) {
+                            act.replaceCurrent(home(act, offline));
+                        }
+                    }
+                });
             }
-        });
+        }, 400);
         final boolean publicChatHidden =
             FeatureStates.isHidden(act, "public-chat");
         final boolean adminChatHidden =
@@ -4028,7 +4056,7 @@ public final class PublicScreens {
                         && compose.getText().toString().trim()
                             .isEmpty()) {
                     label = voiceHolder[0].composeBusy()
-                        ? "Send voice note" : VoiceNote.VOICE_LABEL;
+                        ? "Send" : VoiceNote.VOICE_LABEL;
                 }
                 Ui.setBarLabel(sendBtn[0], label);
             }
@@ -4768,7 +4796,7 @@ public final class PublicScreens {
             new android.widget.LinearLayout(act);
         results.setOrientation(
             android.widget.LinearLayout.VERTICAL);
-        screen.button("Search", new Ui.Action() {
+        screen.searchButton(query, "Search", new Ui.Action() {
             public void run() {
                 final String q = query.getText().toString().trim();
                 if (q.length() < 2) {

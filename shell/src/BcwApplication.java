@@ -17,6 +17,7 @@ public class BcwApplication extends Application {
     @Override
     public void onCreate() {
         super.onCreate();
+        ApiClient.warmCacheKey();
         try {
             PushClient.initFromCache(this);
         } catch (Throwable ignored) {

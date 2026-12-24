@@ -497,9 +497,7 @@ public final class VoiceNote {
         recordBtn.setVisibility(!attachment || hasRecording
                 || (recording && !holdMode)
             ? View.GONE : View.VISIBLE);
-        if (startingRecording && !holdMode) {
-            recordBtn.setText("Starting recording");
-        } else if (!recording && !hasRecording) {
+        if (!recording && !hasRecording) {
             // During a hold the button text is deliberately
             // left unchanged: changing the focused button's
             // label makes TalkBack speak during the hold.
@@ -798,13 +796,10 @@ public final class VoiceNote {
             }
         };
         handler.postDelayed(tick, 1000);
-        if (!hold) {
-            // Hold mode: bell only, no TalkBack speech during
-            // the hold (owner order 2026-12-22).
-            screen.announce("Recording started. " + sendLabel()
-                + " is ready: tap it to stop and send. Cancel "
-                + "recording is next.");
-        }
+        // Owner order 2026-12-24: starting (double-tap lock or
+        // long-press hold) must not re-announce the button name
+        // or description; only the start sound plays. During
+        // recording the button reads "Send" only.
         if (hold && holdReleasePending) {
             holdReleasePending = false;
             // Released during the start cue: keep a minimum usable

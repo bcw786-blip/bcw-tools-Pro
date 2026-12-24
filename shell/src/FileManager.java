@@ -916,7 +916,7 @@ public final class FileManager {
                     "Search results");
             }
         };
-        screen.button("Search", android.R.drawable.ic_menu_search,
+        screen.searchButton(query, "Search",
             new Ui.Action() {
                 public void run() {
                     final String text =
@@ -1236,7 +1236,8 @@ public final class FileManager {
         for (int i = 0; i < limit; i++) {
             final Item item = shown.get(i);
             boolean marked = selected.containsKey(item.key());
-            Button btn = screen.buttonIn(listBox,
+            Button btn = Ui.compactListItem(act,
+                screen.buttonIn(listBox,
                 (marked ? "Selected, " : "") + itemLabel(item),
                 itemIcon(item), new Ui.Action() {
                     public void run() {
@@ -1247,7 +1248,7 @@ public final class FileManager {
                             openItem(act, screen, item, shown);
                         }
                     }
-                });
+                }));
             btn.setTag(item.key());
             btn.setOnLongClickListener(
                 new View.OnLongClickListener() {
@@ -1263,7 +1264,7 @@ public final class FileManager {
         }
         if (shown.size() > limit) {
             final int remaining = shown.size() - limit;
-            screen.buttonIn(listBox,
+            Ui.compactListItem(act, screen.buttonIn(listBox,
                 "Show more files, " + remaining + " more",
                 android.R.drawable.ic_menu_more,
                 new Ui.Action() {
@@ -1272,7 +1273,7 @@ public final class FileManager {
                         renderItems(act, screen, listBox, shown,
                             shownLimit, countLine, title);
                     }
-                });
+                }));
         }
     }
 

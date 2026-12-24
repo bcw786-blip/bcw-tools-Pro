@@ -19,8 +19,10 @@ import javax.crypto.spec.SecretKeySpec;
  * BCW's protected sounds (owner security order 2026-12-21).
  *
  * The final poll sounds (create door+bell, vote, end shutter)
- * ship only inside assets/bcw_sounds.pack, AES-256-GCM sealed
- * per sound by shell/pack-poll-sounds.mjs. There is no plain
+ * and the final dialpad tones (owner approved 2026-12-24,
+ * fixed always, no Off setting) ship only inside the
+ * encrypted packs in assets, AES-256-GCM sealed per sound by
+ * shell/pack-poll-sounds.mjs / shell/pack-dialpad-tones.mjs. There is no plain
  * audio file in the APK, nothing is downloaded, and playback
  * works fully offline: the sound is opened in memory only,
  * its SHA-256 is checked against the value below, and it is
@@ -37,7 +39,8 @@ import javax.crypto.spec.SecretKeySpec;
 public final class ProtectedSounds {
     private ProtectedSounds() {}
 
-    private static final String ASSET = "bcw_sounds.pack";
+    private static final String[] ASSETS = {
+        "bcw_sounds.pack", "bcw_dialpad.pack"};
     private static final int MASK = 0x5a;
     // Key material, split and XOR-masked (same parts as the
     // pack script). SHA-256 of the joined parts is the key.
@@ -58,6 +61,42 @@ public final class ProtectedSounds {
         {"bcw_poll_end",
             "813919b45bf090ae258766556fe064ac",
             "9ac84d416a9b27c49bd2bfd65faa2b4b"},
+        {"bcw_dialpad_1",
+            "100d56b2e2c1e3889f15ed162e7009c3",
+            "716b6d4351d2024dc7e073317b9308cf"},
+        {"bcw_dialpad_2",
+            "08932e7f3cdebb59dd1f05cc1a02735a",
+            "015d71fcb27c1eed7454a6fb3af0d39f"},
+        {"bcw_dialpad_3",
+            "1c1c14cc46d878c8e8dfee9fc09ff366",
+            "701ad71d3612edd5887794b3cfb2e33a"},
+        {"bcw_dialpad_4",
+            "feaa030395e8cd25755efd42eb99028c",
+            "3ec02fec4984a012395afa9ee77438a1"},
+        {"bcw_dialpad_5",
+            "f6c7b6b7567070b9a7aec90e56f906bc",
+            "a8a58b2f69c1d2992dc8e3a74cb663a0"},
+        {"bcw_dialpad_6",
+            "16e8044baffa3d28970fe53d74cccc81",
+            "358e223713dcacac838ac46ed081ac16"},
+        {"bcw_dialpad_7",
+            "849031cea09cda289687116e028aac48",
+            "54efe52e61f6369d55adf30346b112aa"},
+        {"bcw_dialpad_8",
+            "9e43873377f51d1b9c6c00ffd432b419",
+            "86bb6100b929bb96f249c6e0f0d903e8"},
+        {"bcw_dialpad_9",
+            "e5f753ebc65d6722044a16c71c15b305",
+            "c5d77f2fdd18ca7ad5825d6d2786d767"},
+        {"bcw_dialpad_star",
+            "d52e0c4f3f1a2a6b9d1d1b7616d18193",
+            "75e256bdbab38beb2bb98b75c3f547f7"},
+        {"bcw_dialpad_0",
+            "44f61502bb3703c0777ccc9a12781a3c",
+            "cba45cd8371106091ae3924cc36105e0"},
+        {"bcw_dialpad_hash",
+            "897b42b118ce721edf6b7905c7cfcc1f",
+            "aee4864c506dde688e7598d081078939"},
     };
 
     private static MediaPlayer player;
@@ -90,8 +129,16 @@ public final class ProtectedSounds {
             Context ctx) {
         if (cache != null) return cache;
         Map<String, byte[]> out = new HashMap<String, byte[]>();
+        SecretKeySpec key;
         try {
-            InputStream in = ctx.getAssets().open(ASSET);
+            key = new SecretKeySpec(key(), "AES");
+        } catch (Exception e) {
+            cache = out;
+            return out;
+        }
+        for (String asset : ASSETS) {
+        try {
+            InputStream in = ctx.getAssets().open(asset);
             ByteArrayOutputStream all = new ByteArrayOutputStream();
             byte[] buf = new byte[8192];
             int n;
@@ -101,12 +148,10 @@ public final class ProtectedSounds {
             if (pack.length < 6
                     || !"BCWP1".equals(new String(pack, 0, 5,
                         StandardCharsets.UTF_8))) {
-                cache = out;
-                return out;
+                continue;
             }
             int count = pack[5] & 0xff;
             int pos = 6;
-            SecretKeySpec key = new SecretKeySpec(key(), "AES");
             for (int i = 0; i < count; i++) {
                 int nameLen = pack[pos++] & 0xff;
                 String name = new String(pack, pos, nameLen,
@@ -137,8 +182,9 @@ public final class ProtectedSounds {
                 }
             }
         } catch (Exception ignored) {
-            // A damaged pack means silence, never a crash and
-            // never a substitute sound.
+            // A damaged pack means silence for its sounds, never
+            // a crash and never a substitute sound.
+        }
         }
         cache = out;
         return out;

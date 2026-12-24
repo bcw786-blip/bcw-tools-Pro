@@ -48,7 +48,11 @@ public class BcwSms extends BroadcastReceiver {
                 ctx.getContentResolver().insert(
                     Telephony.Sms.Inbox.CONTENT_URI, values);
             } catch (Exception ignored) {}
-            notifyMessage(ctx, address, body.toString());
+            // Muted conversation: message is saved and counts
+            // unread, but no notification (owner 2026-12-24).
+            if (!BcwPhone.isSmsMuted(ctx, address)) {
+                notifyMessage(ctx, address, body.toString());
+            }
         } else if (Telephony.Sms.Intents.WAP_PUSH_DELIVER_ACTION
                 .equals(action)) {
             BcwCallService.notifyPlain(ctx, "Picture message",
@@ -85,6 +89,49 @@ public class BcwSms extends BroadcastReceiver {
     }
 
     public static class MmsReceiver extends BcwSms {}
+
+    /** SIM message reminder (owner 2026-12-24). */
+    public static class ReminderReceiver extends BroadcastReceiver {
+        @Override public void onReceive(Context ctx, Intent intent) {
+            if (intent == null) return;
+            if (Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())
+                    || Intent.ACTION_MY_PACKAGE_REPLACED.equals(
+                        intent.getAction())) {
+                BcwPhone.restoreSmsReminders(ctx);
+                return;
+            }
+            String address = intent.getStringExtra("address");
+            String body = intent.getStringExtra("body");
+            if (address == null) address = "";
+            if (body == null) body = "";
+            BcwCallService.ensureChannel(ctx);
+            String name = BcwPhone.contactNameFor(ctx, address);
+            Intent open = new Intent(ctx, BcwPhoneActivity.class);
+            open.setAction(Intent.ACTION_VIEW);
+            open.setData(Uri.parse("sms:" + Uri.encode(address)));
+            open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            PendingIntent pending = PendingIntent.getActivity(ctx,
+                ("reminder" + address).hashCode(), open,
+                PendingIntent.FLAG_UPDATE_CURRENT
+                    | PendingIntent.FLAG_IMMUTABLE);
+            Notification.Builder builder =
+                Build.VERSION.SDK_INT >= 26
+                ? new Notification.Builder(ctx, "bcw_sms_bcw2")
+                : new Notification.Builder(ctx);
+            builder.setSmallIcon(android.R.drawable.sym_action_chat)
+                .setContentTitle("Reminder: "
+                    + BcwPhone.identity(ctx, name, address))
+                .setContentText(body)
+                .setStyle(new Notification.BigTextStyle()
+                    .bigText(body))
+                .setContentIntent(pending)
+                .setAutoCancel(true);
+            NotificationManager nm = (NotificationManager)
+                ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            nm.notify(("reminder" + address).hashCode(),
+                builder.build());
+        }
+    }
 
     /** Respond via message (required for the default SMS role). */
     public static class RespondService extends Service {

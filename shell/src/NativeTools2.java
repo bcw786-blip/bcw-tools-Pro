@@ -87,9 +87,11 @@ public final class NativeTools2 {
         btn.setAllCaps(false);
         btn.setTextSize(18);
         btn.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        btn.setMinHeight(dp(act, 56));
+        btn.setMinHeight(dp(act, 50));
+        btn.setMaxLines(2);
+        btn.setEllipsize(android.text.TextUtils.TruncateAt.END);
         int pad = dp(act, 16);
-        btn.setPadding(pad, dp(act, 10), pad, dp(act, 10));
+        btn.setPadding(pad, dp(act, 6), pad, dp(act, 6));
         btn.setSoundEffectsEnabled(true);
         btn.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { Ui.activate(v, action); }
@@ -97,7 +99,7 @@ public final class NativeTools2 {
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT);
-        p.topMargin = dp(act, 12);
+        p.topMargin = dp(act, 6);
         parent.addView(btn, p);
         return btn;
     }
@@ -473,7 +475,7 @@ public final class NativeTools2 {
         screen.hint("Type part of a note title, then tap Search.");
         st.searchField = screen.field("Search saved notes by title",
             Ui.INPUT_TEXT);
-        screen.button("Search saved notes", new Ui.Action() {
+        screen.searchButton(st.searchField, "Search saved notes", new Ui.Action() {
             public void run() {
                 st.searchQuery = trimmed(st.searchField)
                     .toLowerCase(Locale.ENGLISH);
