@@ -1344,6 +1344,14 @@ function normalizeCommunityType(value) {
   if (["whatsapp_group", "whatsapp", "whatsapp-group", "group"].includes(t)) {
     return "whatsapp_group";
   }
+  if ([
+    "whatsapp_channel",
+    "whatsapp-channel",
+    "wa_channel",
+    "wa-channel"
+  ].includes(t)) {
+    return "whatsapp_channel";
+  }
   if (["youtube_channel", "youtube", "youtube-channel", "channel"].includes(t)) {
     return "youtube_channel";
   }
@@ -1401,6 +1409,9 @@ async function getFeatureStates(env) {
   }
   if (!saved || saved["community-youtube-channels"] === void 0) {
     states["community-youtube-channels"] = modes.youtube_channel;
+  }
+  if (!saved || saved["community-whatsapp-channels"] === void 0) {
+    states["community-whatsapp-channels"] = modes.whatsapp_channel;
   }
   return states;
 }
@@ -1480,6 +1491,13 @@ async function setFeatureStates(env, partial) {
       env,
       COMMUNITY_MODE_KEYS.youtube_channel,
       next["community-youtube-channels"]
+    );
+  }
+  if (next["community-whatsapp-channels"] !== void 0) {
+    await setSetting(
+      env,
+      COMMUNITY_MODE_KEYS.whatsapp_channel,
+      next["community-whatsapp-channels"]
     );
   }
   return getFeatureStates(env);
@@ -1569,7 +1587,7 @@ var init_db = __esm({
     SESSION_DAYS = 90;
     ADMIN_SESSION_DAYS = 7;
     GENDER_VALUES = ["male", "female", "other"];
-    GENDER_URDU = { male: "\u0645\u0631\u062F", female: "\u0639\u0648\u0631\u062A", other: "\u062F\u06CC\u06AF\u0631" };
+    GENDER_URDU = { male: "", female: "", other: "" };
     usersGenderReady = false;
     APPROVAL_BLOCKED_MESSAGE = "You cannot send approval requests. Please contact the admin team. \u0622\u067E \u0645\u0646\u0638\u0648\u0631\u06CC \u06A9\u06CC \u062F\u0631\u062E\u0648\u0627\u0633\u062A\u06CC\u06BA \u0646\u06C1\u06CC\u06BA \u0628\u06BE\u06CC\u062C \u0633\u06A9\u062A\u06D2\u06D4 \u0628\u0631\u0627\u06C1 \u06A9\u0631\u0645 \u0627\u06CC\u0688\u0645\u0646 \u0679\u06CC\u0645 \u0633\u06D2 \u0631\u0627\u0628\u0637\u06C1 \u06A9\u0631\u06CC\u06BA\u06D4";
     usersEmailVerifiedReady = false;
@@ -1647,11 +1665,16 @@ var init_db = __esm({
       profile_visibility: "TEXT"
     };
     usersProfileReady = false;
-    COMMUNITY_TYPES = ["whatsapp_group", "youtube_channel"];
+    COMMUNITY_TYPES = [
+      "whatsapp_group",
+      "youtube_channel",
+      "whatsapp_channel"
+    ];
     COMMUNITY_MODES = ["off", "on", "hidden"];
     COMMUNITY_MODE_KEYS = {
       whatsapp_group: "community_whatsapp_mode",
-      youtube_channel: "community_youtube_mode"
+      youtube_channel: "community_youtube_mode",
+      whatsapp_channel: "community_whatsapp_channel_mode"
     };
     FEATURE_STATES = ["on", "off", "hidden"];
     FEATURE_KEYS = [
@@ -1689,6 +1712,7 @@ var init_db = __esm({
       "chat-files-adminteam",
       "public-chat-polls",
       "community-youtube-channels",
+      "community-whatsapp-channels",
       "join-section",
       "latest-videos",
       "name-change",
@@ -1724,7 +1748,10 @@ var init_db = __esm({
       "tool:package-installer",
       "share-open-with",
       "tool:bcw-phone",
-      "tool:help-centre"
+      "tool:help-centre",
+      // WhatsApp Channels list (owner order 2026-12-24): new
+      // section, Off / Coming soon ordinary, tester default On.
+      "community-whatsapp-channels"
     ];
     SPLIT_FEATURE_KEYS = [
       "chat-files-public",
@@ -3049,6 +3076,28 @@ var init_changelog = __esm({
   "src/changelog.js"() {
     CHANGELOG = [
       {
+        version: "2.10.11",
+        versionCode: 72,
+        seq: 76,
+        date: "24 Dec 2026",
+        changes: "BCW Phone Contacts, Recents and Messages open at once now and no longer freeze the screen: the list already on the phone shows immediately, fresh rows arrive quietly behind it, and your place while swiping is kept. Searching contacts and opening a contact are faster too. Home no longer rebuilds itself a moment after opening when nothing has changed, so swiping is not thrown back to the top; when something really changes, Home updates keeping your place. Favourite tools is on Home only now; the duplicate button inside Tools is removed. Gender choices are Male, Female and Other in English everywhere. Home links are in one Community button above Settings: inside, BCW on social media first, then separate lists for members' YouTube channels, WhatsApp groups and WhatsApp Channels, each named by its link type. Every list accepts only its own link type; a wrong or junk link is refused with a plain reason. Description is up to 1000 characters in every list. YouTube and WhatsApp Channel name and description are read from the link itself, with boxes only if they cannot be read; WhatsApp group name and description are written in boxes. WhatsApp Channels is a new list with the same approval system as WhatsApp groups and YouTube channels: paste the Channel link and BCW reads the Channel name and followers from the link itself. It starts Coming soon for ordinary members until it is turned On in Feature control.",
+        changesUr: "BCW Phone \u06A9\u06D2 Contacts\u060C Recents \u0627\u0648\u0631 Messages \u0627\u0628 \u0641\u0648\u0631\u0627\u064B \u06A9\u06BE\u0644\u062A\u06D2 \u06C1\u06CC\u06BA \u0627\u0648\u0631 \u0627\u0633\u06A9\u0631\u06CC\u0646 \u0646\u06C1\u06CC\u06BA \u062C\u0645\u0627\u062A\u06D2: \u0641\u0648\u0646 \u0645\u06CC\u06BA \u067E\u06C1\u0644\u06D2 \u0633\u06D2 \u0645\u0648\u062C\u0648\u062F \u0641\u06C1\u0631\u0633\u062A \u0641\u0648\u0631\u0627\u064B \u062F\u06A9\u06BE\u062A\u06CC \u06C1\u06D2\u060C \u0646\u0626\u06CC \u0633\u0637\u0631\u06CC\u06BA \u067E\u06CC\u0686\u06BE\u06D2 \u062E\u0627\u0645\u0648\u0634\u06CC \u0633\u06D2 \u0622 \u062C\u0627\u062A\u06CC \u06C1\u06CC\u06BA\u060C \u0627\u0648\u0631 \u0633\u0648\u0627\u0626\u067E \u06A9\u0631\u062A\u06D2 \u06C1\u0648\u0626\u06D2 \u0622\u067E \u06A9\u06CC \u062C\u06AF\u06C1 \u0628\u0631\u0642\u0631\u0627\u0631 \u0631\u06C1\u062A\u06CC \u06C1\u06D2\u06D4 \u0631\u0627\u0628\u0637\u06D2 \u062A\u0644\u0627\u0634 \u06A9\u0631\u0646\u0627 \u0627\u0648\u0631 \u0631\u0627\u0628\u0637\u06C1 \u06A9\u06BE\u0648\u0644\u0646\u0627 \u0628\u06BE\u06CC \u062A\u06CC\u0632 \u06C1\u0648 \u06AF\u06CC\u0627 \u06C1\u06D2\u06D4 Home \u0627\u0628 \u06A9\u06BE\u0644\u0646\u06D2 \u06A9\u06D2 \u062A\u06BE\u0648\u0691\u06CC \u062F\u06CC\u0631 \u0628\u0639\u062F \u062E\u0648\u062F \u06A9\u0648 \u062F\u0648\u0628\u0627\u0631\u06C1 \u0646\u06C1\u06CC\u06BA \u0628\u0646\u0627\u062A\u0627 \u062C\u0628 \u06A9\u0686\u06BE \u0628\u062F\u0644\u0627 \u0646\u06C1 \u06C1\u0648\u060C \u0627\u0633 \u0644\u06CC\u06D2 \u0633\u0648\u0627\u0626\u067E \u0627\u0648\u067E\u0631 \u0648\u0627\u067E\u0633 \u0646\u06C1\u06CC\u06BA \u067E\u06BE\u06CC\u0646\u06A9\u06CC \u062C\u0627\u062A\u06CC\u061B \u062C\u0628 \u0648\u0627\u0642\u0639\u06CC \u06A9\u0686\u06BE \u0628\u062F\u0644\u06D2 \u062A\u0648 Home \u0622\u067E \u06A9\u06CC \u062C\u06AF\u06C1 \u0628\u0631\u0642\u0631\u0627\u0631 \u0631\u06A9\u06BE \u06A9\u0631 \u062A\u0627\u0632\u06C1 \u06C1\u0648 \u062C\u0627\u062A\u0627 \u06C1\u06D2\u06D4 Favourite tools \u0627\u0628 \u0635\u0631\u0641 Home \u067E\u0631 \u06C1\u06D2\u061B Tools \u06A9\u06D2 \u0627\u0646\u062F\u0631 \u0648\u0627\u0644\u06CC \u0646\u0642\u0644 \u0628\u0679\u0646 \u06C1\u0679\u0627 \u062F\u06CC \u06AF\u0626\u06CC \u06C1\u06D2\u06D4 \u062C\u0646\u0633 \u06A9\u06D2 \u0627\u0646\u062A\u062E\u0627\u0628 \u06C1\u0631 \u062C\u06AF\u06C1 \u0627\u0646\u06AF\u0631\u06CC\u0632\u06CC \u0645\u06CC\u06BA Male\u060C Female \u0627\u0648\u0631 Other \u06C1\u06CC\u06BA\u06D4 Home \u06A9\u06D2 \u0644\u0646\u06A9 \u0627\u0628 Settings \u0633\u06D2 \u0627\u0648\u067E\u0631 \u0627\u06CC\u06A9 Community \u0628\u0679\u0646 \u0645\u06CC\u06BA \u06C1\u06CC\u06BA: \u0627\u0646\u062F\u0631 \u067E\u06C1\u0644\u06D2 BCW on social media\u060C \u067E\u06BE\u0631 \u0645\u0645\u0628\u0631\u0627\u0646 \u06A9\u06D2 YouTube \u0686\u06CC\u0646\u0644\u0632\u060C WhatsApp \u06AF\u0631\u0648\u067E\u0633 \u0627\u0648\u0631 WhatsApp Channels \u06A9\u06CC \u0627\u0644\u06AF \u0627\u0644\u06AF \u0641\u06C1\u0631\u0633\u062A\u06CC\u06BA\u060C \u06C1\u0631 \u0627\u06CC\u06A9 \u0627\u067E\u0646\u06D2 \u0644\u0646\u06A9 \u06A9\u06CC \u0642\u0633\u0645 \u06A9\u06D2 \u0646\u0627\u0645 \u06A9\u06D2 \u0633\u0627\u062A\u06BE\u06D4 \u06C1\u0631 \u0641\u06C1\u0631\u0633\u062A \u0635\u0631\u0641 \u0627\u067E\u0646\u06CC \u0642\u0633\u0645 \u06A9\u0627 \u0644\u0646\u06A9 \u0644\u06CC\u062A\u06CC \u06C1\u06D2\u061B \u063A\u0644\u0637 \u06CC\u0627 \u062E\u0631\u0627\u0628 \u0644\u0646\u06A9 \u0648\u0627\u0636\u062D \u0648\u062C\u06C1 \u06A9\u06D2 \u0633\u0627\u062A\u06BE \u0631\u062F \u06C1\u0648 \u062C\u0627\u062A\u0627 \u06C1\u06D2\u06D4 \u06C1\u0631 \u0641\u06C1\u0631\u0633\u062A \u0645\u06CC\u06BA \u062A\u0641\u0635\u06CC\u0644 1000 \u062D\u0631\u0648\u0641 \u062A\u06A9 \u06C1\u06D2\u06D4 YouTube \u0627\u0648\u0631 WhatsApp Channel \u06A9\u0627 \u0646\u0627\u0645 \u0627\u0648\u0631 \u062A\u0641\u0635\u06CC\u0644 \u0644\u0646\u06A9 \u0633\u06D2 \u062E\u0648\u062F \u067E\u0691\u06BE\u06D2 \u062C\u0627\u062A\u06D2 \u06C1\u06CC\u06BA\u060C \u062E\u0627\u0646\u06D2 \u0635\u0631\u0641 \u062A\u0628 \u0622\u062A\u06D2 \u06C1\u06CC\u06BA \u062C\u0628 \u0646\u06C1 \u067E\u0691\u06BE\u06D2 \u062C\u0627 \u0633\u06A9\u06CC\u06BA\u061B WhatsApp \u06AF\u0631\u0648\u067E \u06A9\u0627 \u0646\u0627\u0645 \u0627\u0648\u0631 \u062A\u0641\u0635\u06CC\u0644 \u062E\u0627\u0646\u0648\u06BA \u0645\u06CC\u06BA \u0644\u06A9\u06BE\u06D2 \u062C\u0627\u062A\u06D2 \u06C1\u06CC\u06BA\u06D4 WhatsApp Channels \u0646\u0626\u06CC \u0641\u06C1\u0631\u0633\u062A \u06C1\u06D2\u060C WhatsApp \u06AF\u0631\u0648\u067E\u0633 \u0627\u0648\u0631 YouTube \u0686\u06CC\u0646\u0644\u0632 \u062C\u06CC\u0633\u06D2 \u06C1\u06CC \u0645\u0646\u0638\u0648\u0631\u06CC \u0646\u0638\u0627\u0645 \u06A9\u06D2 \u0633\u0627\u062A\u06BE: Channel \u06A9\u0627 \u0644\u0646\u06A9 \u062F\u06CC\u06BA\u060C BCW \u0646\u0627\u0645 \u0627\u0648\u0631 followers \u0644\u0646\u06A9 \u0633\u06D2 \u062E\u0648\u062F \u067E\u0691\u06BE \u0644\u06CC\u062A\u0627 \u06C1\u06D2\u06D4 \u06CC\u06C1 \u0639\u0627\u0645 \u0645\u0645\u0628\u0631\u0627\u0646 \u06A9\u06D2 \u0644\u06CC\u06D2 Coming soon \u0633\u06D2 \u0634\u0631\u0648\u0639 \u06C1\u0648\u062A\u06CC \u06C1\u06D2 \u062C\u0628 \u062A\u06A9 Feature control \u0645\u06CC\u06BA On \u0646\u06C1 \u06A9\u06CC \u062C\u0627\u0626\u06D2\u06D4",
+        testerChanges: "BCW Phone Contacts, Recents and Messages open at once now and no longer freeze the screen: the list already on the phone shows immediately, fresh rows arrive quietly behind it, and your place while swiping is kept. Searching contacts and opening a contact are faster too. Home no longer rebuilds itself a moment after opening when nothing has changed, so swiping is not thrown back to the top; when something really changes, Home updates keeping your place. Favourite tools is on Home only now; the duplicate button inside Tools is removed. Gender choices are Male, Female and Other in English everywhere. Home links are in one Community button above Settings: inside, BCW on social media first, then separate lists for members' YouTube channels, WhatsApp groups and WhatsApp Channels, each named by its link type. Every list accepts only its own link type; a wrong or junk link is refused with a plain reason. Description is up to 1000 characters in every list. YouTube and WhatsApp Channel name and description are read from the link itself, with boxes only if they cannot be read; WhatsApp group name and description are written in boxes. WhatsApp Channels is a new list with the same approval system as WhatsApp groups and YouTube channels: paste the Channel link and BCW reads the Channel name and followers from the link itself. It starts Coming soon for ordinary members until it is turned On in Feature control. Please test: open Contacts, Recents and Messages; start swiping on Home straight after opening; check Favourite tools is on Home and not inside Tools; check the Community section order; turn WhatsApp Channels On in Feature control and add a Channel link, and try a wrong link type in each list.",
+        testerChangesUr: "BCW Phone \u06A9\u06D2 Contacts\u060C Recents \u0627\u0648\u0631 Messages \u0627\u0628 \u0641\u0648\u0631\u0627\u064B \u06A9\u06BE\u0644\u062A\u06D2 \u06C1\u06CC\u06BA \u0627\u0648\u0631 \u0627\u0633\u06A9\u0631\u06CC\u0646 \u0646\u06C1\u06CC\u06BA \u062C\u0645\u0627\u062A\u06D2: \u0641\u0648\u0646 \u0645\u06CC\u06BA \u067E\u06C1\u0644\u06D2 \u0633\u06D2 \u0645\u0648\u062C\u0648\u062F \u0641\u06C1\u0631\u0633\u062A \u0641\u0648\u0631\u0627\u064B \u062F\u06A9\u06BE\u062A\u06CC \u06C1\u06D2\u060C \u0646\u0626\u06CC \u0633\u0637\u0631\u06CC\u06BA \u067E\u06CC\u0686\u06BE\u06D2 \u062E\u0627\u0645\u0648\u0634\u06CC \u0633\u06D2 \u0622 \u062C\u0627\u062A\u06CC \u06C1\u06CC\u06BA\u060C \u0627\u0648\u0631 \u0633\u0648\u0627\u0626\u067E \u06A9\u0631\u062A\u06D2 \u06C1\u0648\u0626\u06D2 \u0622\u067E \u06A9\u06CC \u062C\u06AF\u06C1 \u0628\u0631\u0642\u0631\u0627\u0631 \u0631\u06C1\u062A\u06CC \u06C1\u06D2\u06D4 \u0631\u0627\u0628\u0637\u06D2 \u062A\u0644\u0627\u0634 \u06A9\u0631\u0646\u0627 \u0627\u0648\u0631 \u0631\u0627\u0628\u0637\u06C1 \u06A9\u06BE\u0648\u0644\u0646\u0627 \u0628\u06BE\u06CC \u062A\u06CC\u0632 \u06C1\u0648 \u06AF\u06CC\u0627 \u06C1\u06D2\u06D4 Home \u0627\u0628 \u06A9\u06BE\u0644\u0646\u06D2 \u06A9\u06D2 \u062A\u06BE\u0648\u0691\u06CC \u062F\u06CC\u0631 \u0628\u0639\u062F \u062E\u0648\u062F \u06A9\u0648 \u062F\u0648\u0628\u0627\u0631\u06C1 \u0646\u06C1\u06CC\u06BA \u0628\u0646\u0627\u062A\u0627 \u062C\u0628 \u06A9\u0686\u06BE \u0628\u062F\u0644\u0627 \u0646\u06C1 \u06C1\u0648\u060C \u0627\u0633 \u0644\u06CC\u06D2 \u0633\u0648\u0627\u0626\u067E \u0627\u0648\u067E\u0631 \u0648\u0627\u067E\u0633 \u0646\u06C1\u06CC\u06BA \u067E\u06BE\u06CC\u0646\u06A9\u06CC \u062C\u0627\u062A\u06CC\u061B \u062C\u0628 \u0648\u0627\u0642\u0639\u06CC \u06A9\u0686\u06BE \u0628\u062F\u0644\u06D2 \u062A\u0648 Home \u0622\u067E \u06A9\u06CC \u062C\u06AF\u06C1 \u0628\u0631\u0642\u0631\u0627\u0631 \u0631\u06A9\u06BE \u06A9\u0631 \u062A\u0627\u0632\u06C1 \u06C1\u0648 \u062C\u0627\u062A\u0627 \u06C1\u06D2\u06D4 Favourite tools \u0627\u0628 \u0635\u0631\u0641 Home \u067E\u0631 \u06C1\u06D2\u061B Tools \u06A9\u06D2 \u0627\u0646\u062F\u0631 \u0648\u0627\u0644\u06CC \u0646\u0642\u0644 \u0628\u0679\u0646 \u06C1\u0679\u0627 \u062F\u06CC \u06AF\u0626\u06CC \u06C1\u06D2\u06D4 \u062C\u0646\u0633 \u06A9\u06D2 \u0627\u0646\u062A\u062E\u0627\u0628 \u06C1\u0631 \u062C\u06AF\u06C1 \u0627\u0646\u06AF\u0631\u06CC\u0632\u06CC \u0645\u06CC\u06BA Male\u060C Female \u0627\u0648\u0631 Other \u06C1\u06CC\u06BA\u06D4 Home \u06A9\u06D2 \u0644\u0646\u06A9 \u0627\u0628 Settings \u0633\u06D2 \u0627\u0648\u067E\u0631 \u0627\u06CC\u06A9 Community \u0628\u0679\u0646 \u0645\u06CC\u06BA \u06C1\u06CC\u06BA: \u0627\u0646\u062F\u0631 \u067E\u06C1\u0644\u06D2 BCW on social media\u060C \u067E\u06BE\u0631 \u0645\u0645\u0628\u0631\u0627\u0646 \u06A9\u06D2 YouTube \u0686\u06CC\u0646\u0644\u0632\u060C WhatsApp \u06AF\u0631\u0648\u067E\u0633 \u0627\u0648\u0631 WhatsApp Channels \u06A9\u06CC \u0627\u0644\u06AF \u0627\u0644\u06AF \u0641\u06C1\u0631\u0633\u062A\u06CC\u06BA\u060C \u06C1\u0631 \u0627\u06CC\u06A9 \u0627\u067E\u0646\u06D2 \u0644\u0646\u06A9 \u06A9\u06CC \u0642\u0633\u0645 \u06A9\u06D2 \u0646\u0627\u0645 \u06A9\u06D2 \u0633\u0627\u062A\u06BE\u06D4 \u06C1\u0631 \u0641\u06C1\u0631\u0633\u062A \u0635\u0631\u0641 \u0627\u067E\u0646\u06CC \u0642\u0633\u0645 \u06A9\u0627 \u0644\u0646\u06A9 \u0644\u06CC\u062A\u06CC \u06C1\u06D2\u061B \u063A\u0644\u0637 \u06CC\u0627 \u062E\u0631\u0627\u0628 \u0644\u0646\u06A9 \u0648\u0627\u0636\u062D \u0648\u062C\u06C1 \u06A9\u06D2 \u0633\u0627\u062A\u06BE \u0631\u062F \u06C1\u0648 \u062C\u0627\u062A\u0627 \u06C1\u06D2\u06D4 \u06C1\u0631 \u0641\u06C1\u0631\u0633\u062A \u0645\u06CC\u06BA \u062A\u0641\u0635\u06CC\u0644 1000 \u062D\u0631\u0648\u0641 \u062A\u06A9 \u06C1\u06D2\u06D4 YouTube \u0627\u0648\u0631 WhatsApp Channel \u06A9\u0627 \u0646\u0627\u0645 \u0627\u0648\u0631 \u062A\u0641\u0635\u06CC\u0644 \u0644\u0646\u06A9 \u0633\u06D2 \u062E\u0648\u062F \u067E\u0691\u06BE\u06D2 \u062C\u0627\u062A\u06D2 \u06C1\u06CC\u06BA\u060C \u062E\u0627\u0646\u06D2 \u0635\u0631\u0641 \u062A\u0628 \u0622\u062A\u06D2 \u06C1\u06CC\u06BA \u062C\u0628 \u0646\u06C1 \u067E\u0691\u06BE\u06D2 \u062C\u0627 \u0633\u06A9\u06CC\u06BA\u061B WhatsApp \u06AF\u0631\u0648\u067E \u06A9\u0627 \u0646\u0627\u0645 \u0627\u0648\u0631 \u062A\u0641\u0635\u06CC\u0644 \u062E\u0627\u0646\u0648\u06BA \u0645\u06CC\u06BA \u0644\u06A9\u06BE\u06D2 \u062C\u0627\u062A\u06D2 \u06C1\u06CC\u06BA\u06D4 WhatsApp Channels \u0646\u0626\u06CC \u0641\u06C1\u0631\u0633\u062A \u06C1\u06D2\u060C WhatsApp \u06AF\u0631\u0648\u067E\u0633 \u0627\u0648\u0631 YouTube \u0686\u06CC\u0646\u0644\u0632 \u062C\u06CC\u0633\u06D2 \u06C1\u06CC \u0645\u0646\u0638\u0648\u0631\u06CC \u0646\u0638\u0627\u0645 \u06A9\u06D2 \u0633\u0627\u062A\u06BE: Channel \u06A9\u0627 \u0644\u0646\u06A9 \u062F\u06CC\u06BA\u060C BCW \u0646\u0627\u0645 \u0627\u0648\u0631 followers \u0644\u0646\u06A9 \u0633\u06D2 \u062E\u0648\u062F \u067E\u0691\u06BE \u0644\u06CC\u062A\u0627 \u06C1\u06D2\u06D4 \u06CC\u06C1 \u0639\u0627\u0645 \u0645\u0645\u0628\u0631\u0627\u0646 \u06A9\u06D2 \u0644\u06CC\u06D2 Coming soon \u0633\u06D2 \u0634\u0631\u0648\u0639 \u06C1\u0648\u062A\u06CC \u06C1\u06D2 \u062C\u0628 \u062A\u06A9 Feature control \u0645\u06CC\u06BA On \u0646\u06C1 \u06A9\u06CC \u062C\u0627\u0626\u06D2\u06D4 \u0628\u0631\u0627\u06C1 \u06A9\u0631\u0645 \u062C\u0627\u0646\u0686\u06CC\u06BA: Contacts\u060C Recents \u0627\u0648\u0631 Messages \u06A9\u06BE\u0648\u0644\u06CC\u06BA\u061B \u0627\u06CC\u067E \u06A9\u06BE\u0644\u062A\u06D2 \u06C1\u06CC Home \u067E\u0631 \u0633\u0648\u0627\u0626\u067E \u0634\u0631\u0648\u0639 \u06A9\u0631\u06CC\u06BA\u061B \u062F\u06CC\u06A9\u06BE\u06CC\u06BA Favourite tools Home \u067E\u0631 \u06C1\u06D2 \u0627\u0648\u0631 Tools \u06A9\u06D2 \u0627\u0646\u062F\u0631 \u0646\u06C1\u06CC\u06BA\u061B Community \u062D\u0635\u06D2 \u06A9\u06CC \u062A\u0631\u062A\u06CC\u0628 \u062F\u06CC\u06A9\u06BE\u06CC\u06BA\u061B Feature control \u0645\u06CC\u06BA WhatsApp Channels On \u06A9\u0631 \u06A9\u06D2 Channel \u0644\u0646\u06A9 \u0634\u0627\u0645\u0644 \u06A9\u0631\u06CC\u06BA\u060C \u0627\u0648\u0631 \u06C1\u0631 \u0641\u06C1\u0631\u0633\u062A \u0645\u06CC\u06BA \u063A\u0644\u0637 \u0642\u0633\u0645 \u06A9\u0627 \u0644\u0646\u06A9 \u0622\u0632\u0645\u0627\u0626\u06CC\u06BA\u06D4",
+        parts: [{ "feature": "tool:bcw-phone", "text": "BCW Phone Contacts, Recents and Messages open at once now and no longer freeze the screen: the list already on the phone shows immediately, fresh rows arrive quietly behind it, and your place while swiping is kept. Searching contacts and opening a contact are faster too.", "textUr": "BCW Phone \u06A9\u06D2 Contacts\u060C Recents \u0627\u0648\u0631 Messages \u0627\u0628 \u0641\u0648\u0631\u0627\u064B \u06A9\u06BE\u0644\u062A\u06D2 \u06C1\u06CC\u06BA \u0627\u0648\u0631 \u0627\u0633\u06A9\u0631\u06CC\u0646 \u0646\u06C1\u06CC\u06BA \u062C\u0645\u0627\u062A\u06D2: \u0641\u0648\u0646 \u0645\u06CC\u06BA \u067E\u06C1\u0644\u06D2 \u0633\u06D2 \u0645\u0648\u062C\u0648\u062F \u0641\u06C1\u0631\u0633\u062A \u0641\u0648\u0631\u0627\u064B \u062F\u06A9\u06BE\u062A\u06CC \u06C1\u06D2\u060C \u0646\u0626\u06CC \u0633\u0637\u0631\u06CC\u06BA \u067E\u06CC\u0686\u06BE\u06D2 \u062E\u0627\u0645\u0648\u0634\u06CC \u0633\u06D2 \u0622 \u062C\u0627\u062A\u06CC \u06C1\u06CC\u06BA\u060C \u0627\u0648\u0631 \u0633\u0648\u0627\u0626\u067E \u06A9\u0631\u062A\u06D2 \u06C1\u0648\u0626\u06D2 \u0622\u067E \u06A9\u06CC \u062C\u06AF\u06C1 \u0628\u0631\u0642\u0631\u0627\u0631 \u0631\u06C1\u062A\u06CC \u06C1\u06D2\u06D4 \u0631\u0627\u0628\u0637\u06D2 \u062A\u0644\u0627\u0634 \u06A9\u0631\u0646\u0627 \u0627\u0648\u0631 \u0631\u0627\u0628\u0637\u06C1 \u06A9\u06BE\u0648\u0644\u0646\u0627 \u0628\u06BE\u06CC \u062A\u06CC\u0632 \u06C1\u0648 \u06AF\u06CC\u0627 \u06C1\u06D2\u06D4", "testerText": "BCW Phone Contacts, Recents and Messages open at once now and no longer freeze the screen: the list already on the phone shows immediately, fresh rows arrive quietly behind it, and your place while swiping is kept. Searching contacts and opening a contact are faster too.", "testerTextUr": "BCW Phone \u06A9\u06D2 Contacts\u060C Recents \u0627\u0648\u0631 Messages \u0627\u0628 \u0641\u0648\u0631\u0627\u064B \u06A9\u06BE\u0644\u062A\u06D2 \u06C1\u06CC\u06BA \u0627\u0648\u0631 \u0627\u0633\u06A9\u0631\u06CC\u0646 \u0646\u06C1\u06CC\u06BA \u062C\u0645\u0627\u062A\u06D2: \u0641\u0648\u0646 \u0645\u06CC\u06BA \u067E\u06C1\u0644\u06D2 \u0633\u06D2 \u0645\u0648\u062C\u0648\u062F \u0641\u06C1\u0631\u0633\u062A \u0641\u0648\u0631\u0627\u064B \u062F\u06A9\u06BE\u062A\u06CC \u06C1\u06D2\u060C \u0646\u0626\u06CC \u0633\u0637\u0631\u06CC\u06BA \u067E\u06CC\u0686\u06BE\u06D2 \u062E\u0627\u0645\u0648\u0634\u06CC \u0633\u06D2 \u0622 \u062C\u0627\u062A\u06CC \u06C1\u06CC\u06BA\u060C \u0627\u0648\u0631 \u0633\u0648\u0627\u0626\u067E \u06A9\u0631\u062A\u06D2 \u06C1\u0648\u0626\u06D2 \u0622\u067E \u06A9\u06CC \u062C\u06AF\u06C1 \u0628\u0631\u0642\u0631\u0627\u0631 \u0631\u06C1\u062A\u06CC \u06C1\u06D2\u06D4 \u0631\u0627\u0628\u0637\u06D2 \u062A\u0644\u0627\u0634 \u06A9\u0631\u0646\u0627 \u0627\u0648\u0631 \u0631\u0627\u0628\u0637\u06C1 \u06A9\u06BE\u0648\u0644\u0646\u0627 \u0628\u06BE\u06CC \u062A\u06CC\u0632 \u06C1\u0648 \u06AF\u06CC\u0627 \u06C1\u06D2\u06D4" }, { "text": "Home no longer rebuilds itself a moment after opening when nothing has changed, so swiping is not thrown back to the top; when something really changes, Home updates keeping your place.", "textUr": "Home \u0627\u0628 \u06A9\u06BE\u0644\u0646\u06D2 \u06A9\u06D2 \u062A\u06BE\u0648\u0691\u06CC \u062F\u06CC\u0631 \u0628\u0639\u062F \u062E\u0648\u062F \u06A9\u0648 \u062F\u0648\u0628\u0627\u0631\u06C1 \u0646\u06C1\u06CC\u06BA \u0628\u0646\u0627\u062A\u0627 \u062C\u0628 \u06A9\u0686\u06BE \u0628\u062F\u0644\u0627 \u0646\u06C1 \u06C1\u0648\u060C \u0627\u0633 \u0644\u06CC\u06D2 \u0633\u0648\u0627\u0626\u067E \u0627\u0648\u067E\u0631 \u0648\u0627\u067E\u0633 \u0646\u06C1\u06CC\u06BA \u067E\u06BE\u06CC\u0646\u06A9\u06CC \u062C\u0627\u062A\u06CC\u061B \u062C\u0628 \u0648\u0627\u0642\u0639\u06CC \u06A9\u0686\u06BE \u0628\u062F\u0644\u06D2 \u062A\u0648 Home \u0622\u067E \u06A9\u06CC \u062C\u06AF\u06C1 \u0628\u0631\u0642\u0631\u0627\u0631 \u0631\u06A9\u06BE \u06A9\u0631 \u062A\u0627\u0632\u06C1 \u06C1\u0648 \u062C\u0627\u062A\u0627 \u06C1\u06D2\u06D4", "testerText": "Home no longer rebuilds itself a moment after opening when nothing has changed, so swiping is not thrown back to the top; when something really changes, Home updates keeping your place.", "testerTextUr": "Home \u0627\u0628 \u06A9\u06BE\u0644\u0646\u06D2 \u06A9\u06D2 \u062A\u06BE\u0648\u0691\u06CC \u062F\u06CC\u0631 \u0628\u0639\u062F \u062E\u0648\u062F \u06A9\u0648 \u062F\u0648\u0628\u0627\u0631\u06C1 \u0646\u06C1\u06CC\u06BA \u0628\u0646\u0627\u062A\u0627 \u062C\u0628 \u06A9\u0686\u06BE \u0628\u062F\u0644\u0627 \u0646\u06C1 \u06C1\u0648\u060C \u0627\u0633 \u0644\u06CC\u06D2 \u0633\u0648\u0627\u0626\u067E \u0627\u0648\u067E\u0631 \u0648\u0627\u067E\u0633 \u0646\u06C1\u06CC\u06BA \u067E\u06BE\u06CC\u0646\u06A9\u06CC \u062C\u0627\u062A\u06CC\u061B \u062C\u0628 \u0648\u0627\u0642\u0639\u06CC \u06A9\u0686\u06BE \u0628\u062F\u0644\u06D2 \u062A\u0648 Home \u0622\u067E \u06A9\u06CC \u062C\u06AF\u06C1 \u0628\u0631\u0642\u0631\u0627\u0631 \u0631\u06A9\u06BE \u06A9\u0631 \u062A\u0627\u0632\u06C1 \u06C1\u0648 \u062C\u0627\u062A\u0627 \u06C1\u06D2\u06D4" }, { "text": "Favourite tools is on Home only now; the duplicate button inside Tools is removed. Gender choices are Male, Female and Other in English everywhere.", "textUr": "Favourite tools \u0627\u0628 \u0635\u0631\u0641 Home \u067E\u0631 \u06C1\u06D2\u061B Tools \u06A9\u06D2 \u0627\u0646\u062F\u0631 \u0648\u0627\u0644\u06CC \u0646\u0642\u0644 \u0628\u0679\u0646 \u06C1\u0679\u0627 \u062F\u06CC \u06AF\u0626\u06CC \u06C1\u06D2\u06D4 \u062C\u0646\u0633 \u06A9\u06D2 \u0627\u0646\u062A\u062E\u0627\u0628 \u06C1\u0631 \u062C\u06AF\u06C1 \u0627\u0646\u06AF\u0631\u06CC\u0632\u06CC \u0645\u06CC\u06BA Male\u060C Female \u0627\u0648\u0631 Other \u06C1\u06CC\u06BA\u06D4", "testerText": "Favourite tools is on Home only now; the duplicate button inside Tools is removed. Gender choices are Male, Female and Other in English everywhere.", "testerTextUr": "Favourite tools \u0627\u0628 \u0635\u0631\u0641 Home \u067E\u0631 \u06C1\u06D2\u061B Tools \u06A9\u06D2 \u0627\u0646\u062F\u0631 \u0648\u0627\u0644\u06CC \u0646\u0642\u0644 \u0628\u0679\u0646 \u06C1\u0679\u0627 \u062F\u06CC \u06AF\u0626\u06CC \u06C1\u06D2\u06D4 \u062C\u0646\u0633 \u06A9\u06D2 \u0627\u0646\u062A\u062E\u0627\u0628 \u06C1\u0631 \u062C\u06AF\u06C1 \u0627\u0646\u06AF\u0631\u06CC\u0632\u06CC \u0645\u06CC\u06BA Male\u060C Female \u0627\u0648\u0631 Other \u06C1\u06CC\u06BA\u06D4" }, { "text": "Home links are in one Community button above Settings: inside, BCW on social media first, then separate lists for members' YouTube channels, WhatsApp groups and WhatsApp Channels, each named by its link type. Every list accepts only its own link type; a wrong or junk link is refused with a plain reason. Description is up to 1000 characters in every list. YouTube and WhatsApp Channel name and description are read from the link itself, with boxes only if they cannot be read; WhatsApp group name and description are written in boxes.", "textUr": "Home \u06A9\u06D2 \u0644\u0646\u06A9 \u0627\u0628 Settings \u0633\u06D2 \u0627\u0648\u067E\u0631 \u0627\u06CC\u06A9 Community \u0628\u0679\u0646 \u0645\u06CC\u06BA \u06C1\u06CC\u06BA: \u0627\u0646\u062F\u0631 \u067E\u06C1\u0644\u06D2 BCW on social media\u060C \u067E\u06BE\u0631 \u0645\u0645\u0628\u0631\u0627\u0646 \u06A9\u06D2 YouTube \u0686\u06CC\u0646\u0644\u0632\u060C WhatsApp \u06AF\u0631\u0648\u067E\u0633 \u0627\u0648\u0631 WhatsApp Channels \u06A9\u06CC \u0627\u0644\u06AF \u0627\u0644\u06AF \u0641\u06C1\u0631\u0633\u062A\u06CC\u06BA\u060C \u06C1\u0631 \u0627\u06CC\u06A9 \u0627\u067E\u0646\u06D2 \u0644\u0646\u06A9 \u06A9\u06CC \u0642\u0633\u0645 \u06A9\u06D2 \u0646\u0627\u0645 \u06A9\u06D2 \u0633\u0627\u062A\u06BE\u06D4 \u06C1\u0631 \u0641\u06C1\u0631\u0633\u062A \u0635\u0631\u0641 \u0627\u067E\u0646\u06CC \u0642\u0633\u0645 \u06A9\u0627 \u0644\u0646\u06A9 \u0644\u06CC\u062A\u06CC \u06C1\u06D2\u061B \u063A\u0644\u0637 \u06CC\u0627 \u062E\u0631\u0627\u0628 \u0644\u0646\u06A9 \u0648\u0627\u0636\u062D \u0648\u062C\u06C1 \u06A9\u06D2 \u0633\u0627\u062A\u06BE \u0631\u062F \u06C1\u0648 \u062C\u0627\u062A\u0627 \u06C1\u06D2\u06D4 \u06C1\u0631 \u0641\u06C1\u0631\u0633\u062A \u0645\u06CC\u06BA \u062A\u0641\u0635\u06CC\u0644 1000 \u062D\u0631\u0648\u0641 \u062A\u06A9 \u06C1\u06D2\u06D4 YouTube \u0627\u0648\u0631 WhatsApp Channel \u06A9\u0627 \u0646\u0627\u0645 \u0627\u0648\u0631 \u062A\u0641\u0635\u06CC\u0644 \u0644\u0646\u06A9 \u0633\u06D2 \u062E\u0648\u062F \u067E\u0691\u06BE\u06D2 \u062C\u0627\u062A\u06D2 \u06C1\u06CC\u06BA\u060C \u062E\u0627\u0646\u06D2 \u0635\u0631\u0641 \u062A\u0628 \u0622\u062A\u06D2 \u06C1\u06CC\u06BA \u062C\u0628 \u0646\u06C1 \u067E\u0691\u06BE\u06D2 \u062C\u0627 \u0633\u06A9\u06CC\u06BA\u061B WhatsApp \u06AF\u0631\u0648\u067E \u06A9\u0627 \u0646\u0627\u0645 \u0627\u0648\u0631 \u062A\u0641\u0635\u06CC\u0644 \u062E\u0627\u0646\u0648\u06BA \u0645\u06CC\u06BA \u0644\u06A9\u06BE\u06D2 \u062C\u0627\u062A\u06D2 \u06C1\u06CC\u06BA\u06D4", "testerText": "Home links are in one Community button above Settings: inside, BCW on social media first, then separate lists for members' YouTube channels, WhatsApp groups and WhatsApp Channels, each named by its link type. Every list accepts only its own link type; a wrong or junk link is refused with a plain reason. Description is up to 1000 characters in every list. YouTube and WhatsApp Channel name and description are read from the link itself, with boxes only if they cannot be read; WhatsApp group name and description are written in boxes.", "testerTextUr": "Home \u06A9\u06D2 \u0644\u0646\u06A9 \u0627\u0628 Settings \u0633\u06D2 \u0627\u0648\u067E\u0631 \u0627\u06CC\u06A9 Community \u0628\u0679\u0646 \u0645\u06CC\u06BA \u06C1\u06CC\u06BA: \u0627\u0646\u062F\u0631 \u067E\u06C1\u0644\u06D2 BCW on social media\u060C \u067E\u06BE\u0631 \u0645\u0645\u0628\u0631\u0627\u0646 \u06A9\u06D2 YouTube \u0686\u06CC\u0646\u0644\u0632\u060C WhatsApp \u06AF\u0631\u0648\u067E\u0633 \u0627\u0648\u0631 WhatsApp Channels \u06A9\u06CC \u0627\u0644\u06AF \u0627\u0644\u06AF \u0641\u06C1\u0631\u0633\u062A\u06CC\u06BA\u060C \u06C1\u0631 \u0627\u06CC\u06A9 \u0627\u067E\u0646\u06D2 \u0644\u0646\u06A9 \u06A9\u06CC \u0642\u0633\u0645 \u06A9\u06D2 \u0646\u0627\u0645 \u06A9\u06D2 \u0633\u0627\u062A\u06BE\u06D4 \u06C1\u0631 \u0641\u06C1\u0631\u0633\u062A \u0635\u0631\u0641 \u0627\u067E\u0646\u06CC \u0642\u0633\u0645 \u06A9\u0627 \u0644\u0646\u06A9 \u0644\u06CC\u062A\u06CC \u06C1\u06D2\u061B \u063A\u0644\u0637 \u06CC\u0627 \u062E\u0631\u0627\u0628 \u0644\u0646\u06A9 \u0648\u0627\u0636\u062D \u0648\u062C\u06C1 \u06A9\u06D2 \u0633\u0627\u062A\u06BE \u0631\u062F \u06C1\u0648 \u062C\u0627\u062A\u0627 \u06C1\u06D2\u06D4 \u06C1\u0631 \u0641\u06C1\u0631\u0633\u062A \u0645\u06CC\u06BA \u062A\u0641\u0635\u06CC\u0644 1000 \u062D\u0631\u0648\u0641 \u062A\u06A9 \u06C1\u06D2\u06D4 YouTube \u0627\u0648\u0631 WhatsApp Channel \u06A9\u0627 \u0646\u0627\u0645 \u0627\u0648\u0631 \u062A\u0641\u0635\u06CC\u0644 \u0644\u0646\u06A9 \u0633\u06D2 \u062E\u0648\u062F \u067E\u0691\u06BE\u06D2 \u062C\u0627\u062A\u06D2 \u06C1\u06CC\u06BA\u060C \u062E\u0627\u0646\u06D2 \u0635\u0631\u0641 \u062A\u0628 \u0622\u062A\u06D2 \u06C1\u06CC\u06BA \u062C\u0628 \u0646\u06C1 \u067E\u0691\u06BE\u06D2 \u062C\u0627 \u0633\u06A9\u06CC\u06BA\u061B WhatsApp \u06AF\u0631\u0648\u067E \u06A9\u0627 \u0646\u0627\u0645 \u0627\u0648\u0631 \u062A\u0641\u0635\u06CC\u0644 \u062E\u0627\u0646\u0648\u06BA \u0645\u06CC\u06BA \u0644\u06A9\u06BE\u06D2 \u062C\u0627\u062A\u06D2 \u06C1\u06CC\u06BA\u06D4" }, { "feature": "community-whatsapp-channels", "text": "WhatsApp Channels is a new list with the same approval system as WhatsApp groups and YouTube channels: paste the Channel link and BCW reads the Channel name and followers from the link itself. It starts Coming soon for ordinary members until it is turned On in Feature control.", "textUr": "WhatsApp Channels \u0646\u0626\u06CC \u0641\u06C1\u0631\u0633\u062A \u06C1\u06D2\u060C WhatsApp \u06AF\u0631\u0648\u067E\u0633 \u0627\u0648\u0631 YouTube \u0686\u06CC\u0646\u0644\u0632 \u062C\u06CC\u0633\u06D2 \u06C1\u06CC \u0645\u0646\u0638\u0648\u0631\u06CC \u0646\u0638\u0627\u0645 \u06A9\u06D2 \u0633\u0627\u062A\u06BE: Channel \u06A9\u0627 \u0644\u0646\u06A9 \u062F\u06CC\u06BA\u060C BCW \u0646\u0627\u0645 \u0627\u0648\u0631 followers \u0644\u0646\u06A9 \u0633\u06D2 \u062E\u0648\u062F \u067E\u0691\u06BE \u0644\u06CC\u062A\u0627 \u06C1\u06D2\u06D4 \u06CC\u06C1 \u0639\u0627\u0645 \u0645\u0645\u0628\u0631\u0627\u0646 \u06A9\u06D2 \u0644\u06CC\u06D2 Coming soon \u0633\u06D2 \u0634\u0631\u0648\u0639 \u06C1\u0648\u062A\u06CC \u06C1\u06D2 \u062C\u0628 \u062A\u06A9 Feature control \u0645\u06CC\u06BA On \u0646\u06C1 \u06A9\u06CC \u062C\u0627\u0626\u06D2\u06D4", "testerText": "WhatsApp Channels is a new list with the same approval system as WhatsApp groups and YouTube channels: paste the Channel link and BCW reads the Channel name and followers from the link itself. It starts Coming soon for ordinary members until it is turned On in Feature control. Please test: open Contacts, Recents and Messages; start swiping on Home straight after opening; check Favourite tools is on Home and not inside Tools; check the Community section order; turn WhatsApp Channels On in Feature control and add a Channel link, and try a wrong link type in each list.", "testerTextUr": "WhatsApp Channels \u0646\u0626\u06CC \u0641\u06C1\u0631\u0633\u062A \u06C1\u06D2\u060C WhatsApp \u06AF\u0631\u0648\u067E\u0633 \u0627\u0648\u0631 YouTube \u0686\u06CC\u0646\u0644\u0632 \u062C\u06CC\u0633\u06D2 \u06C1\u06CC \u0645\u0646\u0638\u0648\u0631\u06CC \u0646\u0638\u0627\u0645 \u06A9\u06D2 \u0633\u0627\u062A\u06BE: Channel \u06A9\u0627 \u0644\u0646\u06A9 \u062F\u06CC\u06BA\u060C BCW \u0646\u0627\u0645 \u0627\u0648\u0631 followers \u0644\u0646\u06A9 \u0633\u06D2 \u062E\u0648\u062F \u067E\u0691\u06BE \u0644\u06CC\u062A\u0627 \u06C1\u06D2\u06D4 \u06CC\u06C1 \u0639\u0627\u0645 \u0645\u0645\u0628\u0631\u0627\u0646 \u06A9\u06D2 \u0644\u06CC\u06D2 Coming soon \u0633\u06D2 \u0634\u0631\u0648\u0639 \u06C1\u0648\u062A\u06CC \u06C1\u06D2 \u062C\u0628 \u062A\u06A9 Feature control \u0645\u06CC\u06BA On \u0646\u06C1 \u06A9\u06CC \u062C\u0627\u0626\u06D2\u06D4 \u0628\u0631\u0627\u06C1 \u06A9\u0631\u0645 \u062C\u0627\u0646\u0686\u06CC\u06BA: Contacts\u060C Recents \u0627\u0648\u0631 Messages \u06A9\u06BE\u0648\u0644\u06CC\u06BA\u061B \u0627\u06CC\u067E \u06A9\u06BE\u0644\u062A\u06D2 \u06C1\u06CC Home \u067E\u0631 \u0633\u0648\u0627\u0626\u067E \u0634\u0631\u0648\u0639 \u06A9\u0631\u06CC\u06BA\u061B \u062F\u06CC\u06A9\u06BE\u06CC\u06BA Favourite tools Home \u067E\u0631 \u06C1\u06D2 \u0627\u0648\u0631 Tools \u06A9\u06D2 \u0627\u0646\u062F\u0631 \u0646\u06C1\u06CC\u06BA\u061B Community \u062D\u0635\u06D2 \u06A9\u06CC \u062A\u0631\u062A\u06CC\u0628 \u062F\u06CC\u06A9\u06BE\u06CC\u06BA\u061B Feature control \u0645\u06CC\u06BA WhatsApp Channels On \u06A9\u0631 \u06A9\u06D2 Channel \u0644\u0646\u06A9 \u0634\u0627\u0645\u0644 \u06A9\u0631\u06CC\u06BA\u060C \u0627\u0648\u0631 \u06C1\u0631 \u0641\u06C1\u0631\u0633\u062A \u0645\u06CC\u06BA \u063A\u0644\u0637 \u0642\u0633\u0645 \u06A9\u0627 \u0644\u0646\u06A9 \u0622\u0632\u0645\u0627\u0626\u06CC\u06BA\u06D4" }]
+      },
+      {
+        version: "2.11.6",
+        versionCode: 72,
+        seq: 75,
+        date: "24 Dec 2026",
+        changes: "BCW Phone Contacts, Recents and Messages open at once now and no longer freeze the screen: the list already on the phone shows immediately, fresh rows arrive quietly behind it, and your place while swiping is kept. Searching contacts and opening a contact are faster too. Home no longer rebuilds itself a moment after opening when nothing has changed, so swiping is not thrown back to the top; when something really changes, Home updates keeping your place. Favourite tools is on Home only now; the duplicate button inside Tools is removed. Gender choices are Male, Female and Other in English everywhere. Home links are in one Community button above Settings: inside, BCW on social media first, then separate lists for members' YouTube channels, WhatsApp groups and WhatsApp Channels, each named by its link type. Every list accepts only its own link type; a wrong or junk link is refused with a plain reason. Description is up to 1000 characters in every list. YouTube and WhatsApp Channel name and description are read from the link itself, with boxes only if they cannot be read; WhatsApp group name and description are written in boxes. WhatsApp Channels is a new list with the same approval system as WhatsApp groups and YouTube channels: paste the Channel link and BCW reads the Channel name and followers from the link itself. It starts Coming soon for ordinary members until it is turned On in Feature control.",
+        changesUr: "BCW Phone \u06A9\u06D2 Contacts\u060C Recents \u0627\u0648\u0631 Messages \u0627\u0628 \u0641\u0648\u0631\u0627\u064B \u06A9\u06BE\u0644\u062A\u06D2 \u06C1\u06CC\u06BA \u0627\u0648\u0631 \u0627\u0633\u06A9\u0631\u06CC\u0646 \u0646\u06C1\u06CC\u06BA \u062C\u0645\u0627\u062A\u06D2: \u0641\u0648\u0646 \u0645\u06CC\u06BA \u067E\u06C1\u0644\u06D2 \u0633\u06D2 \u0645\u0648\u062C\u0648\u062F \u0641\u06C1\u0631\u0633\u062A \u0641\u0648\u0631\u0627\u064B \u062F\u06A9\u06BE\u062A\u06CC \u06C1\u06D2\u060C \u0646\u0626\u06CC \u0633\u0637\u0631\u06CC\u06BA \u067E\u06CC\u0686\u06BE\u06D2 \u062E\u0627\u0645\u0648\u0634\u06CC \u0633\u06D2 \u0622 \u062C\u0627\u062A\u06CC \u06C1\u06CC\u06BA\u060C \u0627\u0648\u0631 \u0633\u0648\u0627\u0626\u067E \u06A9\u0631\u062A\u06D2 \u06C1\u0648\u0626\u06D2 \u0622\u067E \u06A9\u06CC \u062C\u06AF\u06C1 \u0628\u0631\u0642\u0631\u0627\u0631 \u0631\u06C1\u062A\u06CC \u06C1\u06D2\u06D4 \u0631\u0627\u0628\u0637\u06D2 \u062A\u0644\u0627\u0634 \u06A9\u0631\u0646\u0627 \u0627\u0648\u0631 \u0631\u0627\u0628\u0637\u06C1 \u06A9\u06BE\u0648\u0644\u0646\u0627 \u0628\u06BE\u06CC \u062A\u06CC\u0632 \u06C1\u0648 \u06AF\u06CC\u0627 \u06C1\u06D2\u06D4 Home \u0627\u0628 \u06A9\u06BE\u0644\u0646\u06D2 \u06A9\u06D2 \u062A\u06BE\u0648\u0691\u06CC \u062F\u06CC\u0631 \u0628\u0639\u062F \u062E\u0648\u062F \u06A9\u0648 \u062F\u0648\u0628\u0627\u0631\u06C1 \u0646\u06C1\u06CC\u06BA \u0628\u0646\u0627\u062A\u0627 \u062C\u0628 \u06A9\u0686\u06BE \u0628\u062F\u0644\u0627 \u0646\u06C1 \u06C1\u0648\u060C \u0627\u0633 \u0644\u06CC\u06D2 \u0633\u0648\u0627\u0626\u067E \u0627\u0648\u067E\u0631 \u0648\u0627\u067E\u0633 \u0646\u06C1\u06CC\u06BA \u067E\u06BE\u06CC\u0646\u06A9\u06CC \u062C\u0627\u062A\u06CC\u061B \u062C\u0628 \u0648\u0627\u0642\u0639\u06CC \u06A9\u0686\u06BE \u0628\u062F\u0644\u06D2 \u062A\u0648 Home \u0622\u067E \u06A9\u06CC \u062C\u06AF\u06C1 \u0628\u0631\u0642\u0631\u0627\u0631 \u0631\u06A9\u06BE \u06A9\u0631 \u062A\u0627\u0632\u06C1 \u06C1\u0648 \u062C\u0627\u062A\u0627 \u06C1\u06D2\u06D4 Favourite tools \u0627\u0628 \u0635\u0631\u0641 Home \u067E\u0631 \u06C1\u06D2\u061B Tools \u06A9\u06D2 \u0627\u0646\u062F\u0631 \u0648\u0627\u0644\u06CC \u0646\u0642\u0644 \u0628\u0679\u0646 \u06C1\u0679\u0627 \u062F\u06CC \u06AF\u0626\u06CC \u06C1\u06D2\u06D4 \u062C\u0646\u0633 \u06A9\u06D2 \u0627\u0646\u062A\u062E\u0627\u0628 \u06C1\u0631 \u062C\u06AF\u06C1 \u0627\u0646\u06AF\u0631\u06CC\u0632\u06CC \u0645\u06CC\u06BA Male\u060C Female \u0627\u0648\u0631 Other \u06C1\u06CC\u06BA\u06D4 Home \u06A9\u06D2 \u0644\u0646\u06A9 \u0627\u0628 Settings \u0633\u06D2 \u0627\u0648\u067E\u0631 \u0627\u06CC\u06A9 Community \u0628\u0679\u0646 \u0645\u06CC\u06BA \u06C1\u06CC\u06BA: \u0627\u0646\u062F\u0631 \u067E\u06C1\u0644\u06D2 BCW on social media\u060C \u067E\u06BE\u0631 \u0645\u0645\u0628\u0631\u0627\u0646 \u06A9\u06D2 YouTube \u0686\u06CC\u0646\u0644\u0632\u060C WhatsApp \u06AF\u0631\u0648\u067E\u0633 \u0627\u0648\u0631 WhatsApp Channels \u06A9\u06CC \u0627\u0644\u06AF \u0627\u0644\u06AF \u0641\u06C1\u0631\u0633\u062A\u06CC\u06BA\u060C \u06C1\u0631 \u0627\u06CC\u06A9 \u0627\u067E\u0646\u06D2 \u0644\u0646\u06A9 \u06A9\u06CC \u0642\u0633\u0645 \u06A9\u06D2 \u0646\u0627\u0645 \u06A9\u06D2 \u0633\u0627\u062A\u06BE\u06D4 \u06C1\u0631 \u0641\u06C1\u0631\u0633\u062A \u0635\u0631\u0641 \u0627\u067E\u0646\u06CC \u0642\u0633\u0645 \u06A9\u0627 \u0644\u0646\u06A9 \u0644\u06CC\u062A\u06CC \u06C1\u06D2\u061B \u063A\u0644\u0637 \u06CC\u0627 \u062E\u0631\u0627\u0628 \u0644\u0646\u06A9 \u0648\u0627\u0636\u062D \u0648\u062C\u06C1 \u06A9\u06D2 \u0633\u0627\u062A\u06BE \u0631\u062F \u06C1\u0648 \u062C\u0627\u062A\u0627 \u06C1\u06D2\u06D4 \u06C1\u0631 \u0641\u06C1\u0631\u0633\u062A \u0645\u06CC\u06BA \u062A\u0641\u0635\u06CC\u0644 1000 \u062D\u0631\u0648\u0641 \u062A\u06A9 \u06C1\u06D2\u06D4 YouTube \u0627\u0648\u0631 WhatsApp Channel \u06A9\u0627 \u0646\u0627\u0645 \u0627\u0648\u0631 \u062A\u0641\u0635\u06CC\u0644 \u0644\u0646\u06A9 \u0633\u06D2 \u062E\u0648\u062F \u067E\u0691\u06BE\u06D2 \u062C\u0627\u062A\u06D2 \u06C1\u06CC\u06BA\u060C \u062E\u0627\u0646\u06D2 \u0635\u0631\u0641 \u062A\u0628 \u0622\u062A\u06D2 \u06C1\u06CC\u06BA \u062C\u0628 \u0646\u06C1 \u067E\u0691\u06BE\u06D2 \u062C\u0627 \u0633\u06A9\u06CC\u06BA\u061B WhatsApp \u06AF\u0631\u0648\u067E \u06A9\u0627 \u0646\u0627\u0645 \u0627\u0648\u0631 \u062A\u0641\u0635\u06CC\u0644 \u062E\u0627\u0646\u0648\u06BA \u0645\u06CC\u06BA \u0644\u06A9\u06BE\u06D2 \u062C\u0627\u062A\u06D2 \u06C1\u06CC\u06BA\u06D4 WhatsApp Channels \u0646\u0626\u06CC \u0641\u06C1\u0631\u0633\u062A \u06C1\u06D2\u060C WhatsApp \u06AF\u0631\u0648\u067E\u0633 \u0627\u0648\u0631 YouTube \u0686\u06CC\u0646\u0644\u0632 \u062C\u06CC\u0633\u06D2 \u06C1\u06CC \u0645\u0646\u0638\u0648\u0631\u06CC \u0646\u0638\u0627\u0645 \u06A9\u06D2 \u0633\u0627\u062A\u06BE: Channel \u06A9\u0627 \u0644\u0646\u06A9 \u062F\u06CC\u06BA\u060C BCW \u0646\u0627\u0645 \u0627\u0648\u0631 followers \u0644\u0646\u06A9 \u0633\u06D2 \u062E\u0648\u062F \u067E\u0691\u06BE \u0644\u06CC\u062A\u0627 \u06C1\u06D2\u06D4 \u06CC\u06C1 \u0639\u0627\u0645 \u0645\u0645\u0628\u0631\u0627\u0646 \u06A9\u06D2 \u0644\u06CC\u06D2 Coming soon \u0633\u06D2 \u0634\u0631\u0648\u0639 \u06C1\u0648\u062A\u06CC \u06C1\u06D2 \u062C\u0628 \u062A\u06A9 Feature control \u0645\u06CC\u06BA On \u0646\u06C1 \u06A9\u06CC \u062C\u0627\u0626\u06D2\u06D4",
+        testerChanges: "BCW Phone Contacts, Recents and Messages open at once now and no longer freeze the screen: the list already on the phone shows immediately, fresh rows arrive quietly behind it, and your place while swiping is kept. Searching contacts and opening a contact are faster too. Home no longer rebuilds itself a moment after opening when nothing has changed, so swiping is not thrown back to the top; when something really changes, Home updates keeping your place. Favourite tools is on Home only now; the duplicate button inside Tools is removed. Gender choices are Male, Female and Other in English everywhere. Home links are in one Community button above Settings: inside, BCW on social media first, then separate lists for members' YouTube channels, WhatsApp groups and WhatsApp Channels, each named by its link type. Every list accepts only its own link type; a wrong or junk link is refused with a plain reason. Description is up to 1000 characters in every list. YouTube and WhatsApp Channel name and description are read from the link itself, with boxes only if they cannot be read; WhatsApp group name and description are written in boxes. WhatsApp Channels is a new list with the same approval system as WhatsApp groups and YouTube channels: paste the Channel link and BCW reads the Channel name and followers from the link itself. It starts Coming soon for ordinary members until it is turned On in Feature control. Please test: open Contacts, Recents and Messages; start swiping on Home straight after opening; check Favourite tools is on Home and not inside Tools; check the Community section order; turn WhatsApp Channels On in Feature control and add a Channel link, and try a wrong link type in each list.",
+        testerChangesUr: "BCW Phone \u06A9\u06D2 Contacts\u060C Recents \u0627\u0648\u0631 Messages \u0627\u0628 \u0641\u0648\u0631\u0627\u064B \u06A9\u06BE\u0644\u062A\u06D2 \u06C1\u06CC\u06BA \u0627\u0648\u0631 \u0627\u0633\u06A9\u0631\u06CC\u0646 \u0646\u06C1\u06CC\u06BA \u062C\u0645\u0627\u062A\u06D2: \u0641\u0648\u0646 \u0645\u06CC\u06BA \u067E\u06C1\u0644\u06D2 \u0633\u06D2 \u0645\u0648\u062C\u0648\u062F \u0641\u06C1\u0631\u0633\u062A \u0641\u0648\u0631\u0627\u064B \u062F\u06A9\u06BE\u062A\u06CC \u06C1\u06D2\u060C \u0646\u0626\u06CC \u0633\u0637\u0631\u06CC\u06BA \u067E\u06CC\u0686\u06BE\u06D2 \u062E\u0627\u0645\u0648\u0634\u06CC \u0633\u06D2 \u0622 \u062C\u0627\u062A\u06CC \u06C1\u06CC\u06BA\u060C \u0627\u0648\u0631 \u0633\u0648\u0627\u0626\u067E \u06A9\u0631\u062A\u06D2 \u06C1\u0648\u0626\u06D2 \u0622\u067E \u06A9\u06CC \u062C\u06AF\u06C1 \u0628\u0631\u0642\u0631\u0627\u0631 \u0631\u06C1\u062A\u06CC \u06C1\u06D2\u06D4 \u0631\u0627\u0628\u0637\u06D2 \u062A\u0644\u0627\u0634 \u06A9\u0631\u0646\u0627 \u0627\u0648\u0631 \u0631\u0627\u0628\u0637\u06C1 \u06A9\u06BE\u0648\u0644\u0646\u0627 \u0628\u06BE\u06CC \u062A\u06CC\u0632 \u06C1\u0648 \u06AF\u06CC\u0627 \u06C1\u06D2\u06D4 Home \u0627\u0628 \u06A9\u06BE\u0644\u0646\u06D2 \u06A9\u06D2 \u062A\u06BE\u0648\u0691\u06CC \u062F\u06CC\u0631 \u0628\u0639\u062F \u062E\u0648\u062F \u06A9\u0648 \u062F\u0648\u0628\u0627\u0631\u06C1 \u0646\u06C1\u06CC\u06BA \u0628\u0646\u0627\u062A\u0627 \u062C\u0628 \u06A9\u0686\u06BE \u0628\u062F\u0644\u0627 \u0646\u06C1 \u06C1\u0648\u060C \u0627\u0633 \u0644\u06CC\u06D2 \u0633\u0648\u0627\u0626\u067E \u0627\u0648\u067E\u0631 \u0648\u0627\u067E\u0633 \u0646\u06C1\u06CC\u06BA \u067E\u06BE\u06CC\u0646\u06A9\u06CC \u062C\u0627\u062A\u06CC\u061B \u062C\u0628 \u0648\u0627\u0642\u0639\u06CC \u06A9\u0686\u06BE \u0628\u062F\u0644\u06D2 \u062A\u0648 Home \u0622\u067E \u06A9\u06CC \u062C\u06AF\u06C1 \u0628\u0631\u0642\u0631\u0627\u0631 \u0631\u06A9\u06BE \u06A9\u0631 \u062A\u0627\u0632\u06C1 \u06C1\u0648 \u062C\u0627\u062A\u0627 \u06C1\u06D2\u06D4 Favourite tools \u0627\u0628 \u0635\u0631\u0641 Home \u067E\u0631 \u06C1\u06D2\u061B Tools \u06A9\u06D2 \u0627\u0646\u062F\u0631 \u0648\u0627\u0644\u06CC \u0646\u0642\u0644 \u0628\u0679\u0646 \u06C1\u0679\u0627 \u062F\u06CC \u06AF\u0626\u06CC \u06C1\u06D2\u06D4 \u062C\u0646\u0633 \u06A9\u06D2 \u0627\u0646\u062A\u062E\u0627\u0628 \u06C1\u0631 \u062C\u06AF\u06C1 \u0627\u0646\u06AF\u0631\u06CC\u0632\u06CC \u0645\u06CC\u06BA Male\u060C Female \u0627\u0648\u0631 Other \u06C1\u06CC\u06BA\u06D4 Home \u06A9\u06D2 \u0644\u0646\u06A9 \u0627\u0628 Settings \u0633\u06D2 \u0627\u0648\u067E\u0631 \u0627\u06CC\u06A9 Community \u0628\u0679\u0646 \u0645\u06CC\u06BA \u06C1\u06CC\u06BA: \u0627\u0646\u062F\u0631 \u067E\u06C1\u0644\u06D2 BCW on social media\u060C \u067E\u06BE\u0631 \u0645\u0645\u0628\u0631\u0627\u0646 \u06A9\u06D2 YouTube \u0686\u06CC\u0646\u0644\u0632\u060C WhatsApp \u06AF\u0631\u0648\u067E\u0633 \u0627\u0648\u0631 WhatsApp Channels \u06A9\u06CC \u0627\u0644\u06AF \u0627\u0644\u06AF \u0641\u06C1\u0631\u0633\u062A\u06CC\u06BA\u060C \u06C1\u0631 \u0627\u06CC\u06A9 \u0627\u067E\u0646\u06D2 \u0644\u0646\u06A9 \u06A9\u06CC \u0642\u0633\u0645 \u06A9\u06D2 \u0646\u0627\u0645 \u06A9\u06D2 \u0633\u0627\u062A\u06BE\u06D4 \u06C1\u0631 \u0641\u06C1\u0631\u0633\u062A \u0635\u0631\u0641 \u0627\u067E\u0646\u06CC \u0642\u0633\u0645 \u06A9\u0627 \u0644\u0646\u06A9 \u0644\u06CC\u062A\u06CC \u06C1\u06D2\u061B \u063A\u0644\u0637 \u06CC\u0627 \u062E\u0631\u0627\u0628 \u0644\u0646\u06A9 \u0648\u0627\u0636\u062D \u0648\u062C\u06C1 \u06A9\u06D2 \u0633\u0627\u062A\u06BE \u0631\u062F \u06C1\u0648 \u062C\u0627\u062A\u0627 \u06C1\u06D2\u06D4 \u06C1\u0631 \u0641\u06C1\u0631\u0633\u062A \u0645\u06CC\u06BA \u062A\u0641\u0635\u06CC\u0644 1000 \u062D\u0631\u0648\u0641 \u062A\u06A9 \u06C1\u06D2\u06D4 YouTube \u0627\u0648\u0631 WhatsApp Channel \u06A9\u0627 \u0646\u0627\u0645 \u0627\u0648\u0631 \u062A\u0641\u0635\u06CC\u0644 \u0644\u0646\u06A9 \u0633\u06D2 \u062E\u0648\u062F \u067E\u0691\u06BE\u06D2 \u062C\u0627\u062A\u06D2 \u06C1\u06CC\u06BA\u060C \u062E\u0627\u0646\u06D2 \u0635\u0631\u0641 \u062A\u0628 \u0622\u062A\u06D2 \u06C1\u06CC\u06BA \u062C\u0628 \u0646\u06C1 \u067E\u0691\u06BE\u06D2 \u062C\u0627 \u0633\u06A9\u06CC\u06BA\u061B WhatsApp \u06AF\u0631\u0648\u067E \u06A9\u0627 \u0646\u0627\u0645 \u0627\u0648\u0631 \u062A\u0641\u0635\u06CC\u0644 \u062E\u0627\u0646\u0648\u06BA \u0645\u06CC\u06BA \u0644\u06A9\u06BE\u06D2 \u062C\u0627\u062A\u06D2 \u06C1\u06CC\u06BA\u06D4 WhatsApp Channels \u0646\u0626\u06CC \u0641\u06C1\u0631\u0633\u062A \u06C1\u06D2\u060C WhatsApp \u06AF\u0631\u0648\u067E\u0633 \u0627\u0648\u0631 YouTube \u0686\u06CC\u0646\u0644\u0632 \u062C\u06CC\u0633\u06D2 \u06C1\u06CC \u0645\u0646\u0638\u0648\u0631\u06CC \u0646\u0638\u0627\u0645 \u06A9\u06D2 \u0633\u0627\u062A\u06BE: Channel \u06A9\u0627 \u0644\u0646\u06A9 \u062F\u06CC\u06BA\u060C BCW \u0646\u0627\u0645 \u0627\u0648\u0631 followers \u0644\u0646\u06A9 \u0633\u06D2 \u062E\u0648\u062F \u067E\u0691\u06BE \u0644\u06CC\u062A\u0627 \u06C1\u06D2\u06D4 \u06CC\u06C1 \u0639\u0627\u0645 \u0645\u0645\u0628\u0631\u0627\u0646 \u06A9\u06D2 \u0644\u06CC\u06D2 Coming soon \u0633\u06D2 \u0634\u0631\u0648\u0639 \u06C1\u0648\u062A\u06CC \u06C1\u06D2 \u062C\u0628 \u062A\u06A9 Feature control \u0645\u06CC\u06BA On \u0646\u06C1 \u06A9\u06CC \u062C\u0627\u0626\u06D2\u06D4 \u0628\u0631\u0627\u06C1 \u06A9\u0631\u0645 \u062C\u0627\u0646\u0686\u06CC\u06BA: Contacts\u060C Recents \u0627\u0648\u0631 Messages \u06A9\u06BE\u0648\u0644\u06CC\u06BA\u061B \u0627\u06CC\u067E \u06A9\u06BE\u0644\u062A\u06D2 \u06C1\u06CC Home \u067E\u0631 \u0633\u0648\u0627\u0626\u067E \u0634\u0631\u0648\u0639 \u06A9\u0631\u06CC\u06BA\u061B \u062F\u06CC\u06A9\u06BE\u06CC\u06BA Favourite tools Home \u067E\u0631 \u06C1\u06D2 \u0627\u0648\u0631 Tools \u06A9\u06D2 \u0627\u0646\u062F\u0631 \u0646\u06C1\u06CC\u06BA\u061B Community \u062D\u0635\u06D2 \u06A9\u06CC \u062A\u0631\u062A\u06CC\u0628 \u062F\u06CC\u06A9\u06BE\u06CC\u06BA\u061B Feature control \u0645\u06CC\u06BA WhatsApp Channels On \u06A9\u0631 \u06A9\u06D2 Channel \u0644\u0646\u06A9 \u0634\u0627\u0645\u0644 \u06A9\u0631\u06CC\u06BA\u060C \u0627\u0648\u0631 \u06C1\u0631 \u0641\u06C1\u0631\u0633\u062A \u0645\u06CC\u06BA \u063A\u0644\u0637 \u0642\u0633\u0645 \u06A9\u0627 \u0644\u0646\u06A9 \u0622\u0632\u0645\u0627\u0626\u06CC\u06BA\u06D4",
+        parts: [{ "feature": "tool:bcw-phone", "text": "BCW Phone Contacts, Recents and Messages open at once now and no longer freeze the screen: the list already on the phone shows immediately, fresh rows arrive quietly behind it, and your place while swiping is kept. Searching contacts and opening a contact are faster too.", "textUr": "BCW Phone \u06A9\u06D2 Contacts\u060C Recents \u0627\u0648\u0631 Messages \u0627\u0628 \u0641\u0648\u0631\u0627\u064B \u06A9\u06BE\u0644\u062A\u06D2 \u06C1\u06CC\u06BA \u0627\u0648\u0631 \u0627\u0633\u06A9\u0631\u06CC\u0646 \u0646\u06C1\u06CC\u06BA \u062C\u0645\u0627\u062A\u06D2: \u0641\u0648\u0646 \u0645\u06CC\u06BA \u067E\u06C1\u0644\u06D2 \u0633\u06D2 \u0645\u0648\u062C\u0648\u062F \u0641\u06C1\u0631\u0633\u062A \u0641\u0648\u0631\u0627\u064B \u062F\u06A9\u06BE\u062A\u06CC \u06C1\u06D2\u060C \u0646\u0626\u06CC \u0633\u0637\u0631\u06CC\u06BA \u067E\u06CC\u0686\u06BE\u06D2 \u062E\u0627\u0645\u0648\u0634\u06CC \u0633\u06D2 \u0622 \u062C\u0627\u062A\u06CC \u06C1\u06CC\u06BA\u060C \u0627\u0648\u0631 \u0633\u0648\u0627\u0626\u067E \u06A9\u0631\u062A\u06D2 \u06C1\u0648\u0626\u06D2 \u0622\u067E \u06A9\u06CC \u062C\u06AF\u06C1 \u0628\u0631\u0642\u0631\u0627\u0631 \u0631\u06C1\u062A\u06CC \u06C1\u06D2\u06D4 \u0631\u0627\u0628\u0637\u06D2 \u062A\u0644\u0627\u0634 \u06A9\u0631\u0646\u0627 \u0627\u0648\u0631 \u0631\u0627\u0628\u0637\u06C1 \u06A9\u06BE\u0648\u0644\u0646\u0627 \u0628\u06BE\u06CC \u062A\u06CC\u0632 \u06C1\u0648 \u06AF\u06CC\u0627 \u06C1\u06D2\u06D4", "testerText": "BCW Phone Contacts, Recents and Messages open at once now and no longer freeze the screen: the list already on the phone shows immediately, fresh rows arrive quietly behind it, and your place while swiping is kept. Searching contacts and opening a contact are faster too.", "testerTextUr": "BCW Phone \u06A9\u06D2 Contacts\u060C Recents \u0627\u0648\u0631 Messages \u0627\u0628 \u0641\u0648\u0631\u0627\u064B \u06A9\u06BE\u0644\u062A\u06D2 \u06C1\u06CC\u06BA \u0627\u0648\u0631 \u0627\u0633\u06A9\u0631\u06CC\u0646 \u0646\u06C1\u06CC\u06BA \u062C\u0645\u0627\u062A\u06D2: \u0641\u0648\u0646 \u0645\u06CC\u06BA \u067E\u06C1\u0644\u06D2 \u0633\u06D2 \u0645\u0648\u062C\u0648\u062F \u0641\u06C1\u0631\u0633\u062A \u0641\u0648\u0631\u0627\u064B \u062F\u06A9\u06BE\u062A\u06CC \u06C1\u06D2\u060C \u0646\u0626\u06CC \u0633\u0637\u0631\u06CC\u06BA \u067E\u06CC\u0686\u06BE\u06D2 \u062E\u0627\u0645\u0648\u0634\u06CC \u0633\u06D2 \u0622 \u062C\u0627\u062A\u06CC \u06C1\u06CC\u06BA\u060C \u0627\u0648\u0631 \u0633\u0648\u0627\u0626\u067E \u06A9\u0631\u062A\u06D2 \u06C1\u0648\u0626\u06D2 \u0622\u067E \u06A9\u06CC \u062C\u06AF\u06C1 \u0628\u0631\u0642\u0631\u0627\u0631 \u0631\u06C1\u062A\u06CC \u06C1\u06D2\u06D4 \u0631\u0627\u0628\u0637\u06D2 \u062A\u0644\u0627\u0634 \u06A9\u0631\u0646\u0627 \u0627\u0648\u0631 \u0631\u0627\u0628\u0637\u06C1 \u06A9\u06BE\u0648\u0644\u0646\u0627 \u0628\u06BE\u06CC \u062A\u06CC\u0632 \u06C1\u0648 \u06AF\u06CC\u0627 \u06C1\u06D2\u06D4" }, { "text": "Home no longer rebuilds itself a moment after opening when nothing has changed, so swiping is not thrown back to the top; when something really changes, Home updates keeping your place.", "textUr": "Home \u0627\u0628 \u06A9\u06BE\u0644\u0646\u06D2 \u06A9\u06D2 \u062A\u06BE\u0648\u0691\u06CC \u062F\u06CC\u0631 \u0628\u0639\u062F \u062E\u0648\u062F \u06A9\u0648 \u062F\u0648\u0628\u0627\u0631\u06C1 \u0646\u06C1\u06CC\u06BA \u0628\u0646\u0627\u062A\u0627 \u062C\u0628 \u06A9\u0686\u06BE \u0628\u062F\u0644\u0627 \u0646\u06C1 \u06C1\u0648\u060C \u0627\u0633 \u0644\u06CC\u06D2 \u0633\u0648\u0627\u0626\u067E \u0627\u0648\u067E\u0631 \u0648\u0627\u067E\u0633 \u0646\u06C1\u06CC\u06BA \u067E\u06BE\u06CC\u0646\u06A9\u06CC \u062C\u0627\u062A\u06CC\u061B \u062C\u0628 \u0648\u0627\u0642\u0639\u06CC \u06A9\u0686\u06BE \u0628\u062F\u0644\u06D2 \u062A\u0648 Home \u0622\u067E \u06A9\u06CC \u062C\u06AF\u06C1 \u0628\u0631\u0642\u0631\u0627\u0631 \u0631\u06A9\u06BE \u06A9\u0631 \u062A\u0627\u0632\u06C1 \u06C1\u0648 \u062C\u0627\u062A\u0627 \u06C1\u06D2\u06D4", "testerText": "Home no longer rebuilds itself a moment after opening when nothing has changed, so swiping is not thrown back to the top; when something really changes, Home updates keeping your place.", "testerTextUr": "Home \u0627\u0628 \u06A9\u06BE\u0644\u0646\u06D2 \u06A9\u06D2 \u062A\u06BE\u0648\u0691\u06CC \u062F\u06CC\u0631 \u0628\u0639\u062F \u062E\u0648\u062F \u06A9\u0648 \u062F\u0648\u0628\u0627\u0631\u06C1 \u0646\u06C1\u06CC\u06BA \u0628\u0646\u0627\u062A\u0627 \u062C\u0628 \u06A9\u0686\u06BE \u0628\u062F\u0644\u0627 \u0646\u06C1 \u06C1\u0648\u060C \u0627\u0633 \u0644\u06CC\u06D2 \u0633\u0648\u0627\u0626\u067E \u0627\u0648\u067E\u0631 \u0648\u0627\u067E\u0633 \u0646\u06C1\u06CC\u06BA \u067E\u06BE\u06CC\u0646\u06A9\u06CC \u062C\u0627\u062A\u06CC\u061B \u062C\u0628 \u0648\u0627\u0642\u0639\u06CC \u06A9\u0686\u06BE \u0628\u062F\u0644\u06D2 \u062A\u0648 Home \u0622\u067E \u06A9\u06CC \u062C\u06AF\u06C1 \u0628\u0631\u0642\u0631\u0627\u0631 \u0631\u06A9\u06BE \u06A9\u0631 \u062A\u0627\u0632\u06C1 \u06C1\u0648 \u062C\u0627\u062A\u0627 \u06C1\u06D2\u06D4" }, { "text": "Favourite tools is on Home only now; the duplicate button inside Tools is removed. Gender choices are Male, Female and Other in English everywhere.", "textUr": "Favourite tools \u0627\u0628 \u0635\u0631\u0641 Home \u067E\u0631 \u06C1\u06D2\u061B Tools \u06A9\u06D2 \u0627\u0646\u062F\u0631 \u0648\u0627\u0644\u06CC \u0646\u0642\u0644 \u0628\u0679\u0646 \u06C1\u0679\u0627 \u062F\u06CC \u06AF\u0626\u06CC \u06C1\u06D2\u06D4 \u062C\u0646\u0633 \u06A9\u06D2 \u0627\u0646\u062A\u062E\u0627\u0628 \u06C1\u0631 \u062C\u06AF\u06C1 \u0627\u0646\u06AF\u0631\u06CC\u0632\u06CC \u0645\u06CC\u06BA Male\u060C Female \u0627\u0648\u0631 Other \u06C1\u06CC\u06BA\u06D4", "testerText": "Favourite tools is on Home only now; the duplicate button inside Tools is removed. Gender choices are Male, Female and Other in English everywhere.", "testerTextUr": "Favourite tools \u0627\u0628 \u0635\u0631\u0641 Home \u067E\u0631 \u06C1\u06D2\u061B Tools \u06A9\u06D2 \u0627\u0646\u062F\u0631 \u0648\u0627\u0644\u06CC \u0646\u0642\u0644 \u0628\u0679\u0646 \u06C1\u0679\u0627 \u062F\u06CC \u06AF\u0626\u06CC \u06C1\u06D2\u06D4 \u062C\u0646\u0633 \u06A9\u06D2 \u0627\u0646\u062A\u062E\u0627\u0628 \u06C1\u0631 \u062C\u06AF\u06C1 \u0627\u0646\u06AF\u0631\u06CC\u0632\u06CC \u0645\u06CC\u06BA Male\u060C Female \u0627\u0648\u0631 Other \u06C1\u06CC\u06BA\u06D4" }, { "text": "Home links are in one Community button above Settings: inside, BCW on social media first, then separate lists for members' YouTube channels, WhatsApp groups and WhatsApp Channels, each named by its link type. Every list accepts only its own link type; a wrong or junk link is refused with a plain reason. Description is up to 1000 characters in every list. YouTube and WhatsApp Channel name and description are read from the link itself, with boxes only if they cannot be read; WhatsApp group name and description are written in boxes.", "textUr": "Home \u06A9\u06D2 \u0644\u0646\u06A9 \u0627\u0628 Settings \u0633\u06D2 \u0627\u0648\u067E\u0631 \u0627\u06CC\u06A9 Community \u0628\u0679\u0646 \u0645\u06CC\u06BA \u06C1\u06CC\u06BA: \u0627\u0646\u062F\u0631 \u067E\u06C1\u0644\u06D2 BCW on social media\u060C \u067E\u06BE\u0631 \u0645\u0645\u0628\u0631\u0627\u0646 \u06A9\u06D2 YouTube \u0686\u06CC\u0646\u0644\u0632\u060C WhatsApp \u06AF\u0631\u0648\u067E\u0633 \u0627\u0648\u0631 WhatsApp Channels \u06A9\u06CC \u0627\u0644\u06AF \u0627\u0644\u06AF \u0641\u06C1\u0631\u0633\u062A\u06CC\u06BA\u060C \u06C1\u0631 \u0627\u06CC\u06A9 \u0627\u067E\u0646\u06D2 \u0644\u0646\u06A9 \u06A9\u06CC \u0642\u0633\u0645 \u06A9\u06D2 \u0646\u0627\u0645 \u06A9\u06D2 \u0633\u0627\u062A\u06BE\u06D4 \u06C1\u0631 \u0641\u06C1\u0631\u0633\u062A \u0635\u0631\u0641 \u0627\u067E\u0646\u06CC \u0642\u0633\u0645 \u06A9\u0627 \u0644\u0646\u06A9 \u0644\u06CC\u062A\u06CC \u06C1\u06D2\u061B \u063A\u0644\u0637 \u06CC\u0627 \u062E\u0631\u0627\u0628 \u0644\u0646\u06A9 \u0648\u0627\u0636\u062D \u0648\u062C\u06C1 \u06A9\u06D2 \u0633\u0627\u062A\u06BE \u0631\u062F \u06C1\u0648 \u062C\u0627\u062A\u0627 \u06C1\u06D2\u06D4 \u06C1\u0631 \u0641\u06C1\u0631\u0633\u062A \u0645\u06CC\u06BA \u062A\u0641\u0635\u06CC\u0644 1000 \u062D\u0631\u0648\u0641 \u062A\u06A9 \u06C1\u06D2\u06D4 YouTube \u0627\u0648\u0631 WhatsApp Channel \u06A9\u0627 \u0646\u0627\u0645 \u0627\u0648\u0631 \u062A\u0641\u0635\u06CC\u0644 \u0644\u0646\u06A9 \u0633\u06D2 \u062E\u0648\u062F \u067E\u0691\u06BE\u06D2 \u062C\u0627\u062A\u06D2 \u06C1\u06CC\u06BA\u060C \u062E\u0627\u0646\u06D2 \u0635\u0631\u0641 \u062A\u0628 \u0622\u062A\u06D2 \u06C1\u06CC\u06BA \u062C\u0628 \u0646\u06C1 \u067E\u0691\u06BE\u06D2 \u062C\u0627 \u0633\u06A9\u06CC\u06BA\u061B WhatsApp \u06AF\u0631\u0648\u067E \u06A9\u0627 \u0646\u0627\u0645 \u0627\u0648\u0631 \u062A\u0641\u0635\u06CC\u0644 \u062E\u0627\u0646\u0648\u06BA \u0645\u06CC\u06BA \u0644\u06A9\u06BE\u06D2 \u062C\u0627\u062A\u06D2 \u06C1\u06CC\u06BA\u06D4", "testerText": "Home links are in one Community button above Settings: inside, BCW on social media first, then separate lists for members' YouTube channels, WhatsApp groups and WhatsApp Channels, each named by its link type. Every list accepts only its own link type; a wrong or junk link is refused with a plain reason. Description is up to 1000 characters in every list. YouTube and WhatsApp Channel name and description are read from the link itself, with boxes only if they cannot be read; WhatsApp group name and description are written in boxes.", "testerTextUr": "Home \u06A9\u06D2 \u0644\u0646\u06A9 \u0627\u0628 Settings \u0633\u06D2 \u0627\u0648\u067E\u0631 \u0627\u06CC\u06A9 Community \u0628\u0679\u0646 \u0645\u06CC\u06BA \u06C1\u06CC\u06BA: \u0627\u0646\u062F\u0631 \u067E\u06C1\u0644\u06D2 BCW on social media\u060C \u067E\u06BE\u0631 \u0645\u0645\u0628\u0631\u0627\u0646 \u06A9\u06D2 YouTube \u0686\u06CC\u0646\u0644\u0632\u060C WhatsApp \u06AF\u0631\u0648\u067E\u0633 \u0627\u0648\u0631 WhatsApp Channels \u06A9\u06CC \u0627\u0644\u06AF \u0627\u0644\u06AF \u0641\u06C1\u0631\u0633\u062A\u06CC\u06BA\u060C \u06C1\u0631 \u0627\u06CC\u06A9 \u0627\u067E\u0646\u06D2 \u0644\u0646\u06A9 \u06A9\u06CC \u0642\u0633\u0645 \u06A9\u06D2 \u0646\u0627\u0645 \u06A9\u06D2 \u0633\u0627\u062A\u06BE\u06D4 \u06C1\u0631 \u0641\u06C1\u0631\u0633\u062A \u0635\u0631\u0641 \u0627\u067E\u0646\u06CC \u0642\u0633\u0645 \u06A9\u0627 \u0644\u0646\u06A9 \u0644\u06CC\u062A\u06CC \u06C1\u06D2\u061B \u063A\u0644\u0637 \u06CC\u0627 \u062E\u0631\u0627\u0628 \u0644\u0646\u06A9 \u0648\u0627\u0636\u062D \u0648\u062C\u06C1 \u06A9\u06D2 \u0633\u0627\u062A\u06BE \u0631\u062F \u06C1\u0648 \u062C\u0627\u062A\u0627 \u06C1\u06D2\u06D4 \u06C1\u0631 \u0641\u06C1\u0631\u0633\u062A \u0645\u06CC\u06BA \u062A\u0641\u0635\u06CC\u0644 1000 \u062D\u0631\u0648\u0641 \u062A\u06A9 \u06C1\u06D2\u06D4 YouTube \u0627\u0648\u0631 WhatsApp Channel \u06A9\u0627 \u0646\u0627\u0645 \u0627\u0648\u0631 \u062A\u0641\u0635\u06CC\u0644 \u0644\u0646\u06A9 \u0633\u06D2 \u062E\u0648\u062F \u067E\u0691\u06BE\u06D2 \u062C\u0627\u062A\u06D2 \u06C1\u06CC\u06BA\u060C \u062E\u0627\u0646\u06D2 \u0635\u0631\u0641 \u062A\u0628 \u0622\u062A\u06D2 \u06C1\u06CC\u06BA \u062C\u0628 \u0646\u06C1 \u067E\u0691\u06BE\u06D2 \u062C\u0627 \u0633\u06A9\u06CC\u06BA\u061B WhatsApp \u06AF\u0631\u0648\u067E \u06A9\u0627 \u0646\u0627\u0645 \u0627\u0648\u0631 \u062A\u0641\u0635\u06CC\u0644 \u062E\u0627\u0646\u0648\u06BA \u0645\u06CC\u06BA \u0644\u06A9\u06BE\u06D2 \u062C\u0627\u062A\u06D2 \u06C1\u06CC\u06BA\u06D4" }, { "feature": "community-whatsapp-channels", "text": "WhatsApp Channels is a new list with the same approval system as WhatsApp groups and YouTube channels: paste the Channel link and BCW reads the Channel name and followers from the link itself. It starts Coming soon for ordinary members until it is turned On in Feature control.", "textUr": "WhatsApp Channels \u0646\u0626\u06CC \u0641\u06C1\u0631\u0633\u062A \u06C1\u06D2\u060C WhatsApp \u06AF\u0631\u0648\u067E\u0633 \u0627\u0648\u0631 YouTube \u0686\u06CC\u0646\u0644\u0632 \u062C\u06CC\u0633\u06D2 \u06C1\u06CC \u0645\u0646\u0638\u0648\u0631\u06CC \u0646\u0638\u0627\u0645 \u06A9\u06D2 \u0633\u0627\u062A\u06BE: Channel \u06A9\u0627 \u0644\u0646\u06A9 \u062F\u06CC\u06BA\u060C BCW \u0646\u0627\u0645 \u0627\u0648\u0631 followers \u0644\u0646\u06A9 \u0633\u06D2 \u062E\u0648\u062F \u067E\u0691\u06BE \u0644\u06CC\u062A\u0627 \u06C1\u06D2\u06D4 \u06CC\u06C1 \u0639\u0627\u0645 \u0645\u0645\u0628\u0631\u0627\u0646 \u06A9\u06D2 \u0644\u06CC\u06D2 Coming soon \u0633\u06D2 \u0634\u0631\u0648\u0639 \u06C1\u0648\u062A\u06CC \u06C1\u06D2 \u062C\u0628 \u062A\u06A9 Feature control \u0645\u06CC\u06BA On \u0646\u06C1 \u06A9\u06CC \u062C\u0627\u0626\u06D2\u06D4", "testerText": "WhatsApp Channels is a new list with the same approval system as WhatsApp groups and YouTube channels: paste the Channel link and BCW reads the Channel name and followers from the link itself. It starts Coming soon for ordinary members until it is turned On in Feature control. Please test: open Contacts, Recents and Messages; start swiping on Home straight after opening; check Favourite tools is on Home and not inside Tools; check the Community section order; turn WhatsApp Channels On in Feature control and add a Channel link, and try a wrong link type in each list.", "testerTextUr": "WhatsApp Channels \u0646\u0626\u06CC \u0641\u06C1\u0631\u0633\u062A \u06C1\u06D2\u060C WhatsApp \u06AF\u0631\u0648\u067E\u0633 \u0627\u0648\u0631 YouTube \u0686\u06CC\u0646\u0644\u0632 \u062C\u06CC\u0633\u06D2 \u06C1\u06CC \u0645\u0646\u0638\u0648\u0631\u06CC \u0646\u0638\u0627\u0645 \u06A9\u06D2 \u0633\u0627\u062A\u06BE: Channel \u06A9\u0627 \u0644\u0646\u06A9 \u062F\u06CC\u06BA\u060C BCW \u0646\u0627\u0645 \u0627\u0648\u0631 followers \u0644\u0646\u06A9 \u0633\u06D2 \u062E\u0648\u062F \u067E\u0691\u06BE \u0644\u06CC\u062A\u0627 \u06C1\u06D2\u06D4 \u06CC\u06C1 \u0639\u0627\u0645 \u0645\u0645\u0628\u0631\u0627\u0646 \u06A9\u06D2 \u0644\u06CC\u06D2 Coming soon \u0633\u06D2 \u0634\u0631\u0648\u0639 \u06C1\u0648\u062A\u06CC \u06C1\u06D2 \u062C\u0628 \u062A\u06A9 Feature control \u0645\u06CC\u06BA On \u0646\u06C1 \u06A9\u06CC \u062C\u0627\u0626\u06D2\u06D4 \u0628\u0631\u0627\u06C1 \u06A9\u0631\u0645 \u062C\u0627\u0646\u0686\u06CC\u06BA: Contacts\u060C Recents \u0627\u0648\u0631 Messages \u06A9\u06BE\u0648\u0644\u06CC\u06BA\u061B \u0627\u06CC\u067E \u06A9\u06BE\u0644\u062A\u06D2 \u06C1\u06CC Home \u067E\u0631 \u0633\u0648\u0627\u0626\u067E \u0634\u0631\u0648\u0639 \u06A9\u0631\u06CC\u06BA\u061B \u062F\u06CC\u06A9\u06BE\u06CC\u06BA Favourite tools Home \u067E\u0631 \u06C1\u06D2 \u0627\u0648\u0631 Tools \u06A9\u06D2 \u0627\u0646\u062F\u0631 \u0646\u06C1\u06CC\u06BA\u061B Community \u062D\u0635\u06D2 \u06A9\u06CC \u062A\u0631\u062A\u06CC\u0628 \u062F\u06CC\u06A9\u06BE\u06CC\u06BA\u061B Feature control \u0645\u06CC\u06BA WhatsApp Channels On \u06A9\u0631 \u06A9\u06D2 Channel \u0644\u0646\u06A9 \u0634\u0627\u0645\u0644 \u06A9\u0631\u06CC\u06BA\u060C \u0627\u0648\u0631 \u06C1\u0631 \u0641\u06C1\u0631\u0633\u062A \u0645\u06CC\u06BA \u063A\u0644\u0637 \u0642\u0633\u0645 \u06A9\u0627 \u0644\u0646\u06A9 \u0622\u0632\u0645\u0627\u0626\u06CC\u06BA\u06D4" }]
+      },
+      {
         version: "2.10.10",
         versionCode: 71,
         seq: 74,
@@ -3783,8 +3832,8 @@ var init_changelog = __esm({
       }
     ];
     INSTALLED_SEQ = {
-      public: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33, 37: 34, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56, 60: 57, 61: 58, 62: 59, 63: 60, 64: 61, 65: 62, 66: 63, 67: 65, 68: 67, 69: 69, 70: 71, 71: 73 },
-      admin: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 23: 20, 24: 23, 25: 25, 26: 26, 27: 27, 28: 28, 29: 29, 30: 30, 31: 31, 32: 32, 33: 33, 34: 34, 38: 35, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56, 60: 57, 61: 58, 62: 59, 63: 60, 64: 61, 65: 62, 66: 64, 67: 66, 68: 68, 69: 70, 70: 72, 71: 74 }
+      public: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33, 37: 34, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56, 60: 57, 61: 58, 62: 59, 63: 60, 64: 61, 65: 62, 66: 63, 67: 65, 68: 67, 69: 69, 70: 71, 71: 73, 72: 75 },
+      admin: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 23: 20, 24: 23, 25: 25, 26: 26, 27: 27, 28: 28, 29: 29, 30: 30, 31: 31, 32: 32, 33: 33, 34: 34, 38: 35, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56, 60: 57, 61: 58, 62: 59, 63: 60, 64: 61, 65: 62, 66: 64, 67: 66, 68: 68, 69: 70, 70: 72, 71: 74, 72: 76 }
     };
     FEATURE_NOTE_NAMES = {
       "tool:document-reader": ["Document Reader", "Document Reader"],
@@ -3827,6 +3876,18 @@ var init_changelog = __esm({
       ],
       "tool:file-manager": ["File Manager", "File Manager"],
       "tool:notepad": ["Notepad", "Notepad"],
+      "community-whatsapp-groups": [
+        "Public WhatsApp Groups",
+        "Public WhatsApp Groups"
+      ],
+      "community-youtube-channels": [
+        "YouTube Channels",
+        "YouTube Channels"
+      ],
+      "community-whatsapp-channels": [
+        "WhatsApp Channels",
+        "WhatsApp Channels"
+      ],
       "message-admin-team": [
         "Message Admin team",
         "Message Admin team"
@@ -5161,6 +5222,13 @@ function out(row) {
 }
 function validateCommunityLink(type, rawLink) {
   const raw = cleanString(rawLink, 1e3);
+  if (!raw || /\s/.test(raw) || (raw.match(/https?:\/\//g) || []).length !== 1) {
+    throw new ApiError(
+      400,
+      "link_invalid",
+      "Paste only the full link, alone, with no extra words."
+    );
+  }
   let url;
   try {
     url = new URL(raw);
@@ -5168,7 +5236,14 @@ function validateCommunityLink(type, rawLink) {
     throw new ApiError(
       400,
       "link_invalid",
-      type === "whatsapp_group" ? "Paste the full WhatsApp group invite link, like https://chat.whatsapp.com/..." : "Paste the full YouTube channel link, like https://www.youtube.com/@channelname"
+      type === "whatsapp_group" ? "Paste the full WhatsApp group invite link, like https://chat.whatsapp.com/..." : type === "whatsapp_channel" ? "Paste the full WhatsApp Channel link, like https://whatsapp.com/channel/..." : "Paste the full YouTube channel link, like https://www.youtube.com/@channelname"
+    );
+  }
+  if (url.username || url.password || url.port) {
+    throw new ApiError(
+      400,
+      "link_invalid",
+      "Paste only the plain link, with nothing added to it."
     );
   }
   if (url.protocol !== "https:") {
@@ -5192,11 +5267,11 @@ function validateCommunityLink(type, rawLink) {
       throw new ApiError(
         400,
         "link_host_invalid",
-        "This must be a WhatsApp group invite link from chat.whatsapp.com. Open the group, tap Invite link, and copy that link."
+        YOUTUBE_HOSTS.has(host) ? "This is a YouTube link, not a WhatsApp group link. This list is only for WhatsApp groups." : "This must be a WhatsApp group invite link from chat.whatsapp.com. Open the group, tap Invite link, and copy that link."
       );
     }
     const code = path.slice(1);
-    if (!/^[A-Za-z0-9_-]{8,}$/.test(code)) {
+    if (!/^[A-Za-z0-9_-]{16,30}$/.test(code)) {
       throw new ApiError(
         400,
         "link_invalid",
@@ -5204,6 +5279,31 @@ function validateCommunityLink(type, rawLink) {
       );
     }
     return `https://chat.whatsapp.com/${code}`;
+  }
+  if (type === "whatsapp_channel") {
+    if (WHATSAPP_HOSTS.has(host)) {
+      throw new ApiError(
+        400,
+        "link_is_group",
+        "This is a WhatsApp group invite link, not a WhatsApp Channel link. This section is only for WhatsApp Channels. Open your Channel, copy its link, and paste that link. \u06CC\u06C1 WhatsApp \u06AF\u0631\u0648\u067E \u06A9\u0627 \u0644\u0646\u06A9 \u06C1\u06D2\u060C WhatsApp Channel \u06A9\u0627 \u0646\u06C1\u06CC\u06BA\u06D4 \u06CC\u06C1\u0627\u06BA \u0635\u0631\u0641 WhatsApp Channel \u06A9\u0627 \u0644\u0646\u06A9 \u062F\u06CC\u06BA\u06D4"
+      );
+    }
+    if (!WHATSAPP_CHANNEL_HOSTS.has(host) || !path.startsWith("/channel/")) {
+      throw new ApiError(
+        400,
+        "link_host_invalid",
+        "This must be a WhatsApp Channel link, like https://whatsapp.com/channel/... Open your Channel and copy its link."
+      );
+    }
+    const code = path.slice("/channel/".length);
+    if (!/^[A-Za-z0-9_-]{16,30}$/.test(code)) {
+      throw new ApiError(
+        400,
+        "link_invalid",
+        "This WhatsApp Channel link looks incomplete. Copy the full Channel link."
+      );
+    }
+    return `https://whatsapp.com/channel/${code}`;
   }
   if (!YOUTUBE_HOSTS.has(host)) {
     throw new ApiError(
@@ -5213,14 +5313,18 @@ function validateCommunityLink(type, rawLink) {
     );
   }
   if (host === "youtu.be") {
-    if (!/^\/[A-Za-z0-9_-]{4,}$/.test(path)) {
-      throw new ApiError(
-        400,
-        "link_invalid",
-        "This YouTube link looks incomplete. Copy the full channel link."
-      );
-    }
-    return `https://youtu.be${path}`;
+    throw new ApiError(
+      400,
+      "link_not_channel",
+      "This is a video link, not a channel link. Open the channel page and copy the channel link, like https://www.youtube.com/@channelname"
+    );
+  }
+  if (host === "chat.whatsapp.com" || host === "whatsapp.com" || host === "www.whatsapp.com") {
+    throw new ApiError(
+      400,
+      "link_host_invalid",
+      "This is a WhatsApp link, not a YouTube channel link. This list is only for YouTube channels."
+    );
   }
   if (/^\/(watch|shorts|live|results|feed|playlist|embed|v)(\/|$)/.test(path)) {
     throw new ApiError(
@@ -5229,7 +5333,7 @@ function validateCommunityLink(type, rawLink) {
       "This is a video link, not a channel link. Open the channel page and copy the channel link, like https://www.youtube.com/@channelname"
     );
   }
-  if (!/^\/(@[^/]+|channel\/[^/]+|c\/[^/]+|user\/[^/]+)$/.test(path)) {
+  if (!/^\/(@[A-Za-z0-9._-]{3,30}|channel\/UC[A-Za-z0-9_-]{22}|c\/[A-Za-z0-9._-]{3,50}|user\/[A-Za-z0-9._-]{3,50})$/.test(path)) {
     throw new ApiError(
       400,
       "link_not_channel",
@@ -5239,7 +5343,8 @@ function validateCommunityLink(type, rawLink) {
   return `https://www.youtube.com${path}`;
 }
 function hostAllowed(type, host) {
-  return (type === "whatsapp_group" ? WHATSAPP_HOSTS : YOUTUBE_HOSTS).has(String(host || "").toLowerCase());
+  const hosts = type === "whatsapp_group" ? WHATSAPP_HOSTS : type === "whatsapp_channel" ? WHATSAPP_CHANNEL_HOSTS : YOUTUBE_HOSTS;
+  return hosts.has(String(host || "").toLowerCase());
 }
 function decodeEntities(text) {
   return String(text || "").replace(
@@ -5303,9 +5408,13 @@ async function fetchVerifiedName(type, link) {
       html = (await res.text()).slice(0, FETCH_MAX_BYTES);
     }
     let name = metaContent(html, "og:title") || metaContent(html, "twitter:title");
+    if (!name && type === "whatsapp_channel") {
+      const h1 = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
+      if (h1) name = decodeEntities(h1[1].replace(/<[^>]+>/g, " "));
+    }
     const description = cleanString(
       metaContent(html, "og:description") || metaContent(html, "twitter:description") || metaContent(html, "description"),
-      500
+      1e3
     );
     if (!name) {
       const m = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
@@ -5314,11 +5423,36 @@ async function fetchVerifiedName(type, link) {
     if (type === "youtube_channel") {
       name = name.replace(/\s*-\s*YouTube\s*$/i, "").trim();
     }
+    if (type === "whatsapp_channel") {
+      name = name.replace(/\s*[|\-]\s*WhatsApp( Channel)?\s*$/i, "").trim();
+    }
+    let followers = null;
+    if (type === "whatsapp_channel") {
+      const text = `${description} ${decodeEntities(
+        html.replace(/<[^>]+>/g, " ")
+      )}`;
+      const m = text.match(
+        /([0-9][0-9.,]*)\s*([KMB])?\s+followers/i
+      );
+      if (m) {
+        let n = parseFloat(m[1].replace(/,/g, ""));
+        if (Number.isFinite(n)) {
+          const mult = { K: 1e3, M: 1e6, B: 1e9 }[(m[2] || "").toUpperCase()] || 1;
+          followers = Math.round(n * mult);
+        }
+      }
+    }
     name = cleanString(name, 200);
     if (!name || GENERIC_TITLES.has(name.toLowerCase())) {
-      return { ok: false, name: "", description: "" };
+      return { ok: false, name: "", description: "", followers };
     }
-    return { ok: true, name, description };
+    const cleanDescription = /followers/i.test(description) && description.length < 80 ? "" : description;
+    return {
+      ok: true,
+      name,
+      description: cleanDescription,
+      followers
+    };
   } catch {
     return { ok: false, name: "" };
   }
@@ -5384,10 +5518,9 @@ async function recheckRow(env, row, actorEmail = "") {
       `UPDATE community_submissions
          SET verified_name = ?, fail_count = 0,
              last_checked_at = ?, last_check_ok = 1
+             ${row.type === "whatsapp_channel" && check.followers !== null && check.followers !== void 0 ? ", approx_members = ?, members_as_of = ?" : ""}
        WHERE id = ?`,
-      check.name,
-      now,
-      row.id
+      ...row.type === "whatsapp_channel" && check.followers !== null && check.followers !== void 0 ? [check.name, now, check.followers, now, row.id] : [check.name, now, row.id]
     );
   } else {
     const failCount = Number(row.fail_count || 0) + 1;
@@ -5439,7 +5572,7 @@ async function listCommunity(request, env, url) {
     throw new ApiError(
       400,
       "type_invalid",
-      "Type must be whatsapp_group or youtube_channel."
+      "Type must be whatsapp_group, youtube_channel or whatsapp_channel."
     );
   }
   const modes = await getCommunityModes(env);
@@ -5476,6 +5609,7 @@ async function listCommunity(request, env, url) {
     modes,
     whatsapp: sections.whatsapp_group,
     youtube: sections.youtube_channel,
+    whatsappChannel: sections.whatsapp_channel,
     sections
   });
 }
@@ -5505,7 +5639,7 @@ async function submitCommunity(request, env, ctx) {
     throw new ApiError(
       400,
       "type_invalid",
-      "Choose WhatsApp group or YouTube channel first."
+      "Choose WhatsApp group, YouTube channel or WhatsApp Channel first."
     );
   }
   const modes = await getCommunityModes(env);
@@ -5525,7 +5659,15 @@ async function submitCommunity(request, env, ctx) {
     pick(body, "submittedName", "submitted_name", "name", "title"),
     200
   );
-  const description = cleanString(pick(body, "description", "about"), 500);
+  const rawDescription = pick(body, "description", "about");
+  if (typeof rawDescription === "string" && rawDescription.trim().length > 1e3) {
+    throw new ApiError(
+      400,
+      "description_too_long",
+      "Description is too long. Keep it up to 1000 characters."
+    );
+  }
+  const description = cleanString(rawDescription, 1e3);
   const approxMembers = parseApproxMembers(
     pick(body, "approxMembers", "approx_members", "members")
   );
@@ -5574,10 +5716,11 @@ async function submitCommunity(request, env, ctx) {
     throw new ApiError(
       400,
       "name_required",
-      type === "youtube_channel" ? "We could not read the channel name from this link. Check the link, or write the channel name in the optional name field and send again." : "Write the group name. We could not read it from the link."
+      type === "whatsapp_group" ? "Write the group name. We could not read it from the link." : "We could not read the channel name from this link. Check the link, or write the channel name and send again."
     );
   }
-  const finalDescription = description || (type === "youtube_channel" && check.ok ? check.description || "" : "");
+  const finalDescription = description || (type !== "whatsapp_group" && check.ok ? check.description || "" : "");
+  const finalMembers = approxMembers !== null ? approxMembers : type === "whatsapp_channel" && check.followers ? check.followers : null;
   const now = nowIso();
   const id = crypto.randomUUID();
   await run(
@@ -5593,8 +5736,8 @@ async function submitCommunity(request, env, ctx) {
     check.ok ? check.name : "",
     link,
     finalDescription,
-    approxMembers,
-    approxMembers === null ? null : now,
+    finalMembers,
+    finalMembers === null ? null : now,
     user.id,
     now,
     now,
@@ -5609,7 +5752,7 @@ async function submitCommunity(request, env, ctx) {
   );
   await schedulePush(ctx, notifyAdminApproval(env, {
     permissionKey: "communityModeration",
-    title: type === "youtube_channel" ? "YouTube channel waiting for approval" : "WhatsApp group waiting for approval",
+    title: type === "youtube_channel" ? "YouTube channel waiting for approval" : type === "whatsapp_channel" ? "WhatsApp Channel waiting for approval" : "WhatsApp group waiting for approval",
     message: `${user.name || "A member"} submitted ${check.ok ? check.name : submittedName || "a link"} for approval.`,
     target: "community-approvals"
   }));
@@ -5663,7 +5806,7 @@ async function adminListCommunity(request, env, url) {
     throw new ApiError(
       400,
       "type_invalid",
-      "Type must be whatsapp_group or youtube_channel."
+      "Type must be whatsapp_group, youtube_channel or whatsapp_channel."
     );
   }
   const where = [];
@@ -5724,6 +5867,7 @@ async function adminListCommunity(request, env, url) {
     modes: await getCommunityModes(env),
     pendingWhatsapp: counts.whatsapp_group,
     pendingYoutube: counts.youtube_channel,
+    pendingWhatsappChannel: counts.whatsapp_channel,
     pendingTotal: counts.total
   });
 }
@@ -5879,17 +6023,27 @@ async function pendingCommunityCounts(env) {
       `SELECT type, COUNT(*) AS n FROM community_submissions
         WHERE status = 'pending' GROUP BY type`
     );
-    const counts = { whatsapp_group: 0, youtube_channel: 0, total: 0 };
+    const counts = {
+      whatsapp_group: 0,
+      youtube_channel: 0,
+      whatsapp_channel: 0,
+      total: 0
+    };
     for (const r of rows) {
       if (r.type in counts) counts[r.type] = r.n;
       counts.total += r.n;
     }
     return counts;
   } catch {
-    return { whatsapp_group: 0, youtube_channel: 0, total: 0 };
+    return {
+      whatsapp_group: 0,
+      youtube_channel: 0,
+      whatsapp_channel: 0,
+      total: 0
+    };
   }
 }
-var MAX_PENDING_PER_USER, RECHECK_AFTER_MS, LAZY_RECHECK_MAX, FETCH_TIMEOUT_MS, FETCH_MAX_BYTES, COMING_SOON_MESSAGE, WHATSAPP_HOSTS, YOUTUBE_HOSTS, GENERIC_TITLES, ADMIN_STATUSES;
+var MAX_PENDING_PER_USER, RECHECK_AFTER_MS, LAZY_RECHECK_MAX, FETCH_TIMEOUT_MS, FETCH_MAX_BYTES, COMING_SOON_MESSAGE, WHATSAPP_HOSTS, WHATSAPP_CHANNEL_HOSTS, YOUTUBE_HOSTS, GENERIC_TITLES, ADMIN_STATUSES;
 var init_community = __esm({
   "src/community.js"() {
     init_util();
@@ -5907,6 +6061,10 @@ var init_community = __esm({
     FETCH_MAX_BYTES = 512 * 1024;
     COMING_SOON_MESSAGE = "This section is coming soon. Submissions are not open yet. \u06CC\u06C1 \u0633\u06CC\u06A9\u0634\u0646 \u062C\u0644\u062F \u0622 \u0631\u06C1\u0627 \u06C1\u06D2\u06D4 \u0627\u0628\u06BE\u06CC \u062C\u0645\u0639 \u06A9\u0631\u0627\u0646\u0627 \u0634\u0631\u0648\u0639 \u0646\u06C1\u06CC\u06BA \u06C1\u0648\u0627\u06D4";
     WHATSAPP_HOSTS = /* @__PURE__ */ new Set(["chat.whatsapp.com"]);
+    WHATSAPP_CHANNEL_HOSTS = /* @__PURE__ */ new Set([
+      "whatsapp.com",
+      "www.whatsapp.com"
+    ]);
     YOUTUBE_HOSTS = /* @__PURE__ */ new Set([
       "youtube.com",
       "www.youtube.com",
@@ -5917,6 +6075,7 @@ var init_community = __esm({
       "whatsapp",
       "whatsapp group invite",
       "whatsapp group",
+      "whatsapp channel",
       "youtube",
       "- youtube",
       "sign in",
@@ -22190,7 +22349,12 @@ async function adminStats(request, env) {
     pendingCricketRequests
   ] = await Promise.all([
     hasPermission(me2, "profileApprovals") ? (await Promise.resolve().then(() => (init_profile(), profile_exports))).pendingProfileApprovalCounts(env) : Promise.resolve({ total: 0, withNameChange: 0 }),
-    hasPermission(me2, "communityModeration") ? (await Promise.resolve().then(() => (init_community(), community_exports))).pendingCommunityCounts(env) : Promise.resolve({ whatsapp_group: 0, youtube_channel: 0, total: 0 }),
+    hasPermission(me2, "communityModeration") ? (await Promise.resolve().then(() => (init_community(), community_exports))).pendingCommunityCounts(env) : Promise.resolve({
+      whatsapp_group: 0,
+      youtube_channel: 0,
+      whatsapp_channel: 0,
+      total: 0
+    }),
     hasPermission(me2, "reportsModeration") ? safe(async () => (await Promise.resolve().then(() => (init_chat(), chat_exports))).unreadReportCount(env)) : Promise.resolve(0),
     hasPermission(me2, "reportsModeration") || hasPermission(me2, "voiceRoomModeration") ? safe(async () => (await Promise.resolve().then(() => (init_voiceroom(), voiceroom_exports))).unreadVoiceRoomReportCount(env)) : Promise.resolve(0),
     safe(async () => (await Promise.resolve().then(() => (init_voiceroom(), voiceroom_exports))).pendingEventRequestCount(env)),
@@ -22253,6 +22417,7 @@ async function adminStats(request, env) {
     unreadVoiceRoomReports,
     pendingCommunityWhatsapp: pendingCommunity.whatsapp_group,
     pendingCommunityYoutube: pendingCommunity.youtube_channel,
+    pendingCommunityWhatsappChannel: pendingCommunity.whatsapp_channel,
     pendingCommunity: pendingCommunity.total,
     pendingEventRequests,
     pendingCricketRequests,
@@ -22265,6 +22430,7 @@ async function adminStats(request, env) {
       profileApprovals: pendingProfileApprovals,
       whatsappGroups: pendingCommunity.whatsapp_group,
       youtubeChannels: pendingCommunity.youtube_channel,
+      whatsappChannels: pendingCommunity.whatsapp_channel,
       eventRequests: pendingEventRequests,
       cricketRequests: pendingCricketRequests,
       passwordHelp: pendingPasswordHelp,
@@ -22387,9 +22553,9 @@ function memberCategoryValue(user, group, admin = null, nowMs = Date.now()) {
     case "gender": {
       const v = cleanCatText(user.gender).toLowerCase();
       const labels = {
-        male: "Male, \u0645\u0631\u062F",
-        female: "Female, \u0639\u0648\u0631\u062A",
-        other: "Other, \u062F\u06CC\u06AF\u0631"
+        male: "Male",
+        female: "Female",
+        other: "Other"
       };
       return labels[v] ? { value: v, label: labels[v] } : unknown("Gender not given");
     }
@@ -22591,8 +22757,8 @@ async function adminUsers(request, env, url) {
   if (search && perms.viewPhone && perms.viewEmail) {
     where.push(`(instr(search_text, ?) > 0
       OR instr(lower(coalesce(gender, '')), ?) > 0
-      OR instr(CASE gender WHEN 'male' THEN '\u0645\u0631\u062F' WHEN 'female' THEN '\u0639\u0648\u0631\u062A'
-             WHEN 'other' THEN '\u062F\u06CC\u06AF\u0631' ELSE '' END, ?) > 0
+      OR instr(CASE gender WHEN 'male' THEN 'male' WHEN 'female' THEN 'female'
+             WHEN 'other' THEN 'other' ELSE '' END, ?) > 0
       ${countryClause ? `OR ${countryClause.sql}` : ""})`);
     params.push(search, search, search, ...countryClause?.params || []);
   } else if (search) {
@@ -22609,8 +22775,8 @@ async function adminUsers(request, env, url) {
       "hobbies",
       "user_city",
       "profile_fields",
-      `CASE gender WHEN 'male' THEN '\u0645\u0631\u062F' WHEN 'female' THEN '\u0639\u0648\u0631\u062A'
-         WHEN 'other' THEN '\u062F\u06CC\u06AF\u0631' ELSE '' END`,
+      `CASE gender WHEN 'male' THEN 'male' WHEN 'female' THEN 'female'
+         WHEN 'other' THEN 'other' ELSE '' END`,
       "device_id",
       "device_name",
       "device_company",
@@ -23000,6 +23166,7 @@ async function adminGetSettings(request, env) {
   const allowVpn = ["1", "true", "yes", "on"].includes(String(map.allow_vpn || "").trim().toLowerCase());
   const communityWhatsappMode = communityModes.whatsapp_group;
   const communityYoutubeMode = communityModes.youtube_channel;
+  const communityWhatsappChannelMode = communityModes.whatsapp_channel;
   const parseJson = (raw, fallback) => {
     if (raw === void 0 || raw === null) return fallback;
     try {
@@ -23013,6 +23180,7 @@ async function adminGetSettings(request, env) {
     allowVpn,
     communityWhatsappMode,
     communityYoutubeMode,
+    communityWhatsappChannelMode,
     communityModes,
     settings: {
       announcementTitle,
@@ -23020,7 +23188,8 @@ async function adminGetSettings(request, env) {
       emailVerificationEnabled,
       allowVpn,
       communityWhatsappMode,
-      communityYoutubeMode
+      communityYoutubeMode,
+      communityWhatsappChannelMode
     },
     toolVisibility: parseJson(map.tool_visibility, {}),
     featureStates,
@@ -23060,6 +23229,8 @@ async function adminSetSettings(request, env, ctx) {
     "community_whatsapp_mode",
     "communityYoutubeMode",
     "community_youtube_mode",
+    "communityWhatsappChannelMode",
+    "community_whatsapp_channel_mode",
     "toolVisibility",
     "tool_visibility",
     "tools",
@@ -23113,6 +23284,8 @@ async function adminSetSettings(request, env, ctx) {
     "community_whatsapp_mode",
     "communityYoutubeMode",
     "community_youtube_mode",
+    "communityWhatsappChannelMode",
+    "community_whatsapp_channel_mode",
     "toolVisibility",
     "tool_visibility",
     "tools",
@@ -23177,7 +23350,12 @@ async function adminSetSettings(request, env, ctx) {
   }
   for (const [field, snake, key] of [
     ["communityWhatsappMode", "community_whatsapp_mode", "community_whatsapp_mode"],
-    ["communityYoutubeMode", "community_youtube_mode", "community_youtube_mode"]
+    ["communityYoutubeMode", "community_youtube_mode", "community_youtube_mode"],
+    [
+      "communityWhatsappChannelMode",
+      "community_whatsapp_channel_mode",
+      "community_whatsapp_channel_mode"
+    ]
   ]) {
     const value = body[field] !== void 0 ? body[field] : body[snake];
     if (value !== void 0) {
@@ -25278,7 +25456,7 @@ var init_auth = __esm({
     init_accounts();
     init_extracontrols();
     GMAIL_ONLY_MESSAGE = "Please use a Gmail address ending in @gmail.com. \u0628\u0631\u0627\u06C1 \u06A9\u0631\u0645 @gmail.com \u067E\u0631 \u062E\u062A\u0645 \u06C1\u0648\u0646\u06D2 \u0648\u0627\u0644\u0627 Gmail \u0627\u06CC\u0688\u0631\u06CC\u0633 \u0627\u0633\u062A\u0639\u0645\u0627\u0644 \u06A9\u0631\u06CC\u06BA\u06D4";
-    GENDER_REQUIRED_MESSAGE = "Please select your gender: Male, Female or Other. \u0628\u0631\u0627\u06C1 \u06A9\u0631\u0645 \u0627\u067E\u0646\u06CC \u062C\u0646\u0633 \u0645\u0646\u062A\u062E\u0628 \u06A9\u0631\u06CC\u06BA: \u0645\u0631\u062F\u060C \u0639\u0648\u0631\u062A \u06CC\u0627 \u062F\u06CC\u06AF\u0631\u06D4";
+    GENDER_REQUIRED_MESSAGE = "Please select your gender: Male, Female or Other. \u0628\u0631\u0627\u06C1 \u06A9\u0631\u0645 \u0627\u067E\u0646\u06CC \u062C\u0646\u0633 \u0645\u0646\u062A\u062E\u0628 \u06A9\u0631\u06CC\u06BA: Male\u060C Female \u06CC\u0627 Other\u06D4";
     CODE_TTL_MINUTES = 15;
     RESEND_COOLDOWN_SECONDS = 60;
     MAX_CODE_ATTEMPTS = 5;
@@ -26412,7 +26590,7 @@ el('logout').addEventListener('click', function () {
     say(d.message);
   }).catch(fail);
 });
-<\/script>
+</script>
 </body>
 </html>
 `;
@@ -26689,7 +26867,7 @@ var TEMPLATES = {
     content: "# New project\n\nWrite what this feature does, what access it needs, and how to test it.\n"
   }],
   web: [
-    { path: "index.html", content: '<!DOCTYPE html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>My feature</title>\n<link rel="stylesheet" href="style.css">\n</head>\n<body>\n<h1>My feature</h1>\n<p id="message">Hello.</p>\n<button id="go" type="button">Press me</button>\n<script src="app.js"><\/script>\n</body>\n</html>\n' },
+    { path: "index.html", content: '<!DOCTYPE html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>My feature</title>\n<link rel="stylesheet" href="style.css">\n</head>\n<body>\n<h1>My feature</h1>\n<p id="message">Hello.</p>\n<button id="go" type="button">Press me</button>\n<script src="app.js"></script>\n</body>\n</html>\n' },
     { path: "style.css", content: "body { font-family: sans-serif; margin: 24px; }\nbutton { font-size: 20px; padding: 14px 22px; }\n" },
     { path: "app.js", content: "document.getElementById('go').addEventListener('click', function () {\n  var m = document.getElementById('message');\n  m.textContent = 'Button pressed at ' + new Date().toLocaleTimeString();\n  console.log('Button pressed');\n});\n" }
   ],
@@ -27092,6 +27270,7 @@ async function publicSettings2(env, request) {
     // on (submissions open) / hidden (section not shown).
     communityWhatsappMode: communityModes.whatsapp_group,
     communityYoutubeMode: communityModes.youtube_channel,
+    communityWhatsappChannelMode: communityModes.whatsapp_channel,
     communityModes,
     featureStates,
     // Push: only whether FCM is set up on the server (never secret
