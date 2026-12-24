@@ -817,6 +817,17 @@ async function setUserPresenceState(env, user, state) {
   await ensurePresenceColumns(env);
   const value = state === "online" ? "online" : "offline";
   const iso = nowIso();
+  const before = await first(
+    env,
+    `SELECT name, last_seen_at, presence_state,
+       presence_visibility FROM users WHERE id = ?`,
+    user.id
+  );
+  const wasOnline = isOnline(
+    before?.last_seen_at,
+    Date.now(),
+    before?.presence_state ?? null
+  );
   await run(
     env,
     "UPDATE users SET presence_state = ?, last_seen_at = ? WHERE id = ?",
@@ -832,12 +843,33 @@ async function setUserPresenceState(env, user, state) {
     iso,
     user.id
   );
-  return { online: value === "online", lastSeenAt: iso };
+  const online = value === "online";
+  return {
+    online,
+    lastSeenAt: iso,
+    changed: wasOnline !== online,
+    userId: user.id,
+    name: before?.name || user.name || "",
+    visibility: normalizePresenceVisibility(
+      before?.presence_visibility
+    )
+  };
 }
 async function setAdminPresenceState(env, admin, state) {
   await ensurePresenceColumns(env);
   const value = state === "online" ? "online" : "offline";
   const iso = nowIso();
+  const before = admin.linked_user_id ? await first(
+    env,
+    `SELECT name, last_seen_at, presence_state,
+       presence_visibility FROM users WHERE id = ?`,
+    admin.linked_user_id
+  ) : null;
+  const wasOnline = before ? isOnline(
+    before.last_seen_at,
+    Date.now(),
+    before.presence_state ?? null
+  ) : false;
   await run(
     env,
     "UPDATE admins SET presence_state = ?, last_seen_at = ? WHERE id = ?",
@@ -854,7 +886,17 @@ async function setAdminPresenceState(env, admin, state) {
       admin.linked_user_id
     );
   }
-  return { online: value === "online", lastSeenAt: iso };
+  const online = value === "online";
+  return {
+    online,
+    lastSeenAt: iso,
+    changed: Boolean(before) && wasOnline !== online,
+    userId: admin.linked_user_id || "",
+    name: before?.name || "",
+    visibility: normalizePresenceVisibility(
+      before?.presence_visibility
+    )
+  };
 }
 var PRESENCE_VISIBILITIES, PRESENCE_ONLINE_SECONDS, PRESENCE_LEGACY_ONLINE_SECONDS, PRESENCE_TOUCH_SECONDS, presenceColumnsReady;
 var init_presence = __esm({
@@ -1742,6 +1784,13 @@ var init_db = __esm({
       // Voice notes there have their own control too (owner
       // order 2026-12-24): ordinary members start text-only.
       "chat-voice-personal",
+      // Friend requests / My friends (owner order 2026-12-24
+      // night): its OWN fourth control, separate from Personal
+      // messages, and ON for ordinary members from the start so
+      // people can make friends while Personal messages stays
+      // Off / Coming soon. Deliberately NOT in the new bundle
+      // below, whose keys default Off.
+      "friend-requests",
       "community-youtube-channels",
       "community-whatsapp-channels",
       "join-section",
@@ -1804,7 +1853,7 @@ var init_db = __esm({
       ])
     );
     FEATURE_TESTER_DEFAULTS = Object.fromEntries(
-      FEATURE_KEYS.map((k) => [k, k === "tool:cash-reader" || k === "online-members-list" || NEW_BUNDLE_FEATURE_KEYS.includes(k)])
+      FEATURE_KEYS.map((k) => [k, k === "tool:cash-reader" || k === "online-members-list" || k === "friend-requests" || NEW_BUNDLE_FEATURE_KEYS.includes(k)])
     );
     COMMUNITY_COLUMNS = {
       id: "TEXT PRIMARY KEY",
@@ -2143,6 +2192,7 @@ var init_email = __esm({
 var push_exports = {};
 __export(push_exports, {
   DELETION_PUSH_MIN_VERSION: () => DELETION_PUSH_MIN_VERSION,
+  FRIEND_PRESENCE_MIN_VERSION: () => FRIEND_PRESENCE_MIN_VERSION,
   PUSH_APPS: () => PUSH_APPS,
   PUSH_BATCH_SIZE: () => PUSH_BATCH_SIZE,
   PUSH_MAX_RECIPIENTS: () => PUSH_MAX_RECIPIENTS,
@@ -2171,6 +2221,7 @@ __export(push_exports, {
   notifyDeletedPersonal: () => notifyDeletedPersonal,
   notifyDeletedPublicChat: () => notifyDeletedPublicChat,
   notifyFriendEvent: () => notifyFriendEvent,
+  notifyFriendPresence: () => notifyFriendPresence,
   notifyMessageReport: () => notifyMessageReport,
   notifyOwnerSecurity: () => notifyOwnerSecurity,
   notifyPersonalMessage: () => notifyPersonalMessage,
@@ -2564,6 +2615,7 @@ function pushDataPayload(input = {}) {
     scope: input.scope,
     broadcastId: input.broadcastId,
     conversationId: input.conversationId,
+    presenceState: input.presenceState,
     clearAll: input.clearAll,
     app: input.app
   };
@@ -3203,7 +3255,7 @@ async function notifyFriendEvent(env, { sender, recipientId, accepted = false },
     group: "personal-friends",
     target: "personal-friends",
     name: sender.name || "Member",
-    message: accepted ? `${sender.name || "A member"} accepted your friend request. You can message each other now.` : `${sender.name || "A member"} sent you a friend request.`,
+    message: accepted ? `${sender.name || "A member"} accepted your friend request.` : `${sender.name || "A member"} sent you a friend request.`,
     title: "Personal messages",
     senderId: sender.id,
     conversationId: sender.id,
@@ -3228,7 +3280,77 @@ async function notifyDeletedPersonal(env, { recipientId, messageId, conversation
     { ...DELETION_OPTS, ...opts }
   );
 }
-var PUSH_APPS, PUSH_PREFERENCE_KEYS, PREF_COLUMNS, PUSH_MAX_TOKENS_PER_ACCOUNT, PUSH_MAX_RECIPIENTS, PUSH_BATCH_SIZE, pushTablesReady, oauthCache, PUSH_PERMISSION_DEFAULTS, PUSH_PERMISSION_PARENTS, DELETION_PUSH_MIN_VERSION, DELETION_OPTS;
+async function notifyFriendPresence(env, { sender, online, visibility = "everyone" }, opts = {}) {
+  const skipped = {
+    configured: fcmConfigured(env),
+    attempted: 0,
+    sent: 0,
+    failed: 0,
+    removedInvalid: 0,
+    recipients: 0
+  };
+  if (!sender?.id || visibility !== "everyone") return skipped;
+  if (!await featureAllowedForUser(
+    env,
+    "friend-requests",
+    sender.id
+  )) return skipped;
+  let friends;
+  try {
+    friends = await all(
+      env,
+      `SELECT u.id AS user_id FROM personal_friends f
+       JOIN users u ON u.id = CASE WHEN f.pair_low = ?
+         THEN f.pair_high ELSE f.pair_low END
+       WHERE (f.pair_low = ? OR f.pair_high = ?)
+         AND f.status = 'accepted' AND u.status = 'approved'
+       LIMIT 400`,
+      sender.id,
+      sender.id,
+      sender.id
+    );
+  } catch {
+    return skipped;
+  }
+  const recipientIds = [];
+  for (const f of friends) {
+    if (await featureAllowedForUser(
+      env,
+      "friend-requests",
+      f.user_id
+    )) {
+      recipientIds.push(f.user_id);
+    }
+  }
+  if (!recipientIds.length) return skipped;
+  const tokenRows = [];
+  for (const id of recipientIds) {
+    const rows = await userTokensAnyPref(env, id);
+    tokenRows.push(...rows.filter((r) => versionAtLeast(
+      r.app_version,
+      FRIEND_PRESENCE_MIN_VERSION
+    )));
+  }
+  const result = await sendPushToTokens(env, tokenRows, {
+    kind: "friend_presence",
+    group: "friend-presence",
+    target: "personal-friends",
+    name: sender.name || "Member",
+    title: "Friend presence",
+    message: "",
+    senderId: sender.id,
+    conversationId: sender.id,
+    presenceState: online ? "online" : "offline",
+    createdAt: nowIso(),
+    app: "public"
+  }, {
+    ttl: "120s",
+    collapseKey: `friend-presence:${sender.id}`,
+    ...opts
+  });
+  return { ...result, recipients: recipientIds.length };
+}
+var PUSH_APPS, PUSH_PREFERENCE_KEYS, PREF_COLUMNS, PUSH_MAX_TOKENS_PER_ACCOUNT, PUSH_MAX_RECIPIENTS, PUSH_BATCH_SIZE, pushTablesReady, oauthCache, PUSH_PERMISSION_DEFAULTS, PUSH_PERMISSION_PARENTS, DELETION_PUSH_MIN_VERSION, DELETION_OPTS, FRIEND_PRESENCE_MIN_VERSION;
 var init_push = __esm({
   "src/push.js"() {
     init_db();
@@ -3288,6 +3410,7 @@ var init_push = __esm({
       admin: "2.10.12"
     };
     DELETION_OPTS = { ttl: "604800s" };
+    FRIEND_PRESENCE_MIN_VERSION = "2.11.8";
   }
 });
 
@@ -3371,6 +3494,26 @@ var CHANGELOG, INSTALLED_SEQ, FEATURE_NOTE_NAMES;
 var init_changelog = __esm({
   "src/changelog.js"() {
     CHANGELOG = [
+      {
+        version: "2.10.13",
+        versionCode: 74,
+        seq: 80,
+        date: "24 Dec 2026",
+        changes: "Friend requests now has its own separate control in Feature control, On for ordinary members from the start, so people can make friends now while Personal messages stays Coming soon for ordinary members. In the public app, Player pause and resume works again for audio and video, incoming calls speak in one voice only, your own screen reader voice, a friend coming online or going offline can be spoken by your own screen reader with nothing in the notification shade, and My profile sits higher on Home with less empty space above it. No sound has changed: every BCW sound stays exactly as it was.",
+        changesUr: "Friend requests \u06A9\u0627 \u0627\u0628 Feature control \u0645\u06CC\u06BA \u0627\u067E\u0646\u0627 \u0627\u0644\u06AF \u06A9\u0646\u0679\u0631\u0648\u0644 \u06C1\u06D2\u060C \u0639\u0627\u0645 \u0645\u0645\u0628\u0631\u0627\u0646 \u06A9\u06D2 \u0644\u06CC\u06D2 \u0634\u0631\u0648\u0639 \u0633\u06D2 On\u060C \u062A\u0627\u06A9\u06C1 \u0644\u0648\u06AF \u0627\u0628\u06BE\u06CC \u0633\u06D2 \u062F\u0648\u0633\u062A \u0628\u0646\u0627 \u0633\u06A9\u06CC\u06BA \u062C\u0628\u06A9\u06C1 Personal messages \u0639\u0627\u0645 \u0645\u0645\u0628\u0631\u0627\u0646 \u06A9\u06D2 \u0644\u06CC\u06D2 Coming soon \u0631\u06C1\u06D2\u06D4 \u0639\u0648\u0627\u0645\u06CC \u0627\u06CC\u067E \u0645\u06CC\u06BA Player \u06A9\u0627 \u0631\u0648\u06A9\u0646\u0627 \u0627\u0648\u0631 \u062F\u0648\u0628\u0627\u0631\u06C1 \u0686\u0644\u0627\u0646\u0627 \u0622\u0688\u06CC\u0648 \u0627\u0648\u0631 \u0648\u06CC\u0688\u06CC\u0648 \u062F\u0648\u0646\u0648\u06BA \u06A9\u06D2 \u0644\u06CC\u06D2 \u067E\u06BE\u0631 \u06A9\u0627\u0645 \u06A9\u0631\u062A\u0627 \u06C1\u06D2\u060C \u0622\u0646\u06D2 \u0648\u0627\u0644\u06CC \u06A9\u0627\u0644 \u0635\u0631\u0641 \u0627\u06CC\u06A9 \u0622\u0648\u0627\u0632 \u0645\u06CC\u06BA \u0628\u0648\u0644\u062A\u06CC \u06C1\u06D2\u060C \u0622\u067E \u06A9\u06D2 \u0627\u067E\u0646\u06D2 \u0627\u0633\u06A9\u0631\u06CC\u0646 \u0631\u06CC\u0688\u0631 \u06A9\u06CC \u0622\u0648\u0627\u0632 \u0645\u06CC\u06BA\u060C \u062F\u0648\u0633\u062A \u06A9\u06D2 \u0622\u0646 \u0644\u0627\u0626\u0646 \u06CC\u0627 \u0622\u0641 \u0644\u0627\u0626\u0646 \u06C1\u0648\u0646\u06D2 \u067E\u0631 \u0622\u067E \u06A9\u0627 \u0627\u067E\u0646\u0627 \u0627\u0633\u06A9\u0631\u06CC\u0646 \u0631\u06CC\u0688\u0631 \u0628\u0648\u0644 \u0633\u06A9\u062A\u0627 \u06C1\u06D2 \u0627\u0648\u0631 \u0646\u0648\u0679\u06CC\u0641\u06A9\u06CC\u0634\u0646 \u0634\u06CC\u0688 \u0645\u06CC\u06BA \u06A9\u0686\u06BE \u0646\u06C1\u06CC\u06BA \u062C\u0627\u062A\u0627\u060C \u0627\u0648\u0631 My profile Home \u067E\u0631 \u0627\u0648\u067E\u0631 \u06C1\u06D2\u060C \u0627\u0633 \u06A9\u06D2 \u0627\u0648\u067E\u0631 \u062E\u0627\u0644\u06CC \u062C\u06AF\u06C1 \u06A9\u0645 \u06C1\u06D2\u06D4 \u06A9\u0648\u0626\u06CC \u0622\u0648\u0627\u0632 \u0646\u06C1\u06CC\u06BA \u0628\u062F\u0644\u06CC: \u06C1\u0631 BCW \u0622\u0648\u0627\u0632 \u0628\u0627\u0644\u06A9\u0644 \u0648\u06CC\u0633\u06CC \u06C1\u06CC \u06C1\u06D2\u06D4",
+        testerChanges: "Friend requests now has its own separate control in Feature control, On for ordinary members from the start, so people can make friends now while Personal messages stays Coming soon for ordinary members. In the public app, Player pause and resume works again for audio and video, incoming calls speak in one voice only, your own screen reader voice, a friend coming online or going offline can be spoken by your own screen reader with nothing in the notification shade, and My profile sits higher on Home with less empty space above it. No sound has changed: every BCW sound stays exactly as it was. Please test: the separate Friend requests control in Feature control, including For testers; friend requests and My friends in the public app; Player pause and resume; the one-voice call announcer; friend online and offline spoken once with nothing in the shade; and My profile on Home.",
+        testerChangesUr: "Friend requests \u06A9\u0627 \u0627\u0628 Feature control \u0645\u06CC\u06BA \u0627\u067E\u0646\u0627 \u0627\u0644\u06AF \u06A9\u0646\u0679\u0631\u0648\u0644 \u06C1\u06D2\u060C \u0639\u0627\u0645 \u0645\u0645\u0628\u0631\u0627\u0646 \u06A9\u06D2 \u0644\u06CC\u06D2 \u0634\u0631\u0648\u0639 \u0633\u06D2 On\u060C \u062A\u0627\u06A9\u06C1 \u0644\u0648\u06AF \u0627\u0628\u06BE\u06CC \u0633\u06D2 \u062F\u0648\u0633\u062A \u0628\u0646\u0627 \u0633\u06A9\u06CC\u06BA \u062C\u0628\u06A9\u06C1 Personal messages \u0639\u0627\u0645 \u0645\u0645\u0628\u0631\u0627\u0646 \u06A9\u06D2 \u0644\u06CC\u06D2 Coming soon \u0631\u06C1\u06D2\u06D4 \u0639\u0648\u0627\u0645\u06CC \u0627\u06CC\u067E \u0645\u06CC\u06BA Player \u06A9\u0627 \u0631\u0648\u06A9\u0646\u0627 \u0627\u0648\u0631 \u062F\u0648\u0628\u0627\u0631\u06C1 \u0686\u0644\u0627\u0646\u0627 \u0622\u0688\u06CC\u0648 \u0627\u0648\u0631 \u0648\u06CC\u0688\u06CC\u0648 \u062F\u0648\u0646\u0648\u06BA \u06A9\u06D2 \u0644\u06CC\u06D2 \u067E\u06BE\u0631 \u06A9\u0627\u0645 \u06A9\u0631\u062A\u0627 \u06C1\u06D2\u060C \u0622\u0646\u06D2 \u0648\u0627\u0644\u06CC \u06A9\u0627\u0644 \u0635\u0631\u0641 \u0627\u06CC\u06A9 \u0622\u0648\u0627\u0632 \u0645\u06CC\u06BA \u0628\u0648\u0644\u062A\u06CC \u06C1\u06D2\u060C \u0622\u067E \u06A9\u06D2 \u0627\u067E\u0646\u06D2 \u0627\u0633\u06A9\u0631\u06CC\u0646 \u0631\u06CC\u0688\u0631 \u06A9\u06CC \u0622\u0648\u0627\u0632 \u0645\u06CC\u06BA\u060C \u062F\u0648\u0633\u062A \u06A9\u06D2 \u0622\u0646 \u0644\u0627\u0626\u0646 \u06CC\u0627 \u0622\u0641 \u0644\u0627\u0626\u0646 \u06C1\u0648\u0646\u06D2 \u067E\u0631 \u0622\u067E \u06A9\u0627 \u0627\u067E\u0646\u0627 \u0627\u0633\u06A9\u0631\u06CC\u0646 \u0631\u06CC\u0688\u0631 \u0628\u0648\u0644 \u0633\u06A9\u062A\u0627 \u06C1\u06D2 \u0627\u0648\u0631 \u0646\u0648\u0679\u06CC\u0641\u06A9\u06CC\u0634\u0646 \u0634\u06CC\u0688 \u0645\u06CC\u06BA \u06A9\u0686\u06BE \u0646\u06C1\u06CC\u06BA \u062C\u0627\u062A\u0627\u060C \u0627\u0648\u0631 My profile Home \u067E\u0631 \u0627\u0648\u067E\u0631 \u06C1\u06D2\u060C \u0627\u0633 \u06A9\u06D2 \u0627\u0648\u067E\u0631 \u062E\u0627\u0644\u06CC \u062C\u06AF\u06C1 \u06A9\u0645 \u06C1\u06D2\u06D4 \u06A9\u0648\u0626\u06CC \u0622\u0648\u0627\u0632 \u0646\u06C1\u06CC\u06BA \u0628\u062F\u0644\u06CC: \u06C1\u0631 BCW \u0622\u0648\u0627\u0632 \u0628\u0627\u0644\u06A9\u0644 \u0648\u06CC\u0633\u06CC \u06C1\u06CC \u06C1\u06D2\u06D4 \u0628\u0631\u0627\u06C1 \u06A9\u0631\u0645 \u0622\u0632\u0645\u0627\u0626\u06CC\u06BA: Feature control \u0645\u06CC\u06BA \u0627\u0644\u06AF Friend requests \u06A9\u0646\u0679\u0631\u0648\u0644\u060C For testers \u0633\u0645\u06CC\u062A\u061B \u0639\u0648\u0627\u0645\u06CC \u0627\u06CC\u067E \u0645\u06CC\u06BA \u062F\u0648\u0633\u062A \u062F\u0631\u062E\u0648\u0627\u0633\u062A\u06CC\u06BA \u0627\u0648\u0631 My friends\u061B Player \u0631\u0648\u06A9\u0646\u0627 \u0627\u0648\u0631 \u062F\u0648\u0628\u0627\u0631\u06C1 \u0686\u0644\u0627\u0646\u0627\u061B \u0627\u06CC\u06A9 \u0622\u0648\u0627\u0632 \u0648\u0627\u0644\u0627 \u06A9\u0627\u0644 \u0627\u0639\u0644\u0627\u0646\u061B \u062F\u0648\u0633\u062A \u0622\u0646 \u0644\u0627\u0626\u0646 \u0627\u0648\u0631 \u0622\u0641 \u0644\u0627\u0626\u0646 \u0627\u06CC\u06A9 \u0628\u0627\u0631 \u0628\u0648\u0644\u0646\u0627 \u0627\u0648\u0631 \u0634\u06CC\u0688 \u0645\u06CC\u06BA \u06A9\u0686\u06BE \u0646\u06C1 \u0622\u0646\u0627\u061B \u0627\u0648\u0631 Home \u067E\u0631 My profile\u06D4"
+      },
+      {
+        version: "2.11.8",
+        versionCode: 74,
+        seq: 79,
+        date: "24 Dec 2026",
+        changes: "Player fixed: pause a song or video and press Play again and it now plays again from the same place, audio and video both. Friend requests are open now: send a friend request from a member's profile, or see Friends, Sent and Received in My friends inside My profile, and make friends now. Personal messages is still coming soon: private 1-to-1 chats will be between accepted friends only, so there is no Message button yet. When an accepted friend comes online or goes offline, your own screen reader can tell you; nothing goes to your notification shade, and you can turn Friend online and offline announcements on or off in Settings. Incoming calls now speak in one voice only, your own screen reader voice, instead of two voices together. Home is a little more compact: My profile sits higher, with less empty space above it. No sound has changed: every BCW sound stays exactly as it was.",
+        changesUr: "Player \u0679\u06BE\u06CC\u06A9 \u06C1\u0648 \u06AF\u06CC\u0627: \u06AF\u0627\u0646\u0627 \u06CC\u0627 \u0648\u06CC\u0688\u06CC\u0648 \u0631\u0648\u06A9 \u06A9\u0631 \u062F\u0648\u0628\u0627\u0631\u06C1 Play \u062F\u0628\u0627\u0626\u06CC\u06BA \u062A\u0648 \u0627\u0628 \u0648\u06C1\u06CC \u062C\u06AF\u06C1 \u0633\u06D2 \u062F\u0648\u0628\u0627\u0631\u06C1 \u0686\u0644\u06D2 \u06AF\u0627\u060C \u0622\u0688\u06CC\u0648 \u0627\u0648\u0631 \u0648\u06CC\u0688\u06CC\u0648 \u062F\u0648\u0646\u0648\u06BA\u06D4 \u062F\u0648\u0633\u062A \u062F\u0631\u062E\u0648\u0627\u0633\u062A\u06CC\u06BA \u0627\u0628 \u06A9\u06BE\u0644\u06CC \u06C1\u06CC\u06BA: \u06A9\u0633\u06CC \u0645\u0645\u0628\u0631 \u06A9\u06CC \u067E\u0631\u0648\u0641\u0627\u0626\u0644 \u0633\u06D2 \u062F\u0648\u0633\u062A \u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0628\u06BE\u06CC\u062C\u06CC\u06BA\u060C \u06CC\u0627 My profile \u06A9\u06D2 \u0627\u0646\u062F\u0631 My friends \u0645\u06CC\u06BA Friends\u060C Sent \u0627\u0648\u0631 Received \u062F\u06CC\u06A9\u06BE\u06CC\u06BA\u060C \u0627\u0648\u0631 \u0627\u0628\u06BE\u06CC \u0633\u06D2 \u062F\u0648\u0633\u062A \u0628\u0646\u0627\u0626\u06CC\u06BA\u06D4 Personal messages \u0627\u0628\u06BE\u06CC Coming soon \u06C1\u06D2: \u0646\u062C\u06CC 1-to-1 \u0686\u06CC\u0679 \u0635\u0631\u0641 \u0642\u0628\u0648\u0644 \u0634\u062F\u06C1 \u062F\u0648\u0633\u062A\u0648\u06BA \u06A9\u06D2 \u062F\u0631\u0645\u06CC\u0627\u0646 \u06C1\u0648\u06AF\u06CC\u060C \u0627\u0633 \u0644\u06CC\u06D2 \u0627\u0628\u06BE\u06CC Message \u0628\u0679\u0646 \u0646\u06C1\u06CC\u06BA \u06C1\u06D2\u06D4 \u0642\u0628\u0648\u0644 \u0634\u062F\u06C1 \u062F\u0648\u0633\u062A \u0622\u0646 \u0644\u0627\u0626\u0646 \u06CC\u0627 \u0622\u0641 \u0644\u0627\u0626\u0646 \u06C1\u0648 \u062A\u0648 \u0622\u067E \u06A9\u0627 \u0627\u067E\u0646\u0627 \u0627\u0633\u06A9\u0631\u06CC\u0646 \u0631\u06CC\u0688\u0631 \u0622\u067E \u06A9\u0648 \u0628\u062A\u0627 \u0633\u06A9\u062A\u0627 \u06C1\u06D2\u061B \u0646\u0648\u0679\u06CC\u0641\u06A9\u06CC\u0634\u0646 \u0634\u06CC\u0688 \u0645\u06CC\u06BA \u06A9\u0686\u06BE \u0646\u06C1\u06CC\u06BA \u062C\u0627\u062A\u0627\u060C \u0627\u0648\u0631 Settings \u0645\u06CC\u06BA Friend online and offline announcements \u0622\u0646 \u06CC\u0627 \u0628\u0646\u062F \u06A9\u06CC\u0627 \u062C\u0627 \u0633\u06A9\u062A\u0627 \u06C1\u06D2\u06D4 \u0622\u0646\u06D2 \u0648\u0627\u0644\u06CC \u06A9\u0627\u0644 \u0627\u0628 \u0635\u0631\u0641 \u0627\u06CC\u06A9 \u0622\u0648\u0627\u0632 \u0645\u06CC\u06BA \u0628\u0648\u0644\u062A\u06CC \u06C1\u06D2\u060C \u0622\u067E \u06A9\u06D2 \u0627\u067E\u0646\u06D2 \u0627\u0633\u06A9\u0631\u06CC\u0646 \u0631\u06CC\u0688\u0631 \u06A9\u06CC \u0622\u0648\u0627\u0632 \u0645\u06CC\u06BA\u060C \u062F\u0648 \u0622\u0648\u0627\u0632\u06CC\u06BA \u0627\u06A9\u0679\u06BE\u06CC \u0646\u06C1\u06CC\u06BA\u06D4 Home \u06A9\u0686\u06BE \u0645\u062E\u062A\u0635\u0631 \u06C1\u06D2: My profile \u0627\u0648\u067E\u0631 \u06C1\u06D2\u060C \u0627\u0633 \u06A9\u06D2 \u0627\u0648\u067E\u0631 \u062E\u0627\u0644\u06CC \u062C\u06AF\u06C1 \u06A9\u0645 \u06C1\u06D2\u06D4 \u06A9\u0648\u0626\u06CC \u0622\u0648\u0627\u0632 \u0646\u06C1\u06CC\u06BA \u0628\u062F\u0644\u06CC: \u06C1\u0631 BCW \u0622\u0648\u0627\u0632 \u0628\u0627\u0644\u06A9\u0644 \u0648\u06CC\u0633\u06CC \u06C1\u06CC \u06C1\u06D2\u06D4",
+        testerChanges: "Player fixed: pause a song or video and press Play again and it now plays again from the same place, audio and video both. Friend requests are open now: send a friend request from a member's profile, or see Friends, Sent and Received in My friends inside My profile, and make friends now. Personal messages is still coming soon: private 1-to-1 chats will be between accepted friends only, so there is no Message button yet. When an accepted friend comes online or goes offline, your own screen reader can tell you; nothing goes to your notification shade, and you can turn Friend online and offline announcements on or off in Settings. Incoming calls now speak in one voice only, your own screen reader voice, instead of two voices together. Home is a little more compact: My profile sits higher, with less empty space above it. No sound has changed: every BCW sound stays exactly as it was. Please test: pause and resume audio and video in Player; send, receive, accept and reject friend requests and check My friends; with two phones, check a friend coming online and going offline is spoken once by your screen reader with nothing in the notification shade, and the Settings switch stops it; receive a call and check only your screen reader voice speaks; and check My profile sits higher on Home.",
+        testerChangesUr: "Player \u0679\u06BE\u06CC\u06A9 \u06C1\u0648 \u06AF\u06CC\u0627: \u06AF\u0627\u0646\u0627 \u06CC\u0627 \u0648\u06CC\u0688\u06CC\u0648 \u0631\u0648\u06A9 \u06A9\u0631 \u062F\u0648\u0628\u0627\u0631\u06C1 Play \u062F\u0628\u0627\u0626\u06CC\u06BA \u062A\u0648 \u0627\u0628 \u0648\u06C1\u06CC \u062C\u06AF\u06C1 \u0633\u06D2 \u062F\u0648\u0628\u0627\u0631\u06C1 \u0686\u0644\u06D2 \u06AF\u0627\u060C \u0622\u0688\u06CC\u0648 \u0627\u0648\u0631 \u0648\u06CC\u0688\u06CC\u0648 \u062F\u0648\u0646\u0648\u06BA\u06D4 \u062F\u0648\u0633\u062A \u062F\u0631\u062E\u0648\u0627\u0633\u062A\u06CC\u06BA \u0627\u0628 \u06A9\u06BE\u0644\u06CC \u06C1\u06CC\u06BA: \u06A9\u0633\u06CC \u0645\u0645\u0628\u0631 \u06A9\u06CC \u067E\u0631\u0648\u0641\u0627\u0626\u0644 \u0633\u06D2 \u062F\u0648\u0633\u062A \u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0628\u06BE\u06CC\u062C\u06CC\u06BA\u060C \u06CC\u0627 My profile \u06A9\u06D2 \u0627\u0646\u062F\u0631 My friends \u0645\u06CC\u06BA Friends\u060C Sent \u0627\u0648\u0631 Received \u062F\u06CC\u06A9\u06BE\u06CC\u06BA\u060C \u0627\u0648\u0631 \u0627\u0628\u06BE\u06CC \u0633\u06D2 \u062F\u0648\u0633\u062A \u0628\u0646\u0627\u0626\u06CC\u06BA\u06D4 Personal messages \u0627\u0628\u06BE\u06CC Coming soon \u06C1\u06D2: \u0646\u062C\u06CC 1-to-1 \u0686\u06CC\u0679 \u0635\u0631\u0641 \u0642\u0628\u0648\u0644 \u0634\u062F\u06C1 \u062F\u0648\u0633\u062A\u0648\u06BA \u06A9\u06D2 \u062F\u0631\u0645\u06CC\u0627\u0646 \u06C1\u0648\u06AF\u06CC\u060C \u0627\u0633 \u0644\u06CC\u06D2 \u0627\u0628\u06BE\u06CC Message \u0628\u0679\u0646 \u0646\u06C1\u06CC\u06BA \u06C1\u06D2\u06D4 \u0642\u0628\u0648\u0644 \u0634\u062F\u06C1 \u062F\u0648\u0633\u062A \u0622\u0646 \u0644\u0627\u0626\u0646 \u06CC\u0627 \u0622\u0641 \u0644\u0627\u0626\u0646 \u06C1\u0648 \u062A\u0648 \u0622\u067E \u06A9\u0627 \u0627\u067E\u0646\u0627 \u0627\u0633\u06A9\u0631\u06CC\u0646 \u0631\u06CC\u0688\u0631 \u0622\u067E \u06A9\u0648 \u0628\u062A\u0627 \u0633\u06A9\u062A\u0627 \u06C1\u06D2\u061B \u0646\u0648\u0679\u06CC\u0641\u06A9\u06CC\u0634\u0646 \u0634\u06CC\u0688 \u0645\u06CC\u06BA \u06A9\u0686\u06BE \u0646\u06C1\u06CC\u06BA \u062C\u0627\u062A\u0627\u060C \u0627\u0648\u0631 Settings \u0645\u06CC\u06BA Friend online and offline announcements \u0622\u0646 \u06CC\u0627 \u0628\u0646\u062F \u06A9\u06CC\u0627 \u062C\u0627 \u0633\u06A9\u062A\u0627 \u06C1\u06D2\u06D4 \u0622\u0646\u06D2 \u0648\u0627\u0644\u06CC \u06A9\u0627\u0644 \u0627\u0628 \u0635\u0631\u0641 \u0627\u06CC\u06A9 \u0622\u0648\u0627\u0632 \u0645\u06CC\u06BA \u0628\u0648\u0644\u062A\u06CC \u06C1\u06D2\u060C \u0622\u067E \u06A9\u06D2 \u0627\u067E\u0646\u06D2 \u0627\u0633\u06A9\u0631\u06CC\u0646 \u0631\u06CC\u0688\u0631 \u06A9\u06CC \u0622\u0648\u0627\u0632 \u0645\u06CC\u06BA\u060C \u062F\u0648 \u0622\u0648\u0627\u0632\u06CC\u06BA \u0627\u06A9\u0679\u06BE\u06CC \u0646\u06C1\u06CC\u06BA\u06D4 Home \u06A9\u0686\u06BE \u0645\u062E\u062A\u0635\u0631 \u06C1\u06D2: My profile \u0627\u0648\u067E\u0631 \u06C1\u06D2\u060C \u0627\u0633 \u06A9\u06D2 \u0627\u0648\u067E\u0631 \u062E\u0627\u0644\u06CC \u062C\u06AF\u06C1 \u06A9\u0645 \u06C1\u06D2\u06D4 \u06A9\u0648\u0626\u06CC \u0622\u0648\u0627\u0632 \u0646\u06C1\u06CC\u06BA \u0628\u062F\u0644\u06CC: \u06C1\u0631 BCW \u0622\u0648\u0627\u0632 \u0628\u0627\u0644\u06A9\u0644 \u0648\u06CC\u0633\u06CC \u06C1\u06CC \u06C1\u06D2\u06D4 \u0628\u0631\u0627\u06C1 \u06A9\u0631\u0645 \u0622\u0632\u0645\u0627\u0626\u06CC\u06BA: Player \u0645\u06CC\u06BA \u0622\u0688\u06CC\u0648 \u0627\u0648\u0631 \u0648\u06CC\u0688\u06CC\u0648 \u0631\u0648\u06A9 \u06A9\u0631 \u062F\u0648\u0628\u0627\u0631\u06C1 \u0686\u0644\u0627\u0626\u06CC\u06BA\u061B \u062F\u0648\u0633\u062A \u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0628\u06BE\u06CC\u062C\u06CC\u06BA\u060C \u0648\u0635\u0648\u0644 \u06A9\u0631\u06CC\u06BA\u060C \u0642\u0628\u0648\u0644 \u0627\u0648\u0631 \u0631\u062F \u06A9\u0631\u06CC\u06BA \u0627\u0648\u0631 My friends \u062F\u06CC\u06A9\u06BE\u06CC\u06BA\u061B \u062F\u0648 \u0641\u0648\u0646\u0648\u06BA \u0633\u06D2 \u062F\u06CC\u06A9\u06BE\u06CC\u06BA \u06A9\u06C1 \u062F\u0648\u0633\u062A \u06A9\u06D2 \u0622\u0646 \u0644\u0627\u0626\u0646 \u0627\u0648\u0631 \u0622\u0641 \u0644\u0627\u0626\u0646 \u06C1\u0648\u0646\u06D2 \u067E\u0631 \u0622\u067E \u06A9\u0627 \u0627\u0633\u06A9\u0631\u06CC\u0646 \u0631\u06CC\u0688\u0631 \u0627\u06CC\u06A9 \u0628\u0627\u0631 \u0628\u0648\u0644\u062A\u0627 \u06C1\u06D2\u060C \u0646\u0648\u0679\u06CC\u0641\u06A9\u06CC\u0634\u0646 \u0634\u06CC\u0688 \u0645\u06CC\u06BA \u06A9\u0686\u06BE \u0646\u06C1\u06CC\u06BA \u0622\u062A\u0627\u060C \u0627\u0648\u0631 Settings \u06A9\u0627 \u0633\u0648\u0626\u0686 \u0627\u0633\u06D2 \u0631\u0648\u06A9 \u062F\u06CC\u062A\u0627 \u06C1\u06D2\u061B \u06A9\u0627\u0644 \u0648\u0635\u0648\u0644 \u06A9\u0631 \u06A9\u06D2 \u062F\u06CC\u06A9\u06BE\u06CC\u06BA \u06A9\u06C1 \u0635\u0631\u0641 \u0622\u067E \u06A9\u06D2 \u0627\u0633\u06A9\u0631\u06CC\u0646 \u0631\u06CC\u0688\u0631 \u06A9\u06CC \u0622\u0648\u0627\u0632 \u0628\u0648\u0644\u062A\u06CC \u06C1\u06D2\u061B \u0627\u0648\u0631 \u062F\u06CC\u06A9\u06BE\u06CC\u06BA \u06A9\u06C1 My profile Home \u067E\u0631 \u0627\u0648\u067E\u0631 \u06C1\u06D2\u06D4"
+      },
       {
         version: "2.10.12",
         versionCode: 73,
@@ -4148,8 +4291,8 @@ var init_changelog = __esm({
       }
     ];
     INSTALLED_SEQ = {
-      public: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33, 37: 34, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56, 60: 57, 61: 58, 62: 59, 63: 60, 64: 61, 65: 62, 66: 63, 67: 65, 68: 67, 69: 69, 70: 71, 71: 73, 72: 75, 73: 77 },
-      admin: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 23: 20, 24: 23, 25: 25, 26: 26, 27: 27, 28: 28, 29: 29, 30: 30, 31: 31, 32: 32, 33: 33, 34: 34, 38: 35, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56, 60: 57, 61: 58, 62: 59, 63: 60, 64: 61, 65: 62, 66: 64, 67: 66, 68: 68, 69: 70, 70: 72, 71: 74, 72: 76, 73: 78 }
+      public: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33, 37: 34, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56, 60: 57, 61: 58, 62: 59, 63: 60, 64: 61, 65: 62, 66: 63, 67: 65, 68: 67, 69: 69, 70: 71, 71: 73, 72: 75, 73: 77, 74: 79 },
+      admin: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 23: 20, 24: 23, 25: 25, 26: 26, 27: 27, 28: 28, 29: 29, 30: 30, 31: 31, 32: 32, 33: 33, 34: 34, 38: 35, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56, 60: 57, 61: 58, 62: 59, 63: 60, 64: 61, 65: 62, 66: 64, 67: 66, 68: 68, 69: 70, 70: 72, 71: 74, 72: 76, 73: 78, 74: 80 }
     };
     FEATURE_NOTE_NAMES = {
       "tool:document-reader": ["Document Reader", "Document Reader"],
@@ -8705,6 +8848,9 @@ async function chatSummary(request, env) {
         user.id,
         user.id
       );
+      personalUnread = Number(pu?.n || 0);
+    }
+    if (await featureAllowedForUser2(env, "friend-requests", user.id)) {
       const pp = await first(
         env,
         `SELECT COUNT(*) AS n FROM personal_friends
@@ -8714,7 +8860,6 @@ async function chatSummary(request, env) {
         user.id,
         user.id
       );
-      personalUnread = Number(pu?.n || 0);
       personalPending = Number(pp?.n || 0);
     }
   } catch {
@@ -11094,6 +11239,7 @@ var init_chat = __esm({
 // src/personal.js
 var personal_exports = {};
 __export(personal_exports, {
+  FRIEND_FEATURE: () => FRIEND_FEATURE,
   PERSONAL_FEATURE: () => PERSONAL_FEATURE,
   deletePersonalDataForUser: () => deletePersonalDataForUser,
   ensurePersonalTables: () => ensurePersonalTables,
@@ -11203,11 +11349,20 @@ async function blockState(env, a, b) {
 async function relationshipFor(env, meId, otherId) {
   await ensurePersonalTables(env);
   if (String(meId) === String(otherId)) return { state: "self" };
-  const [row, blocks, meAllowed, otherAllowed] = await Promise.all([
+  const [
+    row,
+    blocks,
+    meAllowed,
+    otherAllowed,
+    friendMeAllowed,
+    friendOtherAllowed
+  ] = await Promise.all([
     friendRow(env, meId, otherId),
     blockState(env, meId, otherId),
     featureAllowedForUser(env, PERSONAL_FEATURE, meId),
-    featureAllowedForUser(env, PERSONAL_FEATURE, otherId)
+    featureAllowedForUser(env, PERSONAL_FEATURE, otherId),
+    featureAllowedForUser(env, FRIEND_FEATURE, meId),
+    featureAllowedForUser(env, FRIEND_FEATURE, otherId)
   ]);
   let state = "none";
   if (blocks.blockedByMe) state = "blocked_by_me";
@@ -11218,8 +11373,11 @@ async function relationshipFor(env, meId, otherId) {
   }
   return {
     state,
+    // featureAllowed* keeps its old meaning: Personal messages.
     featureAllowedMe: meAllowed,
     featureAllowedOther: otherAllowed,
+    friendFeatureAllowedMe: friendMeAllowed,
+    friendFeatureAllowedOther: friendOtherAllowed,
     canMessage: state === "friends" && meAllowed && otherAllowed
   };
 }
@@ -11230,6 +11388,17 @@ async function requirePersonal(request, env) {
     env,
     PERSONAL_FEATURE,
     "Personal messages",
+    user.id
+  );
+  return user;
+}
+async function requireFriends(request, env) {
+  const { user } = await requireApprovedUser(request, env);
+  await ensurePersonalTables(env);
+  await assertFeatureOn(
+    env,
+    FRIEND_FEATURE,
+    "Friend requests",
     user.id
   );
   return user;
@@ -11246,7 +11415,16 @@ async function requireOtherAccess(env, otherId) {
     throw new ApiError(
       403,
       "personal_coming_soon_for_member",
-      "Personal messages are coming soon for this member. They cannot receive friend requests or personal messages yet. \u0627\u0633 \u0645\u0645\u0628\u0631 \u06A9\u06D2 \u0644\u06CC\u06D2 \u0630\u0627\u062A\u06CC \u067E\u06CC\u063A\u0627\u0645\u0627\u062A \u062C\u0644\u062F \u0622 \u0631\u06C1\u06D2 \u06C1\u06CC\u06BA\u060C \u0627\u0628\u06BE\u06CC \u0648\u06C1 \u062F\u0631\u062E\u0648\u0627\u0633\u062A \u06CC\u0627 \u067E\u06CC\u063A\u0627\u0645 \u0648\u0635\u0648\u0644 \u0646\u06C1\u06CC\u06BA \u06A9\u0631 \u0633\u06A9\u062A\u0627\u06D4"
+      "Personal messages are coming soon for this member. They cannot receive personal messages yet. \u0627\u0633 \u0645\u0645\u0628\u0631 \u06A9\u06D2 \u0644\u06CC\u06D2 \u0630\u0627\u062A\u06CC \u067E\u06CC\u063A\u0627\u0645\u0627\u062A \u062C\u0644\u062F \u0622 \u0631\u06C1\u06D2 \u06C1\u06CC\u06BA\u060C \u0627\u0628\u06BE\u06CC \u0648\u06C1 \u067E\u06CC\u063A\u0627\u0645 \u0648\u0635\u0648\u0644 \u0646\u06C1\u06CC\u06BA \u06A9\u0631 \u0633\u06A9\u062A\u0627\u06D4"
+    );
+  }
+}
+async function requireOtherFriendAccess(env, otherId) {
+  if (!await featureAllowedForUser(env, FRIEND_FEATURE, otherId)) {
+    throw new ApiError(
+      403,
+      "friends_coming_soon_for_member",
+      "Friend requests are coming soon for this member. They cannot receive friend requests yet. \u0627\u0633 \u0645\u0645\u0628\u0631 \u06A9\u06D2 \u0644\u06CC\u06D2 \u062F\u0648\u0633\u062A \u062F\u0631\u062E\u0648\u0627\u0633\u062A\u06CC\u06BA \u062C\u0644\u062F \u0622 \u0631\u06C1\u06CC \u06C1\u06CC\u06BA\u060C \u0627\u0628\u06BE\u06CC \u0648\u06C1 \u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0648\u0635\u0648\u0644 \u0646\u06C1\u06CC\u06BA \u06A9\u0631 \u0633\u06A9\u062A\u0627\u06D4"
     );
   }
 }
@@ -11266,7 +11444,7 @@ async function personalRelationship(request, env, otherId) {
   return ok({ relationship: await relationshipFor(env, user.id, otherId) });
 }
 async function personalSendRequest(request, env, otherId, ctx) {
-  const user = await requirePersonal(request, env);
+  const user = await requireFriends(request, env);
   const target = await targetUser(env, otherId);
   if (target.id === user.id) {
     throw new ApiError(
@@ -11275,7 +11453,7 @@ async function personalSendRequest(request, env, otherId, ctx) {
       "You cannot send a friend request to yourself."
     );
   }
-  await requireOtherAccess(env, target.id);
+  await requireOtherFriendAccess(env, target.id);
   await rateLimit(env, `personal-friend-req:${user.id}`, 20, 86400);
   const blocks = await blockState(env, user.id, target.id);
   if (blocks.blockedByMe) {
@@ -11355,15 +11533,16 @@ async function acceptRequest(env, user, target, ctx) {
     recipientId: target.id,
     accepted: true
   }));
+  const rel = await relationshipFor(env, user.id, target.id);
   return ok({
-    relationship: await relationshipFor(env, user.id, target.id),
-    message: `You and ${target.name} are now friends. You can message each other in Personal messages.`
+    relationship: rel,
+    message: `You and ${target.name} are now friends. ` + (rel.canMessage ? "You can message each other in Personal messages." : "Personal messages are coming soon; you will be able to message each other when they open.")
   });
 }
 async function personalAcceptRequest(request, env, otherId, ctx) {
-  const user = await requirePersonal(request, env);
+  const user = await requireFriends(request, env);
   const target = await targetUser(env, otherId);
-  await requireOtherAccess(env, target.id);
+  await requireOtherFriendAccess(env, target.id);
   const row = await friendRow(env, user.id, target.id);
   if (!row || row.status !== "pending" || row.requester_id !== target.id) {
     throw new ApiError(
@@ -11379,7 +11558,7 @@ async function personalAcceptRequest(request, env, otherId, ctx) {
   return acceptRequest(env, user, target, ctx);
 }
 async function personalDeclineRequest(request, env, otherId) {
-  const user = await requirePersonal(request, env);
+  const user = await requireFriends(request, env);
   const target = await targetUser(env, otherId);
   const [low, high] = pair(user.id, target.id);
   await run(
@@ -11398,7 +11577,7 @@ async function personalDeclineRequest(request, env, otherId) {
   });
 }
 async function personalCancelRequest(request, env, otherId) {
-  const user = await requirePersonal(request, env);
+  const user = await requireFriends(request, env);
   const target = await targetUser(env, otherId);
   const [low, high] = pair(user.id, target.id);
   await run(
@@ -11417,7 +11596,7 @@ async function personalCancelRequest(request, env, otherId) {
   });
 }
 async function personalUnfriend(request, env, otherId) {
-  const user = await requirePersonal(request, env);
+  const user = await requireFriends(request, env);
   const target = await targetUser(env, otherId);
   const [low, high] = pair(user.id, target.id);
   await run(
@@ -11433,7 +11612,7 @@ async function personalUnfriend(request, env, otherId) {
   });
 }
 async function personalFriends(request, env) {
-  const user = await requirePersonal(request, env);
+  const user = await requireFriends(request, env);
   await ensurePresenceColumns(env);
   const rows = await all(
     env,
@@ -11451,12 +11630,20 @@ async function personalFriends(request, env) {
     user.id,
     user.id
   );
+  const states = await getFeatureStates(env);
+  const personalOnForAll = states[PERSONAL_FEATURE] === "on";
+  const meCanMessage = personalOnForAll || await featureAllowedForUser(env, PERSONAL_FEATURE, user.id);
   const friends = [], sent = [], received = [];
   for (const r of rows) {
     const item = {
       ...memberOut(r),
       since: r.updated_at,
-      requestedAt: r.created_at
+      requestedAt: r.created_at,
+      canMessage: r.status === "accepted" && meCanMessage && (personalOnForAll || await featureAllowedForUser(
+        env,
+        PERSONAL_FEATURE,
+        r.user_id
+      ))
     };
     if (r.status === "accepted") friends.push(item);
     else if (r.requester_id === user.id) sent.push(item);
@@ -11475,7 +11662,7 @@ async function personalFriends(request, env) {
   });
 }
 async function personalSearch(request, env, url) {
-  const user = await requirePersonal(request, env);
+  const user = await requireFriends(request, env);
   await ensurePresenceColumns(env);
   const q = cleanString(url?.searchParams?.get("q") || "", 60);
   if (q.length < 2) {
@@ -11505,7 +11692,7 @@ async function personalSearch(request, env, url) {
   return ok({ members });
 }
 async function personalBlock(request, env, otherId) {
-  const user = await requirePersonal(request, env);
+  const user = await requireFriends(request, env);
   const target = await targetUser(env, otherId);
   if (target.id === user.id) {
     throw new ApiError(
@@ -11535,7 +11722,7 @@ async function personalBlock(request, env, otherId) {
   });
 }
 async function personalUnblock(request, env, otherId) {
-  const user = await requirePersonal(request, env);
+  const user = await requireFriends(request, env);
   const target = await targetUser(env, otherId);
   await run(
     env,
@@ -11550,7 +11737,7 @@ async function personalUnblock(request, env, otherId) {
   });
 }
 async function personalSettings(request, env) {
-  const user = await requirePersonal(request, env);
+  const user = await requireFriends(request, env);
   if (request.method === "POST") {
     const body = await readBody(request, 4096);
     const value = cleanString(pick(body, "friendRequests"), 20);
@@ -12374,7 +12561,7 @@ async function deletePersonalDataForUser(env, userId) {
     userId
   );
 }
-var PERSONAL_FEATURE, PAGE2, UNAVAILABLE, tablesReady, MEMBER_SELECT, MEMBER_JOIN, MSG_COLS;
+var PERSONAL_FEATURE, FRIEND_FEATURE, PAGE2, UNAVAILABLE, tablesReady, MEMBER_SELECT, MEMBER_JOIN, MSG_COLS;
 var init_personal = __esm({
   "src/personal.js"() {
     init_util();
@@ -12385,6 +12572,7 @@ var init_personal = __esm({
     init_attachments();
     init_chat();
     PERSONAL_FEATURE = "personal-messages";
+    FRIEND_FEATURE = "friend-requests";
     PAGE2 = 50;
     UNAVAILABLE = "This member is not receiving personal messages from you. \u06CC\u06C1 \u0645\u0645\u0628\u0631 \u0622\u067E \u0633\u06D2 \u0630\u0627\u062A\u06CC \u067E\u06CC\u063A\u0627\u0645\u0627\u062A \u0648\u0635\u0648\u0644 \u0646\u06C1\u06CC\u06BA \u06A9\u0631 \u0631\u06C1\u0627\u06D4";
     tablesReady = false;
@@ -28277,7 +28465,7 @@ async function adminBroadcastUpdate(request, env, ctx) {
     message: configured ? `Update notification sent to ${sent} phone${sent === 1 ? "" : "s"}.` : "Push notifications are not set up yet, so nothing was sent. Members will still see the update when they open the app."
   });
 }
-async function userPresenceState(request, env) {
+async function userPresenceState(request, env, ctx) {
   const { user } = await requireUser(request, env);
   await rateLimit(env, `presence-state:${user.id}`, 180, 3600);
   const body = await readBody(request, 4096);
@@ -28290,9 +28478,16 @@ async function userPresenceState(request, env) {
     );
   }
   const result = await setUserPresenceState(env, user, state);
+  if (result.changed) {
+    await schedulePush(ctx, notifyFriendPresence(env, {
+      sender: { id: result.userId, name: result.name },
+      online: result.online,
+      visibility: result.visibility
+    }));
+  }
   return ok({ presence: result });
 }
-async function adminPresenceState(request, env) {
+async function adminPresenceState(request, env, ctx) {
   const admin = await requireAdmin(request, env);
   await rateLimit(env, `presence-state-admin:${admin.id}`, 180, 3600);
   const body = await readBody(request, 4096);
@@ -28305,6 +28500,13 @@ async function adminPresenceState(request, env) {
     );
   }
   const result = await setAdminPresenceState(env, admin, state);
+  if (result.changed && result.userId) {
+    await schedulePush(ctx, notifyFriendPresence(env, {
+      sender: { id: result.userId, name: result.name },
+      online: result.online,
+      visibility: result.visibility
+    }));
+  }
   return ok({ presence: result });
 }
 
@@ -30346,8 +30548,8 @@ var routes = [
   ["GET", /^\/api\/push\/status$/, userPushStatus],
   ["POST", /^\/api\/push\/status$/, userPushStatus],
   ["POST", /^\/api\/me\/presence$/, userSetPresence],
-  ["POST", /^\/api\/presence$/, userPresenceState],
-  ["POST", /^\/api\/admin\/presence$/, adminPresenceState],
+  ["POST", /^\/api\/presence$/, (req, env, url, m, ctx) => userPresenceState(req, env, ctx)],
+  ["POST", /^\/api\/admin\/presence$/, (req, env, url, m, ctx) => adminPresenceState(req, env, ctx)],
   ["PUT", /^\/api\/me\/presence$/, userSetPresence],
   ["POST", /^\/api\/admin\/push\/register$/, adminPushRegister],
   ["POST", /^\/api\/admin\/push\/unregister$/, adminPushUnregister],
