@@ -2775,9 +2775,9 @@ async function notifyAdminThreadFromUser(env, { user, text, voice = false, messa
     app: "admin"
   }, opts);
 }
-async function notifyAdminReplyToUser(env, { userId, adminRole, text, voice = false, messageId }, opts = {}) {
+async function notifyAdminReplyToUser(env, { userId, adminRole, text, voice = false, official = false, messageId }, opts = {}) {
   const rows = await userTokenRows(env, userId, "adminThread");
-  const name = adminRole === "owner" ? "Owner" : "Admin team";
+  const name = official ? "Official message from BCW" : adminRole === "owner" ? "Owner" : "Admin team";
   return sendPushToTokens(env, rows, {
     kind: "admin_reply",
     group: "admin-team",
@@ -3050,6 +3050,28 @@ var CHANGELOG, INSTALLED_SEQ, FEATURE_NOTE_NAMES;
 var init_changelog = __esm({
   "src/changelog.js"() {
     CHANGELOG = [
+      {
+        version: "2.10.9",
+        versionCode: 70,
+        seq: 72,
+        date: "24 Dec 2026",
+        changes: "Admin team messages has its writing box back at the bottom, with Attach at the left and Voice/Send at the right, like online chat. Direct send goes to all approved users as Official message from BCW, after a confirmation; long press a member's message and choose Reply to answer only that member, shown as Owner or Admin team with no personal name. Sending to all users is Owner only at first: the new Send to all users right defaults Off for every Admin and only the Owner can give it, and without it the writing box is not shown. Chat reply now defaults On for every Admin. Lists are compact and Search sits at the right of its writing box. Members by category no longer repeats the total with every category: registered and approved totals show once at the top, App version and Android version list newest version first, and other categories list the largest count first.",
+        changesUr: "Admin team messages \u0645\u06CC\u06BA \u0644\u06A9\u06BE\u0646\u06D2 \u06A9\u0627 \u062E\u0627\u0646\u06C1 \u0646\u06CC\u0686\u06D2 \u0648\u0627\u067E\u0633 \u0622 \u06AF\u06CC\u0627 \u06C1\u06D2\u060C Attach \u0628\u0627\u0626\u06CC\u06BA \u0637\u0631\u0641 \u0627\u0648\u0631 Voice/Send \u062F\u0627\u0626\u06CC\u06BA \u0637\u0631\u0641\u060C \u0622\u0646 \u0644\u0627\u0626\u0646 \u0686\u06CC\u0679 \u06A9\u06CC \u0637\u0631\u062D\u06D4 \u0628\u0631\u0627\u06C1 \u0631\u0627\u0633\u062A \u0628\u06BE\u06CC\u062C\u0646\u06D2 \u0633\u06D2 \u067E\u06CC\u063A\u0627\u0645 \u062A\u0635\u062F\u06CC\u0642 \u06A9\u06D2 \u0628\u0639\u062F \u062A\u0645\u0627\u0645 \u0645\u0646\u0638\u0648\u0631 \u0634\u062F\u06C1 \u0627\u0631\u06A9\u0627\u0646 \u06A9\u0648 Official message from BCW \u06A9\u06D2 \u0646\u0627\u0645 \u0633\u06D2 \u062C\u0627\u062A\u0627 \u06C1\u06D2\u061B \u06A9\u0633\u06CC \u0645\u0645\u0628\u0631 \u06A9\u06D2 \u067E\u06CC\u063A\u0627\u0645 \u06A9\u0648 \u0644\u0645\u0628\u0627 \u062F\u0628\u0627 \u06A9\u0631 Reply \u0686\u0646\u06CC\u06BA \u062A\u0648 \u062C\u0648\u0627\u0628 \u0635\u0631\u0641 \u0627\u0633\u06CC \u0645\u0645\u0628\u0631 \u06A9\u0648 \u062C\u0627\u062A\u0627 \u06C1\u06D2 \u0627\u0648\u0631 Owner \u06CC\u0627 Admin team \u0644\u06A9\u06BE\u0627 \u0622\u062A\u0627 \u06C1\u06D2\u060C \u0630\u0627\u062A\u06CC \u0646\u0627\u0645 \u0646\u06C1\u06CC\u06BA\u06D4 \u0633\u0628 \u06A9\u0648 \u0628\u06BE\u06CC\u062C\u0646\u0627 \u0634\u0631\u0648\u0639 \u0645\u06CC\u06BA \u0635\u0631\u0641 Owner \u06A9\u06D2 \u0644\u06CC\u06D2 \u06C1\u06D2: \u0646\u06CC\u0627 Send to all users Right \u06C1\u0631 Admin \u06A9\u06D2 \u0644\u06CC\u06D2 \u067E\u06C1\u0644\u06D2 \u0633\u06D2 Off \u06C1\u06D2 \u0627\u0648\u0631 \u0635\u0631\u0641 Owner \u062F\u06D2 \u0633\u06A9\u062A\u0627 \u06C1\u06D2\u060C \u0627\u0648\u0631 \u0627\u0633 \u06A9\u06D2 \u0628\u063A\u06CC\u0631 \u0644\u06A9\u06BE\u0646\u06D2 \u06A9\u0627 \u062E\u0627\u0646\u06C1 \u062F\u06A9\u06BE\u062A\u0627 \u06C1\u06CC \u0646\u06C1\u06CC\u06BA\u06D4 Chat reply \u0627\u0628 \u06C1\u0631 Admin \u06A9\u06D2 \u0644\u06CC\u06D2 \u067E\u06C1\u0644\u06D2 \u0633\u06D2 On \u06C1\u06D2\u06D4 \u0641\u06C1\u0631\u0633\u062A\u06CC\u06BA \u0645\u062E\u062A\u0635\u0631 \u06C1\u06CC\u06BA \u0627\u0648\u0631 Search \u0627\u067E\u0646\u06D2 \u0644\u06A9\u06BE\u0646\u06D2 \u06A9\u06D2 \u062E\u0627\u0646\u06D2 \u06A9\u06D2 \u062F\u0627\u0626\u06CC\u06BA \u0637\u0631\u0641 \u06C1\u06D2\u06D4 Members by category \u0645\u06CC\u06BA \u0627\u0628 \u06A9\u0644 \u062A\u0639\u062F\u0627\u062F \u06C1\u0631 \u062F\u0631\u062C\u06D2 \u06A9\u06D2 \u0633\u0627\u062A\u06BE \u0646\u06C1\u06CC\u06BA \u062F\u06C1\u0631\u0627\u0626\u06CC \u062C\u0627\u062A\u06CC: \u0631\u062C\u0633\u0679\u0631\u0688 \u0627\u0648\u0631 \u0645\u0646\u0638\u0648\u0631 \u0634\u062F\u06C1 \u06A9\u0644 \u0627\u0648\u067E\u0631 \u0627\u06CC\u06A9 \u0628\u0627\u0631 \u0622\u062A\u0627 \u06C1\u06D2\u060C App version \u0627\u0648\u0631 Android version \u0645\u06CC\u06BA \u0646\u06CC\u0627 \u0648\u0631\u0698\u0646 \u067E\u06C1\u0644\u06D2 \u0622\u062A\u0627 \u06C1\u06D2\u060C \u0627\u0648\u0631 \u0628\u0627\u0642\u06CC \u062F\u0631\u062C\u0648\u06BA \u0645\u06CC\u06BA \u0632\u06CC\u0627\u062F\u06C1 \u062A\u0639\u062F\u0627\u062F \u067E\u06C1\u0644\u06D2 \u0622\u062A\u06CC \u06C1\u06D2\u06D4",
+        testerChanges: "Admin team messages has its writing box back at the bottom, with Attach at the left and Voice/Send at the right, like online chat. Direct send goes to all approved users as Official message from BCW, after a confirmation; long press a member's message and choose Reply to answer only that member, shown as Owner or Admin team with no personal name. Sending to all users is Owner only at first: the new Send to all users right defaults Off for every Admin and only the Owner can give it, and without it the writing box is not shown. Chat reply now defaults On for every Admin. Lists are compact and Search sits at the right of its writing box. Members by category no longer repeats the total with every category: registered and approved totals show once at the top, App version and Android version list newest version first, and other categories list the largest count first.",
+        testerChangesUr: "Admin team messages \u0645\u06CC\u06BA \u0644\u06A9\u06BE\u0646\u06D2 \u06A9\u0627 \u062E\u0627\u0646\u06C1 \u0646\u06CC\u0686\u06D2 \u0648\u0627\u067E\u0633 \u0622 \u06AF\u06CC\u0627 \u06C1\u06D2\u060C Attach \u0628\u0627\u0626\u06CC\u06BA \u0637\u0631\u0641 \u0627\u0648\u0631 Voice/Send \u062F\u0627\u0626\u06CC\u06BA \u0637\u0631\u0641\u060C \u0622\u0646 \u0644\u0627\u0626\u0646 \u0686\u06CC\u0679 \u06A9\u06CC \u0637\u0631\u062D\u06D4 \u0628\u0631\u0627\u06C1 \u0631\u0627\u0633\u062A \u0628\u06BE\u06CC\u062C\u0646\u06D2 \u0633\u06D2 \u067E\u06CC\u063A\u0627\u0645 \u062A\u0635\u062F\u06CC\u0642 \u06A9\u06D2 \u0628\u0639\u062F \u062A\u0645\u0627\u0645 \u0645\u0646\u0638\u0648\u0631 \u0634\u062F\u06C1 \u0627\u0631\u06A9\u0627\u0646 \u06A9\u0648 Official message from BCW \u06A9\u06D2 \u0646\u0627\u0645 \u0633\u06D2 \u062C\u0627\u062A\u0627 \u06C1\u06D2\u061B \u06A9\u0633\u06CC \u0645\u0645\u0628\u0631 \u06A9\u06D2 \u067E\u06CC\u063A\u0627\u0645 \u06A9\u0648 \u0644\u0645\u0628\u0627 \u062F\u0628\u0627 \u06A9\u0631 Reply \u0686\u0646\u06CC\u06BA \u062A\u0648 \u062C\u0648\u0627\u0628 \u0635\u0631\u0641 \u0627\u0633\u06CC \u0645\u0645\u0628\u0631 \u06A9\u0648 \u062C\u0627\u062A\u0627 \u06C1\u06D2 \u0627\u0648\u0631 Owner \u06CC\u0627 Admin team \u0644\u06A9\u06BE\u0627 \u0622\u062A\u0627 \u06C1\u06D2\u060C \u0630\u0627\u062A\u06CC \u0646\u0627\u0645 \u0646\u06C1\u06CC\u06BA\u06D4 \u0633\u0628 \u06A9\u0648 \u0628\u06BE\u06CC\u062C\u0646\u0627 \u0634\u0631\u0648\u0639 \u0645\u06CC\u06BA \u0635\u0631\u0641 Owner \u06A9\u06D2 \u0644\u06CC\u06D2 \u06C1\u06D2: \u0646\u06CC\u0627 Send to all users Right \u06C1\u0631 Admin \u06A9\u06D2 \u0644\u06CC\u06D2 \u067E\u06C1\u0644\u06D2 \u0633\u06D2 Off \u06C1\u06D2 \u0627\u0648\u0631 \u0635\u0631\u0641 Owner \u062F\u06D2 \u0633\u06A9\u062A\u0627 \u06C1\u06D2\u060C \u0627\u0648\u0631 \u0627\u0633 \u06A9\u06D2 \u0628\u063A\u06CC\u0631 \u0644\u06A9\u06BE\u0646\u06D2 \u06A9\u0627 \u062E\u0627\u0646\u06C1 \u062F\u06A9\u06BE\u062A\u0627 \u06C1\u06CC \u0646\u06C1\u06CC\u06BA\u06D4 Chat reply \u0627\u0628 \u06C1\u0631 Admin \u06A9\u06D2 \u0644\u06CC\u06D2 \u067E\u06C1\u0644\u06D2 \u0633\u06D2 On \u06C1\u06D2\u06D4 \u0641\u06C1\u0631\u0633\u062A\u06CC\u06BA \u0645\u062E\u062A\u0635\u0631 \u06C1\u06CC\u06BA \u0627\u0648\u0631 Search \u0627\u067E\u0646\u06D2 \u0644\u06A9\u06BE\u0646\u06D2 \u06A9\u06D2 \u062E\u0627\u0646\u06D2 \u06A9\u06D2 \u062F\u0627\u0626\u06CC\u06BA \u0637\u0631\u0641 \u06C1\u06D2\u06D4 Members by category \u0645\u06CC\u06BA \u0627\u0628 \u06A9\u0644 \u062A\u0639\u062F\u0627\u062F \u06C1\u0631 \u062F\u0631\u062C\u06D2 \u06A9\u06D2 \u0633\u0627\u062A\u06BE \u0646\u06C1\u06CC\u06BA \u062F\u06C1\u0631\u0627\u0626\u06CC \u062C\u0627\u062A\u06CC: \u0631\u062C\u0633\u0679\u0631\u0688 \u0627\u0648\u0631 \u0645\u0646\u0638\u0648\u0631 \u0634\u062F\u06C1 \u06A9\u0644 \u0627\u0648\u067E\u0631 \u0627\u06CC\u06A9 \u0628\u0627\u0631 \u0622\u062A\u0627 \u06C1\u06D2\u060C App version \u0627\u0648\u0631 Android version \u0645\u06CC\u06BA \u0646\u06CC\u0627 \u0648\u0631\u0698\u0646 \u067E\u06C1\u0644\u06D2 \u0622\u062A\u0627 \u06C1\u06D2\u060C \u0627\u0648\u0631 \u0628\u0627\u0642\u06CC \u062F\u0631\u062C\u0648\u06BA \u0645\u06CC\u06BA \u0632\u06CC\u0627\u062F\u06C1 \u062A\u0639\u062F\u0627\u062F \u067E\u06C1\u0644\u06D2 \u0622\u062A\u06CC \u06C1\u06D2\u06D4",
+        parts: [{ "text": "Admin team messages has its writing box back at the bottom, with Attach at the left and Voice/Send at the right, like online chat. Direct send goes to all approved users as Official message from BCW, after a confirmation; long press a member's message and choose Reply to answer only that member, shown as Owner or Admin team with no personal name. Sending to all users is Owner only at first: the new Send to all users right defaults Off for every Admin and only the Owner can give it, and without it the writing box is not shown. Chat reply now defaults On for every Admin. Lists are compact and Search sits at the right of its writing box. Members by category no longer repeats the total with every category: registered and approved totals show once at the top, App version and Android version list newest version first, and other categories list the largest count first.", "textUr": "Admin team messages \u0645\u06CC\u06BA \u0644\u06A9\u06BE\u0646\u06D2 \u06A9\u0627 \u062E\u0627\u0646\u06C1 \u0646\u06CC\u0686\u06D2 \u0648\u0627\u067E\u0633 \u0622 \u06AF\u06CC\u0627 \u06C1\u06D2\u060C Attach \u0628\u0627\u0626\u06CC\u06BA \u0637\u0631\u0641 \u0627\u0648\u0631 Voice/Send \u062F\u0627\u0626\u06CC\u06BA \u0637\u0631\u0641\u060C \u0622\u0646 \u0644\u0627\u0626\u0646 \u0686\u06CC\u0679 \u06A9\u06CC \u0637\u0631\u062D\u06D4 \u0628\u0631\u0627\u06C1 \u0631\u0627\u0633\u062A \u0628\u06BE\u06CC\u062C\u0646\u06D2 \u0633\u06D2 \u067E\u06CC\u063A\u0627\u0645 \u062A\u0635\u062F\u06CC\u0642 \u06A9\u06D2 \u0628\u0639\u062F \u062A\u0645\u0627\u0645 \u0645\u0646\u0638\u0648\u0631 \u0634\u062F\u06C1 \u0627\u0631\u06A9\u0627\u0646 \u06A9\u0648 Official message from BCW \u06A9\u06D2 \u0646\u0627\u0645 \u0633\u06D2 \u062C\u0627\u062A\u0627 \u06C1\u06D2\u061B \u06A9\u0633\u06CC \u0645\u0645\u0628\u0631 \u06A9\u06D2 \u067E\u06CC\u063A\u0627\u0645 \u06A9\u0648 \u0644\u0645\u0628\u0627 \u062F\u0628\u0627 \u06A9\u0631 Reply \u0686\u0646\u06CC\u06BA \u062A\u0648 \u062C\u0648\u0627\u0628 \u0635\u0631\u0641 \u0627\u0633\u06CC \u0645\u0645\u0628\u0631 \u06A9\u0648 \u062C\u0627\u062A\u0627 \u06C1\u06D2 \u0627\u0648\u0631 Owner \u06CC\u0627 Admin team \u0644\u06A9\u06BE\u0627 \u0622\u062A\u0627 \u06C1\u06D2\u060C \u0630\u0627\u062A\u06CC \u0646\u0627\u0645 \u0646\u06C1\u06CC\u06BA\u06D4 \u0633\u0628 \u06A9\u0648 \u0628\u06BE\u06CC\u062C\u0646\u0627 \u0634\u0631\u0648\u0639 \u0645\u06CC\u06BA \u0635\u0631\u0641 Owner \u06A9\u06D2 \u0644\u06CC\u06D2 \u06C1\u06D2: \u0646\u06CC\u0627 Send to all users Right \u06C1\u0631 Admin \u06A9\u06D2 \u0644\u06CC\u06D2 \u067E\u06C1\u0644\u06D2 \u0633\u06D2 Off \u06C1\u06D2 \u0627\u0648\u0631 \u0635\u0631\u0641 Owner \u062F\u06D2 \u0633\u06A9\u062A\u0627 \u06C1\u06D2\u060C \u0627\u0648\u0631 \u0627\u0633 \u06A9\u06D2 \u0628\u063A\u06CC\u0631 \u0644\u06A9\u06BE\u0646\u06D2 \u06A9\u0627 \u062E\u0627\u0646\u06C1 \u062F\u06A9\u06BE\u062A\u0627 \u06C1\u06CC \u0646\u06C1\u06CC\u06BA\u06D4 Chat reply \u0627\u0628 \u06C1\u0631 Admin \u06A9\u06D2 \u0644\u06CC\u06D2 \u067E\u06C1\u0644\u06D2 \u0633\u06D2 On \u06C1\u06D2\u06D4 \u0641\u06C1\u0631\u0633\u062A\u06CC\u06BA \u0645\u062E\u062A\u0635\u0631 \u06C1\u06CC\u06BA \u0627\u0648\u0631 Search \u0627\u067E\u0646\u06D2 \u0644\u06A9\u06BE\u0646\u06D2 \u06A9\u06D2 \u062E\u0627\u0646\u06D2 \u06A9\u06D2 \u062F\u0627\u0626\u06CC\u06BA \u0637\u0631\u0641 \u06C1\u06D2\u06D4 Members by category \u0645\u06CC\u06BA \u0627\u0628 \u06A9\u0644 \u062A\u0639\u062F\u0627\u062F \u06C1\u0631 \u062F\u0631\u062C\u06D2 \u06A9\u06D2 \u0633\u0627\u062A\u06BE \u0646\u06C1\u06CC\u06BA \u062F\u06C1\u0631\u0627\u0626\u06CC \u062C\u0627\u062A\u06CC: \u0631\u062C\u0633\u0679\u0631\u0688 \u0627\u0648\u0631 \u0645\u0646\u0638\u0648\u0631 \u0634\u062F\u06C1 \u06A9\u0644 \u0627\u0648\u067E\u0631 \u0627\u06CC\u06A9 \u0628\u0627\u0631 \u0622\u062A\u0627 \u06C1\u06D2\u060C App version \u0627\u0648\u0631 Android version \u0645\u06CC\u06BA \u0646\u06CC\u0627 \u0648\u0631\u0698\u0646 \u067E\u06C1\u0644\u06D2 \u0622\u062A\u0627 \u06C1\u06D2\u060C \u0627\u0648\u0631 \u0628\u0627\u0642\u06CC \u062F\u0631\u062C\u0648\u06BA \u0645\u06CC\u06BA \u0632\u06CC\u0627\u062F\u06C1 \u062A\u0639\u062F\u0627\u062F \u067E\u06C1\u0644\u06D2 \u0622\u062A\u06CC \u06C1\u06D2\u06D4", "testerText": "Admin team messages has its writing box back at the bottom, with Attach at the left and Voice/Send at the right, like online chat. Direct send goes to all approved users as Official message from BCW, after a confirmation; long press a member's message and choose Reply to answer only that member, shown as Owner or Admin team with no personal name. Sending to all users is Owner only at first: the new Send to all users right defaults Off for every Admin and only the Owner can give it, and without it the writing box is not shown. Chat reply now defaults On for every Admin. Lists are compact and Search sits at the right of its writing box. Members by category no longer repeats the total with every category: registered and approved totals show once at the top, App version and Android version list newest version first, and other categories list the largest count first.", "testerTextUr": "Admin team messages \u0645\u06CC\u06BA \u0644\u06A9\u06BE\u0646\u06D2 \u06A9\u0627 \u062E\u0627\u0646\u06C1 \u0646\u06CC\u0686\u06D2 \u0648\u0627\u067E\u0633 \u0622 \u06AF\u06CC\u0627 \u06C1\u06D2\u060C Attach \u0628\u0627\u0626\u06CC\u06BA \u0637\u0631\u0641 \u0627\u0648\u0631 Voice/Send \u062F\u0627\u0626\u06CC\u06BA \u0637\u0631\u0641\u060C \u0622\u0646 \u0644\u0627\u0626\u0646 \u0686\u06CC\u0679 \u06A9\u06CC \u0637\u0631\u062D\u06D4 \u0628\u0631\u0627\u06C1 \u0631\u0627\u0633\u062A \u0628\u06BE\u06CC\u062C\u0646\u06D2 \u0633\u06D2 \u067E\u06CC\u063A\u0627\u0645 \u062A\u0635\u062F\u06CC\u0642 \u06A9\u06D2 \u0628\u0639\u062F \u062A\u0645\u0627\u0645 \u0645\u0646\u0638\u0648\u0631 \u0634\u062F\u06C1 \u0627\u0631\u06A9\u0627\u0646 \u06A9\u0648 Official message from BCW \u06A9\u06D2 \u0646\u0627\u0645 \u0633\u06D2 \u062C\u0627\u062A\u0627 \u06C1\u06D2\u061B \u06A9\u0633\u06CC \u0645\u0645\u0628\u0631 \u06A9\u06D2 \u067E\u06CC\u063A\u0627\u0645 \u06A9\u0648 \u0644\u0645\u0628\u0627 \u062F\u0628\u0627 \u06A9\u0631 Reply \u0686\u0646\u06CC\u06BA \u062A\u0648 \u062C\u0648\u0627\u0628 \u0635\u0631\u0641 \u0627\u0633\u06CC \u0645\u0645\u0628\u0631 \u06A9\u0648 \u062C\u0627\u062A\u0627 \u06C1\u06D2 \u0627\u0648\u0631 Owner \u06CC\u0627 Admin team \u0644\u06A9\u06BE\u0627 \u0622\u062A\u0627 \u06C1\u06D2\u060C \u0630\u0627\u062A\u06CC \u0646\u0627\u0645 \u0646\u06C1\u06CC\u06BA\u06D4 \u0633\u0628 \u06A9\u0648 \u0628\u06BE\u06CC\u062C\u0646\u0627 \u0634\u0631\u0648\u0639 \u0645\u06CC\u06BA \u0635\u0631\u0641 Owner \u06A9\u06D2 \u0644\u06CC\u06D2 \u06C1\u06D2: \u0646\u06CC\u0627 Send to all users Right \u06C1\u0631 Admin \u06A9\u06D2 \u0644\u06CC\u06D2 \u067E\u06C1\u0644\u06D2 \u0633\u06D2 Off \u06C1\u06D2 \u0627\u0648\u0631 \u0635\u0631\u0641 Owner \u062F\u06D2 \u0633\u06A9\u062A\u0627 \u06C1\u06D2\u060C \u0627\u0648\u0631 \u0627\u0633 \u06A9\u06D2 \u0628\u063A\u06CC\u0631 \u0644\u06A9\u06BE\u0646\u06D2 \u06A9\u0627 \u062E\u0627\u0646\u06C1 \u062F\u06A9\u06BE\u062A\u0627 \u06C1\u06CC \u0646\u06C1\u06CC\u06BA\u06D4 Chat reply \u0627\u0628 \u06C1\u0631 Admin \u06A9\u06D2 \u0644\u06CC\u06D2 \u067E\u06C1\u0644\u06D2 \u0633\u06D2 On \u06C1\u06D2\u06D4 \u0641\u06C1\u0631\u0633\u062A\u06CC\u06BA \u0645\u062E\u062A\u0635\u0631 \u06C1\u06CC\u06BA \u0627\u0648\u0631 Search \u0627\u067E\u0646\u06D2 \u0644\u06A9\u06BE\u0646\u06D2 \u06A9\u06D2 \u062E\u0627\u0646\u06D2 \u06A9\u06D2 \u062F\u0627\u0626\u06CC\u06BA \u0637\u0631\u0641 \u06C1\u06D2\u06D4 Members by category \u0645\u06CC\u06BA \u0627\u0628 \u06A9\u0644 \u062A\u0639\u062F\u0627\u062F \u06C1\u0631 \u062F\u0631\u062C\u06D2 \u06A9\u06D2 \u0633\u0627\u062A\u06BE \u0646\u06C1\u06CC\u06BA \u062F\u06C1\u0631\u0627\u0626\u06CC \u062C\u0627\u062A\u06CC: \u0631\u062C\u0633\u0679\u0631\u0688 \u0627\u0648\u0631 \u0645\u0646\u0638\u0648\u0631 \u0634\u062F\u06C1 \u06A9\u0644 \u0627\u0648\u067E\u0631 \u0627\u06CC\u06A9 \u0628\u0627\u0631 \u0622\u062A\u0627 \u06C1\u06D2\u060C App version \u0627\u0648\u0631 Android version \u0645\u06CC\u06BA \u0646\u06CC\u0627 \u0648\u0631\u0698\u0646 \u067E\u06C1\u0644\u06D2 \u0622\u062A\u0627 \u06C1\u06D2\u060C \u0627\u0648\u0631 \u0628\u0627\u0642\u06CC \u062F\u0631\u062C\u0648\u06BA \u0645\u06CC\u06BA \u0632\u06CC\u0627\u062F\u06C1 \u062A\u0639\u062F\u0627\u062F \u067E\u06C1\u0644\u06D2 \u0622\u062A\u06CC \u06C1\u06D2\u06D4" }]
+      },
+      {
+        version: "2.11.4",
+        versionCode: 70,
+        seq: 71,
+        date: "24 Dec 2026",
+        changes: "The app opens at once now, like WhatsApp: your saved screens and messages already on the phone show immediately, even without internet, and fresh things arrive quietly behind. Online counts show only when connected. Lists are compact everywhere, so one swipe is one item without wasted height, and Search sits at the right of its writing box. In BCW Phone, SIM messages have one Send button at the right of the writing box: with two SIMs it asks SIM 1 or SIM 2, with one SIM it sends directly. A SIM conversation looks like online chat, oldest at the top and newest near the writing box, opening at the first unread message. The voice message button no longer repeats its name when recording starts, a Keypad digit speaks only once, and each Keypad key has its own fixed BCW dial tone. Official messages from BCW can now arrive in Message Admin team. Holding a call in Recents or in a person's history lets you delete that one call only, or clear that person's history; total call records do not change. Holding a SIM conversation selects it: Select all and Delete are at the top together, several conversations can be deleted or marked read at once. Inside a SIM conversation, Delete sits on the same top line as Voice call, and holding one message gives Copy, Forward and Delete for that message only. SIM messages gained working facilities: hold a conversation to archive it, mute its notifications, block the number, report spam into Spam and blocked, or mark read or unread; hold one message to copy its code, link or number, open its link, share it, see its details, mark it unread, or set a reminder notification. BCW Phone More options is now section-specific: contact import and export only in Contacts, messaging items only in Messages, call records and call settings in Recents, and dialling items in Keypad. An unsaved number's call history has Add contact in the same action row.",
+        changesUr: "\u0627\u06CC\u067E \u0627\u0628 \u0641\u0648\u0631\u0627\u064B \u06A9\u06BE\u0644\u062A\u06CC \u06C1\u06D2\u060C \u0648\u0627\u0679\u0633 \u0627\u06CC\u067E \u06A9\u06CC \u0637\u0631\u062D: \u0641\u0648\u0646 \u0645\u06CC\u06BA \u067E\u06C1\u0644\u06D2 \u0633\u06D2 \u0645\u0648\u062C\u0648\u062F \u0633\u06A9\u0631\u06CC\u0646\u06CC\u06BA \u0627\u0648\u0631 \u067E\u06CC\u063A\u0627\u0645\u0627\u062A \u0641\u0648\u0631\u0627\u064B \u062F\u06A9\u06BE\u062A\u06D2 \u06C1\u06CC\u06BA\u060C \u0627\u0646\u0679\u0631\u0646\u06CC\u0679 \u0646\u06C1 \u06C1\u0648 \u062A\u0628 \u0628\u06BE\u06CC\u060C \u0627\u0648\u0631 \u0646\u0626\u06CC \u0686\u06CC\u0632\u06CC\u06BA \u067E\u06CC\u0686\u06BE\u06D2 \u062E\u0627\u0645\u0648\u0634\u06CC \u0633\u06D2 \u0622 \u062C\u0627\u062A\u06CC \u06C1\u06CC\u06BA\u06D4 \u0622\u0646 \u0644\u0627\u0626\u0646 \u062A\u0639\u062F\u0627\u062F \u0635\u0631\u0641 \u06A9\u0646\u06CC\u06A9\u0679 \u06C1\u0648\u0646\u06D2 \u067E\u0631 \u062F\u06A9\u06BE\u062A\u06CC \u06C1\u06D2\u06D4 \u0641\u06C1\u0631\u0633\u062A\u06CC\u06BA \u06C1\u0631 \u062C\u06AF\u06C1 \u0645\u062E\u062A\u0635\u0631 \u06C1\u06CC\u06BA\u060C \u0627\u06CC\u06A9 \u0633\u0648\u0627\u0626\u067E \u0627\u06CC\u06A9 \u0622\u0626\u0679\u0645 \u06C1\u06D2 \u0627\u0648\u0631 \u0627\u0636\u0627\u0641\u06CC \u0627\u0648\u0646\u0686\u0627\u0626\u06CC \u0646\u06C1\u06CC\u06BA\u060C \u0627\u0648\u0631 Search \u0627\u067E\u0646\u06D2 \u0644\u06A9\u06BE\u0646\u06D2 \u06A9\u06D2 \u062E\u0627\u0646\u06D2 \u06A9\u06D2 \u062F\u0627\u0626\u06CC\u06BA \u0637\u0631\u0641 \u06C1\u06D2\u06D4 BCW Phone \u0645\u06CC\u06BA SIM \u067E\u06CC\u063A\u0627\u0645\u0627\u062A \u06A9\u0627 \u0627\u06CC\u06A9 Send \u0628\u0679\u0646 \u0644\u06A9\u06BE\u0646\u06D2 \u06A9\u06D2 \u062E\u0627\u0646\u06D2 \u06A9\u06D2 \u062F\u0627\u0626\u06CC\u06BA \u0637\u0631\u0641 \u06C1\u06D2: \u062F\u0648 SIM \u06C1\u0648\u06BA \u062A\u0648 SIM 1 \u06CC\u0627 SIM 2 \u067E\u0648\u0686\u06BE\u06D2 \u06AF\u0627\u060C \u0627\u06CC\u06A9 SIM \u06C1\u0648 \u062A\u0648 \u0633\u06CC\u062F\u06BE\u0627 \u0628\u06BE\u06CC\u062C\u06D2 \u06AF\u0627\u06D4 SIM \u06AF\u0641\u062A\u06AF\u0648 \u0622\u0646 \u0644\u0627\u0626\u0646 \u0686\u06CC\u0679 \u062C\u06CC\u0633\u06CC \u06C1\u06D2\u060C \u067E\u0631\u0627\u0646\u0627 \u067E\u06CC\u063A\u0627\u0645 \u0627\u0648\u067E\u0631 \u0627\u0648\u0631 \u0646\u06CC\u0627 \u0644\u06A9\u06BE\u0646\u06D2 \u06A9\u06D2 \u062E\u0627\u0646\u06D2 \u06A9\u06D2 \u0642\u0631\u06CC\u0628\u060C \u0627\u0648\u0631 \u067E\u06C1\u0644\u06D2 \u0646\u06C1 \u067E\u0691\u06BE\u06D2 \u067E\u06CC\u063A\u0627\u0645 \u067E\u0631 \u06A9\u06BE\u0644\u062A\u06CC \u06C1\u06D2\u06D4 \u0648\u0627\u0626\u0633 \u067E\u06CC\u063A\u0627\u0645 \u0628\u0679\u0646 \u0631\u06CC\u06A9\u0627\u0631\u0688\u0646\u06AF \u0634\u0631\u0648\u0639 \u06C1\u0648\u0646\u06D2 \u067E\u0631 \u0627\u067E\u0646\u0627 \u0646\u0627\u0645 \u062F\u0648\u0628\u0627\u0631\u06C1 \u0646\u06C1\u06CC\u06BA \u0628\u0648\u0644\u062A\u0627\u060C Keypad \u06A9\u0627 \u06C1\u0646\u062F\u0633\u06C1 \u0635\u0631\u0641 \u0627\u06CC\u06A9 \u0628\u0627\u0631 \u0628\u0648\u0644\u062A\u0627 \u06C1\u06D2\u060C \u0627\u0648\u0631 \u06C1\u0631 Keypad \u0628\u0679\u0646 \u06A9\u06CC \u0627\u067E\u0646\u06CC \u0645\u0642\u0631\u0631\u06C1 BCW \u0688\u0627\u0626\u0644 \u0622\u0648\u0627\u0632 \u06C1\u06D2\u06D4 BCW \u06A9\u06D2 \u0633\u0631\u06A9\u0627\u0631\u06CC \u067E\u06CC\u063A\u0627\u0645\u0627\u062A \u0627\u0628 Message Admin team \u0645\u06CC\u06BA \u0622 \u0633\u06A9\u062A\u06D2 \u06C1\u06CC\u06BA\u06D4 Recents \u06CC\u0627 \u06A9\u0633\u06CC \u0634\u062E\u0635 \u06A9\u06CC \u06C1\u0633\u0679\u0631\u06CC \u0645\u06CC\u06BA \u06A9\u0627\u0644 \u06A9\u0648 \u062F\u0628\u0627 \u06A9\u0631 \u0631\u06A9\u06BE\u0646\u06D2 \u0633\u06D2 \u0635\u0631\u0641 \u0648\u06C1\u06CC \u0627\u06CC\u06A9 \u06A9\u0627\u0644 \u062D\u0630\u0641 \u06C1\u0648\u062A\u06CC \u06C1\u06D2 \u06CC\u0627 \u0627\u0633 \u0634\u062E\u0635 \u06A9\u06CC \u06C1\u0633\u0679\u0631\u06CC \u0635\u0627\u0641 \u06C1\u0648\u062A\u06CC \u06C1\u06D2\u061B \u06A9\u0644 \u06A9\u0627\u0644 \u0631\u06CC\u06A9\u0627\u0631\u0688 \u0646\u06C1\u06CC\u06BA \u0628\u062F\u0644\u062A\u0627\u06D4 SIM \u06AF\u0641\u062A\u06AF\u0648 \u06A9\u0648 \u062F\u0628\u0627 \u06A9\u0631 \u0631\u06A9\u06BE\u0646\u06D2 \u0633\u06D2 \u0648\u06C1 \u0645\u0646\u062A\u062E\u0628 \u06C1\u0648 \u062C\u0627\u062A\u06CC \u06C1\u06D2: Select all \u0627\u0648\u0631 Delete \u0627\u0648\u067E\u0631 \u0627\u06A9\u0679\u06BE\u06D2 \u06C1\u06CC\u06BA\u060C \u06A9\u0626\u06CC \u06AF\u0641\u062A\u06AF\u0648\u0626\u06CC\u06BA \u0627\u06CC\u06A9 \u0633\u0627\u062A\u06BE \u062D\u0630\u0641 \u06CC\u0627 \u067E\u0691\u06BE\u06CC \u06C1\u0648\u0626\u06CC \u0646\u0634\u0627\u0646 \u0632\u062F \u06C1\u0648 \u0633\u06A9\u062A\u06CC \u06C1\u06CC\u06BA\u06D4 SIM \u06AF\u0641\u062A\u06AF\u0648 \u06A9\u06D2 \u0627\u0646\u062F\u0631 Delete \u0627\u0648\u067E\u0631 Voice call \u0648\u0627\u0644\u06CC \u06C1\u06CC \u0644\u0627\u0626\u0646 \u0645\u06CC\u06BA \u06C1\u06D2\u060C \u0627\u0648\u0631 \u0627\u06CC\u06A9 \u067E\u06CC\u063A\u0627\u0645 \u06A9\u0648 \u062F\u0628\u0627 \u06A9\u0631 \u0631\u06A9\u06BE\u0646\u06D2 \u0633\u06D2 \u0635\u0631\u0641 \u0627\u0633\u06CC \u067E\u06CC\u063A\u0627\u0645 \u06A9\u06D2 Copy\u060C Forward \u0627\u0648\u0631 Delete \u0645\u0644\u062A\u06D2 \u06C1\u06CC\u06BA\u06D4 SIM \u067E\u06CC\u063A\u0627\u0645\u0627\u062A \u0645\u06CC\u06BA \u06A9\u0627\u0645 \u06A9\u0631\u0646\u06D2 \u0648\u0627\u0644\u06CC \u0633\u06C1\u0648\u0644\u062A\u06CC\u06BA \u0628\u0691\u06BE \u06AF\u0626\u06CC\u06BA: \u06AF\u0641\u062A\u06AF\u0648 \u062F\u0628\u0627 \u06A9\u0631 \u0631\u06A9\u06BE\u0646\u06D2 \u0633\u06D2 \u0645\u062D\u0641\u0648\u0638 \u06A9\u0631\u0646\u0627\u060C \u0627\u0637\u0644\u0627\u0639 \u062E\u0627\u0645\u0648\u0634 \u06A9\u0631\u0646\u0627\u060C \u0646\u0645\u0628\u0631 \u0628\u0644\u0627\u06A9 \u06A9\u0631\u0646\u0627\u060C \u0627\u0633\u067E\u0627\u0645 \u0631\u067E\u0648\u0631\u0679 \u06A9\u0631 \u06A9\u06D2 Spam and blocked \u0645\u06CC\u06BA \u0628\u06BE\u06CC\u062C\u0646\u0627\u060C \u06CC\u0627 \u067E\u0691\u06BE\u0627/\u0646\u06C1 \u067E\u0691\u06BE\u0627 \u0646\u0634\u0627\u0646 \u0644\u06AF\u0627\u0646\u0627\u061B \u0627\u06CC\u06A9 \u067E\u06CC\u063A\u0627\u0645 \u062F\u0628\u0627 \u06A9\u0631 \u0631\u06A9\u06BE\u0646\u06D2 \u0633\u06D2 \u0627\u0633 \u06A9\u0627 \u06A9\u0648\u0688\u060C \u0644\u0646\u06A9 \u06CC\u0627 \u0646\u0645\u0628\u0631 \u06A9\u0627\u067E\u06CC\u060C \u0644\u0646\u06A9 \u06A9\u06BE\u0648\u0644\u0646\u0627\u060C \u0634\u06CC\u0626\u0631\u060C \u062A\u0641\u0635\u06CC\u0644\u060C \u0646\u06C1 \u067E\u0691\u06BE\u0627 \u0646\u0634\u0627\u0646\u060C \u06CC\u0627 \u06CC\u0627\u062F \u062F\u06C1\u0627\u0646\u06CC \u06A9\u06CC \u0627\u0637\u0644\u0627\u0639 \u0645\u0642\u0631\u0631 \u06A9\u0631\u0646\u0627\u06D4 BCW Phone \u06A9\u06D2 More options \u0627\u0628 \u062D\u0635\u06D2 \u06A9\u06D2 \u0645\u0637\u0627\u0628\u0642 \u06C1\u06CC\u06BA: \u0631\u0627\u0628\u0637\u06D2 \u062F\u0631\u0622\u0645\u062F/\u0628\u0631\u0622\u0645\u062F \u0635\u0631\u0641 Contacts \u0645\u06CC\u06BA\u060C \u067E\u06CC\u063A\u0627\u0645\u0627\u062A \u06A9\u06CC \u0686\u06CC\u0632\u06CC\u06BA \u0635\u0631\u0641 Messages \u0645\u06CC\u06BA\u060C \u06A9\u0627\u0644 \u0631\u06CC\u06A9\u0627\u0631\u0688 \u0627\u0648\u0631 \u06A9\u0627\u0644 \u062A\u0631\u062A\u06CC\u0628\u0627\u062A Recents \u0645\u06CC\u06BA\u060C \u0627\u0648\u0631 \u0688\u0627\u0626\u0644\u0646\u06AF \u06A9\u06CC \u0686\u06CC\u0632\u06CC\u06BA Keypad \u0645\u06CC\u06BA\u06D4 \u063A\u06CC\u0631 \u0645\u062D\u0641\u0648\u0638 \u0646\u0645\u0628\u0631 \u06A9\u06CC \u06A9\u0627\u0644 \u06C1\u0633\u0679\u0631\u06CC \u0645\u06CC\u06BA Add contact \u0627\u0633\u06CC \u0642\u0637\u0627\u0631 \u0645\u06CC\u06BA \u06C1\u06D2\u06D4",
+        testerChanges: "The app opens at once now, like WhatsApp: your saved screens and messages already on the phone show immediately, even without internet, and fresh things arrive quietly behind. Online counts show only when connected. Lists are compact everywhere, so one swipe is one item without wasted height, and Search sits at the right of its writing box. In BCW Phone, SIM messages have one Send button at the right of the writing box: with two SIMs it asks SIM 1 or SIM 2, with one SIM it sends directly. A SIM conversation looks like online chat, oldest at the top and newest near the writing box, opening at the first unread message. The voice message button no longer repeats its name when recording starts, a Keypad digit speaks only once, and each Keypad key has its own fixed BCW dial tone. Official messages from BCW can now arrive in Message Admin team. Holding a call in Recents or in a person's history lets you delete that one call only, or clear that person's history; total call records do not change. Holding a SIM conversation selects it: Select all and Delete are at the top together, several conversations can be deleted or marked read at once. Inside a SIM conversation, Delete sits on the same top line as Voice call, and holding one message gives Copy, Forward and Delete for that message only. SIM messages gained working facilities: hold a conversation to archive it, mute its notifications, block the number, report spam into Spam and blocked, or mark read or unread; hold one message to copy its code, link or number, open its link, share it, see its details, mark it unread, or set a reminder notification. BCW Phone More options is now section-specific: contact import and export only in Contacts, messaging items only in Messages, call records and call settings in Recents, and dialling items in Keypad. An unsaved number's call history has Add contact in the same action row.",
+        testerChangesUr: "\u0627\u06CC\u067E \u0627\u0628 \u0641\u0648\u0631\u0627\u064B \u06A9\u06BE\u0644\u062A\u06CC \u06C1\u06D2\u060C \u0648\u0627\u0679\u0633 \u0627\u06CC\u067E \u06A9\u06CC \u0637\u0631\u062D: \u0641\u0648\u0646 \u0645\u06CC\u06BA \u067E\u06C1\u0644\u06D2 \u0633\u06D2 \u0645\u0648\u062C\u0648\u062F \u0633\u06A9\u0631\u06CC\u0646\u06CC\u06BA \u0627\u0648\u0631 \u067E\u06CC\u063A\u0627\u0645\u0627\u062A \u0641\u0648\u0631\u0627\u064B \u062F\u06A9\u06BE\u062A\u06D2 \u06C1\u06CC\u06BA\u060C \u0627\u0646\u0679\u0631\u0646\u06CC\u0679 \u0646\u06C1 \u06C1\u0648 \u062A\u0628 \u0628\u06BE\u06CC\u060C \u0627\u0648\u0631 \u0646\u0626\u06CC \u0686\u06CC\u0632\u06CC\u06BA \u067E\u06CC\u0686\u06BE\u06D2 \u062E\u0627\u0645\u0648\u0634\u06CC \u0633\u06D2 \u0622 \u062C\u0627\u062A\u06CC \u06C1\u06CC\u06BA\u06D4 \u0622\u0646 \u0644\u0627\u0626\u0646 \u062A\u0639\u062F\u0627\u062F \u0635\u0631\u0641 \u06A9\u0646\u06CC\u06A9\u0679 \u06C1\u0648\u0646\u06D2 \u067E\u0631 \u062F\u06A9\u06BE\u062A\u06CC \u06C1\u06D2\u06D4 \u0641\u06C1\u0631\u0633\u062A\u06CC\u06BA \u06C1\u0631 \u062C\u06AF\u06C1 \u0645\u062E\u062A\u0635\u0631 \u06C1\u06CC\u06BA\u060C \u0627\u06CC\u06A9 \u0633\u0648\u0627\u0626\u067E \u0627\u06CC\u06A9 \u0622\u0626\u0679\u0645 \u06C1\u06D2 \u0627\u0648\u0631 \u0627\u0636\u0627\u0641\u06CC \u0627\u0648\u0646\u0686\u0627\u0626\u06CC \u0646\u06C1\u06CC\u06BA\u060C \u0627\u0648\u0631 Search \u0627\u067E\u0646\u06D2 \u0644\u06A9\u06BE\u0646\u06D2 \u06A9\u06D2 \u062E\u0627\u0646\u06D2 \u06A9\u06D2 \u062F\u0627\u0626\u06CC\u06BA \u0637\u0631\u0641 \u06C1\u06D2\u06D4 BCW Phone \u0645\u06CC\u06BA SIM \u067E\u06CC\u063A\u0627\u0645\u0627\u062A \u06A9\u0627 \u0627\u06CC\u06A9 Send \u0628\u0679\u0646 \u0644\u06A9\u06BE\u0646\u06D2 \u06A9\u06D2 \u062E\u0627\u0646\u06D2 \u06A9\u06D2 \u062F\u0627\u0626\u06CC\u06BA \u0637\u0631\u0641 \u06C1\u06D2: \u062F\u0648 SIM \u06C1\u0648\u06BA \u062A\u0648 SIM 1 \u06CC\u0627 SIM 2 \u067E\u0648\u0686\u06BE\u06D2 \u06AF\u0627\u060C \u0627\u06CC\u06A9 SIM \u06C1\u0648 \u062A\u0648 \u0633\u06CC\u062F\u06BE\u0627 \u0628\u06BE\u06CC\u062C\u06D2 \u06AF\u0627\u06D4 SIM \u06AF\u0641\u062A\u06AF\u0648 \u0622\u0646 \u0644\u0627\u0626\u0646 \u0686\u06CC\u0679 \u062C\u06CC\u0633\u06CC \u06C1\u06D2\u060C \u067E\u0631\u0627\u0646\u0627 \u067E\u06CC\u063A\u0627\u0645 \u0627\u0648\u067E\u0631 \u0627\u0648\u0631 \u0646\u06CC\u0627 \u0644\u06A9\u06BE\u0646\u06D2 \u06A9\u06D2 \u062E\u0627\u0646\u06D2 \u06A9\u06D2 \u0642\u0631\u06CC\u0628\u060C \u0627\u0648\u0631 \u067E\u06C1\u0644\u06D2 \u0646\u06C1 \u067E\u0691\u06BE\u06D2 \u067E\u06CC\u063A\u0627\u0645 \u067E\u0631 \u06A9\u06BE\u0644\u062A\u06CC \u06C1\u06D2\u06D4 \u0648\u0627\u0626\u0633 \u067E\u06CC\u063A\u0627\u0645 \u0628\u0679\u0646 \u0631\u06CC\u06A9\u0627\u0631\u0688\u0646\u06AF \u0634\u0631\u0648\u0639 \u06C1\u0648\u0646\u06D2 \u067E\u0631 \u0627\u067E\u0646\u0627 \u0646\u0627\u0645 \u062F\u0648\u0628\u0627\u0631\u06C1 \u0646\u06C1\u06CC\u06BA \u0628\u0648\u0644\u062A\u0627\u060C Keypad \u06A9\u0627 \u06C1\u0646\u062F\u0633\u06C1 \u0635\u0631\u0641 \u0627\u06CC\u06A9 \u0628\u0627\u0631 \u0628\u0648\u0644\u062A\u0627 \u06C1\u06D2\u060C \u0627\u0648\u0631 \u06C1\u0631 Keypad \u0628\u0679\u0646 \u06A9\u06CC \u0627\u067E\u0646\u06CC \u0645\u0642\u0631\u0631\u06C1 BCW \u0688\u0627\u0626\u0644 \u0622\u0648\u0627\u0632 \u06C1\u06D2\u06D4 BCW \u06A9\u06D2 \u0633\u0631\u06A9\u0627\u0631\u06CC \u067E\u06CC\u063A\u0627\u0645\u0627\u062A \u0627\u0628 Message Admin team \u0645\u06CC\u06BA \u0622 \u0633\u06A9\u062A\u06D2 \u06C1\u06CC\u06BA\u06D4 Recents \u06CC\u0627 \u06A9\u0633\u06CC \u0634\u062E\u0635 \u06A9\u06CC \u06C1\u0633\u0679\u0631\u06CC \u0645\u06CC\u06BA \u06A9\u0627\u0644 \u06A9\u0648 \u062F\u0628\u0627 \u06A9\u0631 \u0631\u06A9\u06BE\u0646\u06D2 \u0633\u06D2 \u0635\u0631\u0641 \u0648\u06C1\u06CC \u0627\u06CC\u06A9 \u06A9\u0627\u0644 \u062D\u0630\u0641 \u06C1\u0648\u062A\u06CC \u06C1\u06D2 \u06CC\u0627 \u0627\u0633 \u0634\u062E\u0635 \u06A9\u06CC \u06C1\u0633\u0679\u0631\u06CC \u0635\u0627\u0641 \u06C1\u0648\u062A\u06CC \u06C1\u06D2\u061B \u06A9\u0644 \u06A9\u0627\u0644 \u0631\u06CC\u06A9\u0627\u0631\u0688 \u0646\u06C1\u06CC\u06BA \u0628\u062F\u0644\u062A\u0627\u06D4 SIM \u06AF\u0641\u062A\u06AF\u0648 \u06A9\u0648 \u062F\u0628\u0627 \u06A9\u0631 \u0631\u06A9\u06BE\u0646\u06D2 \u0633\u06D2 \u0648\u06C1 \u0645\u0646\u062A\u062E\u0628 \u06C1\u0648 \u062C\u0627\u062A\u06CC \u06C1\u06D2: Select all \u0627\u0648\u0631 Delete \u0627\u0648\u067E\u0631 \u0627\u06A9\u0679\u06BE\u06D2 \u06C1\u06CC\u06BA\u060C \u06A9\u0626\u06CC \u06AF\u0641\u062A\u06AF\u0648\u0626\u06CC\u06BA \u0627\u06CC\u06A9 \u0633\u0627\u062A\u06BE \u062D\u0630\u0641 \u06CC\u0627 \u067E\u0691\u06BE\u06CC \u06C1\u0648\u0626\u06CC \u0646\u0634\u0627\u0646 \u0632\u062F \u06C1\u0648 \u0633\u06A9\u062A\u06CC \u06C1\u06CC\u06BA\u06D4 SIM \u06AF\u0641\u062A\u06AF\u0648 \u06A9\u06D2 \u0627\u0646\u062F\u0631 Delete \u0627\u0648\u067E\u0631 Voice call \u0648\u0627\u0644\u06CC \u06C1\u06CC \u0644\u0627\u0626\u0646 \u0645\u06CC\u06BA \u06C1\u06D2\u060C \u0627\u0648\u0631 \u0627\u06CC\u06A9 \u067E\u06CC\u063A\u0627\u0645 \u06A9\u0648 \u062F\u0628\u0627 \u06A9\u0631 \u0631\u06A9\u06BE\u0646\u06D2 \u0633\u06D2 \u0635\u0631\u0641 \u0627\u0633\u06CC \u067E\u06CC\u063A\u0627\u0645 \u06A9\u06D2 Copy\u060C Forward \u0627\u0648\u0631 Delete \u0645\u0644\u062A\u06D2 \u06C1\u06CC\u06BA\u06D4 SIM \u067E\u06CC\u063A\u0627\u0645\u0627\u062A \u0645\u06CC\u06BA \u06A9\u0627\u0645 \u06A9\u0631\u0646\u06D2 \u0648\u0627\u0644\u06CC \u0633\u06C1\u0648\u0644\u062A\u06CC\u06BA \u0628\u0691\u06BE \u06AF\u0626\u06CC\u06BA: \u06AF\u0641\u062A\u06AF\u0648 \u062F\u0628\u0627 \u06A9\u0631 \u0631\u06A9\u06BE\u0646\u06D2 \u0633\u06D2 \u0645\u062D\u0641\u0648\u0638 \u06A9\u0631\u0646\u0627\u060C \u0627\u0637\u0644\u0627\u0639 \u062E\u0627\u0645\u0648\u0634 \u06A9\u0631\u0646\u0627\u060C \u0646\u0645\u0628\u0631 \u0628\u0644\u0627\u06A9 \u06A9\u0631\u0646\u0627\u060C \u0627\u0633\u067E\u0627\u0645 \u0631\u067E\u0648\u0631\u0679 \u06A9\u0631 \u06A9\u06D2 Spam and blocked \u0645\u06CC\u06BA \u0628\u06BE\u06CC\u062C\u0646\u0627\u060C \u06CC\u0627 \u067E\u0691\u06BE\u0627/\u0646\u06C1 \u067E\u0691\u06BE\u0627 \u0646\u0634\u0627\u0646 \u0644\u06AF\u0627\u0646\u0627\u061B \u0627\u06CC\u06A9 \u067E\u06CC\u063A\u0627\u0645 \u062F\u0628\u0627 \u06A9\u0631 \u0631\u06A9\u06BE\u0646\u06D2 \u0633\u06D2 \u0627\u0633 \u06A9\u0627 \u06A9\u0648\u0688\u060C \u0644\u0646\u06A9 \u06CC\u0627 \u0646\u0645\u0628\u0631 \u06A9\u0627\u067E\u06CC\u060C \u0644\u0646\u06A9 \u06A9\u06BE\u0648\u0644\u0646\u0627\u060C \u0634\u06CC\u0626\u0631\u060C \u062A\u0641\u0635\u06CC\u0644\u060C \u0646\u06C1 \u067E\u0691\u06BE\u0627 \u0646\u0634\u0627\u0646\u060C \u06CC\u0627 \u06CC\u0627\u062F \u062F\u06C1\u0627\u0646\u06CC \u06A9\u06CC \u0627\u0637\u0644\u0627\u0639 \u0645\u0642\u0631\u0631 \u06A9\u0631\u0646\u0627\u06D4 BCW Phone \u06A9\u06D2 More options \u0627\u0628 \u062D\u0635\u06D2 \u06A9\u06D2 \u0645\u0637\u0627\u0628\u0642 \u06C1\u06CC\u06BA: \u0631\u0627\u0628\u0637\u06D2 \u062F\u0631\u0622\u0645\u062F/\u0628\u0631\u0622\u0645\u062F \u0635\u0631\u0641 Contacts \u0645\u06CC\u06BA\u060C \u067E\u06CC\u063A\u0627\u0645\u0627\u062A \u06A9\u06CC \u0686\u06CC\u0632\u06CC\u06BA \u0635\u0631\u0641 Messages \u0645\u06CC\u06BA\u060C \u06A9\u0627\u0644 \u0631\u06CC\u06A9\u0627\u0631\u0688 \u0627\u0648\u0631 \u06A9\u0627\u0644 \u062A\u0631\u062A\u06CC\u0628\u0627\u062A Recents \u0645\u06CC\u06BA\u060C \u0627\u0648\u0631 \u0688\u0627\u0626\u0644\u0646\u06AF \u06A9\u06CC \u0686\u06CC\u0632\u06CC\u06BA Keypad \u0645\u06CC\u06BA\u06D4 \u063A\u06CC\u0631 \u0645\u062D\u0641\u0648\u0638 \u0646\u0645\u0628\u0631 \u06A9\u06CC \u06A9\u0627\u0644 \u06C1\u0633\u0679\u0631\u06CC \u0645\u06CC\u06BA Add contact \u0627\u0633\u06CC \u0642\u0637\u0627\u0631 \u0645\u06CC\u06BA \u06C1\u06D2\u06D4",
+        parts: [{ "feature": "tool:bcw-phone", "text": "The app opens at once now, like WhatsApp: your saved screens and messages already on the phone show immediately, even without internet, and fresh things arrive quietly behind. Online counts show only when connected. Lists are compact everywhere, so one swipe is one item without wasted height, and Search sits at the right of its writing box. In BCW Phone, SIM messages have one Send button at the right of the writing box: with two SIMs it asks SIM 1 or SIM 2, with one SIM it sends directly. A SIM conversation looks like online chat, oldest at the top and newest near the writing box, opening at the first unread message. The voice message button no longer repeats its name when recording starts, a Keypad digit speaks only once, and each Keypad key has its own fixed BCW dial tone. Official messages from BCW can now arrive in Message Admin team. Holding a call in Recents or in a person's history lets you delete that one call only, or clear that person's history; total call records do not change. Holding a SIM conversation selects it: Select all and Delete are at the top together, several conversations can be deleted or marked read at once. Inside a SIM conversation, Delete sits on the same top line as Voice call, and holding one message gives Copy, Forward and Delete for that message only. SIM messages gained working facilities: hold a conversation to archive it, mute its notifications, block the number, report spam into Spam and blocked, or mark read or unread; hold one message to copy its code, link or number, open its link, share it, see its details, mark it unread, or set a reminder notification. BCW Phone More options is now section-specific: contact import and export only in Contacts, messaging items only in Messages, call records and call settings in Recents, and dialling items in Keypad. An unsaved number's call history has Add contact in the same action row.", "textUr": "\u0627\u06CC\u067E \u0627\u0628 \u0641\u0648\u0631\u0627\u064B \u06A9\u06BE\u0644\u062A\u06CC \u06C1\u06D2\u060C \u0648\u0627\u0679\u0633 \u0627\u06CC\u067E \u06A9\u06CC \u0637\u0631\u062D: \u0641\u0648\u0646 \u0645\u06CC\u06BA \u067E\u06C1\u0644\u06D2 \u0633\u06D2 \u0645\u0648\u062C\u0648\u062F \u0633\u06A9\u0631\u06CC\u0646\u06CC\u06BA \u0627\u0648\u0631 \u067E\u06CC\u063A\u0627\u0645\u0627\u062A \u0641\u0648\u0631\u0627\u064B \u062F\u06A9\u06BE\u062A\u06D2 \u06C1\u06CC\u06BA\u060C \u0627\u0646\u0679\u0631\u0646\u06CC\u0679 \u0646\u06C1 \u06C1\u0648 \u062A\u0628 \u0628\u06BE\u06CC\u060C \u0627\u0648\u0631 \u0646\u0626\u06CC \u0686\u06CC\u0632\u06CC\u06BA \u067E\u06CC\u0686\u06BE\u06D2 \u062E\u0627\u0645\u0648\u0634\u06CC \u0633\u06D2 \u0622 \u062C\u0627\u062A\u06CC \u06C1\u06CC\u06BA\u06D4 \u0622\u0646 \u0644\u0627\u0626\u0646 \u062A\u0639\u062F\u0627\u062F \u0635\u0631\u0641 \u06A9\u0646\u06CC\u06A9\u0679 \u06C1\u0648\u0646\u06D2 \u067E\u0631 \u062F\u06A9\u06BE\u062A\u06CC \u06C1\u06D2\u06D4 \u0641\u06C1\u0631\u0633\u062A\u06CC\u06BA \u06C1\u0631 \u062C\u06AF\u06C1 \u0645\u062E\u062A\u0635\u0631 \u06C1\u06CC\u06BA\u060C \u0627\u06CC\u06A9 \u0633\u0648\u0627\u0626\u067E \u0627\u06CC\u06A9 \u0622\u0626\u0679\u0645 \u06C1\u06D2 \u0627\u0648\u0631 \u0627\u0636\u0627\u0641\u06CC \u0627\u0648\u0646\u0686\u0627\u0626\u06CC \u0646\u06C1\u06CC\u06BA\u060C \u0627\u0648\u0631 Search \u0627\u067E\u0646\u06D2 \u0644\u06A9\u06BE\u0646\u06D2 \u06A9\u06D2 \u062E\u0627\u0646\u06D2 \u06A9\u06D2 \u062F\u0627\u0626\u06CC\u06BA \u0637\u0631\u0641 \u06C1\u06D2\u06D4 BCW Phone \u0645\u06CC\u06BA SIM \u067E\u06CC\u063A\u0627\u0645\u0627\u062A \u06A9\u0627 \u0627\u06CC\u06A9 Send \u0628\u0679\u0646 \u0644\u06A9\u06BE\u0646\u06D2 \u06A9\u06D2 \u062E\u0627\u0646\u06D2 \u06A9\u06D2 \u062F\u0627\u0626\u06CC\u06BA \u0637\u0631\u0641 \u06C1\u06D2: \u062F\u0648 SIM \u06C1\u0648\u06BA \u062A\u0648 SIM 1 \u06CC\u0627 SIM 2 \u067E\u0648\u0686\u06BE\u06D2 \u06AF\u0627\u060C \u0627\u06CC\u06A9 SIM \u06C1\u0648 \u062A\u0648 \u0633\u06CC\u062F\u06BE\u0627 \u0628\u06BE\u06CC\u062C\u06D2 \u06AF\u0627\u06D4 SIM \u06AF\u0641\u062A\u06AF\u0648 \u0622\u0646 \u0644\u0627\u0626\u0646 \u0686\u06CC\u0679 \u062C\u06CC\u0633\u06CC \u06C1\u06D2\u060C \u067E\u0631\u0627\u0646\u0627 \u067E\u06CC\u063A\u0627\u0645 \u0627\u0648\u067E\u0631 \u0627\u0648\u0631 \u0646\u06CC\u0627 \u0644\u06A9\u06BE\u0646\u06D2 \u06A9\u06D2 \u062E\u0627\u0646\u06D2 \u06A9\u06D2 \u0642\u0631\u06CC\u0628\u060C \u0627\u0648\u0631 \u067E\u06C1\u0644\u06D2 \u0646\u06C1 \u067E\u0691\u06BE\u06D2 \u067E\u06CC\u063A\u0627\u0645 \u067E\u0631 \u06A9\u06BE\u0644\u062A\u06CC \u06C1\u06D2\u06D4 \u0648\u0627\u0626\u0633 \u067E\u06CC\u063A\u0627\u0645 \u0628\u0679\u0646 \u0631\u06CC\u06A9\u0627\u0631\u0688\u0646\u06AF \u0634\u0631\u0648\u0639 \u06C1\u0648\u0646\u06D2 \u067E\u0631 \u0627\u067E\u0646\u0627 \u0646\u0627\u0645 \u062F\u0648\u0628\u0627\u0631\u06C1 \u0646\u06C1\u06CC\u06BA \u0628\u0648\u0644\u062A\u0627\u060C Keypad \u06A9\u0627 \u06C1\u0646\u062F\u0633\u06C1 \u0635\u0631\u0641 \u0627\u06CC\u06A9 \u0628\u0627\u0631 \u0628\u0648\u0644\u062A\u0627 \u06C1\u06D2\u060C \u0627\u0648\u0631 \u06C1\u0631 Keypad \u0628\u0679\u0646 \u06A9\u06CC \u0627\u067E\u0646\u06CC \u0645\u0642\u0631\u0631\u06C1 BCW \u0688\u0627\u0626\u0644 \u0622\u0648\u0627\u0632 \u06C1\u06D2\u06D4 BCW \u06A9\u06D2 \u0633\u0631\u06A9\u0627\u0631\u06CC \u067E\u06CC\u063A\u0627\u0645\u0627\u062A \u0627\u0628 Message Admin team \u0645\u06CC\u06BA \u0622 \u0633\u06A9\u062A\u06D2 \u06C1\u06CC\u06BA\u06D4 Recents \u06CC\u0627 \u06A9\u0633\u06CC \u0634\u062E\u0635 \u06A9\u06CC \u06C1\u0633\u0679\u0631\u06CC \u0645\u06CC\u06BA \u06A9\u0627\u0644 \u06A9\u0648 \u062F\u0628\u0627 \u06A9\u0631 \u0631\u06A9\u06BE\u0646\u06D2 \u0633\u06D2 \u0635\u0631\u0641 \u0648\u06C1\u06CC \u0627\u06CC\u06A9 \u06A9\u0627\u0644 \u062D\u0630\u0641 \u06C1\u0648\u062A\u06CC \u06C1\u06D2 \u06CC\u0627 \u0627\u0633 \u0634\u062E\u0635 \u06A9\u06CC \u06C1\u0633\u0679\u0631\u06CC \u0635\u0627\u0641 \u06C1\u0648\u062A\u06CC \u06C1\u06D2\u061B \u06A9\u0644 \u06A9\u0627\u0644 \u0631\u06CC\u06A9\u0627\u0631\u0688 \u0646\u06C1\u06CC\u06BA \u0628\u062F\u0644\u062A\u0627\u06D4 SIM \u06AF\u0641\u062A\u06AF\u0648 \u06A9\u0648 \u062F\u0628\u0627 \u06A9\u0631 \u0631\u06A9\u06BE\u0646\u06D2 \u0633\u06D2 \u0648\u06C1 \u0645\u0646\u062A\u062E\u0628 \u06C1\u0648 \u062C\u0627\u062A\u06CC \u06C1\u06D2: Select all \u0627\u0648\u0631 Delete \u0627\u0648\u067E\u0631 \u0627\u06A9\u0679\u06BE\u06D2 \u06C1\u06CC\u06BA\u060C \u06A9\u0626\u06CC \u06AF\u0641\u062A\u06AF\u0648\u0626\u06CC\u06BA \u0627\u06CC\u06A9 \u0633\u0627\u062A\u06BE \u062D\u0630\u0641 \u06CC\u0627 \u067E\u0691\u06BE\u06CC \u06C1\u0648\u0626\u06CC \u0646\u0634\u0627\u0646 \u0632\u062F \u06C1\u0648 \u0633\u06A9\u062A\u06CC \u06C1\u06CC\u06BA\u06D4 SIM \u06AF\u0641\u062A\u06AF\u0648 \u06A9\u06D2 \u0627\u0646\u062F\u0631 Delete \u0627\u0648\u067E\u0631 Voice call \u0648\u0627\u0644\u06CC \u06C1\u06CC \u0644\u0627\u0626\u0646 \u0645\u06CC\u06BA \u06C1\u06D2\u060C \u0627\u0648\u0631 \u0627\u06CC\u06A9 \u067E\u06CC\u063A\u0627\u0645 \u06A9\u0648 \u062F\u0628\u0627 \u06A9\u0631 \u0631\u06A9\u06BE\u0646\u06D2 \u0633\u06D2 \u0635\u0631\u0641 \u0627\u0633\u06CC \u067E\u06CC\u063A\u0627\u0645 \u06A9\u06D2 Copy\u060C Forward \u0627\u0648\u0631 Delete \u0645\u0644\u062A\u06D2 \u06C1\u06CC\u06BA\u06D4 SIM \u067E\u06CC\u063A\u0627\u0645\u0627\u062A \u0645\u06CC\u06BA \u06A9\u0627\u0645 \u06A9\u0631\u0646\u06D2 \u0648\u0627\u0644\u06CC \u0633\u06C1\u0648\u0644\u062A\u06CC\u06BA \u0628\u0691\u06BE \u06AF\u0626\u06CC\u06BA: \u06AF\u0641\u062A\u06AF\u0648 \u062F\u0628\u0627 \u06A9\u0631 \u0631\u06A9\u06BE\u0646\u06D2 \u0633\u06D2 \u0645\u062D\u0641\u0648\u0638 \u06A9\u0631\u0646\u0627\u060C \u0627\u0637\u0644\u0627\u0639 \u062E\u0627\u0645\u0648\u0634 \u06A9\u0631\u0646\u0627\u060C \u0646\u0645\u0628\u0631 \u0628\u0644\u0627\u06A9 \u06A9\u0631\u0646\u0627\u060C \u0627\u0633\u067E\u0627\u0645 \u0631\u067E\u0648\u0631\u0679 \u06A9\u0631 \u06A9\u06D2 Spam and blocked \u0645\u06CC\u06BA \u0628\u06BE\u06CC\u062C\u0646\u0627\u060C \u06CC\u0627 \u067E\u0691\u06BE\u0627/\u0646\u06C1 \u067E\u0691\u06BE\u0627 \u0646\u0634\u0627\u0646 \u0644\u06AF\u0627\u0646\u0627\u061B \u0627\u06CC\u06A9 \u067E\u06CC\u063A\u0627\u0645 \u062F\u0628\u0627 \u06A9\u0631 \u0631\u06A9\u06BE\u0646\u06D2 \u0633\u06D2 \u0627\u0633 \u06A9\u0627 \u06A9\u0648\u0688\u060C \u0644\u0646\u06A9 \u06CC\u0627 \u0646\u0645\u0628\u0631 \u06A9\u0627\u067E\u06CC\u060C \u0644\u0646\u06A9 \u06A9\u06BE\u0648\u0644\u0646\u0627\u060C \u0634\u06CC\u0626\u0631\u060C \u062A\u0641\u0635\u06CC\u0644\u060C \u0646\u06C1 \u067E\u0691\u06BE\u0627 \u0646\u0634\u0627\u0646\u060C \u06CC\u0627 \u06CC\u0627\u062F \u062F\u06C1\u0627\u0646\u06CC \u06A9\u06CC \u0627\u0637\u0644\u0627\u0639 \u0645\u0642\u0631\u0631 \u06A9\u0631\u0646\u0627\u06D4 BCW Phone \u06A9\u06D2 More options \u0627\u0628 \u062D\u0635\u06D2 \u06A9\u06D2 \u0645\u0637\u0627\u0628\u0642 \u06C1\u06CC\u06BA: \u0631\u0627\u0628\u0637\u06D2 \u062F\u0631\u0622\u0645\u062F/\u0628\u0631\u0622\u0645\u062F \u0635\u0631\u0641 Contacts \u0645\u06CC\u06BA\u060C \u067E\u06CC\u063A\u0627\u0645\u0627\u062A \u06A9\u06CC \u0686\u06CC\u0632\u06CC\u06BA \u0635\u0631\u0641 Messages \u0645\u06CC\u06BA\u060C \u06A9\u0627\u0644 \u0631\u06CC\u06A9\u0627\u0631\u0688 \u0627\u0648\u0631 \u06A9\u0627\u0644 \u062A\u0631\u062A\u06CC\u0628\u0627\u062A Recents \u0645\u06CC\u06BA\u060C \u0627\u0648\u0631 \u0688\u0627\u0626\u0644\u0646\u06AF \u06A9\u06CC \u0686\u06CC\u0632\u06CC\u06BA Keypad \u0645\u06CC\u06BA\u06D4 \u063A\u06CC\u0631 \u0645\u062D\u0641\u0648\u0638 \u0646\u0645\u0628\u0631 \u06A9\u06CC \u06A9\u0627\u0644 \u06C1\u0633\u0679\u0631\u06CC \u0645\u06CC\u06BA Add contact \u0627\u0633\u06CC \u0642\u0637\u0627\u0631 \u0645\u06CC\u06BA \u06C1\u06D2\u06D4", "testerText": "The app opens at once now, like WhatsApp: your saved screens and messages already on the phone show immediately, even without internet, and fresh things arrive quietly behind. Online counts show only when connected. Lists are compact everywhere, so one swipe is one item without wasted height, and Search sits at the right of its writing box. In BCW Phone, SIM messages have one Send button at the right of the writing box: with two SIMs it asks SIM 1 or SIM 2, with one SIM it sends directly. A SIM conversation looks like online chat, oldest at the top and newest near the writing box, opening at the first unread message. The voice message button no longer repeats its name when recording starts, a Keypad digit speaks only once, and each Keypad key has its own fixed BCW dial tone. Official messages from BCW can now arrive in Message Admin team. Holding a call in Recents or in a person's history lets you delete that one call only, or clear that person's history; total call records do not change. Holding a SIM conversation selects it: Select all and Delete are at the top together, several conversations can be deleted or marked read at once. Inside a SIM conversation, Delete sits on the same top line as Voice call, and holding one message gives Copy, Forward and Delete for that message only. SIM messages gained working facilities: hold a conversation to archive it, mute its notifications, block the number, report spam into Spam and blocked, or mark read or unread; hold one message to copy its code, link or number, open its link, share it, see its details, mark it unread, or set a reminder notification. BCW Phone More options is now section-specific: contact import and export only in Contacts, messaging items only in Messages, call records and call settings in Recents, and dialling items in Keypad. An unsaved number's call history has Add contact in the same action row.", "testerTextUr": "\u0627\u06CC\u067E \u0627\u0628 \u0641\u0648\u0631\u0627\u064B \u06A9\u06BE\u0644\u062A\u06CC \u06C1\u06D2\u060C \u0648\u0627\u0679\u0633 \u0627\u06CC\u067E \u06A9\u06CC \u0637\u0631\u062D: \u0641\u0648\u0646 \u0645\u06CC\u06BA \u067E\u06C1\u0644\u06D2 \u0633\u06D2 \u0645\u0648\u062C\u0648\u062F \u0633\u06A9\u0631\u06CC\u0646\u06CC\u06BA \u0627\u0648\u0631 \u067E\u06CC\u063A\u0627\u0645\u0627\u062A \u0641\u0648\u0631\u0627\u064B \u062F\u06A9\u06BE\u062A\u06D2 \u06C1\u06CC\u06BA\u060C \u0627\u0646\u0679\u0631\u0646\u06CC\u0679 \u0646\u06C1 \u06C1\u0648 \u062A\u0628 \u0628\u06BE\u06CC\u060C \u0627\u0648\u0631 \u0646\u0626\u06CC \u0686\u06CC\u0632\u06CC\u06BA \u067E\u06CC\u0686\u06BE\u06D2 \u062E\u0627\u0645\u0648\u0634\u06CC \u0633\u06D2 \u0622 \u062C\u0627\u062A\u06CC \u06C1\u06CC\u06BA\u06D4 \u0622\u0646 \u0644\u0627\u0626\u0646 \u062A\u0639\u062F\u0627\u062F \u0635\u0631\u0641 \u06A9\u0646\u06CC\u06A9\u0679 \u06C1\u0648\u0646\u06D2 \u067E\u0631 \u062F\u06A9\u06BE\u062A\u06CC \u06C1\u06D2\u06D4 \u0641\u06C1\u0631\u0633\u062A\u06CC\u06BA \u06C1\u0631 \u062C\u06AF\u06C1 \u0645\u062E\u062A\u0635\u0631 \u06C1\u06CC\u06BA\u060C \u0627\u06CC\u06A9 \u0633\u0648\u0627\u0626\u067E \u0627\u06CC\u06A9 \u0622\u0626\u0679\u0645 \u06C1\u06D2 \u0627\u0648\u0631 \u0627\u0636\u0627\u0641\u06CC \u0627\u0648\u0646\u0686\u0627\u0626\u06CC \u0646\u06C1\u06CC\u06BA\u060C \u0627\u0648\u0631 Search \u0627\u067E\u0646\u06D2 \u0644\u06A9\u06BE\u0646\u06D2 \u06A9\u06D2 \u062E\u0627\u0646\u06D2 \u06A9\u06D2 \u062F\u0627\u0626\u06CC\u06BA \u0637\u0631\u0641 \u06C1\u06D2\u06D4 BCW Phone \u0645\u06CC\u06BA SIM \u067E\u06CC\u063A\u0627\u0645\u0627\u062A \u06A9\u0627 \u0627\u06CC\u06A9 Send \u0628\u0679\u0646 \u0644\u06A9\u06BE\u0646\u06D2 \u06A9\u06D2 \u062E\u0627\u0646\u06D2 \u06A9\u06D2 \u062F\u0627\u0626\u06CC\u06BA \u0637\u0631\u0641 \u06C1\u06D2: \u062F\u0648 SIM \u06C1\u0648\u06BA \u062A\u0648 SIM 1 \u06CC\u0627 SIM 2 \u067E\u0648\u0686\u06BE\u06D2 \u06AF\u0627\u060C \u0627\u06CC\u06A9 SIM \u06C1\u0648 \u062A\u0648 \u0633\u06CC\u062F\u06BE\u0627 \u0628\u06BE\u06CC\u062C\u06D2 \u06AF\u0627\u06D4 SIM \u06AF\u0641\u062A\u06AF\u0648 \u0622\u0646 \u0644\u0627\u0626\u0646 \u0686\u06CC\u0679 \u062C\u06CC\u0633\u06CC \u06C1\u06D2\u060C \u067E\u0631\u0627\u0646\u0627 \u067E\u06CC\u063A\u0627\u0645 \u0627\u0648\u067E\u0631 \u0627\u0648\u0631 \u0646\u06CC\u0627 \u0644\u06A9\u06BE\u0646\u06D2 \u06A9\u06D2 \u062E\u0627\u0646\u06D2 \u06A9\u06D2 \u0642\u0631\u06CC\u0628\u060C \u0627\u0648\u0631 \u067E\u06C1\u0644\u06D2 \u0646\u06C1 \u067E\u0691\u06BE\u06D2 \u067E\u06CC\u063A\u0627\u0645 \u067E\u0631 \u06A9\u06BE\u0644\u062A\u06CC \u06C1\u06D2\u06D4 \u0648\u0627\u0626\u0633 \u067E\u06CC\u063A\u0627\u0645 \u0628\u0679\u0646 \u0631\u06CC\u06A9\u0627\u0631\u0688\u0646\u06AF \u0634\u0631\u0648\u0639 \u06C1\u0648\u0646\u06D2 \u067E\u0631 \u0627\u067E\u0646\u0627 \u0646\u0627\u0645 \u062F\u0648\u0628\u0627\u0631\u06C1 \u0646\u06C1\u06CC\u06BA \u0628\u0648\u0644\u062A\u0627\u060C Keypad \u06A9\u0627 \u06C1\u0646\u062F\u0633\u06C1 \u0635\u0631\u0641 \u0627\u06CC\u06A9 \u0628\u0627\u0631 \u0628\u0648\u0644\u062A\u0627 \u06C1\u06D2\u060C \u0627\u0648\u0631 \u06C1\u0631 Keypad \u0628\u0679\u0646 \u06A9\u06CC \u0627\u067E\u0646\u06CC \u0645\u0642\u0631\u0631\u06C1 BCW \u0688\u0627\u0626\u0644 \u0622\u0648\u0627\u0632 \u06C1\u06D2\u06D4 BCW \u06A9\u06D2 \u0633\u0631\u06A9\u0627\u0631\u06CC \u067E\u06CC\u063A\u0627\u0645\u0627\u062A \u0627\u0628 Message Admin team \u0645\u06CC\u06BA \u0622 \u0633\u06A9\u062A\u06D2 \u06C1\u06CC\u06BA\u06D4 Recents \u06CC\u0627 \u06A9\u0633\u06CC \u0634\u062E\u0635 \u06A9\u06CC \u06C1\u0633\u0679\u0631\u06CC \u0645\u06CC\u06BA \u06A9\u0627\u0644 \u06A9\u0648 \u062F\u0628\u0627 \u06A9\u0631 \u0631\u06A9\u06BE\u0646\u06D2 \u0633\u06D2 \u0635\u0631\u0641 \u0648\u06C1\u06CC \u0627\u06CC\u06A9 \u06A9\u0627\u0644 \u062D\u0630\u0641 \u06C1\u0648\u062A\u06CC \u06C1\u06D2 \u06CC\u0627 \u0627\u0633 \u0634\u062E\u0635 \u06A9\u06CC \u06C1\u0633\u0679\u0631\u06CC \u0635\u0627\u0641 \u06C1\u0648\u062A\u06CC \u06C1\u06D2\u061B \u06A9\u0644 \u06A9\u0627\u0644 \u0631\u06CC\u06A9\u0627\u0631\u0688 \u0646\u06C1\u06CC\u06BA \u0628\u062F\u0644\u062A\u0627\u06D4 SIM \u06AF\u0641\u062A\u06AF\u0648 \u06A9\u0648 \u062F\u0628\u0627 \u06A9\u0631 \u0631\u06A9\u06BE\u0646\u06D2 \u0633\u06D2 \u0648\u06C1 \u0645\u0646\u062A\u062E\u0628 \u06C1\u0648 \u062C\u0627\u062A\u06CC \u06C1\u06D2: Select all \u0627\u0648\u0631 Delete \u0627\u0648\u067E\u0631 \u0627\u06A9\u0679\u06BE\u06D2 \u06C1\u06CC\u06BA\u060C \u06A9\u0626\u06CC \u06AF\u0641\u062A\u06AF\u0648\u0626\u06CC\u06BA \u0627\u06CC\u06A9 \u0633\u0627\u062A\u06BE \u062D\u0630\u0641 \u06CC\u0627 \u067E\u0691\u06BE\u06CC \u06C1\u0648\u0626\u06CC \u0646\u0634\u0627\u0646 \u0632\u062F \u06C1\u0648 \u0633\u06A9\u062A\u06CC \u06C1\u06CC\u06BA\u06D4 SIM \u06AF\u0641\u062A\u06AF\u0648 \u06A9\u06D2 \u0627\u0646\u062F\u0631 Delete \u0627\u0648\u067E\u0631 Voice call \u0648\u0627\u0644\u06CC \u06C1\u06CC \u0644\u0627\u0626\u0646 \u0645\u06CC\u06BA \u06C1\u06D2\u060C \u0627\u0648\u0631 \u0627\u06CC\u06A9 \u067E\u06CC\u063A\u0627\u0645 \u06A9\u0648 \u062F\u0628\u0627 \u06A9\u0631 \u0631\u06A9\u06BE\u0646\u06D2 \u0633\u06D2 \u0635\u0631\u0641 \u0627\u0633\u06CC \u067E\u06CC\u063A\u0627\u0645 \u06A9\u06D2 Copy\u060C Forward \u0627\u0648\u0631 Delete \u0645\u0644\u062A\u06D2 \u06C1\u06CC\u06BA\u06D4 SIM \u067E\u06CC\u063A\u0627\u0645\u0627\u062A \u0645\u06CC\u06BA \u06A9\u0627\u0645 \u06A9\u0631\u0646\u06D2 \u0648\u0627\u0644\u06CC \u0633\u06C1\u0648\u0644\u062A\u06CC\u06BA \u0628\u0691\u06BE \u06AF\u0626\u06CC\u06BA: \u06AF\u0641\u062A\u06AF\u0648 \u062F\u0628\u0627 \u06A9\u0631 \u0631\u06A9\u06BE\u0646\u06D2 \u0633\u06D2 \u0645\u062D\u0641\u0648\u0638 \u06A9\u0631\u0646\u0627\u060C \u0627\u0637\u0644\u0627\u0639 \u062E\u0627\u0645\u0648\u0634 \u06A9\u0631\u0646\u0627\u060C \u0646\u0645\u0628\u0631 \u0628\u0644\u0627\u06A9 \u06A9\u0631\u0646\u0627\u060C \u0627\u0633\u067E\u0627\u0645 \u0631\u067E\u0648\u0631\u0679 \u06A9\u0631 \u06A9\u06D2 Spam and blocked \u0645\u06CC\u06BA \u0628\u06BE\u06CC\u062C\u0646\u0627\u060C \u06CC\u0627 \u067E\u0691\u06BE\u0627/\u0646\u06C1 \u067E\u0691\u06BE\u0627 \u0646\u0634\u0627\u0646 \u0644\u06AF\u0627\u0646\u0627\u061B \u0627\u06CC\u06A9 \u067E\u06CC\u063A\u0627\u0645 \u062F\u0628\u0627 \u06A9\u0631 \u0631\u06A9\u06BE\u0646\u06D2 \u0633\u06D2 \u0627\u0633 \u06A9\u0627 \u06A9\u0648\u0688\u060C \u0644\u0646\u06A9 \u06CC\u0627 \u0646\u0645\u0628\u0631 \u06A9\u0627\u067E\u06CC\u060C \u0644\u0646\u06A9 \u06A9\u06BE\u0648\u0644\u0646\u0627\u060C \u0634\u06CC\u0626\u0631\u060C \u062A\u0641\u0635\u06CC\u0644\u060C \u0646\u06C1 \u067E\u0691\u06BE\u0627 \u0646\u0634\u0627\u0646\u060C \u06CC\u0627 \u06CC\u0627\u062F \u062F\u06C1\u0627\u0646\u06CC \u06A9\u06CC \u0627\u0637\u0644\u0627\u0639 \u0645\u0642\u0631\u0631 \u06A9\u0631\u0646\u0627\u06D4 BCW Phone \u06A9\u06D2 More options \u0627\u0628 \u062D\u0635\u06D2 \u06A9\u06D2 \u0645\u0637\u0627\u0628\u0642 \u06C1\u06CC\u06BA: \u0631\u0627\u0628\u0637\u06D2 \u062F\u0631\u0622\u0645\u062F/\u0628\u0631\u0622\u0645\u062F \u0635\u0631\u0641 Contacts \u0645\u06CC\u06BA\u060C \u067E\u06CC\u063A\u0627\u0645\u0627\u062A \u06A9\u06CC \u0686\u06CC\u0632\u06CC\u06BA \u0635\u0631\u0641 Messages \u0645\u06CC\u06BA\u060C \u06A9\u0627\u0644 \u0631\u06CC\u06A9\u0627\u0631\u0688 \u0627\u0648\u0631 \u06A9\u0627\u0644 \u062A\u0631\u062A\u06CC\u0628\u0627\u062A Recents \u0645\u06CC\u06BA\u060C \u0627\u0648\u0631 \u0688\u0627\u0626\u0644\u0646\u06AF \u06A9\u06CC \u0686\u06CC\u0632\u06CC\u06BA Keypad \u0645\u06CC\u06BA\u06D4 \u063A\u06CC\u0631 \u0645\u062D\u0641\u0648\u0638 \u0646\u0645\u0628\u0631 \u06A9\u06CC \u06A9\u0627\u0644 \u06C1\u0633\u0679\u0631\u06CC \u0645\u06CC\u06BA Add contact \u0627\u0633\u06CC \u0642\u0637\u0627\u0631 \u0645\u06CC\u06BA \u06C1\u06D2\u06D4" }]
+      },
       {
         version: "2.10.8",
         versionCode: 69,
@@ -3741,8 +3763,8 @@ var init_changelog = __esm({
       }
     ];
     INSTALLED_SEQ = {
-      public: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33, 37: 34, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56, 60: 57, 61: 58, 62: 59, 63: 60, 64: 61, 65: 62, 66: 63, 67: 65, 68: 67, 69: 69 },
-      admin: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 23: 20, 24: 23, 25: 25, 26: 26, 27: 27, 28: 28, 29: 29, 30: 30, 31: 31, 32: 32, 33: 33, 34: 34, 38: 35, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56, 60: 57, 61: 58, 62: 59, 63: 60, 64: 61, 65: 62, 66: 64, 67: 66, 68: 68, 69: 70 }
+      public: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33, 37: 34, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56, 60: 57, 61: 58, 62: 59, 63: 60, 64: 61, 65: 62, 66: 63, 67: 65, 68: 67, 69: 69, 70: 71 },
+      admin: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 23: 20, 24: 23, 25: 25, 26: 26, 27: 27, 28: 28, 29: 29, 30: 30, 31: 31, 32: 32, 33: 33, 34: 34, 38: 35, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56, 60: 57, 61: 58, 62: 59, 63: 60, 64: 61, 65: 62, 66: 64, 67: 66, 68: 68, 69: 70, 70: 72 }
     };
     FEATURE_NOTE_NAMES = {
       "tool:document-reader": ["Document Reader", "Document Reader"],
@@ -6978,6 +7000,9 @@ __export(chat_exports, {
   VOICE_RETENTION_DAYS: () => VOICE_RETENTION_DAYS,
   adminChatAttachDownload: () => adminChatAttachDownload,
   adminChatAttachReply: () => adminChatAttachReply,
+  adminChatBroadcast: () => adminChatBroadcast,
+  adminChatBroadcastAttach: () => adminChatBroadcastAttach,
+  adminChatBroadcastVoice: () => adminChatBroadcastVoice,
   adminChatDeleteThreadMessage: () => adminChatDeleteThreadMessage,
   adminChatFeed: () => adminChatFeed,
   adminChatReply: () => adminChatReply,
@@ -7227,7 +7252,11 @@ async function ensureChatTables(env) {
     reply_to_name: "TEXT NOT NULL DEFAULT ''",
     reply_to_body: "TEXT NOT NULL DEFAULT ''",
     report_resolved_at: "TEXT",
-    report_resolved_by: "TEXT"
+    report_resolved_by: "TEXT",
+    // Broadcast from Admin team feed (owner order 2026-12-24):
+    // one copy in every approved member's private thread,
+    // shared broadcast_id so the feed shows it once.
+    broadcast_id: "TEXT NOT NULL DEFAULT ''"
   })) {
     if (threadCols.length && !threadCols.some((c) => c.name === name)) {
       try {
@@ -8410,8 +8439,11 @@ function threadOut(row) {
     senderType: row.sender_type,
     // Owner rule 2026-12-18: the owner's own replies show "Owner";
     // every other admin reply shows only "Admin team" (never a name).
-    senderLabel: row.sender_type === "admin" ? row.sender_admin_role === "owner" ? "Owner" : "Admin team" : row.sender_name || "",
-    senderName: row.sender_type === "admin" ? row.sender_admin_role === "owner" ? "Owner" : "Admin team" : row.sender_name || "",
+    // Broadcast label (owner order 2026-12-24): members see
+    // "Official message from BCW", never a personal name.
+    // A per-member reply shows only Owner or Admin team.
+    senderLabel: row.sender_type === "admin" ? row.broadcast_id ? "Official message from BCW" : row.sender_admin_role === "owner" ? "Owner" : "Admin team" : row.sender_name || "",
+    senderName: row.sender_type === "admin" ? row.broadcast_id ? "Official message from BCW" : row.sender_admin_role === "owner" ? "Owner" : "Admin team" : row.sender_name || "",
     body: row.body,
     createdAt: row.created_at,
     type: hasAudio ? "voice" : "text",
@@ -8424,6 +8456,7 @@ function threadOut(row) {
     // The readable report text is in body; these fields carry the
     // quoted original separately for any client that wants it.
     kind: row.kind || "",
+    broadcast: Boolean(row.broadcast_id),
     isReport: row.kind === "report",
     reportMessageId: row.report_message_id || "",
     reportAuthorId: row.report_author_id || "",
@@ -8820,7 +8853,7 @@ async function chatSummary(request, env) {
   });
 }
 async function requireChatAdmin(request, env, mode = "moderation") {
-  const admin = mode === "reply" ? await requirePermission(request, env, "chatReply") : mode === "read" ? await requirePermission(
+  const admin = mode === "broadcast" ? await requirePermission(request, env, "chatBroadcast") : mode === "reply" ? await requirePermission(request, env, "chatReply") : mode === "read" ? await requirePermission(
     request,
     env,
     "chatReply",
@@ -9054,6 +9087,163 @@ async function adminChatReply(request, env, userId, ctx) {
     messageId: id
   }));
   return ok({ message: threadOut(row) }, 201);
+}
+async function adminChatBroadcast(request, env, ctx) {
+  const admin = await requireChatAdmin(request, env, "broadcast");
+  const body = await readBody(request, 8192);
+  await rateLimit(env, `chat-admin-broadcast:${admin.id}`, 10, 3600);
+  const text = cleanBody(body);
+  const users = await all(
+    env,
+    "SELECT id FROM users WHERE status = 'approved'"
+  );
+  const broadcastId = crypto.randomUUID();
+  const now = nowIso();
+  const sent = [];
+  for (const u of users) {
+    const id = crypto.randomUUID();
+    await run(
+      env,
+      `INSERT INTO admin_thread_messages
+         (id, user_id, sender_type, sender_admin_id, sender_name,
+          body, created_at, read_by_admin_at, broadcast_id)
+       VALUES (?, ?, 'admin', ?, 'Admin team', ?, ?, ?, ?)`,
+      id,
+      u.id,
+      admin.id,
+      text,
+      now,
+      now,
+      broadcastId
+    );
+    sent.push({ userId: u.id, messageId: id });
+  }
+  const logPromise = logSecurityEvent(
+    env,
+    "chat_admin_broadcast",
+    `to ${sent.length} approved users by ${admin.email}: ` + text.slice(0, 200),
+    "",
+    null
+  );
+  if (ctx?.waitUntil) ctx.waitUntil(logPromise);
+  else await logPromise;
+  await schedulePush(ctx, Promise.all(sent.map((r) => notifyAdminReplyToUser(env, {
+    userId: r.userId,
+    adminRole: admin.role,
+    text,
+    official: true,
+    messageId: r.messageId
+  }).catch(() => {
+  }))));
+  return ok({ sent: true, recipients: sent.length }, 201);
+}
+async function adminChatBroadcastVoice(request, env, ctx) {
+  const admin = await requireChatAdmin(request, env, "broadcast");
+  await rateLimit(env, `chat-admin-broadcast:${admin.id}`, 10, 3600);
+  const voice = await readVoiceUpload(request, true);
+  const users = await all(
+    env,
+    "SELECT id FROM users WHERE status = 'approved'"
+  );
+  const broadcastId = crypto.randomUUID();
+  const now = nowIso();
+  const stored = await storeVoiceAudio(env, broadcastId, voice);
+  const sent = [];
+  for (const u of users) {
+    const id = crypto.randomUUID();
+    await run(
+      env,
+      `INSERT INTO admin_thread_messages
+         (id, user_id, sender_type, sender_admin_id, sender_name,
+          body, created_at, read_by_admin_at, broadcast_id,
+          audio_base64, audio_key, audio_mime,
+          audio_duration_ms, audio_size_bytes)
+       VALUES (?, ?, 'admin', ?, 'Admin team', ?, ?, ?, ?,
+               ?, ?, ?, ?, ?)`,
+      id,
+      u.id,
+      admin.id,
+      voice.caption,
+      now,
+      now,
+      broadcastId,
+      stored.base64,
+      stored.key,
+      voice.mime,
+      voice.durationMs,
+      voice.sizeBytes
+    );
+    sent.push({ userId: u.id, messageId: id });
+  }
+  await schedulePush(ctx, Promise.all(sent.map((r) => notifyAdminReplyToUser(env, {
+    userId: r.userId,
+    adminRole: admin.role,
+    voice: true,
+    official: true,
+    messageId: r.messageId
+  }).catch(() => {
+  }))));
+  return ok({ sent: true, recipients: sent.length }, 201);
+}
+async function adminChatBroadcastAttach(request, env, ctx) {
+  const admin = await requireChatAdmin(request, env, "broadcast");
+  await assertAttachmentsAllowed(
+    env,
+    admin.linked_user_id || null,
+    true,
+    "chat-files-adminteam",
+    admin.role || ""
+  );
+  await rateLimit(env, `chat-admin-broadcast:${admin.id}`, 10, 3600);
+  const broadcastId = crypto.randomUUID();
+  const { caption, cols } = await readAttachCols(
+    request,
+    env,
+    broadcastId,
+    true,
+    null
+  );
+  const users = await all(
+    env,
+    "SELECT id FROM users WHERE status = 'approved'"
+  );
+  const now = nowIso();
+  const sent = [];
+  for (const u of users) {
+    const id = crypto.randomUUID();
+    await run(
+      env,
+      `INSERT INTO admin_thread_messages
+         (id, user_id, sender_type, sender_admin_id, sender_name,
+          body, created_at, read_by_admin_at, broadcast_id,
+          ${ATTACH_INSERT_COLS})
+       VALUES (?, ?, 'admin', ?, 'Admin team', ?, ?, ?, ?,
+               ?, ?, ?, ?, ?, ?, ?, ?)`,
+      id,
+      u.id,
+      admin.id,
+      caption,
+      now,
+      now,
+      broadcastId,
+      ...attachInsertValues(cols)
+    );
+    sent.push({ userId: u.id, messageId: id });
+  }
+  const summary = attachmentSummary(cols);
+  await schedulePush(ctx, Promise.all(sent.map((r) => notifyAdminReplyToUser(env, {
+    userId: r.userId,
+    adminRole: admin.role,
+    official: true,
+    text: summary || "Attachment",
+    messageId: r.messageId
+  }).catch(() => {
+  }))));
+  return ok({
+    sent: true,
+    recipients: sent.length,
+    message: { body: caption }
+  }, 201);
 }
 async function adminPublicChatList(request, env, url) {
   const admin = await requireChatAdmin(request, env, "read");
@@ -9509,7 +9699,16 @@ async function adminChatDeleteThreadMessage(request, env, userId, messageId) {
   if (!row) {
     throw new ApiError(404, "message_not_found", "Message not found.");
   }
-  await deleteVoiceObjects(env, [row.audio_key]);
+  const shared = row.audio_key ? await first(
+    env,
+    `SELECT COUNT(*) AS n FROM admin_thread_messages
+      WHERE audio_key = ? AND id != ?`,
+    row.audio_key,
+    messageId
+  ) : null;
+  if (!shared || Number(shared.n) === 0) {
+    await deleteVoiceObjects(env, [row.audio_key]);
+  }
   await run(
     env,
     "DELETE FROM admin_thread_messages WHERE id = ?",
@@ -9548,7 +9747,18 @@ async function adminClearThread(request, env, userId) {
      WHERE user_id = ? AND audio_key IS NOT NULL AND audio_key != ''`,
     userId
   );
-  await deleteVoiceObjects(env, keyRows.map((r) => r.audio_key));
+  for (const r of keyRows) {
+    const shared = await first(
+      env,
+      `SELECT COUNT(*) AS n FROM admin_thread_messages
+        WHERE audio_key = ? AND user_id != ?`,
+      r.audio_key,
+      userId
+    );
+    if (!shared || Number(shared.n) === 0) {
+      await deleteVoiceObjects(env, [r.audio_key]);
+    }
+  }
   await run(
     env,
     "DELETE FROM admin_thread_messages WHERE user_id = ?",
@@ -9606,18 +9816,21 @@ async function adminChatFeed(request, env, url) {
       u.presence_state AS member_presence_state,
       u.last_country AS member_country, u.whatsapp AS member_whatsapp
     FROM admin_thread_messages m
-    JOIN users u ON u.id = m.user_id`;
+    JOIN users u ON u.id = m.user_id
+    WHERE (COALESCE(m.broadcast_id,'') = ''
+      OR m.seq = (SELECT MIN(seq) FROM admin_thread_messages
+                   WHERE broadcast_id = m.broadcast_id))`;
   let rows;
   if (Number.isFinite(after) && after > 0) {
     rows = await all(
       env,
-      `${select} WHERE m.seq > ? ORDER BY m.seq ASC LIMIT 100`,
+      `${select} AND m.seq > ? ORDER BY m.seq ASC LIMIT 100`,
       after
     );
   } else if (Number.isFinite(before) && before > 0) {
     rows = await all(
       env,
-      `${select} WHERE m.seq < ? ORDER BY m.seq DESC LIMIT ?`,
+      `${select} AND m.seq < ? ORDER BY m.seq DESC LIMIT ?`,
       before,
       PAGE
     );
@@ -10427,7 +10640,7 @@ var init_chat = __esm({
     AND u.email_verified_at IS NOT NULL
   WHERE m.deleted_at IS NULL`;
     ATTACH_INSERT_COLS = "attach_kind, attach_name, attach_mime, attach_size, attach_key, attach_base64, contact_name, contact_phone";
-    THREAD_COLS = "seq, id, user_id, sender_type, sender_admin_id, sender_name, body, created_at, read_by_admin_at, read_by_user_at, (SELECT role FROM admins WHERE id = sender_admin_id) AS sender_admin_role, audio_mime, audio_duration_ms, audio_size_bytes, kind, report_status, report_message_id, report_author_id, report_author_name, reply_to_id, reply_to_name, reply_to_body, report_body, report_message_at, attach_kind, attach_name, attach_mime, attach_size, attach_key, contact_name, contact_phone, (attach_base64 IS NOT NULL AND attach_base64 != '') AS attach_has_bytes, ((audio_base64 IS NOT NULL AND audio_base64 != '') OR (audio_key IS NOT NULL AND audio_key != '')) AS has_audio";
+    THREAD_COLS = "seq, id, user_id, sender_type, sender_admin_id, sender_name, body, created_at, read_by_admin_at, read_by_user_at, (SELECT role FROM admins WHERE id = sender_admin_id) AS sender_admin_role, audio_mime, audio_duration_ms, audio_size_bytes, kind, report_status, report_message_id, report_author_id, report_author_name, reply_to_id, reply_to_name, reply_to_body, broadcast_id, report_body, report_message_at, attach_kind, attach_name, attach_mime, attach_size, attach_key, contact_name, contact_phone, (attach_base64 IS NOT NULL AND attach_base64 != '') AS attach_has_bytes, ((audio_base64 IS NOT NULL AND audio_base64 != '') OR (audio_key IS NOT NULL AND audio_key != '')) AS has_audio";
     voiceCleanupAt = /* @__PURE__ */ new Map();
   }
 });
@@ -20792,7 +21005,7 @@ function effectivePermissions(admin) {
       }
     };
     derive("profileApprovals", ["approveUsers"]);
-    derive("chatReply", ["chatModeration"]);
+    if (!("chatReply" in stored)) out2.chatReply = true;
     derive(
       "reportsModeration",
       ["chatModeration", "voiceRoomModeration"]
@@ -20880,7 +21093,8 @@ function sanitizePermissions(input, actor, current) {
       "submitDevelopment",
       "memberSurvey",
       "chatDeleteAll",
-      "pollDelete"
+      "pollDelete",
+      "chatBroadcast"
     ]) {
       out2[k] = current ? Boolean(effectivePermissions(current)[k]) : false;
     }
@@ -22171,12 +22385,27 @@ function buildMemberCategories(users, admin = null, nowMs = Date.now()) {
       row.count += 1;
       byValue.set(value, row);
     }
+    const versionParts = (v) => String(v).split(".").map((n) => Number.parseInt(n, 10) || 0);
+    const compareVersionDesc = (a, b) => {
+      const pa = versionParts(a.value);
+      const pb = versionParts(b.value);
+      for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+        const diff = (pb[i] || 0) - (pa[i] || 0);
+        if (diff) return diff;
+      }
+      return 0;
+    };
     const options = [...byValue.values()].sort((a, b) => {
-      if (group.key === "joined" && a.value !== "unknown" && b.value !== "unknown") {
+      const rank = (o) => o.value === "unknown" ? 1 : 0;
+      if (rank(a) !== rank(b)) return rank(a) - rank(b);
+      if (a.value === "unknown") return 0;
+      if (group.key === "joined") {
         return b.value.localeCompare(a.value);
       }
-      const rank = (o) => o.value === "unknown" ? 1 : 0;
-      return rank(a) - rank(b) || b.count - a.count || a.label.localeCompare(b.label);
+      if (group.key === "appVersion" || group.key === "androidVersion") {
+        return compareVersionDesc(a, b) || b.count - a.count || a.label.localeCompare(b.label);
+      }
+      return b.count - a.count || a.label.localeCompare(b.label);
     });
     return { ...group, total: users.length, options };
   });
@@ -22204,6 +22433,10 @@ async function adminMemberCategories(request, env) {
   const users = await memberCategoryRows(env);
   return ok({
     totalMembers: users.length,
+    registeredMembers: users.length,
+    approvedMembers: users.filter(
+      (u) => cleanCatText(u.status).toLowerCase() === "approved"
+    ).length,
     groups: buildMemberCategories(users, admin)
   });
 }
@@ -23413,15 +23646,22 @@ var init_admin = __esm({
       // ordinary polls from BCW Admin. Default OFF, owner always,
       // only the Owner may give or take it. An official Owner poll
       // can never be deleted by a team admin, right or no right.
-      "pollDelete"
+      "pollDelete",
+      // Broadcast to all users from Admin team messages (owner
+      // order 2026-12-24): direct send in the combined feed goes
+      // to every approved user. Owner only at first; this right
+      // defaults OFF for every admin and only the Owner may give
+      // or take it. Without it the writing box is not shown.
+      "chatBroadcast"
     ];
     DEFAULT_PERMISSIONS = Object.freeze(
-      // Owner order 2026-12-21: a new team admin starts with NO rights.
-      // The Owner turns each right on deliberately in Admin team,
-      // Rights. Existing stored rows keep exactly what they stored;
-      // only a legacy row with nothing stored falls back to these
-      // defaults, which now means no rights until the Owner sets them.
-      Object.fromEntries(PERMISSION_KEYS.map((k) => [k, false]))
+      // Owner order 2026-12-21: a new team admin starts with NO
+      // rights, except Chat reply, which defaults ON for every
+      // admin (owner order 2026-12-24; the Owner can still turn
+      // it off per admin). Broadcast to all users defaults OFF.
+      Object.fromEntries(PERMISSION_KEYS.map(
+        (k) => [k, k === "chatReply"]
+      ))
     );
     HIDDEN_CONTACT = "Hidden (no permission)";
     adminsTableReady = false;
@@ -27451,6 +27691,9 @@ var routes = [
   ["POST", /^\/api\/admin\/chat\/threads\/([^/]+)\/clear$/, (req, env, url, m) => adminClearThread(req, env, decodeURIComponent(m[1]))],
   ["POST", /^\/api\/admin\/chat\/threads-clear-all$/, adminClearAllThreads],
   ["GET", /^\/api\/admin\/chat\/feed$/, adminChatFeed],
+  ["POST", /^\/api\/admin\/chat\/feed\/send$/, (req, env, url, m, ctx) => adminChatBroadcast(req, env, ctx)],
+  ["POST", /^\/api\/admin\/chat\/feed\/voice$/, (req, env, url, m, ctx) => adminChatBroadcastVoice(req, env, ctx)],
+  ["POST", /^\/api\/admin\/chat\/feed\/attach$/, (req, env, url, m, ctx) => adminChatBroadcastAttach(req, env, ctx)],
   ["POST", /^\/api\/admin\/chat\/public\/clear-for-users$/, adminClearPublicChatForUsers],
   ["POST", /^\/api\/admin\/chat\/threads-delete-all$/, adminDeleteAllThreads],
   ["POST", /^\/api\/admin\/chat\/public\/send$/, (req, env, url, m, ctx) => adminPublicChatSend(req, env, ctx)],

@@ -795,10 +795,11 @@ export async function notifyAdminThreadFromUser(env, { user, text, voice = false
   }, opts);
 }
 
-export async function notifyAdminReplyToUser(env, { userId, adminRole, text, voice = false, messageId }, opts = {}) {
+export async function notifyAdminReplyToUser(env, { userId, adminRole, text, voice = false, official = false, messageId }, opts = {}) {
   const rows = await userTokenRows(env, userId, "adminThread");
   // Owner rule: replies show "Owner" or "Admin team", never a name.
-  const name = adminRole === "owner" ? "Owner" : "Admin team";
+  const name = official ? "Official message from BCW"
+    : adminRole === "owner" ? "Owner" : "Admin team";
   return sendPushToTokens(env, rows, {
     kind: "admin_reply", group: "admin-team", target: "admin-thread",
     name, message: voice ? "Voice note" : shortMessage(text),

@@ -274,6 +274,10 @@ export async function ensureChatTables(env) {
     reply_to_body: "TEXT NOT NULL DEFAULT ''",
     report_resolved_at: "TEXT",
     report_resolved_by: "TEXT",
+    // Broadcast from Admin team feed (owner order 2026-12-24):
+    // one copy in every approved member's private thread,
+    // shared broadcast_id so the feed shows it once.
+    broadcast_id: "TEXT NOT NULL DEFAULT ''",
   })) {
     if (threadCols.length && !threadCols.some((c) => c.name === name)) {
       try {
@@ -1256,7 +1260,7 @@ const THREAD_COLS = "seq, id, user_id, sender_type, sender_admin_id, "
   + "AS sender_admin_role, "
   + "audio_mime, audio_duration_ms, audio_size_bytes, "
   + "kind, report_status, report_message_id, report_author_id, report_author_name, "
-  + "reply_to_id, reply_to_name, reply_to_body, "
+  + "reply_to_id, reply_to_name, reply_to_body, broadcast_id, "
   + "report_body, report_message_at, "
   + "attach_kind, attach_name, attach_mime, attach_size, "
   + "attach_key, contact_name, contact_phone, "
@@ -1271,11 +1275,18 @@ function threadOut(row) {
     id: row.id, seq: row.seq, senderType: row.sender_type,
     // Owner rule 2026-12-18: the owner's own replies show "Owner";
     // every other admin reply shows only "Admin team" (never a name).
+    // Broadcast label (owner order 2026-12-24): members see
+    // "Official message from BCW", never a personal name.
+    // A per-member reply shows only Owner or Admin team.
     senderLabel: row.sender_type === "admin"
-      ? (row.sender_admin_role === "owner" ? "Owner" : "Admin team")
+      ? (row.broadcast_id ? "Official message from BCW"
+        : row.sender_admin_role === "owner" ? "Owner"
+        : "Admin team")
       : (row.sender_name || ""),
     senderName: row.sender_type === "admin"
-      ? (row.sender_admin_role === "owner" ? "Owner" : "Admin team")
+      ? (row.broadcast_id ? "Official message from BCW"
+        : row.sender_admin_role === "owner" ? "Owner"
+        : "Admin team")
       : (row.sender_name || ""),
     body: row.body, createdAt: row.created_at,
     type: hasAudio ? "voice" : "text",
@@ -1288,6 +1299,7 @@ function threadOut(row) {
     // The readable report text is in body; these fields carry the
     // quoted original separately for any client that wants it.
     kind: row.kind || "",
+    broadcast: Boolean(row.broadcast_id),
     isReport: row.kind === "report",
     reportMessageId: row.report_message_id || "",
     reportAuthorId: row.report_author_id || "",
@@ -1629,7 +1641,9 @@ async function requireChatAdmin(request, env, mode = "moderation") {
   // Granular rights: chatReply reads threads and replies;
   // chatModeration deletes, clears, mutes and blocks. Legacy
   // chatModeration rows derive chatReply in admin.js.
-  const admin = mode === "reply"
+  const admin = mode === "broadcast"
+    ? await requirePermission(request, env, "chatBroadcast")
+    : mode === "reply"
     ? await requirePermission(request, env, "chatReply")
     : mode === "read"
       ? await requirePermission(request, env, "chatReply",
@@ -1813,6 +1827,121 @@ export async function adminChatReply(request, env, userId, ctx) {
     userId, adminRole: admin.role, text, messageId: id,
   }));
   return ok({ message: threadOut(row) }, 201);
+}
+
+
+/** Direct send from the Admin team feed (owner order
+ *  2026-12-24): the writing box at the bottom sends to ALL
+ *  approved users, one copy in each member's private Message
+ *  Admin team thread. Long-press Reply still goes only to
+ *  that member (adminChatReply). Server validates the
+ *  chatReply right; recipients are chosen here, never by
+ *  the client. */
+export async function adminChatBroadcast(request, env, ctx) {
+  const admin = await requireChatAdmin(request, env, "broadcast");
+  const body = await readBody(request, 8192);
+  await rateLimit(env, `chat-admin-broadcast:${admin.id}`, 10, 3600);
+  const text = cleanBody(body);
+  const users = await all(env,
+    "SELECT id FROM users WHERE status = 'approved'");
+  const broadcastId = crypto.randomUUID();
+  const now = nowIso();
+  const sent = [];
+  for (const u of users) {
+    const id = crypto.randomUUID();
+    await run(env,
+      `INSERT INTO admin_thread_messages
+         (id, user_id, sender_type, sender_admin_id, sender_name,
+          body, created_at, read_by_admin_at, broadcast_id)
+       VALUES (?, ?, 'admin', ?, 'Admin team', ?, ?, ?, ?)`,
+      id, u.id, admin.id, text, now, now, broadcastId);
+    sent.push({ userId: u.id, messageId: id });
+  }
+  const logPromise = logSecurityEvent(env, "chat_admin_broadcast",
+    `to ${sent.length} approved users by ${admin.email}: `
+    + text.slice(0, 200), "", null);
+  if (ctx?.waitUntil) ctx.waitUntil(logPromise); else await logPromise;
+  await schedulePush(ctx, Promise.all(sent.map((r) =>
+    notifyAdminReplyToUser(env, {
+      userId: r.userId, adminRole: admin.role, text,
+      official: true, messageId: r.messageId,
+    }).catch(() => {}))));
+  return ok({ sent: true, recipients: sent.length }, 201);
+}
+
+
+/** Broadcast voice note to all approved users (same writing
+ *  box environment as online chat; owner order 2026-12-24).
+ *  Audio stored once; every member row shares it. */
+export async function adminChatBroadcastVoice(request, env, ctx) {
+  const admin = await requireChatAdmin(request, env, "broadcast");
+  await rateLimit(env, `chat-admin-broadcast:${admin.id}`, 10, 3600);
+  const voice = await readVoiceUpload(request, true);
+  const users = await all(env,
+    "SELECT id FROM users WHERE status = 'approved'");
+  const broadcastId = crypto.randomUUID();
+  const now = nowIso();
+  const stored = await storeVoiceAudio(env, broadcastId, voice);
+  const sent = [];
+  for (const u of users) {
+    const id = crypto.randomUUID();
+    await run(env,
+      `INSERT INTO admin_thread_messages
+         (id, user_id, sender_type, sender_admin_id, sender_name,
+          body, created_at, read_by_admin_at, broadcast_id,
+          audio_base64, audio_key, audio_mime,
+          audio_duration_ms, audio_size_bytes)
+       VALUES (?, ?, 'admin', ?, 'Admin team', ?, ?, ?, ?,
+               ?, ?, ?, ?, ?)`,
+      id, u.id, admin.id, voice.caption, now, now, broadcastId,
+      stored.base64, stored.key, voice.mime, voice.durationMs,
+      voice.sizeBytes);
+    sent.push({ userId: u.id, messageId: id });
+  }
+  await schedulePush(ctx, Promise.all(sent.map((r) =>
+    notifyAdminReplyToUser(env, {
+      userId: r.userId, adminRole: admin.role, voice: true,
+      official: true,
+      messageId: r.messageId,
+    }).catch(() => {}))));
+  return ok({ sent: true, recipients: sent.length }, 201);
+}
+
+/** Broadcast attachment to all approved users. File stored
+ *  once; every member row shares it. */
+export async function adminChatBroadcastAttach(request, env, ctx) {
+  const admin = await requireChatAdmin(request, env, "broadcast");
+  await assertAttachmentsAllowed(env, admin.linked_user_id || null,
+    true, "chat-files-adminteam", admin.role || "");
+  await rateLimit(env, `chat-admin-broadcast:${admin.id}`, 10, 3600);
+  const broadcastId = crypto.randomUUID();
+  const { caption, cols } = await readAttachCols(request, env,
+    broadcastId, true, null);
+  const users = await all(env,
+    "SELECT id FROM users WHERE status = 'approved'");
+  const now = nowIso();
+  const sent = [];
+  for (const u of users) {
+    const id = crypto.randomUUID();
+    await run(env,
+      `INSERT INTO admin_thread_messages
+         (id, user_id, sender_type, sender_admin_id, sender_name,
+          body, created_at, read_by_admin_at, broadcast_id,
+          ${ATTACH_INSERT_COLS})
+       VALUES (?, ?, 'admin', ?, 'Admin team', ?, ?, ?, ?,
+               ?, ?, ?, ?, ?, ?, ?, ?)`,
+      id, u.id, admin.id, caption, now, now, broadcastId,
+      ...attachInsertValues(cols));
+    sent.push({ userId: u.id, messageId: id });
+  }
+  const summary = attachmentSummary(cols);
+  await schedulePush(ctx, Promise.all(sent.map((r) =>
+    notifyAdminReplyToUser(env, {
+      userId: r.userId, adminRole: admin.role, official: true,
+      text: summary || "Attachment", messageId: r.messageId,
+    }).catch(() => {}))));
+  return ok({ sent: true, recipients: sent.length,
+    message: { body: caption } }, 201);
 }
 
 /** Admin view of public chat (same messages, plus author mute state). */
@@ -2189,7 +2318,13 @@ export async function adminChatDeleteThreadMessage(request, env,
   if (!row) {
     throw new ApiError(404, "message_not_found", "Message not found.");
   }
-  await deleteVoiceObjects(env, [row.audio_key]);
+  const shared = row.audio_key ? await first(env,
+    `SELECT COUNT(*) AS n FROM admin_thread_messages
+      WHERE audio_key = ? AND id != ?`, row.audio_key, messageId)
+    : null;
+  if (!shared || Number(shared.n) === 0) {
+    await deleteVoiceObjects(env, [row.audio_key]);
+  }
   await run(env, "DELETE FROM admin_thread_messages WHERE id = ?",
     messageId);
   const member = await getUserById(env, userId).catch(() => null);
@@ -2222,7 +2357,15 @@ export async function adminClearThread(request, env, userId) {
     `SELECT audio_key FROM admin_thread_messages
      WHERE user_id = ? AND audio_key IS NOT NULL AND audio_key != ''`,
     userId);
-  await deleteVoiceObjects(env, keyRows.map((r) => r.audio_key));
+  for (const r of keyRows) {
+    const shared = await first(env,
+      `SELECT COUNT(*) AS n FROM admin_thread_messages
+        WHERE audio_key = ? AND user_id != ?`,
+      r.audio_key, userId);
+    if (!shared || Number(shared.n) === 0) {
+      await deleteVoiceObjects(env, [r.audio_key]);
+    }
+  }
   await run(env,
     "DELETE FROM admin_thread_messages WHERE user_id = ?", userId);
   const deleted = Number(count?.n) || 0;
@@ -2263,8 +2406,9 @@ async function deleteAllThreadMessages(env) {
  * member's messages to the Admin team in one ordered feed,
  * like Public Chat. Member side is unchanged: each member
  * still has only their own private thread. There is no
- * broadcast reply; replies go through the per-member thread
- * endpoints, so a reply can only reach that member.
+ * Direct send from the feed writing box broadcasts to all
+ * approved users (adminChatBroadcast); long-press Reply goes
+ * through the per-member thread endpoint, only to that member.
  */
 export async function adminChatFeed(request, env, url) {
   await requireChatAdmin(request, env, "read");
@@ -2279,15 +2423,18 @@ export async function adminChatFeed(request, env, url) {
       u.presence_state AS member_presence_state,
       u.last_country AS member_country, u.whatsapp AS member_whatsapp
     FROM admin_thread_messages m
-    JOIN users u ON u.id = m.user_id`;
+    JOIN users u ON u.id = m.user_id
+    WHERE (COALESCE(m.broadcast_id,'') = ''
+      OR m.seq = (SELECT MIN(seq) FROM admin_thread_messages
+                   WHERE broadcast_id = m.broadcast_id))`;
   let rows;
   if (Number.isFinite(after) && after > 0) {
     rows = await all(env,
-      `${select} WHERE m.seq > ? ORDER BY m.seq ASC LIMIT 100`,
+      `${select} AND m.seq > ? ORDER BY m.seq ASC LIMIT 100`,
       after);
   } else if (Number.isFinite(before) && before > 0) {
     rows = await all(env,
-      `${select} WHERE m.seq < ? ORDER BY m.seq DESC LIMIT ?`,
+      `${select} AND m.seq < ? ORDER BY m.seq DESC LIMIT ?`,
       before, PAGE);
     rows.reverse();
   } else {

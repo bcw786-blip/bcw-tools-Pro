@@ -64,7 +64,9 @@ public final class AdminScreens {
         {"chatModeration",
             "Chat moderation: delete and clear chat messages, mute users, block admin team messages", "0"},
         {"chatReply",
-            "Chat reply: read Message Admin team threads and reply by text or voice", "0"},
+            "Chat reply: read Message Admin team threads and reply by text or voice (on by default for every Admin)", "1"},
+        {"chatBroadcast",
+            "Send to all users: writing box in Admin team messages sends text, voice and files to every approved user (off by default; only Owner can give or take this right)", "0"},
         {"pollDelete",
             "Delete polls: delete ordinary polls from BCW Admin. The official Owner poll can never be deleted by an Admin (only Owner can give or take this right)", "0"},
         {"chatDeleteAll",
@@ -2821,8 +2823,14 @@ public final class AdminScreens {
                     public void onOk(JSONObject data) {
                         if (!act.isCurrent(screen)) return;
                         box.removeAllViews();
-                        addLine(act, box, "Total members, "
-                            + data.optInt("totalMembers", 0));
+                        // Total once only (owner 2026-12-24):
+                        // registered and approved here, never
+                        // repeated with every category below.
+                        addLine(act, box, "Registered members, "
+                            + data.optInt("registeredMembers",
+                                data.optInt("totalMembers", 0))
+                            + ". Approved members, "
+                            + data.optInt("approvedMembers", 0));
                         JSONArray groups = ApiClient.arr(data, "groups");
                         for (int i = 0; i < groups.length(); i++) {
                             final JSONObject group =
@@ -2834,8 +2842,7 @@ public final class AdminScreens {
                                 ApiClient.s(group, "selectLabel"),
                                 "Select " + ApiClient.s(group, "label"));
                             addButton(act, box, select + ", "
-                                + options.length() + " choices, "
-                                + group.optInt("total", 0) + " members",
+                                + options.length() + " choices",
                                 new Ui.Action() {
                                 public void run() {
                                     act.navShow(new Ui.Factory() {
@@ -4041,17 +4048,17 @@ public final class AdminScreens {
         screen.setHeaderRight(moreBtn);
         // ONE combined feed (owner order 2026-12-22): all
         // members' messages to the Admin team in order, like
-        // Public Chat. NO writing box and NO reply button here,
-        // so a reply can never accidentally go to everyone.
-        // Long press a member's message, choose Reply, and the
-        // reply screen sends only to that member's private
+        // Public Chat. Writing box restored (owner order
+        // 2026-12-24): direct send from the box goes to ALL
+        // approved users; long press a member's message and
+        // choose Reply to answer only that member's private
         // thread, with the quoted message shown.
         screen.hint("All members' messages to the Admin team in "
-            + "one list, newest at the bottom. There is no "
-            + "writing box here. Long press a member's message "
-            + "and choose Reply to answer only that member. "
-            + "More options at the top right holds Clear chats "
-            + "and Delete chats.");
+            + "one list, newest at the bottom. The writing box "
+            + "at the bottom sends to all users. Long press a "
+            + "member's message and choose Reply to answer "
+            + "only that member. More options at the top "
+            + "right holds Clear chats and Delete chats.");
         final Button[] olderBtn = new Button[1];
         olderBtn[0] = screen.button("Load older messages",
             new Ui.Action() {
@@ -4143,6 +4150,171 @@ public final class AdminScreens {
                     PushClient.chatPollIntervalMs(act, 10000));
             }
         };
+        // Writing box only with the Send to all users right
+        // (Owner always; default Off for admins, owner order
+        // 2026-12-24). Same environment as online chat:
+        // Attach at the left, box in the middle, Voice/Send
+        // at the right, fixed at the bottom. Direct send
+        // goes to all approved users; long-press Reply goes
+        // only to that member. Server validates the right.
+        if (ApiClient.can(act, "chatBroadcast")) {
+            final EditText compose = Ui.makeField(act,
+                "Message to all users", Ui.INPUT_MULTILINE);
+            compose.setHint("Write message to all users, or "
+                + "Add caption then Attach");
+            compose.setMinLines(1);
+            compose.setMaxLines(4);
+            final VoiceNote[] voiceHolder = new VoiceNote[1];
+            final Button[] sendBtn = new Button[1];
+            final Runnable[] refreshBtn = new Runnable[1];
+            refreshBtn[0] = new Runnable() {
+                public void run() {
+                    if (voiceHolder[0] != null
+                            && voiceHolder[0]
+                                .isHoldRecording()) {
+                        return;
+                    }
+                    String label = "Send to all users";
+                    if (voiceHolder[0] != null
+                            && compose.getText().toString()
+                                .trim().isEmpty()) {
+                        label = voiceHolder[0].composeBusy()
+                            ? "Send" : VoiceNote.VOICE_LABEL;
+                    }
+                    Ui.setBarLabel(sendBtn[0], label);
+                }
+            };
+            compose.addTextChangedListener(
+                new android.text.TextWatcher() {
+                    public void beforeTextChanged(
+                            CharSequence c, int a, int b,
+                            int d) {}
+                    public void onTextChanged(CharSequence c,
+                            int a, int b, int d) {}
+                    public void afterTextChanged(
+                            android.text.Editable e) {
+                        refreshBtn[0].run();
+                    }
+                });
+            sendBtn[0] = Ui.barButton(act,
+                    VoiceNote.VOICE_LABEL, new Ui.Action() {
+                public void run() {
+                    final String text = compose.getText()
+                        .toString().trim();
+                    if (text.isEmpty()
+                            && voiceHolder[0] != null) {
+                        voiceHolder[0].composeAction();
+                        refreshBtn[0].run();
+                        return;
+                    }
+                    if (text.isEmpty()) {
+                        screen.err("Write a message first.");
+                        compose.requestFocus();
+                        return;
+                    }
+                    ChatOptions.confirmTwice(act,
+                        "Send to all users?",
+                        "This message will go to every "
+                            + "approved user in their Message "
+                            + "Admin team thread. To answer "
+                            + "only one member, long press "
+                            + "their message and choose Reply.",
+                        "Send to all users",
+                        new Ui.Action() {
+                            public void run() {
+                                compose.setText("");
+                                compose.requestFocus();
+                                sendBtn[0].setEnabled(false);
+                                JSONObject body =
+                                    new JSONObject();
+                                try {
+                                    body.put("body", text);
+                                } catch (Exception ignored) {}
+                                ApiClient.post(act,
+                                    "/api/admin/chat/feed/send",
+                                    body,
+                                    new ApiClient.Callback() {
+                                    public void onOk(
+                                            JSONObject data) {
+                                        sendBtn[0]
+                                            .setEnabled(true);
+                                        if (act.isCurrent(screen)
+                                                && act
+                                                    .isForeground()) {
+                                            SentSound.play(act);
+                                            screen.announce(
+                                                "Message sent to "
+                                                + "all users.");
+                                        }
+                                    }
+                                    public void onError(
+                                            ApiClient
+                                                .ApiException e) {
+                                        sendBtn[0]
+                                            .setEnabled(true);
+                                        if (!handle401(act, e)) {
+                                            screen.err(
+                                                e.getMessage());
+                                        }
+                                    }
+                                });
+                            }
+                        });
+                }
+            });
+            android.widget.LinearLayout bar =
+                new android.widget.LinearLayout(act);
+            bar.setOrientation(
+                android.widget.LinearLayout.VERTICAL);
+            bar.setBackgroundColor(Ui.bgColor(act));
+            android.widget.LinearLayout composeRow =
+                Ui.barRow(act);
+            if (Attachments.visible(act,
+                    FeatureStates.CHAT_FILES_ADMINTEAM)) {
+                Button attachBtn = Attachments.button(act,
+                    screen, "/api/admin/chat/feed/attach",
+                    FeatureStates.CHAT_FILES_ADMINTEAM,
+                    new Attachments.CaptionSource() {
+                        public String caption() {
+                            String text = compose.getText()
+                                .toString().trim();
+                            compose.setText("");
+                            return text;
+                        }
+                    },
+                    new Attachments.SentListener() {
+                        public void onSent(JSONObject message) {
+                            screen.announce(
+                                "Attachment sent to all users.");
+                        }
+                    });
+                composeRow.addView(attachBtn,
+                    Ui.barParams(act, 0.55f));
+            }
+            composeRow.addView(compose, Ui.barParams(act, 2f));
+            composeRow.addView(sendBtn[0],
+                Ui.barParams(act, 0.9f));
+            bar.addView(composeRow);
+            screen.bottomBar = bar;
+            final VoiceNote voice = VoiceNote.addTo(act, screen,
+                "/api/admin/chat/feed/voice",
+                new VoiceNote.SentListener() {
+                    public void onSending(long durationMs) {}
+                    public void onSendFailed(String message) {
+                        screen.err("Voice note not sent to "
+                            + "all users. " + message);
+                    }
+                    public void onSent(JSONObject message) {
+                        screen.announce(
+                            "Voice note sent to all users.");
+                        refreshBtn[0].run();
+                    }
+                });
+            voiceHolder[0] = voice;
+            voice.setComposeRefresh(refreshBtn[0]);
+            voice.bindComposeButton(sendBtn[0]);
+            refreshBtn[0].run();
+        }
         screen.button("Back", new Ui.Action() {
             public void run() { act.navBack(); }
         });
@@ -4173,7 +4345,8 @@ public final class AdminScreens {
                 "admin".equals(ApiClient.s(m, "senderType"));
             String who = fromAdmin
                 ? ApiClient.s(m, "senderLabel") + " to "
-                    + memberName
+                    + (ApiClient.b(m, "broadcast")
+                        ? "all users" : memberName)
                 : memberName + Presence.suffix(m);
             String quote = "";
             if (!ApiClient.s(m, "replyToBody").isEmpty()) {
@@ -4374,7 +4547,7 @@ public final class AdminScreens {
                         && compose.getText().toString().trim()
                             .isEmpty()) {
                     label = voiceHolder[0].composeBusy()
-                        ? "Send voice note" : VoiceNote.VOICE_LABEL;
+                        ? "Send" : VoiceNote.VOICE_LABEL;
                 }
                 Ui.setBarLabel(sendBtn[0], label);
             }
@@ -4617,7 +4790,7 @@ public final class AdminScreens {
         final android.widget.LinearLayout results =
             new android.widget.LinearLayout(act);
         results.setOrientation(android.widget.LinearLayout.VERTICAL);
-        screen.button("Search", new Ui.Action() {
+        screen.searchButton(query, "Search", new Ui.Action() {
             public void run() {
                 final String q = query.getText().toString().trim();
                 if (q.length() < 2) {
@@ -4730,7 +4903,7 @@ public final class AdminScreens {
                         && reply.getText().toString().trim()
                             .isEmpty()) {
                     label = voiceHolder[0].composeBusy()
-                        ? "Send voice note" : VoiceNote.VOICE_LABEL;
+                        ? "Send" : VoiceNote.VOICE_LABEL;
                 }
                 Ui.setBarLabel(sendBtn[0], label);
             }
@@ -5510,7 +5683,7 @@ public final class AdminScreens {
         final android.widget.LinearLayout results =
             new android.widget.LinearLayout(act);
         results.setOrientation(android.widget.LinearLayout.VERTICAL);
-        screen.button("Search", new Ui.Action() {
+        screen.searchButton(query, "Search", new Ui.Action() {
             public void run() {
                 String q = query.getText().toString().trim();
                 if (q.length() < 2) {
@@ -5769,7 +5942,7 @@ public final class AdminScreens {
                         && compose.getText().toString().trim()
                             .isEmpty()) {
                     label = voiceHolder[0].composeBusy()
-                        ? "Send voice note" : VoiceNote.VOICE_LABEL;
+                        ? "Send" : VoiceNote.VOICE_LABEL;
                 }
                 Ui.setBarLabel(sendBtn[0], label);
             }
@@ -7047,7 +7220,7 @@ public final class AdminScreens {
         loadTesters(act, screen, testerBox, "");
         final EditText testerSearch = screen.field(
             "Search member by name or email", Ui.INPUT_TEXT);
-        screen.button("Search member", new Ui.Action() {
+        screen.searchButton(testerSearch, "Search member", new Ui.Action() {
             public void run() {
                 loadTesters(act, screen, testerBox,
                     testerSearch.getText().toString().trim());
@@ -7795,7 +7968,7 @@ public final class AdminScreens {
                 });
             }
         };
-        screen.button("Search members", load);
+        screen.searchButton(query, "Search members", load);
         screen.subheading("Members");
         screen.add(listBox);
         screen.placeStatus();

@@ -109,14 +109,20 @@ export const PERMISSION_KEYS = [
   // only the Owner may give or take it. An official Owner poll
   // can never be deleted by a team admin, right or no right.
   "pollDelete",
+  // Broadcast to all users from Admin team messages (owner
+  // order 2026-12-24): direct send in the combined feed goes
+  // to every approved user. Owner only at first; this right
+  // defaults OFF for every admin and only the Owner may give
+  // or take it. Without it the writing box is not shown.
+  "chatBroadcast",
 ];
 export const DEFAULT_PERMISSIONS = Object.freeze(
-  // Owner order 2026-12-21: a new team admin starts with NO rights.
-  // The Owner turns each right on deliberately in Admin team,
-  // Rights. Existing stored rows keep exactly what they stored;
-  // only a legacy row with nothing stored falls back to these
-  // defaults, which now means no rights until the Owner sets them.
-  Object.fromEntries(PERMISSION_KEYS.map((k) => [k, false])));
+  // Owner order 2026-12-21: a new team admin starts with NO
+  // rights, except Chat reply, which defaults ON for every
+  // admin (owner order 2026-12-24; the Owner can still turn
+  // it off per admin). Broadcast to all users defaults OFF.
+  Object.fromEntries(PERMISSION_KEYS.map(
+    (k) => [k, k === "chatReply"])));
 export function effectivePermissions(admin) {
   if (!admin) return { ...DEFAULT_PERMISSIONS };
   if (admin.role === "owner") {
@@ -146,7 +152,10 @@ export function effectivePermissions(admin) {
       }
     };
     derive("profileApprovals", ["approveUsers"]);
-    derive("chatReply", ["chatModeration"]);
+    // Chat reply defaults ON for every admin (2026-12-24):
+    // a stored row with no chatReply key gets it on; an
+    // explicitly stored false (Owner turned it off) stays off.
+    if (!("chatReply" in stored)) out.chatReply = true;
     derive("reportsModeration",
       ["chatModeration", "voiceRoomModeration"]);
     derive("manageAnnouncements", ["manageSettings"]);
@@ -272,7 +281,7 @@ export function sanitizePermissions(input, actor, current) {
     // if the non-owner manager personally holds one.
     for (const k of ["unblockUsers", "deleteUsers", "emailChange",
       "submitDevelopment", "memberSurvey", "chatDeleteAll",
-      "pollDelete"]) {
+      "pollDelete", "chatBroadcast"]) {
       out[k] = current
         ? Boolean(effectivePermissions(current)[k]) : false;
     }
@@ -1706,13 +1715,35 @@ export function buildMemberCategories(users, admin = null,
       row.count += 1;
       byValue.set(value, row);
     }
-    const options = [...byValue.values()].sort((a, b) => {
-      if (group.key === "joined" && a.value !== "unknown"
-          && b.value !== "unknown") {
-        return b.value.localeCompare(a.value); // newest month first
+    // Sort (owner audit 2026-12-24): app/Android versions
+    // newest version first, joined newest month first; every
+    // other category count descending, then name. Not-known
+    // always last.
+    const versionParts = (v) => String(v).split(".")
+      .map((n) => Number.parseInt(n, 10) || 0);
+    const compareVersionDesc = (a, b) => {
+      const pa = versionParts(a.value);
+      const pb = versionParts(b.value);
+      for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+        const diff = (pb[i] || 0) - (pa[i] || 0);
+        if (diff) return diff;
       }
+      return 0;
+    };
+    const options = [...byValue.values()].sort((a, b) => {
       const rank = (o) => (o.value === "unknown" ? 1 : 0);
-      return rank(a) - rank(b) || b.count - a.count
+      if (rank(a) !== rank(b)) return rank(a) - rank(b);
+      if (a.value === "unknown") return 0;
+      if (group.key === "joined") {
+        return b.value.localeCompare(a.value);
+      }
+      if (group.key === "appVersion"
+          || group.key === "androidVersion") {
+        return compareVersionDesc(a, b)
+          || b.count - a.count
+          || a.label.localeCompare(b.label);
+      }
+      return b.count - a.count
         || a.label.localeCompare(b.label);
     });
     return { ...group, total: users.length, options };
@@ -1739,6 +1770,10 @@ export async function adminMemberCategories(request, env) {
   const users = await memberCategoryRows(env);
   return ok({
     totalMembers: users.length,
+    registeredMembers: users.length,
+    approvedMembers: users.filter(
+      (u) => cleanCatText(u.status).toLowerCase() === "approved")
+      .length,
     groups: buildMemberCategories(users, admin),
   });
 }

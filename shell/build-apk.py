@@ -33,8 +33,8 @@ OUT_DIR = HOME / "workspace/your_files"
 # see no update prompt at all. Version names may drift apart;
 # that is fine and expected.
 VERSIONS = {
-    "public": (69, "2.11.3"),
-    "admin": (69, "2.10.8"),
+    "public": (70, "2.11.4"),
+    "admin": (70, "2.10.9"),
 }
 
 APPS = {
@@ -97,6 +97,23 @@ def assemble_assets(kind, dest):
         b64 = SHELL / "sounds" / "bcw_poll_pack.bin.b64"
         assert b64.is_file(), "bcw_poll_pack missing"
         (dest / "bcw_sounds.pack").write_bytes(
+            base64.b64decode(b64.read_text()))
+    # Protected dialpad tones (owner approved 2026-12-24, fixed
+    # always, no Off setting): same encrypted-pack rule.
+    plain_dialpad = [p.name for p in
+                     (SHELL / "res" / "raw").glob("bcw_dialpad*.wav")]
+    if plain_dialpad:
+        raise SystemExit(
+            "plain dialpad tones must not ship: "
+            + ", ".join(plain_dialpad)
+            + " (run node shell/pack-dialpad-tones.mjs)")
+    dialpad_pack = SHELL / "sounds" / "bcw_dialpad_pack.bin"
+    if dialpad_pack.is_file():
+        shutil.copy2(dialpad_pack, dest / "bcw_dialpad.pack")
+    else:
+        b64 = SHELL / "sounds" / "bcw_dialpad_pack.bin.b64"
+        assert b64.is_file(), "bcw_dialpad_pack missing"
+        (dest / "bcw_dialpad.pack").write_bytes(
             base64.b64decode(b64.read_text()))
     assert (public / "index.html").is_file(), "index.html missing from bundle"
     if kind == "public":
@@ -741,6 +758,8 @@ def build(kind):
 -keep class org.jni_zero.** {{ *; }}
 {vlc_keep}
 -keepattributes *Annotation*
+-allowaccessmodification
+-assumenosideeffects class android.util.Log {{ public static *** d(...); public static *** v(...); public static *** i(...); public static *** w(...); public static *** e(...); }}
 -dontwarn **
 """)
     run([JAVA / "java", "-cp", R8_JAR, "com.android.tools.r8.R8", "--release", "--min-api", "24",

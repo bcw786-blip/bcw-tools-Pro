@@ -191,6 +191,8 @@ public final class ApiClient {
             || path.equals("/api/me/name-change")
             || path.equals("/api/chat/summary")
             || path.equals("/api/videos")
+            || path.equals("/api/me/email-change")
+            || path.equals("/api/cricket")
             || path.equals("/api/settings")
             || path.startsWith("/api/community?")
             || path.equals("/api/me/community")
@@ -263,12 +265,28 @@ public final class ApiClient {
         } catch (Exception e) { return null; }
     }
 
-    /** Last cached copy for a path, or null. */
+    /** Load the cache key off the UI thread at app start, so
+     *  the first cached screen does not wait on the Keystore. */
+    public static void warmCacheKey() {
+        new Thread(new Runnable() {
+            public void run() {
+                try { cacheKey(); } catch (Exception ignored) {}
+            }
+        }, "bcw-cache-warm").start();
+    }
+
+    /** Last cached copy for a path, or null. Decrypted copies
+     *  are remembered in memory for this session, so repeat
+     *  reads never touch the Keystore on the UI thread. */
     public static JSONObject cached(Context ctx, String path) {
         try {
-            String raw = diskCacheable(path)
-                ? decryptCache(pref(ctx, cacheKey(path)))
-                : MEM_CACHE.get(path);
+            String raw = MEM_CACHE.get(path);
+            if (raw == null && diskCacheable(path)) {
+                raw = decryptCache(pref(ctx, cacheKey(path)));
+                if (raw != null && !raw.isEmpty()) {
+                    MEM_CACHE.put(path, raw);
+                }
+            }
             if (raw == null || raw.isEmpty()) return null;
             return new JSONObject(raw);
         } catch (Exception e) { return null; }
@@ -279,6 +297,7 @@ public final class ApiClient {
             String raw = data.toString();
             if (raw.length() > 150000) return;
             if (diskCacheable(path)) {
+                MEM_CACHE.put(path, raw);
                 String enc = encryptCache(raw);
                 if (!enc.isEmpty()) putPref(ctx, cacheKey(path), enc);
             }
@@ -337,6 +356,7 @@ public final class ApiClient {
                         || "/api/chat/seen".equals(path)
                         || "/api/admin/chat/seen".equals(path);
                     if (!"GET".equals(method) && !harmlessWrite) {
+                        lastFetch.clear();
                         // A write can change counts/states: drop
                         // remembered copies so Approvals and
                         // Feature control never repaint stale
@@ -397,6 +417,13 @@ public final class ApiClient {
     private static final java.util.Map<String,
         java.util.List<Callback>> inFlightGets =
         new ConcurrentHashMap<String, java.util.List<Callback>>();
+    // One connectivity system, fewest requests (owner
+    // 2026-12-24): a GET fetched seconds ago is not fetched
+    // again; the cached copy answers. Push-driven counts and
+    // account status always refresh. Any real write clears
+    // the window so changed data is never held back.
+    private static final java.util.Map<String, Long> lastFetch =
+        new ConcurrentHashMap<String, Long>();
 
     public static void get(final MainActivity act, final String path,
                            boolean auth, final Callback cb) {
@@ -417,6 +444,15 @@ public final class ApiClient {
                     }
                 }
             });
+        }
+        if (hit != null
+                && !path.equals("/api/chat/summary")
+                && !path.equals("/api/me")) {
+            Long last = lastFetch.get(path);
+            if (last != null && System.currentTimeMillis()
+                    - last.longValue() < 15000L) {
+                return; // cached copy already delivered above
+            }
         }
         final String flightKey = path + "|" + auth;
         synchronized (inFlightGets) {
@@ -443,6 +479,8 @@ public final class ApiClient {
         }
         call(act, "GET", path, null, auth, new Callback() {
             public void onOk(JSONObject data) {
+                lastFetch.put(path,
+                    Long.valueOf(System.currentTimeMillis()));
                 storeCache(act, path, data);
                 java.util.List<Callback> waiting;
                 synchronized (inFlightGets) {
