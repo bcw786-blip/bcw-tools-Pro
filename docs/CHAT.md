@@ -149,10 +149,28 @@ Friends, Sent and Received pending. Inbox is newest first with unread
 counts; opening a chat focuses the first unread message and announces
 the unread count, same as the other chats.
 
-Feature control: `personal-messages` (Off/Coming soon ordinary,
-Owner/Admin/testers test), `chat-files-personal` and
-`chat-voice-personal` (ordinary members start text-only). Both sides
-must have access. Privacy: name-only search, email/WhatsApp never in
+Feature control (four separate controls): `friend-requests`
+(Friend requests / Friends section: requests, My friends, search,
+block/settings) is **On for ordinary members from the start** so
+people can make friends now, with its own Off-coming soon/Hidden
+and For-testers choice; `personal-messages` (the 1-to-1 chats)
+stays Off/Coming soon ordinary, Owner/Admin/testers test;
+`chat-files-personal` and `chat-voice-personal` (ordinary members
+start text-only). Both sides must have the relevant access.
+Accepted friends get **no Message button** (profile or My friends)
+and no chat access until Personal messages is On for both sides.
+My friends sits in My profile, and in Chat while Personal
+messages is still Coming soon.
+
+Friend presence: on a real online/offline transition the server
+sends a silent `friend_presence` data push to accepted friends
+only (sender visibility `everyone` only, friend-requests feature
+allowed both sides, public 2.11.8+ only so older builds never
+show it). The phone speaks it through the member's own screen
+reader only while the app is in front — never a shade
+notification — with a Settings On/Off (default On). Initial
+friends-list snapshots seed silently; one known-state map
+dedupes push against refresh. Privacy: name-only search, email/WhatsApp never in
 any response, friend-request setting everyone/nobody, block removes
 friendship (unblock does not restore it). Delete for me is server-side
 per member; Delete for everyone is own-message only and removes the
