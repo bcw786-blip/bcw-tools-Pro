@@ -289,7 +289,7 @@ BCW Phone کا Keypad مقررہ ڈائلر ہے: پوری اسکرین اسکر
 - Admin team messages کا عنوان اور Attach بٹن نہیں کٹتے۔ ممبر کا ایک پیغام دبا کر حذف نگرانی حق سے؛ official پیغام سب کے لیے صرف Send to all users حق سے؛ Owner کے پاس تمام حذف حقوق۔ عوامی ایپ میں حذف/صاف صرف اپنے فون سے؛ سب کے لیے حذف صرف BCW Admin میں۔
 - Home کچھ مختصر، رنگ دیکھنے والوں کے لیے واضح۔ کوئی آواز نہیں بدلی، ہر آواز اپنے کام کے لیے مقرر ہے۔
 
-## ذاتی پیغامات اور پروفائل منظوری (24 دسمبر 2026، ٹیسٹرز کے لیے v2.11.8 / Admin v2.10.13؛ دوست درخواستیں عام ممبران کے لیے کھلی، Personal messages ابھی Coming soon)
+## ذاتی پیغامات اور پروفائل منظوری (24 دسمبر 2026، عوام کے لیے v2.11.8 / Admin v2.10.13؛ دوست درخواستیں عام ممبران کے لیے کھلی، Personal messages ابھی Coming soon)
 
 - Personal messages صرف قبول شدہ دوستوں کے درمیان نجی 1-to-1 چیٹ ہے۔ دوست درخواست لازمی ہے: پروفائل میں نام کے بعد Send friend request، یا Request sent، یا Accept/Reject/Block آتا ہے۔ My profile میں My friends کے اندر Friends، Sent اور Received درخواستیں ہیں۔
 - Friend requests / Friends section کا اپنا الگ چوتھا فیچر کنٹرول ہے، On، Off Coming soon، Hidden اور For testers کے ساتھ، اور یہ عام ممبران کے لیے شروع سے On ہے تاکہ لوگ ابھی سے دوست بنا سکیں۔ Personal messages ابھی عام ممبران کے لیے Coming soon ہے؛ Owner/Admin اور ٹیسٹر آزما سکتے ہیں۔ دوست بن جانے کے بعد بھی پروفائل یا My friends میں Message بٹن نہیں آئے گا، جب تک مالک Personal messages آن نہ کر دے۔ فائل اور وائس کے بھی الگ کنٹرول ہیں، عام ممبر شروع میں صرف text بھیجے گا۔
@@ -300,3 +300,10 @@ BCW Phone کا Keypad مقررہ ڈائلر ہے: پوری اسکرین اسکر
 - آنے والی کال صرف ایک آواز میں بولتی ہے: آپ کے اپنے اسکرین ریڈر کی آواز، دو آوازیں اکٹھی نہیں۔
 - Home پر My profile اوپر ہے، اس کے اوپر خالی جگہ کم ہے۔ کوئی آواز نہیں بدلی۔
 - پورا نام، Gmail اور WhatsApp اب My profile کی ایک ہی پروفائل منظوری میں بدلتے ہیں، الگ name-change نہیں۔ نئی Gmail منظور ہو تو تصدیقی کوڈ نئی Gmail پر جاتا ہے اور کوڈ درج کرنے پر ہی Gmail بدلتی ہے، تب تک پرانی Gmail چلتی رہتی ہے۔ ممبر اپنا اصل WhatsApp نمبر رکھے کیونکہ تصدیقی کوڈ یا پاس ورڈ مدد کے لیے ضرورت پڑ سکتی ہے؛ نمبر دوسرے ممبران کو کبھی نہیں دکھایا جاتا۔
+
+## مستقل direct download link (24 دسمبر 2026)
+- BCW Tools Pro کی public APK کا مستقل direct download link یہ ہے: https://github.com/bcw786-blip/bcw-tools-Pro/releases/latest/download/bcw-tools-pro.apk
+- یہی ایک link YouTube channel کے About، video description، pinned comment اور دوسری جگہوں پر لگایا جا سکتا ہے۔ Link نہیں بدلتا؛ نئی public update کے بعد اسی link کے پیچھے نئی public APK آ جاتی ہے۔ اگر کسی کے پاس پرانی APK پہنچ جائے تو app کھولنے پر نئی public update مل جائے گی۔
+- اس link پر صرف وہی BCW Tools Pro APK رکھی جائے جو مالک پہلے public کر چکا ہو۔ جو update ابھی صرف Owner، Admin team اور Testers کے لیے ہو، وہ اس link پر کبھی نہ رکھی جائے۔ BCW Admin APK اس link پر کبھی نہیں جائے گی۔
+- ہر نئی public release میں فائل کا نام ہمیشہ `bcw-tools-pro.apk` ہی رہے گا، ورنہ مستقل link ٹوٹ جائے گا۔ مالک خود بھی GitHub Releases میں جا کر نئی public APK اسی نام سے بدل سکتا ہے۔
+- 24 دسمبر 2026 کو اس link پر BCW Tools Pro v2.11.8 رکھی گئی، جو مالک پہلے public کر چکا تھا۔
