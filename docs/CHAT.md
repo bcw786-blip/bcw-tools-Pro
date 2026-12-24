@@ -138,3 +138,38 @@ reporter's thread marks the report read.
 Presence (online/last seen on chat messages and profiles) and push
 notifications for chat/reports/approvals/updates are documented in
 `docs/PRESENCE-PUSH.md`.
+
+## Personal messages (2026-12-24, local, not staged)
+
+1-to-1 chat between accepted friends only (`backend/src/personal.js`,
+`shell/src/PersonalMessages.java`). Friend request is mandatory:
+profile button states are Send friend request / Request sent (cancel)
+/ Accept + Reject + Block / Message. My friends (in My profile) lists
+Friends, Sent and Received pending. Inbox is newest first with unread
+counts; opening a chat focuses the first unread message and announces
+the unread count, same as the other chats.
+
+Feature control: `personal-messages` (Off/Coming soon ordinary,
+Owner/Admin/testers test), `chat-files-personal` and
+`chat-voice-personal` (ordinary members start text-only). Both sides
+must have access. Privacy: name-only search, email/WhatsApp never in
+any response, friend-request setting everyone/nobody, block removes
+friendship (unblock does not restore it). Delete for me is server-side
+per member; Delete for everyone is own-message only and removes the
+friend's shade notification. Reports land in the reporter's Message
+Admin team thread as a snapshot. There is deliberately NO Admin/Owner
+endpoint to read personal messages; any future review is undecided
+and must be disclosed, report-based and logged if ever approved.
+
+Deleted-message shade removal: public/official/admin-thread/personal
+deletes send a data-only `message_deleted` push (ids only, no text)
+to deletion-capable app versions only (public 2.11.7+, admin
+2.10.12+); the phone removes exactly that message from the stacked
+notification, reposts the rest silently, and tombstones the id so a
+late original push stays out of the shade.
+
+Profile: full name, Gmail and WhatsApp are fields of the one bundled
+profile approval (no separate name-change feature). Approving a bundle
+with a new Gmail requires the `emailChange` right; the verification
+code then goes to the new Gmail and the address changes only when the
+member enters it. WhatsApp uniqueness is rechecked at approval.

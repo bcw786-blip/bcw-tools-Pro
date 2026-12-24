@@ -354,7 +354,9 @@ public interface ChatPushHandler {
                     JSONObject result = ApiClient.request(ctx, "POST",
                         tokenPath("register"),
                         ApiClient.body("token", clean,
-                            "app", ApiClient.APP_KIND), true);
+                            "app", ApiClient.APP_KIND,
+                            "appVersion",
+                            ApiClient.VERSION_NAME), true);
                     ApiClient.putPref(ctx, PREF_TOKEN, clean);
                     JSONObject push = ApiClient.obj(result, "push");
                     boolean canStop = push.optBoolean(
@@ -445,6 +447,53 @@ public interface ChatPushHandler {
         }, "bcw-push-unregister").start();
     }
 
+    // Deleted-message tombstones (owner order 2026-12-24):
+    // ids only, never message text, capped. A deletion push
+    // can arrive before the original message push; the late
+    // original must then stay out of the shade.
+    private static final String PREF_DELETED_IDS =
+        "bcw_deleted_message_ids";
+    private static void rememberDeleted(Context ctx, String id) {
+        if (id == null || id.isEmpty()) return;
+        String saved = ApiClient.pref(ctx, PREF_DELETED_IDS);
+        java.util.List<String> ids =
+            new java.util.ArrayList<String>();
+        if (!saved.isEmpty()) {
+            for (String v : saved.split(",")) {
+                if (!v.isEmpty() && !v.equals(id)) ids.add(v);
+            }
+        }
+        ids.add(id);
+        while (ids.size() > 200) ids.remove(0);
+        StringBuilder sb = new StringBuilder();
+        for (String v : ids) {
+            if (sb.length() > 0) sb.append(",");
+            sb.append(v);
+        }
+        ApiClient.putPref(ctx, PREF_DELETED_IDS, sb.toString());
+    }
+    private static boolean wasDeleted(Context ctx, String id) {
+        if (id == null || id.isEmpty()) return false;
+        String saved = ApiClient.pref(ctx, PREF_DELETED_IDS);
+        if (saved.isEmpty()) return false;
+        for (String v : saved.split(",")) {
+            if (id.equals(v)) return true;
+        }
+        return false;
+    }
+    private static void rememberCleared(Context ctx, String scope) {
+        ApiClient.prefs(ctx).edit().putLong(
+            "bcw_cleared_" + scope, System.currentTimeMillis())
+            .apply();
+    }
+    private static boolean clearedBefore(Context ctx, String scope,
+            long whenMillis) {
+        long cleared = ApiClient.prefs(ctx).getLong(
+            "bcw_cleared_" + scope, 0);
+        return cleared > 0 && whenMillis > 0
+            && whenMillis <= cleared;
+    }
+
     /**
      * Display one incoming push data payload. Called by
      * PushService.onMessageReceived; keys accepted:
@@ -473,7 +522,53 @@ public interface ChatPushHandler {
         long parsed = Presence.parseTime(sentAt);
         if (parsed > 0) when = parsed;
 
+        String messageId = first(data, "messageId");
+        if ("message_deleted".equals(type)
+                || "delete_notification".equals(
+                    first(data, "action"))) {
+            String scope = first(data, "scope");
+            boolean clearAll = "1".equals(first(data, "clearAll"));
+            rememberDeleted(ctx, messageId);
+            if (clearAll) rememberCleared(ctx, scope);
+            BcwNotifications.removeDeletedMessage(ctx, scope,
+                messageId, first(data, "conversationId"), clearAll);
+            // An open chat screen refreshes itself too.
+            applyChatPush(data);
+            return;
+        }
+        if (wasDeleted(ctx, messageId)) return;
+        String scope = "public_chat".equals(type) ? "public_chat"
+            : "personal_message".equals(type) ? "personal"
+            : type.startsWith("admin_") ? "admin_thread" : "";
+        if (!scope.isEmpty() && clearedBefore(ctx, scope, when)) {
+            return;
+        }
         if (applyChatPush(data)) return;
+        if ("personal_message".equals(type)
+                || "friend_request".equals(type)
+                || "friend_accepted".equals(type)) {
+            if (!ApiClient.prefs(ctx).getBoolean(
+                    "bcw_personal_notifications", true)) {
+                return;
+            }
+        }
+        if ("personal_message".equals(type)) {
+            String other = first(data, "conversationId", "senderId");
+            BcwNotifications.showPersonalMessage(ctx, other,
+                sender.isEmpty() ? "Member" : sender, body, when,
+                messageId);
+            return;
+        }
+        if ("friend_request".equals(type)
+                || "friend_accepted".equals(type)) {
+            BcwNotifications.showSimple(ctx,
+                BcwNotifications.CHANNEL_PERSONAL_MESSAGES,
+                BcwNotifications.notificationId(
+                    "personal-friends/" + first(data, "senderId")),
+                "Personal messages", body, "personal-friends",
+                first(data, "senderId"));
+            return;
+        }
         if (type.startsWith("poll_")) {
             BcwNotifications.showPoll(ctx,
                 first(data, "pollEvent").isEmpty()
@@ -485,7 +580,8 @@ public interface ChatPushHandler {
         }
         if (type.contains("public") && type.contains("chat")) {
             BcwNotifications.showPublicChatMessage(ctx,
-                sender.isEmpty() ? "Member" : sender, body, when);
+                sender.isEmpty() ? "Member" : sender, body, when,
+                messageId);
             return;
         }
         if (type.contains("admin") && (type.contains("message")
@@ -498,12 +594,13 @@ public interface ChatPushHandler {
                 BcwNotifications.showAdminMessage(ctx,
                     chat.isEmpty() ? "admin" : chat,
                     "Message Admin team",
-                    sender, body, "chat-thread", chat, when);
+                    sender, body, "chat-thread", chat, when,
+                    messageId);
             } else {
                 BcwNotifications.showAdminMessage(ctx, "admin-team",
                     "Message Admin team",
                     sender.isEmpty() ? "Admin team" : sender, body,
-                    "admin-thread", "admin-team", when);
+                    "admin-thread", "admin-team", when, messageId);
             }
             return;
         }

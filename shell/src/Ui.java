@@ -87,7 +87,10 @@ public final class Ui {
             return dark ? Color.rgb(255, 190, 120)
                 : Color.rgb(170, 80, 0);
         }
-        return dark ? Color.rgb(122, 184, 255)
+        // Default accent is BCW green in both themes (was
+        // blue in dark, green in light: sighted users saw
+        // two different brands).
+        return dark ? Color.rgb(126, 226, 160)
             : Color.rgb(0, 110, 0);
     }
     private static int cornerDp(Context ctx) {
@@ -137,7 +140,7 @@ public final class Ui {
             } else {
                 e.setBackgroundResource(android.R.drawable.edit_text);
                 e.setTextColor(Color.BLACK);
-                e.setHintTextColor(Color.GRAY);
+                e.setHintTextColor(Color.rgb(95, 95, 95));
             }
         } else if (v instanceof CheckBox) {
             CheckBox c = (CheckBox) v;
@@ -191,6 +194,26 @@ public final class Ui {
     }
 
     public interface Action { void run(); }
+
+    /** Accessible confirmation for dangerous actions: message
+     *  first, then Confirm and Cancel buttons. */
+    public static void confirm(android.app.Activity act,
+                               String message,
+                               final Action onConfirm) {
+        new android.app.AlertDialog.Builder(act)
+            .setMessage(message)
+            .setPositiveButton("Confirm",
+                new android.content.DialogInterface
+                    .OnClickListener() {
+                    public void onClick(
+                            android.content.DialogInterface d,
+                            int which) {
+                        onConfirm.run();
+                    }
+                })
+            .setNegativeButton("Cancel", null)
+            .show();
+    }
 
     /**
      * Run a click action AFTER Android reports the click.
@@ -259,6 +282,26 @@ public final class Ui {
             View.IMPORTANT_FOR_ACCESSIBILITY_YES);
         if (Build.VERSION.SDK_INT >= 22) {
             view.setAccessibilityTraversalAfter(after.getId());
+        }
+    }
+
+    /** Pin explicit swipe order: `view` is traversed right
+     *  BEFORE `before` (one swipe back from `before` reaches
+     *  `view`), whatever the geometry. Used for Cancel
+     *  recording, which sits left of Send in swipe order
+     *  (owner order 2026-12-24). */
+    public static void traversalBefore(View view, View before) {
+        if (view == null || before == null || view == before) return;
+        if (before.getId() == View.NO_ID) {
+            before.setId(View.generateViewId());
+        }
+        if (view.getId() == View.NO_ID) {
+            view.setId(View.generateViewId());
+        }
+        view.setImportantForAccessibility(
+            View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        if (Build.VERSION.SDK_INT >= 22) {
+            view.setAccessibilityTraversalBefore(before.getId());
         }
     }
 
@@ -440,8 +483,12 @@ public final class Ui {
             int pad = dp(act, 20);
             root.setPadding(pad, pad, pad, dp(act, 40));
             headingView = headingText(act, title, 22);
-            headingView.setMaxLines(1);
-            headingView.setSingleLine(true);
+            // Long titles (Admin team messages) must wrap to a
+            // second line beside Back / More options, never
+            // clip (owner screenshot 2026-12-24).
+            headingView.setMaxLines(2);
+            headingView.setSingleLine(false);
+            headingView.setEllipsize(null);
             headerRow = new LinearLayout(act);
             headerRow.setOrientation(LinearLayout.HORIZONTAL);
             headerRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -635,12 +682,38 @@ public final class Ui {
          */
         public ImageView brandLogo(int sizeDp) {
             ImageView logo = new ImageView(act);
-            int resId = act.getResources().getIdentifier(
+            final int resId = act.getResources().getIdentifier(
                 "bcw_logo_full", "drawable", act.getPackageName());
-            if (resId != 0) logo.setImageResource(resId);
+            // Decode after first paint: the logo must never
+            // delay Home appearing (instant-open rule).
+            if (resId != 0) {
+                logo.post(new Runnable() {
+                    public void run() {
+                        logo.setImageResource(resId);
+                    }
+                });
+            }
             logo.setAdjustViewBounds(true);
             logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
             logo.setBackgroundColor(Color.WHITE);
+            // Rounded white card: the logo picture has a
+            // white background, so in dark mode it reads as
+            // one neat card instead of a sharp white square.
+            // Corners are white in the picture, nothing of
+            // the design is cut.
+            if (android.os.Build.VERSION.SDK_INT >= 21) {
+                final int radius = dp(act, 18);
+                logo.setClipToOutline(true);
+                logo.setOutlineProvider(
+                    new android.view.ViewOutlineProvider() {
+                    public void getOutline(View v,
+                            android.graphics.Outline outline) {
+                        outline.setRoundRect(0, 0,
+                            v.getWidth(), v.getHeight(),
+                            radius);
+                    }
+                });
+            }
             logo.setContentDescription(null);
             logo.setFocusable(false);
             logo.setImportantForAccessibility(
@@ -649,7 +722,7 @@ public final class Ui {
                 new LinearLayout.LayoutParams(
                     dp(act, sizeDp), dp(act, sizeDp));
             p.gravity = Gravity.CENTER_HORIZONTAL;
-            p.topMargin = dp(act, 14);
+            p.topMargin = dp(act, 6);
             root.addView(logo, p);
             return logo;
         }
@@ -1172,6 +1245,15 @@ public final class Ui {
         b.setMaxLines(1);
         b.setSingleLine(true);
         b.setTextSize(16);
+        // Default button padding + minimum width clipped
+        // "Attach" in its narrow share of the compose row
+        // (owner screenshot 2026-12-24): bar buttons are
+        // compact, text centred, no wasted side padding.
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setPadding(dp(act, 4), dp(act, 6),
+            dp(act, 4), dp(act, 6));
+        b.setGravity(Gravity.CENTER);
         if (label != null && label.startsWith("Voice message")) {
             b.setText("Voice");
             b.setContentDescription(label);

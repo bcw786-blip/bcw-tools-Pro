@@ -189,11 +189,16 @@ public final class VoiceRoomAdmin {
                     });
                 }
             });
-            screen.button("Room reports", new Ui.Action() {
+            // Reports hub in Admin Chat holds every category
+            // together (owner order 2026-12-24); no duplicate
+            // Room reports list here. Members still report
+            // from inside the room as before.
+            screen.button("Reports received, view reports",
+                new Ui.Action() {
                 public void run() {
                     act.navShow(new Ui.Factory() {
                         public Ui.Screen create() {
-                            return reports(act);
+                            return AdminScreens.reports(act);
                         }
                     });
                 }
@@ -923,144 +928,6 @@ public final class VoiceRoomAdmin {
                     }
                 });
         }
-    }
-
-    // ---------- reports ----------
-    private static Ui.Screen reports(final MainActivity act) {
-        final Ui.Screen screen = new Ui.Screen(act, "Room reports");
-        final LinearLayout box = new LinearLayout(act);
-        box.setOrientation(LinearLayout.VERTICAL);
-        screen.add(box);
-        box.addView(Ui.loadingText(act));
-        screen.placeStatus();
-        screen.button("Refresh reports", new Ui.Action() {
-            public void run() { act.replaceCurrent(reports(act)); }
-        });
-        screen.button("Back", new Ui.Action() {
-            public void run() { act.navBack(); }
-        });
-        // Opening the list marks open reports read on the server.
-        ApiClient.get(act, "/api/admin/voice-room/reports", true,
-            new ApiClient.Callback() {
-                public void onOk(JSONObject data) {
-                    if (!act.isCurrent(screen)) return;
-                    box.removeAllViews();
-                    JSONArray reports =
-                        ApiClient.arr(data, "reports");
-                    if (reports.length() == 0) {
-                        box.addView(Ui.lineText(act,
-                            "No room reports."));
-                        return;
-                    }
-                    for (int i = 0; i < reports.length(); i++) {
-                        final JSONObject report =
-                            reports.optJSONObject(i);
-                        if (report == null) continue;
-                        String reporter = VoiceEngine.firstStr(
-                            report, "reporterName");
-                        String about = VoiceEngine.firstStr(
-                            report, "targetName");
-                        String kind = VoiceEngine.firstStr(
-                            report, "kind");
-                        String reason = VoiceEngine.firstStr(
-                            report, "reason");
-                        String snapshot = VoiceEngine.firstStr(
-                            report, "snapshotBody");
-                        String status = VoiceEngine.firstStr(
-                            report, "status");
-                        String when = ApiClient.fmtDate(
-                            VoiceEngine.firstStr(report,
-                                "createdAt"));
-                        StringBuilder label =
-                            new StringBuilder("Report");
-                        if ("mic".equals(kind)) {
-                            label.append(" about mic behaviour");
-                        } else if ("message".equals(kind)) {
-                            label.append(" about a chat message");
-                        }
-                        if (!reporter.isEmpty()) {
-                            label.append(" from ").append(reporter);
-                        }
-                        if (!about.isEmpty()) {
-                            label.append(" about ").append(about);
-                        }
-                        label.append(": ").append(reason);
-                        if (!snapshot.isEmpty()) {
-                            label.append(". Message was: ")
-                                .append(snapshot);
-                        }
-                        label.append(". ").append(
-                            "resolved".equals(status)
-                                ? "Resolved" : "Open");
-                        if (!when.isEmpty()) {
-                            label.append(". ").append(when);
-                        }
-                        box.addView(Ui.lineText(act,
-                            label.toString()));
-                        final String reportId = VoiceEngine.firstStr(
-                            report, "id");
-                        final String targetId = VoiceEngine.firstStr(
-                            report, "targetUserId");
-                        if (!"resolved".equals(status)
-                                && !reportId.isEmpty()) {
-                            screen.buttonIn(box,
-                                "Mark this report resolved", 0,
-                                new Ui.Action() {
-                                    public void run() {
-                                        post(act, screen,
-                                            "/api/admin/voice-room"
-                                                + "/reports/"
-                                                + ApiClient.enc(
-                                                    reportId)
-                                                + "/resolve",
-                                            new JSONObject(),
-                                            "Report marked resolved.",
-                                            new Ui.Factory() {
-                                                public Ui.Screen
-                                                        create() {
-                                                    return reports(act);
-                                                }
-                                            });
-                                    }
-                                });
-                        }
-                        if (!targetId.isEmpty()
-                                && !targetId.startsWith("admin:")) {
-                            screen.buttonIn(box,
-                                "Moderate " + about, 0,
-                                new Ui.Action() {
-                                    public void run() {
-                                        JSONObject person =
-                                            new JSONObject();
-                                        try {
-                                            person.put("userId",
-                                                targetId);
-                                            person.put("name", about);
-                                        } catch (Exception ignored) {}
-                                        act.navShow(new Ui.Factory() {
-                                            public Ui.Screen
-                                                    create() {
-                                                return VoiceRoom
-                                                    .person(act,
-                                                        person,
-                                                        new VoiceRoom
-                                                            .State());
-                                            }
-                                        });
-                                    }
-                                });
-                        }
-                    }
-                    Ui.applyTheme(box);
-                }
-                public void onError(ApiClient.ApiException e) {
-                    if (act.isCurrent(screen)) {
-                        screen.err("Reports could not load. "
-                            + e.getMessage());
-                    }
-                }
-            });
-        return screen;
     }
 
     // ---------- room chat moderation ----------

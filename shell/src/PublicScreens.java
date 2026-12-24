@@ -429,21 +429,31 @@ public final class PublicScreens {
         // re-routes if the status actually changed
         // (blocked/waiting/401 still act). The one-time gender
         // ask and an approved Gmail change keep the old route.
-        final JSONObject cachedMe = ApiClient.cached(act, "/api/me");
-        final String cachedStatus = cachedMe == null ? ""
-            : statusOf(ApiClient.obj(cachedMe, "user"));
-        boolean directHome = cachedMe != null
-            && "approved".equals(cachedStatus)
-            && (!genderLabel(ApiClient.s(
-                    ApiClient.obj(cachedMe, "user"),
-                    "gender")).isEmpty()
-                || !genderLabel(ApiClient.pref(act,
-                    "bcw_user_gender")).isEmpty())
+        // Instant first paint (owner report 2026-12-24: main
+        // app slower than Admin): decide direct Home from the
+        // plain saved flags only. Decrypting the cached /api/me
+        // (Keystore) before first paint made cold start wait;
+        // Admin paints from plain remembered rights at once.
+        // The fresh /api/me below still re-routes on any real
+        // status change (blocked/waiting/401/gender/Gmail).
+        final String savedStatus =
+            ApiClient.pref(act, "bcw_user_status");
+        boolean directHome = "approved".equals(savedStatus)
+            && !genderLabel(ApiClient.pref(act,
+                "bcw_user_gender")).isEmpty()
             && !"approved".equals(ApiClient.pref(act,
                 "bcw_email_change_status"));
+        final JSONObject cachedMe = directHome ? null
+            : ApiClient.cached(act, "/api/me");
+        final String cachedStatus = directHome ? "approved"
+            : cachedMe == null ? savedStatus
+            : statusOf(ApiClient.obj(cachedMe, "user"));
         final Ui.Screen screen = directHome ? home(act)
             : new Ui.Screen(act, "BCW Tools Pro");
         if (!directHome) screen.loading();
+        // Notification tap on a cold start opens its section
+        // over the instant Home (was lost on this path).
+        if (directHome) act.openPendingSectionLater();
         if (!directHome && cachedMe != null
                 && "approved".equals(cachedStatus)) {
             act.runOnUiThread(new Runnable() {
@@ -462,9 +472,10 @@ public final class PublicScreens {
                     // focus -- unless a Gmail change was approved
                     // while the app was closed, in which case the
                     // code screen must be clear at once.
-                    String cachedEc = ApiClient.s(ApiClient.obj(
-                        ApiClient.obj(cachedMe, "user"),
-                        "emailChange"), "status");
+                    String cachedEc = cachedMe == null ? ""
+                        : ApiClient.s(ApiClient.obj(
+                            ApiClient.obj(cachedMe, "user"),
+                            "emailChange"), "status");
                     saveUser(act, ApiClient.obj(data, "user"));
                     ApiClient.putPref(act, "bcw_announcement",
                         ApiClient.s(data, "announcement"));
@@ -1227,8 +1238,10 @@ public final class PublicScreens {
         final Ui.Screen screen = new Ui.Screen(act, "Change my Gmail");
         final android.widget.TextView statusLine = screen.line(
             "Checking your Gmail change request, please wait.");
-        screen.line("How it works: write your new Gmail and send "
-            + "the request. No code is sent yet. When the Admin "
+        screen.line("How it works: change your Gmail in My "
+            + "profile and send the profile for approval (or "
+            + "send the request below). No code is sent yet. "
+            + "When the Admin "
             + "team approves, a 6-digit code goes to the new "
             + "Gmail and you get a notification. The code is "
             + "valid for 24 hours. You can close the app; when "
@@ -1596,7 +1609,10 @@ public final class PublicScreens {
         // logo centred at the top of Home, immediately before
         // My profile. Decorative for TalkBack; heading/tagline
         // above already speak the identity.
-        screen.brandLogo(168);
+        // 150dp (was 168) + smaller top margin in Ui: My
+        // profile moves up about one line, logo never cut
+        // (fit-centre inside its box).
+        screen.brandLogo(150);
         // My profile at the very top of Home, label only
         // (owner 2026-12-18); details are inside.
         screen.button("My profile", new Ui.Action() {
@@ -1695,7 +1711,11 @@ public final class PublicScreens {
                 ApiClient.get(act, "/api/chat/summary", true,
                     new ApiClient.Callback() {
                         public void onOk(JSONObject data) {
-                            int n = ApiClient.i(data, "unreadAdminReplies");
+                            int personalUnread = ApiClient.i(data,
+                                "personalUnread");
+                            int personalPending = ApiClient.i(data,
+                                "personalPendingRequests");
+                int n = ApiClient.i(data, "unreadAdminReplies");
                             if (data.has("membersOnline")
                                     && act.isCurrent(screen)) {
                                 int online = ApiClient.i(data,
@@ -1710,9 +1730,12 @@ public final class PublicScreens {
                             }
                             if (act.isCurrent(screen) && chatBtn != null
                                     && !chatComingSoon) {
-                                chatBtn.setText(n > 0
+                                int chatUnread = n
+                                    + personalUnread
+                                    + personalPending;
+                                chatBtn.setText(chatUnread > 0
                                     ? Lang.t(act, "chat") + ", "
-                                        + Lang.unread(act, n)
+                                        + Lang.unread(act, chatUnread)
                                     : Lang.t(act, "chat"));
                             }
                         }
@@ -1784,8 +1807,7 @@ public final class PublicScreens {
 
         final int toolsStart = screen.childCount();
         screen.button("Favourite tools, "
-                + NativeTools.favouriteCount(act)
-                + ". Your favourite tools in one place",
+                + NativeTools.favouriteCount(act),
             new Ui.Action() {
             public void run() {
                 act.navShow(new Ui.Factory() {
@@ -1809,10 +1831,6 @@ public final class PublicScreens {
                 });
             }
         });
-        if (InterfaceConfig.showHomeHints(act)) {
-            screen.hint("Document Reader, notepad, calculator, voice recorder, "
-                + "file manager, audio and video editors, and more.");
-        }
         final int toolsEnd = screen.childCount();
         final int joinStart = screen.childCount();
         // One Community button above Settings (owner order
@@ -2317,6 +2335,26 @@ public final class PublicScreens {
                     ApiClient.s(nameChange, "new")))
                 .append(".");
         }
+        String[][] contactChanges = {
+            {"email", "Gmail"}, {"whatsapp", "WhatsApp"}};
+        for (String[] cc : contactChanges) {
+            JSONObject change = ApiClient.obj(changes, cc[0]);
+            if (change.length() == 0) continue;
+            sb.append(" ").append(cc[1]).append(": ")
+                .append(profileChangeValue(cc[0],
+                    ApiClient.s(change, "old")))
+                .append(" to ")
+                .append(profileChangeValue(cc[0],
+                    ApiClient.s(change, "new")))
+                .append(".");
+            if ("email".equals(cc[0])) {
+                sb.append(" After approval, a verification code")
+                    .append(" goes to the new Gmail; your Gmail")
+                    .append(" changes only when you enter that")
+                    .append(" code. Until then your old Gmail")
+                    .append(" keeps working.");
+            }
+        }
         for (int i = 0; i < PROFILE_KEYS.length; i++) {
             JSONObject change = ApiClient.obj(changes, PROFILE_KEYS[i]);
             if (change.length() == 0) continue;
@@ -2390,6 +2428,32 @@ public final class PublicScreens {
             + ". " + Lang.t(act, "privateNeverShown"));
         final android.widget.TextView pendingLine = screen.line("");
         pendingLine.setVisibility(View.GONE);
+        // My friends (owner order 2026-12-24): Friends / Sent /
+        // Received pending. Visibility follows the Personal
+        // messages feature: Hidden removes it, Off shows
+        // Coming soon, On (or tester/Admin testing) opens it.
+        if (!FeatureStates.isHidden(act,
+                FeatureStates.PERSONAL_MESSAGES)) {
+            final boolean friendsOff = !FeatureStates.isOn(act,
+                FeatureStates.PERSONAL_MESSAGES);
+            screen.button(friendsOff
+                    ? "My friends, coming soon" : "My friends",
+                new Ui.Action() {
+                public void run() {
+                    if (friendsOff) {
+                        screen.info(FeatureStates
+                            .comingSoonNotice("Personal messages"));
+                        return;
+                    }
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return PersonalMessages
+                                .friendsScreen(act);
+                        }
+                    });
+                }
+            });
+        }
         // Own presence + who may see it + public chat
         // notifications. Sent with the profile payload as
         // presenceVisibility / publicChatNotifications; like the
@@ -2445,6 +2509,36 @@ public final class PublicScreens {
         final java.util.Map<String, Button[]> answerBtns =
             new java.util.HashMap<String, Button[]>();
 
+        screen.subheading("Name, Gmail and WhatsApp");
+        screen.hint("Your full name, Gmail and WhatsApp number "
+            + "are part of this same profile approval. Change "
+            + "them here and tap Send profile for approval; "
+            + "nothing changes until the admin team approves. "
+            + "For a new Gmail, after approval a verification "
+            + "code goes to the new Gmail and your Gmail changes "
+            + "only when you enter that code; until then your "
+            + "old Gmail keeps working. Keep your real WhatsApp "
+            + "number here: the admin team may need it for a "
+            + "verification code or password help. Gmail and "
+            + "WhatsApp are never shown to other members.");
+        final EditText nameField = screen.field("Full name",
+            Ui.INPUT_TEXT, "Your full name, as members see it.");
+        nameField.setText(savedName);
+        fields.put("name", nameField);
+        final EditText emailField = screen.field("Gmail",
+            Ui.INPUT_EMAIL,
+            "Your Gmail address ending in @gmail.com. Never "
+                + "shown to other members.");
+        emailField.setText(savedEmail);
+        fields.put("email", emailField);
+        final EditText whatsappField = screen.field(
+            "WhatsApp number", Ui.INPUT_PHONE,
+            "Your real WhatsApp number with country code, for "
+                + "example +923001234567. Never shown to other "
+                + "members. The admin team may need it for a "
+                + "verification code or password help.");
+        whatsappField.setText(savedWhatsapp);
+        fields.put("whatsapp", whatsappField);
         screen.subheading(Lang.t(act, "profileDetails"));
         for (String[] spec : PROFILE_TEXT_FIELDS) {
             addProfileTextField(screen, spec, visibility, toggles,
@@ -2582,6 +2676,33 @@ public final class PublicScreens {
                     payload.put("visibility", vis);
                     payload.put("presenceVisibility",
                         presenceVisibility[0]);
+                    String nameValue =
+                        nameField.getText().toString().trim();
+                    if (nameValue.length() < 2) {
+                        screen.err("Write your full name first.");
+                        nameField.requestFocus();
+                        return;
+                    }
+                    String emailValue =
+                        emailField.getText().toString().trim();
+                    if (!isGmail(emailValue)) {
+                        screen.err("Please use a Gmail address "
+                            + "ending in @gmail.com.");
+                        emailField.requestFocus();
+                        return;
+                    }
+                    String whatsappValue =
+                        whatsappField.getText().toString().trim();
+                    if (whatsappValue.replaceAll("[^0-9]", "")
+                            .length() < 7) {
+                        screen.err("Write your real WhatsApp "
+                            + "number with country code.");
+                        whatsappField.requestFocus();
+                        return;
+                    }
+                    payload.put("name", nameValue);
+                    payload.put("email", emailValue);
+                    payload.put("whatsapp", whatsappValue);
                 } catch (Exception e) {
                     screen.err("Profile could not be sent. "
                         + "Please try again.");
@@ -2721,7 +2842,6 @@ public final class PublicScreens {
             }
         };
         load[0].run();
-        addNameChangeSection(act, screen, nameLine);
         screen.subheading("Account safety");
         screen.button(gmailHomeLabel(act), new Ui.Action() {
             public void run() {
@@ -2732,9 +2852,10 @@ public final class PublicScreens {
                 });
             }
         });
-        screen.hint("If your Gmail is lost, request a Gmail "
-            + "change here. The Admin team approves first, then "
-            + "a code goes to the new Gmail.");
+        screen.hint("After the admin team approves a new Gmail "
+            + "from your profile, a code goes to the new Gmail. "
+            + "Enter that code here; your Gmail changes only "
+            + "then.");
         screen.button("Delete my account", new Ui.Action() {
             public void run() {
                 act.navShow(new Ui.Factory() {
@@ -2850,136 +2971,6 @@ public final class PublicScreens {
     }
 
     /**
-     * Full-name change inside My profile: part of the same bundled
-     * profile approval request; the name changes only after admin
-     * approval. Follows Feature control, same as before on Home.
-     */
-    private static void addNameChangeSection(final MainActivity act,
-            final Ui.Screen screen,
-            final android.widget.TextView nameLine) {
-        if (FeatureStates.isHidden(act, "name-change")) return;
-        screen.subheading(Lang.t(act, "nameChange"));
-        if (!FeatureStates.isOn(act, "name-change")) {
-            screen.line(FeatureStates.comingSoonNotice("Name change"));
-            return;
-        }
-        final android.widget.TextView nameStatus =
-            Ui.lineText(act, "Name change, profile approval: checking, please wait");
-        screen.add(nameStatus);
-        final android.widget.TextView approvalNotice =
-            Ui.lineText(act, APPROVAL_BLOCKED_NOTICE);
-        approvalNotice.setVisibility(View.GONE);
-        screen.add(approvalNotice);
-        final EditText newName = screen.field(
-            Lang.t(act, "newFullName"),
-            Ui.INPUT_TEXT,
-            "Your name changes only after the admin approves your "
-                + "profile approval request. "
-                + "\u0622\u067e \u06a9\u0627 \u0646\u0627\u0645 \u0627\u06cc\u0688\u0645\u0646 \u06a9\u06cc \u0645\u0646\u0638\u0648\u0631\u06cc \u06a9\u06d2 \u0628\u0639\u062f \u06c1\u06cc \u0628\u062f\u0644\u06d2 \u06af\u0627\u06d4");
-        final Button[] nameBtn = new Button[1];
-        newName.addTextChangedListener(
-            new android.text.TextWatcher() {
-                public void beforeTextChanged(CharSequence s,
-                        int a, int b, int c) {}
-                public void onTextChanged(CharSequence s,
-                        int a, int b, int c) {}
-                public void afterTextChanged(
-                        android.text.Editable s) {
-                    if (nameBtn[0] != null
-                            && !nameBtn[0].isEnabled()) {
-                        nameBtn[0].setText(
-                            Lang.t(act, "sendNameChange"));
-                        nameBtn[0].setEnabled(true);
-                    }
-                }
-            });
-        nameBtn[0] = screen.button(Lang.t(act, "sendNameChange"),
-                new Ui.Action() {
-            public void run() {
-                final String value = newName.getText().toString().trim();
-                if (value.length() < 2) {
-                    screen.err("Write your new full name first.");
-                    return;
-                }
-                screen.busy(nameBtn[0], true);
-                ApiClient.post(act, "/api/me/name-change",
-                    ApiClient.body("newName", value),
-                    new ApiClient.Callback() {
-                        public void onOk(JSONObject data) {
-                            screen.busy(nameBtn[0], false);
-                            nameBtn[0].setText("Request sent "
-                                + "for approval, please wait");
-                            nameBtn[0].setEnabled(false);
-                            nameStatus.setText(
-                                "Profile approval pending for name "
-                                + "change. Waiting for admin approval "
-                                + "to become " + value + ". "
-                                + "\u0646\u0627\u0645 \u06a9\u06cc \u062a\u0628\u062f\u06cc\u0644\u06cc \u0627\u06cc\u0688\u0645\u0646 \u06a9\u06cc \u0645\u0646\u0638\u0648\u0631\u06cc \u06a9\u0627 \u0627\u0646\u062a\u0638\u0627\u0631 \u06a9\u0631 \u0631\u06c1\u06cc \u06c1\u06d2\u06d4");
-                            screen.ok(ApiClient.s(data, "message"));
-                        }
-                        public void onError(ApiClient.ApiException e) {
-                            screen.busy(nameBtn[0], false);
-                            if ("approval_blocked".equals(e.code)) {
-                                approvalNotice.setVisibility(View.VISIBLE);
-                                newName.setEnabled(false);
-                                nameBtn[0].setEnabled(false);
-                            }
-                            screen.err(e.getMessage());
-                        }
-                    });
-            }
-        });
-        ApiClient.get(act, "/api/me/name-change", true,
-            new ApiClient.Callback() {
-                public void onOk(JSONObject data) {
-                    if (!act.isCurrent(screen)) return;
-                    if (ApiClient.b(data, "approvalBlocked")) {
-                        approvalNotice.setVisibility(View.VISIBLE);
-                        newName.setEnabled(false);
-                        nameBtn[0].setEnabled(false);
-                    }
-                    JSONObject req = ApiClient.obj(data, "request");
-                    String status = ApiClient.s(req, "status");
-                    String currentName =
-                        ApiClient.s(data, "currentName");
-                    if (status.isEmpty()) {
-                        nameStatus.setText("Name change: no profile approval request sent.");
-                    } else if (status.equals("pending")) {
-                        nameBtn[0].setText("Request sent "
-                            + "for approval, please wait");
-                        nameBtn[0].setEnabled(false);
-                        nameStatus.setText(
-                            "Profile approval pending for name change. "
-                            + "Waiting for admin approval to become "
-                            + ApiClient.s(req, "newName") + ".");
-                    } else if (status.equals("approved")) {
-                        nameStatus.setText(
-                            "Name change profile approval: approved. "
-                            + "Your name is now " + currentName + ".");
-                        if (!currentName.isEmpty()) {
-                            ApiClient.putPref(act, "bcw_user_name",
-                                currentName);
-                            nameLine.setText(Lang.t(act, "name") + ": " + currentName);
-                        }
-                    } else {
-                        nameStatus.setText(
-                            "Name change profile approval: rejected. "
-                            + "Your name stays " + currentName
-                            + ". You can send a new request.");
-                    }
-                }
-                public void onError(ApiClient.ApiException e) {
-                    if (act.isCurrent(screen)) {
-                        nameStatus.setText(e.status == 0
-                            ? "Name change: needs internet to check. "
-                                + "You are offline now."
-                            : "Name change: could not check now.");
-                    }
-                }
-            });
-    }
-
-    /**
      * Another member's public profile (from Public chat): only the
      * fields that member marked public and filled in. Email and
      * WhatsApp are never shown.
@@ -3015,14 +3006,10 @@ public final class PublicScreens {
                 // members keep plain swipeable names.
                 final boolean canOpenProfiles =
                     ApiClient.b(data, "canOpenProfiles");
-                hintView.setText(canOpenProfiles
-                    ? "Members online in BCW Tools Pro "
-                        + "right now. Swipe through the "
-                        + "names. Tap a name to open their "
-                        + "profile."
-                    : "Members online in BCW Tools Pro "
-                        + "right now. Swipe through the "
-                        + "names.");
+                hintView.setText(
+                    "Members online in BCW Tools Pro right now. "
+                    + "Swipe through the names. Tap a name to "
+                    + "open their profile.");
                 if (members.length() == 0) {
                     body.addView(Ui.lineText(act,
                         "No members online right now."),
@@ -3112,6 +3099,13 @@ public final class PublicScreens {
                 body.addView(Ui.lineText(act, "Name: " + name
                         + ApiClient.tagSuffix(profile)),
                     bodyLineParams(act));
+                // Friend state button right after the name
+                // (owner order 2026-12-24): Send friend
+                // request / Request sent, cancel / Accept and
+                // Decline / Message, then the details below.
+                PersonalMessages.addRelationshipButtons(act,
+                    screen, body, userId, name,
+                    ApiClient.obj(profile, "relationship"));
                 // WhatsApp-style presence, only when this member's
                 // privacy choice allows us to see it (backend
                 // omits it otherwise; nothing is shown then).
@@ -3974,6 +3968,8 @@ public final class PublicScreens {
             || "email-change".equals(section)
             || "cricket".equals(section)
             || "polls".equals(section)
+            || "personal".equals(section)
+            || "personal-friends".equals(section)
             || section.startsWith("tool:");
     }
     public static Ui.Screen sectionScreen(final MainActivity act,
@@ -3991,6 +3987,14 @@ public final class PublicScreens {
             return adminThread(act);
         }
         if ("chat".equals(section)) return chatHub(act);
+        if ("personal".equals(section)) {
+            return chat == null || chat.isEmpty()
+                ? PersonalMessages.inboxScreen(act)
+                : PersonalMessages.conversationScreen(act, chat, "");
+        }
+        if ("personal-friends".equals(section)) {
+            return PersonalMessages.friendsScreen(act);
+        }
         if ("email-change".equals(section)) return gmailChange(act);
         if ("polls".equals(section)) {
             return chat == null || chat.isEmpty()
@@ -4039,6 +4043,32 @@ public final class PublicScreens {
                 }
             });
         }
+        final Button personalBtn;
+        if (FeatureStates.isHidden(act,
+                FeatureStates.PERSONAL_MESSAGES)) {
+            personalBtn = null;
+        } else {
+            final boolean off = !FeatureStates.isOn(act,
+                FeatureStates.PERSONAL_MESSAGES);
+            personalBtn = screen.button(off
+                    ? "Personal messages, coming soon"
+                    : "Personal messages",
+                new Ui.Action() {
+                public void run() {
+                    if (off) {
+                        screen.info(FeatureStates
+                            .comingSoonNotice("Personal messages"));
+                        return;
+                    }
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return PersonalMessages
+                                .inboxScreen(act);
+                        }
+                    });
+                }
+            });
+        }
         final Button adminBtn;
         if (FeatureStates.isHidden(act, "message-admin-team")) {
             adminBtn = null;
@@ -4065,6 +4095,24 @@ public final class PublicScreens {
         screen.placeStatus();
         ApiClient.get(act, "/api/chat/summary", true, new ApiClient.Callback() {
             public void onOk(JSONObject data) {
+                int pu = ApiClient.i(data, "personalUnread");
+                int pp = ApiClient.i(data,
+                    "personalPendingRequests");
+                if (personalBtn != null && act.isCurrent(screen)
+                        && FeatureStates.isOn(act,
+                            FeatureStates.PERSONAL_MESSAGES)
+                        && (pu > 0 || pp > 0)) {
+                    String label = "Personal messages";
+                    if (pu > 0) {
+                        label += ", " + Lang.unread(act, pu);
+                    }
+                    if (pp > 0) {
+                        label += ", " + pp + (pp == 1
+                            ? " friend request waiting"
+                            : " friend requests waiting");
+                    }
+                    personalBtn.setText(label);
+                }
                 int n = ApiClient.i(data, "unreadAdminReplies");
                 if (n > 0 && act.isCurrent(screen) && adminBtn != null
                         && FeatureStates.isOn(act, "message-admin-team")) {
@@ -4505,23 +4553,11 @@ public final class PublicScreens {
                 publicRoom ? "/api/chat/public/voice"
                     : "/api/chat/admin-thread/voice",
                 new VoiceNote.SentListener() {
-                    private android.widget.TextView pending;
-                    public void onSending(long durationMs) {
-                        pending = Ui.lineText(act,
-                            "You: Sending voice note, "
-                                + VoiceNote.durationText(durationMs)
-                                + ".");
-                        screen.insertAt(
-                            screen.root.indexOfChild(notice), pending);
-                    }
-                    public void onSendFailed(String message) {
-                        if (pending != null) pending.setText(
-                            "You: Voice note not sent. Tap Send "
-                                + "voice note to try again.");
-                    }
+                    // VoiceNote itself shows the optimistic,
+                    // playable own message while it uploads.
+                    public void onSending(long durationMs) {}
+                    public void onSendFailed(String message) {}
                     public void onSent(JSONObject message) {
-                        if (pending != null) screen.remove(pending);
-                        pending = null;
                         if (message != null && message.length() > 0) {
                             appendMessages(act, screen, notice,
                                 publicRoom, single(message), false);
@@ -5386,6 +5422,7 @@ public final class PublicScreens {
         final android.widget.TextView line = Ui.lineText(act,
             ChatOptions.hint(messageLabel(m, true)));
         if (!mine) watchSeenFocus(act, line, messageId);
+        final View[] viewHolder = new View[1];
         ChatOptions.attach(line, new Ui.Action() {
             public void run() {
                 java.util.List<String> labels =
@@ -5463,7 +5500,13 @@ public final class PublicScreens {
                                     ChatOptions.hide(act,
                                         ChatOptions.SCOPE_PUBLIC,
                                         messageId);
-                                    screen.remove(line);
+                                    VoiceNote.stopPlaying();
+                                    // Remove the whole block
+                                    // (Play/progress/Open too),
+                                    // not only the message line.
+                                    screen.remove(
+                                        viewHolder[0] == null
+                                            ? line : viewHolder[0]);
                                     screen.ok("Deleted for "
                                         + "you. Other members "
                                         + "can still see it.");
@@ -5555,8 +5598,10 @@ public final class PublicScreens {
                     "/api/chat/public/messages/"
                         + ApiClient.enc(messageId)
                         + "/attachment");
+                viewHolder[0] = mediaBlock;
                 return mediaBlock;
             }
+            viewHolder[0] = line;
             return line;
         }
         if (VoiceNote.isVoice(m)) {
@@ -5579,8 +5624,10 @@ public final class PublicScreens {
                         sendReceipt(act, messageId, "played");
                     }
                 });
+            viewHolder[0] = block;
             return block;
         }
+        viewHolder[0] = line;
         return line;
     }
 

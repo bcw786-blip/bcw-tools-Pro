@@ -52,6 +52,16 @@ public final class FeatureStates {
         "chat-files-adminteam";
     public static final String PUBLIC_CHAT_POLLS =
         "public-chat-polls";
+    /** Personal 1-to-1 messages (owner order 2026-12-24):
+     *  Off / Coming soon ordinary, Owner/Admin/testers test.
+     *  Sending files and voice notes there each have their
+     *  own control; ordinary members start text-only. */
+    public static final String PERSONAL_MESSAGES =
+        "personal-messages";
+    public static final String CHAT_FILES_PERSONAL =
+        "chat-files-personal";
+    public static final String CHAT_VOICE_PERSONAL =
+        "chat-voice-personal";
     /** The old single control, kept only so a phone that has
      *  not fetched the new keys yet falls back to the state
      *  the owner last set for sending files. */
@@ -86,7 +96,10 @@ public final class FeatureStates {
             || HELP_CENTRE.equals(key)
             // WhatsApp Channels list (owner order 2026-12-24):
             // new section, tester default On like the bundle.
-            || "community-whatsapp-channels".equals(key);
+            || "community-whatsapp-channels".equals(key)
+            || PERSONAL_MESSAGES.equals(key)
+            || CHAT_FILES_PERSONAL.equals(key)
+            || CHAT_VOICE_PERSONAL.equals(key);
     }
 
     private static boolean isSplitChatKey(String key) {
@@ -143,7 +156,11 @@ public final class FeatureStates {
         {"community-whatsapp-channels", "WhatsApp Channels", "App features"},
         {"join-section", "Join Blind Communication World section", "App features"},
         {"latest-videos", "Latest videos", "App features"},
-        {"name-change", "Name change request", "App features"},
+        {PERSONAL_MESSAGES, "Personal messages", "App features"},
+        {CHAT_FILES_PERSONAL, "Send files in Personal messages",
+            "App features"},
+        {CHAT_VOICE_PERSONAL, "Voice messages in Personal messages",
+            "App features"},
         {BETTER_READING, "Better reading in Document Reader",
             "App features"},
     };

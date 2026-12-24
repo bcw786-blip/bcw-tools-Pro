@@ -13,6 +13,7 @@ import android.os.Looper;
 import android.util.Base64;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
@@ -30,7 +31,7 @@ import org.json.JSONObject;
 /**
  * Voice notes for the Message Admin team thread ONLY (never public
  * chat): tap Record voice note and focus moves straight to Send
- * voice note, with Cancel recording as the next swipe. Send stops
+ * voice note, with Cancel recording one swipe before Send. Send stops
  * the recording and uploads it at once (no compress step: the
  * m4a/AAC is recorded at about 24 kbps mono, roughly 180 KB per
  * minute, 360 KB for the 2 minute maximum). Stop recording and
@@ -57,7 +58,7 @@ import org.json.JSONObject;
  * there is no Send voice note button of its own. The screen's own
  * Send button (setExternalSendButton, placed BEFORE this section
  * like Send message in the thread) takes focus while recording,
- * Cancel recording is the next swipe after it, and tapping it
+ * Cancel recording is one swipe before it, and tapping it
  * stops the recording and sends the whole form with the voice
  * note attached (prepareAttachment / putAttachment). The voice
  * note is optional there: no recording is fine.
@@ -116,7 +117,8 @@ public final class VoiceNote {
     private long durationMs;
     private MediaPlayer previewPlayer;
     private Runnable tick;
-    private boolean sending;
+    private int sendingCount;
+    private boolean keepScreenHeld;
     private boolean holdMode;
     private boolean holdTouchActive;
     private boolean holdCancelArmed;
@@ -177,7 +179,7 @@ public final class VoiceNote {
                 + "voice note, speak, then tap Send report to "
                 + "admin team above: recording stops and your "
                 + "report sends with the voice note. Cancel "
-                + "recording is next to Send report. Or press and "
+                + "recording is before Send report. Or press and "
                 + "hold Record voice note and release to send; "
                 + "slide left while holding to cancel. "
                 + "\u0622\u067e \u0627\u067e\u0646\u06cc \u0631\u067e\u0648\u0631\u0679 \u06a9\u06d2 \u0633\u0627\u062a\u06be \u0648\u0627\u0626\u0633 \u0646\u0648\u0679 \u0628\u06be\u06cc \u0628\u06be\u06cc\u062c \u0633\u06a9\u062a\u06d2 \u06c1\u06cc\u06ba\u06d4 Record voice note \u067e\u0631 \u0679\u06cc\u067e \u06a9\u0631\u06cc\u06ba\u060c \u0628\u0648\u0644\u06cc\u06ba\u060c \u067e\u06be\u0631 \u0627\u0648\u067e\u0631 Send report to admin team \u067e\u0631 \u0679\u06cc\u067e \u06a9\u0631\u06cc\u06ba\u06d4"
@@ -186,7 +188,7 @@ public final class VoiceNote {
                 + "note: it stops and sends at once. Or press "
                 + "and hold Record voice note and release to "
                 + "send; with TalkBack, double-tap and hold, "
-                + "then release. Cancel recording is next to Send. "
+                + "then release. Cancel recording is before Send. "
                 + "Record voice note \u067e\u0631 \u0679\u06cc\u067e \u06a9\u0631\u06cc\u06ba\u060c \u0628\u0648\u0644\u06cc\u06ba\u060c \u067e\u06be\u0631 Send voice note \u067e\u0631 \u0679\u06cc\u067e \u06a9\u0631\u06cc\u06ba\u061b \u0631\u06cc\u06a9\u0627\u0631\u0688\u0646\u06af \u0631\u06a9 \u06a9\u0631 \u0641\u0648\u0631\u0627\u064b \u0628\u06be\u06cc\u062c \u062f\u06cc \u062c\u0627\u0626\u06d2 \u06af\u06cc\u06d4 Cancel recording \u0627\u0633 \u06a9\u06d2 \u0633\u0627\u062a\u06be \u06c1\u06d2\u06d4");
         voice.statusLine = screen.line("No voice note recorded yet.");
         voice.statusLine.setAccessibilityLiveRegion(
@@ -213,17 +215,18 @@ public final class VoiceNote {
                 return voice.recordTouch(v, event);
             }
         });
-        // Send first, Cancel recording immediately after it: while
-        // recording, focus lands on Send and one swipe reaches
-        // Cancel. Stop-and-preview is one more swipe for anyone
-        // who wants to listen before sending.
-        voice.sendBtn = screen.button("Send voice note",
-                new Ui.Action() {
-            public void run() { voice.send(); }
-        });
+        // Cancel recording immediately BEFORE Send in swipe
+        // order (owner order 2026-12-24): while recording,
+        // focus lands on Send and one swipe back reaches
+        // Cancel. Stop-and-preview follows for anyone who
+        // wants to listen before sending.
         voice.cancelBtn = screen.button("Cancel recording",
                 new Ui.Action() {
             public void run() { voice.cancelRecording(); }
+        });
+        voice.sendBtn = screen.button("Send voice note",
+                new Ui.Action() {
+            public void run() { voice.send(); }
         });
         voice.stopBtn = screen.button(
                 "Stop recording and preview",
@@ -252,9 +255,10 @@ public final class VoiceNote {
     /** The report screen's Send button: focus target + sender. */
     public void setExternalSendButton(Button btn) {
         externalSendBtn = btn;
-        // Cancel recording is the swipe immediately after Send
-        // (owner phone test 2026-12-24).
-        Ui.traversalAfter(cancelBtn, btn);
+        // Cancel recording sits LEFT of Send in swipe order:
+        // one swipe back from Send reaches it (owner order
+        // 2026-12-24, replacing next-swipe-after-Send).
+        Ui.traversalBefore(cancelBtn, btn);
     }
 
     /** Single compose-row button (owner 2026-12-20): empty box =
@@ -263,7 +267,10 @@ public final class VoiceNote {
      *  this is called whenever recording state changes. */
     public void setComposeRefresh(Runnable r) { composeRefresh = r; }
     public boolean composeBusy() {
-        return recorder != null || startingRecording || sending
+        // Uploading does NOT busy the compose button (owner
+        // order 2026-12-24): Send is free at once for the
+        // next message while this note uploads behind it.
+        return recorder != null || startingRecording
             || hasAttachment();
     }
     public boolean composeRecording() {
@@ -276,12 +283,11 @@ public final class VoiceNote {
     public void bindComposeButton(Button btn) {
         composeBtn = btn;
         // Cancel recording must sit in the fixed bottom bar,
-        // immediately after Send (owner phone test
-        // 2026-12-24): it used to live in the scrolling
-        // message list, so swiping forward from Send never
-        // reached it in any chat. Visible only while a tap
-        // recording runs (paint), so the bar is unchanged
-        // the rest of the time.
+        // immediately LEFT of Send in swipe order (owner
+        // order 2026-12-24): one swipe back from Send reaches
+        // it, and swiping forward reaches Cancel then Send.
+        // Visible only while a tap recording runs (paint), so
+        // the bar is unchanged the rest of the time.
         if (cancelBtn.getParent() instanceof android.view.ViewGroup
                 && btn.getParent() instanceof LinearLayout) {
             LinearLayout row = (LinearLayout) btn.getParent();
@@ -292,9 +298,9 @@ public final class VoiceNote {
             cancelBtn.setSingleLine(true);
             cancelBtn.setMaxLines(1);
             cancelBtn.setTextSize(16);
-            row.addView(cancelBtn, row.indexOfChild(btn) + 1,
+            row.addView(cancelBtn, row.indexOfChild(btn),
                 Ui.barParams(act, 0.9f));
-            Ui.traversalAfter(cancelBtn, btn);
+            Ui.traversalBefore(cancelBtn, btn);
         }
         btn.setLongClickable(true);
         btn.setOnLongClickListener(new View.OnLongClickListener() {
@@ -448,6 +454,7 @@ public final class VoiceNote {
             try { recorder.release(); } catch (Exception ignored) {}
             recorder = null;
         }
+        unprotectLockedRecording();
         stopPreview();
         if (recordingFile != null) {
             recordingFile.delete();
@@ -471,6 +478,42 @@ public final class VoiceNote {
             pendingFile.delete();
             pendingFile = null;
         }
+    }
+
+    /**
+     * Locked (double-tap) recording protection (owner order
+     * 2026-12-24): the screen must not time out by itself
+     * during a long locked note (FLAG_KEEP_SCREEN_ON, only
+     * while recording), and if the member turns the screen
+     * off by hand the microphone must keep recording, not
+     * feed silence (mic foreground service + wake lock).
+     * Press-and-hold is unchanged and uses neither.
+     */
+    private void protectLockedRecording(boolean hold) {
+        if (hold) return;
+        keepScreenHeld = true;
+        protectRecording(act);
+    }
+    private void unprotectLockedRecording() {
+        if (!keepScreenHeld) return;
+        keepScreenHeld = false;
+        unprotectRecording(act);
+    }
+    /** Shared with the Voice Recorder tool (locked/tap
+     *  recording everywhere, owner order 2026-12-24). */
+    public static void protectRecording(MainActivity act) {
+        try {
+            act.getWindow().addFlags(WindowManager.LayoutParams
+                .FLAG_KEEP_SCREEN_ON);
+        } catch (Exception ignored) {}
+        VoiceRecordService.start(act);
+    }
+    public static void unprotectRecording(MainActivity act) {
+        try {
+            act.getWindow().clearFlags(WindowManager
+                .LayoutParams.FLAG_KEEP_SCREEN_ON);
+        } catch (Exception ignored) {}
+        VoiceRecordService.stop(act);
     }
 
     /** Cancel recording: discard it, send nothing, back to Record. */
@@ -528,7 +571,7 @@ public final class VoiceNote {
             recordBtn.setText("Record voice note. Tap to start, "
                 + "or press and hold and release to send");
         }
-        // While recording: Send (focused), Cancel, Stop-and-preview.
+        // While recording: Cancel, Send (focused), Stop-and-preview.
         // After stopping / a failed send: Send stays for retry.
         sendBtn.setVisibility(View.GONE);
         cancelBtn.setVisibility((recording || startingRecording) && !holdMode ? View.VISIBLE : View.GONE);
@@ -540,8 +583,8 @@ public final class VoiceNote {
             ? View.VISIBLE : View.GONE);
         deleteBtn.setVisibility(attachment && hasRecording
             ? View.VISIBLE : View.GONE);
-        sendBtn.setEnabled(!sending);
-        cancelBtn.setEnabled(!sending);
+        sendBtn.setEnabled(true);
+        cancelBtn.setEnabled(true);
         if (recording) {
             sendBtn.setText("Send voice note");
         }
@@ -765,9 +808,14 @@ public final class VoiceNote {
         pendingRecorder = null;
         pendingFile = null;
         startingRecording = false;
+        // Service first, then capture: Android keeps the mic
+        // alive screen-off only for a running mic foreground
+        // service (locked recording only; hold unchanged).
+        protectLockedRecording(hold);
         try {
             rec.start();
         } catch (Exception e) {
+            unprotectLockedRecording();
             try { rec.release(); } catch (Exception ignored) {}
             file.delete();
             holdMode = false;
@@ -857,6 +905,7 @@ public final class VoiceNote {
         }
         try { recorder.release(); } catch (Exception ignored) {}
         recorder = null;
+        unprotectLockedRecording();
         holdMode = false;
         holdCancelArmed = false;
         // Exact end sound only now, after recorder.stop/release,
@@ -960,7 +1009,7 @@ public final class VoiceNote {
      * recording is kept and Send retries the upload.
      */
     private void send() {
-        if (attachment || sending) return;
+        if (attachment) return;
         if (recorder != null && !stopRecording(false)) {
             screen.err("Voice note was too short. "
                 + "Please record it again.");
@@ -991,19 +1040,56 @@ public final class VoiceNote {
             return;
         }
         stopPreview();
-        sending = true;
+        // Detach this recording from the compose state at
+        // once (owner order 2026-12-24): Send is free
+        // immediately for the next message, a new recording
+        // can start while this one uploads, and this upload
+        // can never delete or overwrite that new recording.
+        final File sentFile = recordingFile;
+        final long sentDurationMs = durationMs;
+        final boolean wasHold = lastSendWasHold;
+        recordingFile = null;
+        durationMs = 0;
+        lastSendWasHold = false;
+        sendingCount++;
         paint();
-        if (listener != null) listener.onSending(durationMs);
-        if (!lastSendWasHold) {
+        // Optimistic own message, playable at once from the
+        // local bytes (same message / Play / progress swipes
+        // as a received voice note). It is removed when the
+        // server message arrives, so it never doubles; the
+        // client message id dedupes a slow-network retry on
+        // the server as well.
+        final String localPath = "/local-voice/"
+            + java.util.UUID.randomUUID().toString();
+        writeCache(act, localPath, bytes);
+        final android.widget.LinearLayout optimistic =
+            new android.widget.LinearLayout(act);
+        optimistic.setOrientation(
+            android.widget.LinearLayout.VERTICAL);
+        final android.widget.TextView optimisticLine =
+            Ui.lineText(act, "You: Sending voice note, "
+                + durationText(sentDurationMs) + ".");
+        optimistic.addView(optimisticLine,
+            Ui.matchWrapParams(act, 10));
+        addMessageButtons(act, screen, optimistic,
+            "your voice message, "
+                + durationText(sentDurationMs),
+            localPath, sentDurationMs, null);
+        int at = screen.root.indexOfChild(statusLine);
+        if (at < 0) at = screen.root.getChildCount();
+        screen.insertAt(at, optimistic);
+        if (listener != null) listener.onSending(sentDurationMs);
+        if (!wasHold) {
             screen.announce("Sending voice note.");
         }
         java.util.Map<String,String> headers =
             new java.util.HashMap<String,String>();
-        headers.put("X-BCW-Voice-Duration-Ms", String.valueOf(durationMs));
+        headers.put("X-BCW-Voice-Duration-Ms",
+            String.valueOf(sentDurationMs));
         ApiClient.postBytes(act, sendPath, bytes, "audio/mp4", headers,
             new ApiClient.Callback() {
             public void onOk(JSONObject data) {
-                sending = false;
+                sendingCount--;
                 // Cache my own sent voice message from the
                 // local bytes, so Play on it is instant too
                 // (no download, no Please wait).
@@ -1014,8 +1100,9 @@ public final class VoiceNote {
                 if (audioPath != null) {
                     writeCacheAsync(act, audioPath, bytes);
                 }
-                deleteRecording(false);
-                lastSendWasHold = false;
+                screen.remove(optimistic);
+                sentFile.delete();
+                paint();
                 // Sent sound + announcement only; no persistent
                 // Sent status line above the edit box.
                 if (act.isCurrent(screen) && act.isForeground()) {
@@ -1030,29 +1117,53 @@ public final class VoiceNote {
                         }
                     }, 340);
                 }
-                focusButton(recordFocusButton());
+                if (recorder == null && !startingRecording
+                        && !(screen.accessibilityFocusedStop()
+                            instanceof android.widget.EditText)) {
+                    focusButton(recordFocusButton());
+                }
                 if (listener != null) {
                     listener.onSent(sentMessage);
                 }
             }
             public void onError(ApiClient.ApiException e) {
-                sending = false;
-                lastSendWasHold = false;
+                sendingCount--;
                 if (ApiClient.isPending(e)) {
-                    // Recording is saved in the pending outbox
-                    // and will send by itself; free the button
-                    // for a new recording. No sent sound until
-                    // it actually sends (onOk above, only while
-                    // still in this chat).
-                    deleteRecording(false);
+                    // Saved in the pending outbox, sends by
+                    // itself; the optimistic message stays,
+                    // playable, marked waiting, and is replaced
+                    // by the server message when it sends. No
+                    // sent sound until it actually sends.
+                    optimisticLine.setText(
+                        "You: Voice note waiting to send, "
+                            + durationText(sentDurationMs)
+                            + ". It will send by itself when "
+                            + "internet returns.");
+                    sentFile.delete();
+                    paint();
                     screen.announce("No internet. Your voice "
                         + "message is saved and will send by "
                         + "itself when internet returns.");
-                    focusButton(recordFocusButton());
+                    if (recorder == null && !startingRecording) {
+                        focusButton(recordFocusButton());
+                    }
                     return;
                 }
+                // Real refusal: keep the optimistic message
+                // playable, marked not sent, and restore the
+                // recording for a retry when no newer
+                // recording has taken its place.
+                optimisticLine.setText(
+                    "You: Voice note not sent, "
+                        + durationText(sentDurationMs) + ".");
+                if (recordingFile == null && recorder == null
+                        && !startingRecording) {
+                    recordingFile = sentFile;
+                    durationMs = sentDurationMs;
+                } else {
+                    sentFile.delete();
+                }
                 paint();
-                focusButton(sendBtn);
                 String msg = e.status == 0
                     ? "Voice note not sent. Chat needs internet and "
                         + "you are offline now. Your recording is "

@@ -1605,8 +1605,14 @@ public final class NativeTools2 {
             recorder.setAudioSamplingRate(44100);
             recorder.setOutputFile(file.getAbsolutePath());
             recorder.prepare();
+            // Locked/tap recording everywhere (owner order
+            // 2026-12-24): screen does not time out by itself,
+            // and a manual screen-off keeps the mic recording
+            // (foreground service + wake lock), not silence.
+            VoiceNote.protectRecording(act);
             recorder.start();
         } catch (Exception e) {
+            VoiceNote.unprotectRecording(act);
             try { recorder.release(); } catch (Exception ignored) {}
             file.delete();
             st.screen.err("Recording could not start. "
@@ -1647,6 +1653,7 @@ public final class NativeTools2 {
             if (announceResult) st.screen.announce("Not recording.");
             return;
         }
+        VoiceNote.unprotectRecording(act);
         if (st.tick != null) st.handler.removeCallbacks(st.tick);
         st.tick = null;
         File file = st.recordingFile;

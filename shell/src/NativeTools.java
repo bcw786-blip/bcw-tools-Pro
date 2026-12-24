@@ -462,9 +462,11 @@ public final class NativeTools {
                 }
             }
         };
+        // Name only, one swipe (owner order 2026-12-24):
+        // descriptions live in Help Centre, not on every
+        // button. Search still matches descriptions.
         String label = off
-            ? tool.name + ", coming soon. " + tool.description
-            : tool.label();
+            ? tool.name + ", coming soon" : tool.name;
         Button btn = Ui.compactListItem(screen.act, box == null
             ? screen.button(label, tool.icon, action)
             : screen.buttonIn(box, label, tool.icon, action));
@@ -525,10 +527,6 @@ public final class NativeTools {
     }
     public static Ui.Screen favouriteScreen(final MainActivity act) {
         final Ui.Screen screen = new Ui.Screen(act, "Favourite tools");
-        screen.hint("Your favourite tools, in one place. "
-            + "Manage favourite tools to add or remove tools. "
-            + "Holding a tool in the tools list also adds or "
-            + "removes it.");
         langBackButton(screen);
         java.util.List<String> ids = favouriteIds(act);
         int shown = 0;
@@ -632,9 +630,6 @@ public final class NativeTools {
     private static Ui.Screen shortcutScreen(final MainActivity act) {
         final Ui.Screen screen =
             new Ui.Screen(act, "Add tool shortcut to Home screen");
-        screen.hint("Tap a tool to put its shortcut on your "
-            + "phone Home screen. The shortcut opens that tool "
-            + "directly.");
         langBackButton(screen);
         for (final ToolEntry t : visibleTools(act)) {
             Ui.compactListItem(act, screen.button(
@@ -682,13 +677,6 @@ public final class NativeTools {
                 act.replaceCurrentPreservingFocus(list(act));
             }
         });
-        int visibleCategories = 0;
-        for (Category cat : CATEGORIES) {
-            if (countIn(all, cat.name) > 0) visibleCategories++;
-        }
-        screen.hint(Lang.cap(Lang.totalTools(act, all.length))
-            + ", " + Lang.countCategories(act, visibleCategories)
-            + ". " + Lang.t(act, "toolsListHintTail"));
         langBackButton(screen);
 
         final EditText search = screen.field(
@@ -750,8 +738,7 @@ public final class NativeTools {
             .setLayoutParams(Ui.matchWrapParams(act, 12));
         Ui.compactListItem(act, screen.button(
             Lang.t(act, "allTools") + ", "
-                + Lang.totalTools(act, all.length)
-                + ". " + Lang.t(act, "everyToolOneList"),
+                + Lang.totalTools(act, all.length),
             android.R.drawable.ic_menu_search, new Ui.Action() {
                 public void run() {
                     act.navShow(new Ui.Factory() {
@@ -766,8 +753,7 @@ public final class NativeTools {
             if (n == 0) continue;
             Ui.compactListItem(act, screen.button(
                 Lang.categoryName(act, cat.name) + ", "
-                    + Lang.countTools(act, n) + ". "
-                    + Lang.categoryDescription(act, cat.name),
+                    + Lang.countTools(act, n),
                 cat.icon, new Ui.Action() {
                     public void run() {
                         act.navShow(new Ui.Factory() {
@@ -790,8 +776,6 @@ public final class NativeTools {
             : Lang.categoryName(act, cat.name);
         int n = cat == null ? all.length : countIn(all, cat.name);
         final Ui.Screen screen = new Ui.Screen(act, title);
-        screen.hint(Lang.cap(Lang.totalTools(act, n)) + ". "
-            + Lang.t(act, "categoryHintTail"));
         langBackButton(screen);
         for (ToolEntry t : all) {
             if (cat == null || t.category.equals(cat.name)) {
