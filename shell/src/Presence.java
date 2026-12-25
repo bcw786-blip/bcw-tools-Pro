@@ -308,20 +308,37 @@ public final class Presence {
     private static boolean foregroundActive;
     private static Handler heartbeatHandler;
     private static Runnable heartbeat;
+    // Latest foreground activity, so the heartbeat never
+    // keeps a finished/recreated activity alive or sends
+    // through it after the member returns in a new one.
+    private static MainActivity foregroundAct;
 
     public static void onAppForeground(
             final MainActivity act) {
-        if (foregroundActive) return;
+        // Owner order 2026-12-25: returning to the app must
+        // show Online promptly. The old early return when
+        // foregroundActive was still true (a missed onStop,
+        // activity recreation) sent nothing at all, so the
+        // server kept the member offline until Close all.
+        // Always report online on a foreground return and
+        // re-arm exactly one heartbeat; no polling added.
         foregroundActive = true;
+        foregroundAct = act;
         send(act, "online");
         if (heartbeatHandler == null) {
             heartbeatHandler =
                 new Handler(Looper.getMainLooper());
         }
+        if (heartbeat != null) {
+            heartbeatHandler.removeCallbacks(heartbeat);
+        }
         heartbeat = new Runnable() {
             public void run() {
                 if (!foregroundActive) return;
-                send(act, "online");
+                MainActivity current = foregroundAct;
+                if (current != null && !current.isFinishing()) {
+                    send(current, "online");
+                }
                 heartbeatHandler.postDelayed(this,
                     10L * 60L * 1000L);
             }
@@ -333,6 +350,7 @@ public final class Presence {
     public static void onAppBackground(MainActivity act) {
         if (!foregroundActive) return;
         foregroundActive = false;
+        foregroundAct = null;
         if (heartbeatHandler != null && heartbeat != null) {
             heartbeatHandler.removeCallbacks(heartbeat);
         }

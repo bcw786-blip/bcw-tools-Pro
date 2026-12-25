@@ -287,10 +287,18 @@ public final class MediaPlayer {
     private static boolean switchingQueue;
     private static final Handler handler =
         new Handler(Looper.getMainLooper());
+    // Battery audit 2026-12-25: this 500 ms ticker used
+    // to reschedule forever while a State existed --
+    // paused, finished, or left behind in the background
+    // -- waking the main thread twice a second for a
+    // time line that was not moving. It now runs only
+    // while actually playing or still opening, and is
+    // re-armed by startPlaying/preparation.
     private static final Runnable ticker = new Runnable() {
         public void run() {
             State st = state;
-            if (st == null) return;
+            if (st == null || st.failed || st.completed) return;
+            if (!st.playing && st.prepared) return;
             if (st.abStart >= 0 && st.abEnd > st.abStart
                     && st.playing && st.prepared
                     && positionMs(st) >= st.abEnd) {
@@ -301,6 +309,10 @@ public final class MediaPlayer {
             handler.postDelayed(this, 500);
         }
     };
+    private static void armTicker() {
+        handler.removeCallbacks(ticker);
+        handler.postDelayed(ticker, 500);
+    }
 
     // ================= entry points =================
 
@@ -2002,7 +2014,12 @@ public final class MediaPlayer {
                 seekTo(st, 0, false);
             }
             startPlaying(st);
-            announceOnScreen(st, "Playing " + st.name + ".");
+            // Owner order 2026-12-25: Pause/Stop then Play
+            // must not speak the file name over the focused
+            // Play/Pause button. The button label itself
+            // flips to Pause; this short confirmation is
+            // all that is announced, focus never moves.
+            announceOnScreen(st, "Playing.");
         }
     }
 
@@ -2026,6 +2043,7 @@ public final class MediaPlayer {
                     .FLAG_KEEP_SCREEN_ON);
             } catch (Exception ignored) {}
         }
+        armTicker();
         updateTransportLabels(st);
         refreshUi(st);
         updateSession(st);
@@ -2042,6 +2060,7 @@ public final class MediaPlayer {
 
     private static void pausePlaying(State st) {
         if (st.exo == null && st.vlc == null) return;
+        handler.removeCallbacks(ticker);
         try {
             if (st.playing && st.vlc != null) st.vlc.pause();
             else if (st.playing) st.exo.pause();

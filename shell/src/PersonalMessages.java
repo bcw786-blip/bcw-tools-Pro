@@ -31,6 +31,17 @@ import org.json.JSONObject;
  * voice notes have their own controls (ordinary members
  * start text-only).
  *
+ * Owner exception (2026-12-25): this section is visible to
+ * everyone. Ordinary-to-ordinary messaging stays Off until
+ * the owner turns Personal messages On, but the Owner can
+ * message any approved member without a friend request,
+ * and a member can message the Owner by text (Message
+ * Owner control, On by default; voice/files to the Owner
+ * are separate controls, Off by default). Find a member
+ * is Owner-only until its control is turned On; while it
+ * is Off, a new friend request can be sent only from an
+ * online member's profile, never from Public chat.
+ *
  * Same settled chat behaviour as the other chats: fixed
  * header and edit box, oldest at top, newest just above the
  * edit box, focus on the first unread message or the edit
@@ -65,11 +76,97 @@ public final class PersonalMessages {
 
     private static void openProfile(final MainActivity act,
             final String userId, final String name) {
+        openProfile(act, userId, name, "");
+    }
+
+    /** Source decides whether a NEW friend request may be
+     *  offered on the profile: "online" (online members
+     *  list) or "find-member" only. Public chat, inbox,
+     *  friends and every other source never offer it. */
+    private static void openProfile(final MainActivity act,
+            final String userId, final String name,
+            final String source) {
         act.navShow(new Ui.Factory() {
             public Ui.Screen create() {
-                return PublicScreens.memberProfile(act, userId, name);
+                return PublicScreens.memberProfile(act, userId,
+                    name, source);
             }
         });
+    }
+
+    /** Server relationship flags (backend contract): the
+     *  relationship object carries meIsOwner / otherIsOwner
+     *  / canMessage / canVoice / canAttach. Local fallbacks
+     *  keep the Owner exception working on older responses
+     *  that only carry the Owner tag. */
+    static boolean relMeIsOwner(MainActivity act,
+            JSONObject rel) {
+        return (rel != null && (ApiClient.b(rel, "isOwner")
+                || ApiClient.b(rel, "meIsOwner")))
+            || FeatureStates.publicOwner(act);
+    }
+
+    static boolean relOtherIsOwner(JSONObject rel,
+            JSONObject member) {
+        if (rel != null && ApiClient.b(rel, "otherIsOwner")) {
+            return true;
+        }
+        if (member != null && (ApiClient.b(member, "isOwner")
+                || "owner".equals(ApiClient.s(member,
+                    "adminRole"))
+                || "Owner".equals(ApiClient.s(member,
+                    "adminTagLabel")))) {
+            return true;
+        }
+        return rel != null
+            && "owner".equals(ApiClient.s(rel, "otherAdminRole"));
+    }
+
+    /** May I open/send in this conversation now? Server
+     *  canMessage wins; the Owner exception is the local
+     *  fallback (Owner to anyone; anyone texting the Owner
+     *  while Message Owner text is On). Blocked/unavailable
+     *  never message. */
+    static boolean relCanMessage(MainActivity act,
+            JSONObject rel, JSONObject member) {
+        if (rel != null && ApiClient.b(rel, "canMessage")) {
+            return true;
+        }
+        String state = rel == null ? ""
+            : ApiClient.s(rel, "state");
+        if ("blocked_by_me".equals(state)
+                || "blocked_me".equals(state)
+                || "unavailable".equals(state)
+                || "self".equals(state)) {
+            return false;
+        }
+        if (relMeIsOwner(act, rel)) return true;
+        // Texting the Owner is the settled exception,
+        // open by default with no feature key.
+        return relOtherIsOwner(rel, member);
+    }
+
+    /** Remember the server-confirmed Owner identity so
+     *  Find a member / Message Owner paint instantly. */
+    private static void noteOwnerIdentity(MainActivity act,
+            JSONObject data) {
+        if (data != null && data.has("meIsOwner")) {
+            ApiClient.putPrefBool(act, "bcw_is_owner",
+                ApiClient.b(data, "meIsOwner"));
+        } else if (data != null && data.has("isOwner")
+                && data.has("otherIsOwner")) {
+            // A relationship object: isOwner means me.
+            ApiClient.putPrefBool(act, "bcw_is_owner",
+                ApiClient.b(data, "isOwner"));
+        }
+    }
+
+    private static boolean findMemberAllowed(
+            MainActivity act, JSONObject data) {
+        noteOwnerIdentity(act, data);
+        return FeatureStates.findMemberVisible(act)
+            || (data != null
+                && ApiClient.b(data, "findMemberAllowed"));
     }
 
     private static void postAction(final MainActivity act,
@@ -105,15 +202,23 @@ public final class PersonalMessages {
             final MainActivity act, final Ui.Screen screen,
             LinearLayout body, final String userId,
             final String name, JSONObject relationship) {
+        addRelationshipButtons(act, screen, body, userId, name,
+            relationship, "");
+    }
+
+    public static void addRelationshipButtons(
+            final MainActivity act, final Ui.Screen screen,
+            LinearLayout body, final String userId,
+            final String name, JSONObject relationship,
+            final String source) {
         if (relationship == null || relationship.length() == 0) {
             return;
         }
         final String state = ApiClient.s(relationship, "state");
         if ("self".equals(state)) return;
+        noteOwnerIdentity(act, relationship);
         boolean meAllowed = ApiClient.b(relationship,
             "featureAllowedMe");
-        boolean otherAllowed = ApiClient.b(relationship,
-            "featureAllowedOther");
         boolean friendMeAllowed = relationship.has(
                 "friendFeatureAllowedMe")
             ? ApiClient.b(relationship, "friendFeatureAllowedMe")
@@ -123,28 +228,40 @@ public final class PersonalMessages {
                 "friendFeatureAllowedOther")
             || ApiClient.b(relationship,
                 "friendFeatureAllowedOther");
-        boolean canMessage = ApiClient.b(relationship,
-            "canMessage");
+        final boolean otherIsOwner =
+            relOtherIsOwner(relationship, null);
+        final boolean canMessage = relCanMessage(act,
+            relationship, null);
         final Runnable reloadProfile = new Runnable() {
             public void run() {
                 act.replaceCurrent(PublicScreens.memberProfile(
-                    act, userId, name));
+                    act, userId, name, source));
             }
         };
-        if ("friends".equals(state)) {
-            if (canMessage) {
-                screen.buttonIn(body, "Message " + name, 0,
-                    new Ui.Action() {
-                    public void run() {
-                        act.navShow(new Ui.Factory() {
-                            public Ui.Screen create() {
-                                return conversationScreen(act,
-                                    userId, name);
-                            }
-                        });
-                    }
-                });
-            } else if (!FeatureStates.isHidden(act,
+        // Message first when it is open: accepted friends
+        // with Personal messages On, the Owner to anyone,
+        // or a member texting the Owner (text On by
+        // default). No friend request is needed for the
+        // Owner exception.
+        if (canMessage) {
+            screen.buttonIn(body, "Message " + name
+                    + (otherIsOwner ? ", Owner" : ""), 0,
+                new Ui.Action() {
+                public void run() {
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return conversationScreen(act,
+                                userId, name);
+                        }
+                    });
+                }
+            });
+            if ("friends".equals(state)) return;
+            // Not friends yet (Owner exception): fall through
+            // so a friend request can still be offered where
+            // the source allows it.
+        } else if ("friends".equals(state)) {
+            if (!FeatureStates.isHidden(act,
                     FeatureStates.PERSONAL_MESSAGES)) {
                 // Friends already, messaging not open yet:
                 // plain Coming soon, never a Message button.
@@ -164,9 +281,34 @@ public final class PersonalMessages {
             }
             return;
         }
+        if ("blocked_by_me".equals(state)) {
+            screen.buttonIn(body, "Unblock " + name, 0,
+                new Ui.Action() {
+                public void run() {
+                    postAction(act, screen,
+                        "/api/personal/unblock/"
+                            + ApiClient.enc(userId),
+                        reloadProfile);
+                }
+            });
+            return;
+        }
+        if ("unavailable".equals(state)) {
+            if (!canMessage) {
+                screen.buttonIn(body,
+                    name + " is not receiving personal messages",
+                    0, new Ui.Action() {
+                    public void run() {
+                        screen.info(name + " is not receiving "
+                            + "personal messages from you.");
+                    }
+                });
+            }
+            return;
+        }
         if (!friendMeAllowed || FeatureStates.isHidden(act,
                 FeatureStates.FRIEND_REQUESTS)) {
-            if (!FeatureStates.isHidden(act,
+            if (!canMessage && !FeatureStates.isHidden(act,
                     FeatureStates.FRIEND_REQUESTS)) {
                 screen.buttonIn(body,
                     "Friend requests, coming soon", 0,
@@ -180,18 +322,19 @@ public final class PersonalMessages {
             return;
         }
         if (!friendOtherAllowed) {
-            screen.buttonIn(body,
-                "Friend requests coming soon for " + name, 0,
-                new Ui.Action() {
-                public void run() {
-                    screen.info("Friend requests are coming "
-                        + "soon for " + name + ". They cannot "
-                        + "receive friend requests yet.");
-                }
-            });
+            if (!canMessage) {
+                screen.buttonIn(body,
+                    "Friend requests coming soon for " + name, 0,
+                    new Ui.Action() {
+                    public void run() {
+                        screen.info("Friend requests are coming "
+                            + "soon for " + name + ". They cannot "
+                            + "receive friend requests yet.");
+                    }
+                });
+            }
             return;
         }
-        final Runnable reload = reloadProfile;
         if ("sent".equals(state)) {
             screen.buttonIn(body,
                 "Friend request sent to " + name
@@ -207,7 +350,7 @@ public final class PersonalMessages {
                             postAction(act, screen,
                                 "/api/personal/friends/"
                                     + ApiClient.enc(userId)
-                                    + "/cancel", reload);
+                                    + "/cancel", reloadProfile);
                         }
                     });
                 }
@@ -220,7 +363,7 @@ public final class PersonalMessages {
                     postAction(act, screen,
                         "/api/personal/friends/"
                             + ApiClient.enc(userId) + "/accept",
-                        reload);
+                        reloadProfile);
                 }
             });
             screen.buttonIn(body,
@@ -230,38 +373,29 @@ public final class PersonalMessages {
                     postAction(act, screen,
                         "/api/personal/friends/"
                             + ApiClient.enc(userId) + "/decline",
-                        reload);
-                }
-            });
-        } else if ("blocked_by_me".equals(state)) {
-            screen.buttonIn(body, "Unblock " + name, 0,
-                new Ui.Action() {
-                public void run() {
-                    postAction(act, screen,
-                        "/api/personal/unblock/"
-                            + ApiClient.enc(userId), reload);
-                }
-            });
-        } else if ("unavailable".equals(state)) {
-            screen.buttonIn(body,
-                name + " is not receiving personal messages", 0,
-                new Ui.Action() {
-                public void run() {
-                    screen.info(name + " is not receiving "
-                        + "personal messages from you.");
+                        reloadProfile);
                 }
             });
         } else {
-            screen.buttonIn(body,
-                "Send friend request to " + name, 0,
-                new Ui.Action() {
-                public void run() {
-                    postAction(act, screen,
-                        "/api/personal/friends/"
-                            + ApiClient.enc(userId) + "/request",
-                        reload);
-                }
-            });
+            // A NEW friend request only from an online
+            // member's profile, or from Find a member when
+            // that is open for me. Never from Public chat
+            // or any other place (owner order 2026-12-25).
+            boolean mayRequest = "online".equals(source)
+                || ("find-member".equals(source)
+                    && findMemberAllowed(act, relationship));
+            if (mayRequest) {
+                screen.buttonIn(body,
+                    "Send friend request to " + name, 0,
+                    new Ui.Action() {
+                    public void run() {
+                        postAction(act, screen,
+                            "/api/personal/friends/"
+                                + ApiClient.enc(userId)
+                                + "/request", reloadProfile);
+                    }
+                });
+            }
         }
     }
 
@@ -270,15 +404,38 @@ public final class PersonalMessages {
     public static Ui.Screen inboxScreen(final MainActivity act) {
         final Ui.Screen screen =
             new Ui.Screen(act, "Personal messages");
-        screen.hint("Private chats with your accepted friends "
-            + "only. Only accepted friends can message each "
-            + "other. Newest chat first. Tap a chat to open "
-            + "it. Long press a chat for more options.");
-        screen.button("Find a member", new Ui.Action() {
+        screen.hint("Your private chats, newest first. Tap "
+            + "a chat to open it. Long press a chat for more "
+            + "options. Search chats searches your existing "
+            + "chats by name, message or file name."
+            + (FeatureStates.isOn(act,
+                    FeatureStates.PERSONAL_MESSAGES)
+                ? ""
+                : " Personal messages between ordinary "
+                    + "members are coming soon; messaging "
+                    + "the Owner by text is open."));
+        // Find a member: Owner-only until its control is
+        // turned On. Created but gone for ordinary members
+        // (never a swipe stop); the inbox response can
+        // reveal it if the local Owner identity was stale.
+        final Button findBtn = screen.button("Find a member",
+            new Ui.Action() {
             public void run() {
                 act.navShow(new Ui.Factory() {
                     public Ui.Screen create() {
                         return searchScreen(act);
+                    }
+                });
+            }
+        });
+        findBtn.setVisibility(
+            FeatureStates.findMemberVisible(act)
+                ? View.VISIBLE : View.GONE);
+        screen.button("Search chats", new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return searchChatsScreen(act);
                     }
                 });
             }
@@ -325,6 +482,9 @@ public final class PersonalMessages {
                     new ApiClient.Callback() {
                     public void onOk(JSONObject data) {
                         if (!act.isCurrent(screen)) return;
+                        if (findMemberAllowed(act, data)) {
+                            findBtn.setVisibility(View.VISIBLE);
+                        }
                         body.removeAllViews();
                         int pending = ApiClient.i(data,
                             "pendingReceived");
@@ -349,11 +509,18 @@ public final class PersonalMessages {
                             "conversations");
                         if (convs.length() == 0) {
                             TextView empty = Ui.lineText(act,
-                                "No personal chats yet. Tap Find "
-                                + "a member, open their profile "
-                                + "and send a friend request. "
-                                + "When they accept, you can "
-                                + "message each other here.");
+                                "No personal chats yet."
+                                + (findBtn.getVisibility()
+                                        == View.VISIBLE
+                                    ? " Tap Find a member to "
+                                        + "see all approved "
+                                        + "members."
+                                    : " Open an online "
+                                        + "member's profile to "
+                                        + "send a friend "
+                                        + "request, or message "
+                                        + "the Owner from the "
+                                        + "Owner's profile."));
                             body.addView(empty);
                             return;
                         }
@@ -551,80 +718,142 @@ public final class PersonalMessages {
         });
     }
 
-    // ---------- Find a member ----------
+    // ---------- Search chats (existing conversations) ----------
 
-    public static Ui.Screen searchScreen(final MainActivity act) {
+    /**
+     * Search only my existing personal conversations, by
+     * member name, message content or attached file name
+     * (owner order 2026-12-25). This is never a general
+     * member search: while Find a member is Off for
+     * ordinary members, no member without a conversation
+     * can be found here. Backend contract:
+     * GET /api/personal/inbox/search?q=... returns
+     * {conversations:[{userId,name,isOwner,matchedByName,
+     * matchedMessage:{id,body,attachment,createdAt}|null,
+     * lastMessage,lastMessageAt}]}. Tapping a result opens
+     * that conversation, focused on the matching message
+     * when it is in the loaded page.
+     */
+    public static Ui.Screen searchChatsScreen(
+            final MainActivity act) {
         final Ui.Screen screen =
-            new Ui.Screen(act, "Find a member");
-        screen.hint("Search members by name. Email and "
-            + "WhatsApp are never shown. Tap a name to open "
-            + "their profile and send a friend request.");
+            new Ui.Screen(act, "Search chats");
+        screen.hint("Search your existing personal chats by "
+            + "member name, words in a message, or an "
+            + "attached file name. Tap a result to open "
+            + "that chat.");
         final LinearLayout body = new LinearLayout(act);
         body.setOrientation(LinearLayout.VERTICAL);
         final EditText[] field = new EditText[1];
-        field[0] = screen.searchRow("Member name",
-            "Write at least 2 letters of the name, then tap "
-                + "Search on the right.",
+        field[0] = screen.searchRow("Search chats",
+            "Write a name, a word from a message, or a file "
+                + "name, then tap Search on the right.",
             new Ui.Action() {
                 public void run() {
-                    String q = field[0].getText().toString().trim();
+                    String q = field[0].getText().toString()
+                        .trim();
                     if (q.length() < 2) {
-                        screen.err("Write at least 2 letters "
-                            + "of the name, then tap Search.");
+                        screen.err("Write at least 2 letters, "
+                            + "then tap Search.");
                         field[0].requestFocus();
                         return;
                     }
                     body.removeAllViews();
                     body.addView(Ui.loadingText(act));
                     ApiClient.get(act,
-                        "/api/personal/search?q="
+                        "/api/personal/inbox/search?q="
                             + ApiClient.enc(q), true,
                         new ApiClient.Callback() {
                         public void onOk(JSONObject data) {
                             if (!act.isCurrent(screen)) return;
+                            noteOwnerIdentity(act, data);
                             body.removeAllViews();
-                            JSONArray members = ApiClient.arr(
-                                data, "members");
-                            if (members.length() == 0) {
+                            JSONArray results = ApiClient.arr(
+                                data, "conversations");
+                            if (results.length() == 0) {
                                 body.addView(Ui.lineText(act,
-                                    "No member found with that "
-                                    + "name."));
+                                    "No chat found for \""
+                                    + q + "\"."));
+                                screen.announce(
+                                    "No chat found.");
                                 return;
                             }
                             for (int i = 0;
-                                    i < members.length(); i++) {
-                                final JSONObject m =
-                                    members.optJSONObject(i);
-                                if (m == null) continue;
+                                    i < results.length(); i++) {
+                                final JSONObject r =
+                                    results.optJSONObject(i);
+                                if (r == null) continue;
                                 final String userId =
-                                    ApiClient.s(m, "userId");
+                                    ApiClient.s(r, "userId");
                                 final String name =
-                                    ApiClient.s(m, "name");
-                                String state = ApiClient.s(
-                                    ApiClient.obj(m,
-                                        "relationship"), "state");
-                                String label = memberLabel(m)
-                                    + stateSuffix(state);
+                                    ApiClient.s(r, "name");
+                                JSONObject matched =
+                                    ApiClient.obj(r,
+                                        "matchedMessage");
+                                final String messageId =
+                                    ApiClient.s(matched, "id");
+                                String snippet = ApiClient.s(
+                                    matched, "body");
+                                String fileName = ApiClient.s(
+                                    ApiClient.obj(matched,
+                                        "attachment"), "name");
+                                String label = name
+                                    + (ApiClient.b(r, "isOwner")
+                                        ? ", Owner" : "");
+                                if (!fileName.isEmpty()) {
+                                    label += ". File: "
+                                        + fileName;
+                                }
+                                if (!snippet.isEmpty()) {
+                                    label += ". " + snippet;
+                                } else if (ApiClient.b(r,
+                                        "matchedByName")
+                                        && !ApiClient.s(r,
+                                            "lastMessage")
+                                            .isEmpty()) {
+                                    label += ". " + ApiClient.s(
+                                        r, "lastMessage");
+                                }
+                                String when = ApiClient.fmtDate(
+                                    matched.length() > 0
+                                        ? ApiClient.s(matched,
+                                            "createdAt")
+                                        : ApiClient.s(r,
+                                            "lastMessageAt"));
+                                if (!when.isEmpty()) {
+                                    label += ". " + when;
+                                }
+                                label += ". Tap to open chat";
                                 screen.buttonIn(body, label, 0,
                                     new Ui.Action() {
                                     public void run() {
-                                        openProfile(act, userId,
-                                            name);
+                                        act.navShow(
+                                            new Ui.Factory() {
+                                            public Ui.Screen
+                                                    create() {
+                                                return
+                                                  conversationScreen(
+                                                    act, userId,
+                                                    name,
+                                                    messageId);
+                                            }
+                                        });
                                     }
                                 });
                             }
-                            screen.announce(members.length()
-                                + (members.length() == 1
-                                    ? " member found."
-                                    : " members found."));
+                            screen.announce(results.length()
+                                + (results.length() == 1
+                                    ? " result found."
+                                    : " results found."));
                         }
                         public void onError(
                                 ApiClient.ApiException e) {
                             if (!act.isCurrent(screen)) return;
                             body.removeAllViews();
                             screen.err(e.status == 0
-                                ? "Search needs internet. You "
-                                    + "are offline now."
+                                ? "Search chats needs "
+                                    + "internet. You are "
+                                    + "offline now."
                                 : e.getMessage());
                         }
                     });
@@ -635,6 +864,168 @@ public final class PersonalMessages {
         screen.button("Back", new Ui.Action() {
             public void run() { act.navBack(); }
         });
+        return screen;
+    }
+
+    // ---------- Find a member ----------
+
+    /**
+     * Find a member (owner order 2026-12-25): Owner-only
+     * until the find-member control is turned On. Shows
+     * the COMPLETE approved member list on open, with
+     * search narrowing it. Backend contract:
+     * GET /api/personal/members (all approved members)
+     * and GET /api/personal/members?q=... (name search),
+     * returning {members:[{userId,name,adminRole/
+     * adminTagLabel,presence,relationship}], meIsOwner,
+     * findMemberAllowed}. Email/WhatsApp are never in
+     * this response. Tap a member to open the profile,
+     * where Message (Owner exception) and Send friend
+     * request live.
+     */
+    public static Ui.Screen searchScreen(final MainActivity act) {
+        final Ui.Screen screen =
+            new Ui.Screen(act, "Find a member");
+        screen.hint("All approved members are listed below, "
+            + "in name order. Search by name to narrow the "
+            + "list. Email and WhatsApp are never shown. Tap "
+            + "a name to open their profile.");
+        final LinearLayout body = new LinearLayout(act);
+        body.setOrientation(LinearLayout.VERTICAL);
+        final EditText[] field = new EditText[1];
+        final int[] nextOffset = {0};
+        final String[] loadedQuery = {""};
+        final Runnable[] loadHolder = new Runnable[1];
+        // Complete list, page by page (server pages at 100):
+        // first page on open, Load more members appends the
+        // next page in place, focus stays where it was.
+        loadHolder[0] = new Runnable() {
+            public void run() {
+                final String q = field[0] == null ? ""
+                    : field[0].getText().toString().trim();
+                final boolean append = q.equals(loadedQuery[0])
+                    && nextOffset[0] > 0;
+                if (!append) {
+                    nextOffset[0] = 0;
+                    body.removeAllViews();
+                    body.addView(Ui.loadingText(act));
+                }
+                loadedQuery[0] = q;
+                String path = "/api/personal/members?limit=100"
+                    + "&offset=" + nextOffset[0]
+                    + (q.isEmpty() ? ""
+                        : "&q=" + ApiClient.enc(q));
+                ApiClient.get(act, path, true,
+                    new ApiClient.Callback() {
+                    public void onOk(JSONObject data) {
+                        if (!act.isCurrent(screen)) return;
+                        if (!q.equals(loadedQuery[0])) return;
+                        noteOwnerIdentity(act, data);
+                        if (!append) body.removeAllViews();
+                        // Remove a previous Load more button
+                        // before appending the new page.
+                        for (int i = body.getChildCount() - 1;
+                                i >= 0; i--) {
+                            View child = body.getChildAt(i);
+                            if ("bcw_load_more_members".equals(
+                                    child.getTag())) {
+                                body.removeView(child);
+                            }
+                        }
+                        JSONArray members = ApiClient.arr(
+                            data, "members");
+                        int total = data.has("total")
+                            ? ApiClient.i(data, "total")
+                            : members.length();
+                        if (!append) {
+                            addHeading(act, body,
+                                (q.isEmpty()
+                                    ? "Approved members, total "
+                                    : "Members found, total ")
+                                    + total);
+                            if (members.length() == 0) {
+                                body.addView(Ui.lineText(act,
+                                    q.isEmpty()
+                                        ? "No approved "
+                                            + "members yet."
+                                        : "No member found "
+                                            + "with that name."));
+                                return;
+                            }
+                        }
+                        for (int i = 0;
+                                i < members.length(); i++) {
+                            final JSONObject m =
+                                members.optJSONObject(i);
+                            if (m == null) continue;
+                            final String userId =
+                                ApiClient.s(m, "userId");
+                            final String name =
+                                ApiClient.s(m, "name");
+                            JSONObject rel = ApiClient.obj(m,
+                                "relationship");
+                            String state = ApiClient.s(rel,
+                                "state");
+                            String label = memberLabel(m)
+                                + stateSuffix(state)
+                                + ". Tap to open profile";
+                            screen.buttonIn(body, label, 0,
+                                new Ui.Action() {
+                                public void run() {
+                                    openProfile(act, userId,
+                                        name, "find-member");
+                                }
+                            });
+                        }
+                        boolean hasMore = ApiClient.b(data,
+                            "hasMore");
+                        nextOffset[0] = hasMore
+                            ? ApiClient.i(data, "nextOffset")
+                            : 0;
+                        if (hasMore) {
+                            Button more = screen.buttonIn(body,
+                                "Load more members", 0,
+                                new Ui.Action() {
+                                public void run() {
+                                    loadHolder[0].run();
+                                }
+                            });
+                            more.setTag("bcw_load_more_members");
+                        }
+                        screen.announce(members.length()
+                            + (members.length() == 1
+                                ? " member listed, total "
+                                : " members listed, total ")
+                            + total + ".");
+                    }
+                    public void onError(
+                            ApiClient.ApiException e) {
+                        if (!act.isCurrent(screen)) return;
+                        if (!append) body.removeAllViews();
+                        screen.err(e.status == 0
+                            ? "Find a member needs internet. "
+                                + "You are offline now."
+                            : e.getMessage());
+                    }
+                });
+            }
+        };
+        field[0] = screen.searchRow("Member name",
+            "Write a name to search, or leave it empty and "
+                + "tap Search to see all approved members.",
+            new Ui.Action() {
+                public void run() {
+                    nextOffset[0] = 0;
+                    loadedQuery[0] = "\u0000";
+                    loadHolder[0].run();
+                }
+            }, null);
+        screen.add(body);
+        screen.placeStatus();
+        screen.button("Back", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        loadHolder[0].run();
         return screen;
     }
 
@@ -656,13 +1047,19 @@ public final class PersonalMessages {
 
     public static Ui.Screen friendsScreen(final MainActivity act) {
         final Ui.Screen screen = new Ui.Screen(act, "My friends");
-        screen.hint("Make friends here. Only accepted friends "
-            + "can send personal messages to each other"
+        screen.hint("Make friends here. Tap a friend to open "
+            + "your chat with them. Long press a friend for "
+            + "their profile."
             + (FeatureStates.isOn(act,
                     FeatureStates.PERSONAL_MESSAGES)
-                ? "."
-                : ", and Personal messages are coming soon."));
-        screen.button("Find a member", new Ui.Action() {
+                ? ""
+                : " Personal messages between ordinary "
+                    + "members are coming soon; messaging "
+                    + "the Owner by text is open."));
+        // Find a member: Owner-only until turned On (gone,
+        // never a swipe stop, for ordinary members).
+        final Button findBtn = screen.button("Find a member",
+            new Ui.Action() {
             public void run() {
                 act.navShow(new Ui.Factory() {
                     public Ui.Screen create() {
@@ -671,6 +1068,9 @@ public final class PersonalMessages {
                 });
             }
         });
+        findBtn.setVisibility(
+            FeatureStates.findMemberVisible(act)
+                ? View.VISIBLE : View.GONE);
         screen.button("Friend requests settings",
             new Ui.Action() {
             public void run() {
@@ -693,6 +1093,9 @@ public final class PersonalMessages {
                     new ApiClient.Callback() {
                     public void onOk(JSONObject data) {
                         if (!act.isCurrent(screen)) return;
+                        if (findMemberAllowed(act, data)) {
+                            findBtn.setVisibility(View.VISIBLE);
+                        }
                         body.removeAllViews();
                         JSONArray received = ApiClient.arr(data,
                             "received");
@@ -792,9 +1195,17 @@ public final class PersonalMessages {
                             "Friends, " + friends.length());
                         if (friends.length() == 0) {
                             body.addView(Ui.lineText(act,
-                                "No friends yet. Tap Find a "
-                                + "member above, open a profile "
-                                + "and send a friend request."));
+                                "No friends yet."
+                                + (findBtn.getVisibility()
+                                        == View.VISIBLE
+                                    ? " Tap Find a member "
+                                        + "above, open a profile "
+                                        + "and send a friend "
+                                        + "request."
+                                    : " Open an online "
+                                        + "member's profile and "
+                                        + "send a friend "
+                                        + "request.")));
                         }
                         for (int i = 0; i < friends.length(); i++) {
                             final JSONObject m =
@@ -805,26 +1216,30 @@ public final class PersonalMessages {
                             final String name =
                                 ApiClient.s(m, "name");
                             observeFriendPresence(act, m);
-                            screen.buttonIn(body,
-                                memberLabel(m)
-                                    + ". Tap to open profile", 0,
-                                new Ui.Action() {
+                            // Tap a friend: straight into the
+                            // conversation (empty chat opens
+                            // on the edit box for the first
+                            // message). No Message button to
+                            // swipe past; profile is on long
+                            // press. While Personal messages
+                            // is Off for ordinary members no
+                            // chat opens between them (the
+                            // Owner pair still opens by text).
+                            final boolean canMessage =
+                                ApiClient.b(m, "canMessage")
+                                || relCanMessage(act,
+                                    ApiClient.obj(m,
+                                        "relationship"), m);
+                            Button friendBtn = screen.buttonIn(
+                                body, memberLabel(m)
+                                    + (canMessage
+                                        ? ". Tap to open chat"
+                                        : ". Personal messages "
+                                            + "coming soon. Tap "
+                                            + "to open profile"),
+                                0, new Ui.Action() {
                                 public void run() {
-                                    openProfile(act, userId, name);
-                                }
-                            });
-                            // No Message button until Personal
-                            // messages is open for both sides.
-                            boolean canMessage = m.has("canMessage")
-                                ? ApiClient.b(m, "canMessage")
-                                : FeatureStates.isOn(act,
-                                    FeatureStates
-                                        .PERSONAL_MESSAGES);
-                            if (canMessage) {
-                                screen.buttonIn(body,
-                                    "Message " + name, 0,
-                                    new Ui.Action() {
-                                    public void run() {
+                                    if (canMessage) {
                                         act.navShow(
                                             new Ui.Factory() {
                                             public Ui.Screen
@@ -835,9 +1250,51 @@ public final class PersonalMessages {
                                                     name);
                                             }
                                         });
+                                    } else {
+                                        openProfile(act, userId,
+                                            name, "friends");
                                     }
-                                });
-                            }
+                                }
+                            });
+                            ChatOptions.attach(friendBtn,
+                                new Ui.Action() {
+                                public void run() {
+                                    if (canMessage) {
+                                        ChatOptions.show(act,
+                                            name,
+                                            new String[]{
+                                                "Open chat",
+                                                "View profile"},
+                                            new Ui.Action[]{
+                                                new Ui.Action() {
+                                                public void run() {
+                                                    act.navShow(
+                                                        new Ui
+                                                          .Factory() {
+                                                        public
+                                                          Ui.Screen
+                                                          create() {
+                                                            return
+                                                              conversationScreen(
+                                                                act,
+                                                                userId,
+                                                                name);
+                                                        }
+                                                    });
+                                                }},
+                                                new Ui.Action() {
+                                                public void run() {
+                                                    openProfile(act,
+                                                        userId, name,
+                                                        "friends");
+                                                }},
+                                            });
+                                    } else {
+                                        openProfile(act, userId,
+                                            name, "friends");
+                                    }
+                                }
+                            });
                         }
                     }
                     public void onError(ApiClient.ApiException e) {
@@ -979,8 +1436,21 @@ public final class PersonalMessages {
     private static final class Conv {
         boolean stopped;
         boolean loaded;
-        boolean canMessage;
+        // Optimistic until the server relationship lands:
+        // the entry points (friend tap, Message button,
+        // inbox row) already gated opening this chat, and
+        // the server still enforces every send.
+        boolean canMessage = true;
+        boolean canVoice;
+        boolean canAttach;
+        boolean meIsOwner;
+        boolean otherIsOwner;
+        String state = "";
+        String focusMessageId = "";
         boolean muted;
+        // Text, voice and file sends share the one FIFO
+        // transfer queue (Attachments), so they reach the
+        // server in the order they were sent.
         long lastSeq;
         long firstSeq = -1;
         boolean hasOlder;
@@ -990,11 +1460,19 @@ public final class PersonalMessages {
         String replyToId = "";
         String replySnapshot = "";
         VoiceNote voice;
+        Button attachBtn;
+        TextView voiceSoonLine;
     }
 
     public static Ui.Screen conversationScreen(
             final MainActivity act, final String otherId,
             String knownName) {
+        return conversationScreen(act, otherId, knownName, "");
+    }
+
+    public static Ui.Screen conversationScreen(
+            final MainActivity act, final String otherId,
+            String knownName, String focusMessageId) {
         final String title = knownName == null
             || knownName.trim().isEmpty()
             ? "Personal messages" : knownName.trim();
@@ -1006,15 +1484,17 @@ public final class PersonalMessages {
             + "delete for everyone on your own message, or "
             + "report on " + title + "'s message.");
         final Conv conv = new Conv();
+        conv.focusMessageId = focusMessageId == null
+            ? "" : focusMessageId;
+        final TextView notice = Ui.lineText(act, "");
+        notice.setVisibility(View.GONE);
         final Button[] olderBtn = new Button[1];
         olderBtn[0] = screen.button("Load older messages",
             new Ui.Action() {
             public void run() { loadOlder(act, screen, conv,
-                otherId, title, olderBtn[0]); }
+                otherId, title, notice, olderBtn[0]); }
         });
         olderBtn[0].setVisibility(View.GONE);
-        final TextView notice = Ui.lineText(act, "");
-        notice.setVisibility(View.GONE);
         screen.add(notice);
         final TextView replyNotice = Ui.lineText(act, "");
         replyNotice.setVisibility(View.GONE);
@@ -1033,8 +1513,17 @@ public final class PersonalMessages {
         screen.placeStatus();
         final EditText compose = Ui.makeField(act,
             "Write a message to " + title, Ui.INPUT_MULTILINE);
+        // Preliminary only (which controls to paint): the
+        // server relationship canVoice/canAttach decides
+        // after load. Voice to the Owner and files to the
+        // Owner are Off by default, so an ordinary member
+        // opening the Owner chat paints text-only.
         final boolean voiceAllowed = FeatureStates.isOn(act,
-            FeatureStates.CHAT_VOICE_PERSONAL);
+                FeatureStates.CHAT_VOICE_PERSONAL)
+            || FeatureStates.rawIsOn(act,
+                FeatureStates.MESSAGE_OWNER_VOICE)
+            || FeatureStates.publicOwner(act);
+        conv.canVoice = voiceAllowed;
         final VoiceNote[] voiceHolder = new VoiceNote[1];
         final Button[] sendBtn = new Button[1];
         final Runnable[] refreshBtn = new Runnable[1];
@@ -1045,7 +1534,7 @@ public final class PersonalMessages {
                     return;
                 }
                 String label = "Send message";
-                if (voiceAllowed && voiceHolder[0] != null
+                if (conv.canVoice && voiceHolder[0] != null
                         && compose.getText().toString().trim()
                             .isEmpty()) {
                     label = voiceHolder[0].composeBusy()
@@ -1070,10 +1559,10 @@ public final class PersonalMessages {
             new Ui.Action() {
             public void run() {
                 String text = compose.getText().toString().trim();
-                if (text.isEmpty() && voiceAllowed
+                if (text.isEmpty() && conv.canVoice
                         && voiceHolder[0] != null) {
                     if (!conv.canMessage) {
-                        screen.err(notFriendsText(title));
+                        screen.err(notFriendsText(conv, title));
                         return;
                     }
                     voiceHolder[0].composeAction();
@@ -1086,7 +1575,7 @@ public final class PersonalMessages {
                     return;
                 }
                 if (!conv.canMessage) {
-                    screen.err(notFriendsText(title));
+                    screen.err(notFriendsText(conv, title));
                     return;
                 }
                 compose.setText("");
@@ -1099,6 +1588,10 @@ public final class PersonalMessages {
                 cancelReplyBtn[0].setVisibility(View.GONE);
             }
         });
+        final String attachKey = FeatureStates.isOn(act,
+                FeatureStates.CHAT_FILES_PERSONAL)
+            ? FeatureStates.CHAT_FILES_PERSONAL
+            : FeatureStates.MESSAGE_OWNER_FILES;
         {
             LinearLayout bar = new LinearLayout(act);
             bar.setOrientation(LinearLayout.VERTICAL);
@@ -1107,12 +1600,23 @@ public final class PersonalMessages {
             bar.addView(cancelReplyBtn[0],
                 Ui.matchWrapParams(act, 4));
             LinearLayout composeRow = Ui.barRow(act);
+            // Attach paints only when a files control could
+            // allow it here; the server canAttach hides it
+            // after load when this pair may not send files
+            // (for example files to the Owner still Off).
+            // The key handed to Attachments is the one that
+            // could allow this chat, so its own tap check
+            // agrees with the server.
             if (Attachments.visible(act,
-                    FeatureStates.CHAT_FILES_PERSONAL)) {
+                    FeatureStates.CHAT_FILES_PERSONAL)
+                    || Attachments.visible(act,
+                        FeatureStates.MESSAGE_OWNER_FILES)) {
+                final java.util.Map<String, View> sendingItems =
+                    new java.util.HashMap<String, View>();
                 Button attachBtn = Attachments.button(act, screen,
                     "/api/personal/conversations/"
                         + ApiClient.enc(otherId) + "/attach",
-                    FeatureStates.CHAT_FILES_PERSONAL,
+                    attachKey,
                     new Attachments.CaptionSource() {
                         public String caption() {
                             String text = compose.getText()
@@ -1122,7 +1626,31 @@ public final class PersonalMessages {
                         }
                     },
                     new Attachments.SentListener() {
-                        public void onSent(JSONObject message) {
+                        public boolean onSending(
+                                JSONObject optimistic,
+                                String transferId) {
+                            LinearLayout item =
+                                Attachments.addOptimisticItem(
+                                    act, screen, optimistic,
+                                    transferId);
+                            sendingItems.put(transferId, item);
+                            screen.insertAt(screen.root
+                                .indexOfChild(notice), item);
+                            if (conv.emptyView != null) {
+                                screen.remove(conv.emptyView);
+                                conv.emptyView = null;
+                            }
+                            act.scrollToBottom();
+                            return true;
+                        }
+                        public void onSentItem(
+                                JSONObject message,
+                                String transferId) {
+                            View item = sendingItems.remove(
+                                transferId);
+                            if (item != null) {
+                                screen.remove(item);
+                            }
                             if (message != null
                                     && message.length() > 0) {
                                 appendMessages(act, screen, conv,
@@ -1130,7 +1658,17 @@ public final class PersonalMessages {
                                     single(message), false);
                             }
                         }
+                        public void onSendCancelled(
+                                JSONObject optimistic,
+                                String transferId) {
+                            View item = sendingItems.remove(
+                                transferId);
+                            if (item != null) {
+                                screen.remove(item);
+                            }
+                        }
                     });
+                conv.attachBtn = attachBtn;
                 composeRow.addView(attachBtn,
                     Ui.barParams(act, 0.55f));
             }
@@ -1157,12 +1695,12 @@ public final class PersonalMessages {
             conv.voice = voiceHolder[0];
             voiceHolder[0].setComposeRefresh(refreshBtn[0]);
             voiceHolder[0].bindComposeButton(sendBtn[0]);
+            voiceHolder[0].setOptimisticAnchor(notice);
         } else if (!FeatureStates.isHidden(act,
                 FeatureStates.CHAT_VOICE_PERSONAL)) {
-            // Voice Off for ordinary members: the settled
-            // coming-soon words, no record button.
-            screen.line("Voice messages in Personal messages "
-                + "are coming soon.");
+            // Voice Off here: plain words, no record button.
+            conv.voiceSoonLine = screen.line(
+                "Voice messages here are coming soon.");
         }
         refreshBtn[0].run();
 
@@ -1188,11 +1726,40 @@ public final class PersonalMessages {
                         conv.loaded = true;
                         JSONObject rel = ApiClient.obj(data,
                             "relationship");
-                        conv.canMessage = ApiClient.b(rel,
-                            "canMessage");
+                        noteOwnerIdentity(act, rel);
+                        conv.state = ApiClient.s(rel, "state");
+                        conv.meIsOwner = relMeIsOwner(act, rel);
+                        conv.otherIsOwner = relOtherIsOwner(
+                            rel, ApiClient.obj(data, "member"));
+                        conv.canMessage = relCanMessage(act,
+                            rel, ApiClient.obj(data, "member"));
+                        conv.canVoice = rel.has("canVoice")
+                            ? ApiClient.b(rel, "canVoice")
+                            : conv.canMessage && voiceAllowed;
+                        conv.canAttach = rel.has("canAttach")
+                            ? ApiClient.b(rel, "canAttach")
+                            : conv.canMessage
+                                && Attachments.allowed(act,
+                                    attachKey);
                         conv.muted = ApiClient.b(data, "muted");
+                        if (conv.attachBtn != null) {
+                            conv.attachBtn.setVisibility(
+                                conv.canAttach
+                                    ? View.VISIBLE : View.GONE);
+                        }
+                        if (!conv.canVoice
+                                && conv.voice != null) {
+                            conv.voice.setBlocked(true);
+                        }
+                        if (conv.voiceSoonLine != null) {
+                            conv.voiceSoonLine.setVisibility(
+                                conv.canMessage
+                                    ? View.VISIBLE : View.GONE);
+                        }
+                        refreshBtn[0].run();
                         if (!conv.canMessage) {
-                            notice.setText(notFriendsText(title));
+                            notice.setText(
+                                notFriendsText(conv, title));
                             notice.setVisibility(View.VISIBLE);
                             compose.setEnabled(false);
                             sendBtn[0].setEnabled(false);
@@ -1205,11 +1772,40 @@ public final class PersonalMessages {
                         View firstUnread = appendMessages(act,
                             screen, conv, otherId, title, notice,
                             messages, false);
+                        java.util.List<View> pendingItems =
+                            Attachments.renderPending(act,
+                                screen, notice, null,
+                                new String[]{
+                                    "/api/personal/conversations/"
+                                        + ApiClient.enc(otherId)
+                                        + "/messages",
+                                    "/api/personal/conversations/"
+                                        + ApiClient.enc(otherId)
+                                        + "/attach",
+                                    "/api/personal/conversations/"
+                                        + ApiClient.enc(otherId)
+                                        + "/voice"},
+                                new Attachments.PendingSent() {
+                                    public void onSent(
+                                            JSONObject message) {
+                                        if (message != null
+                                                && message.length()
+                                                    > 0) {
+                                            appendMessages(act,
+                                                screen, conv,
+                                                otherId, title,
+                                                notice,
+                                                single(message),
+                                                false);
+                                        }
+                                    }
+                                });
                         conv.hasOlder = ApiClient.b(data,
                             "hasOlder");
                         olderBtn[0].setVisibility(conv.hasOlder
                             ? View.VISIBLE : View.GONE);
                         if (conv.messageViews.isEmpty()
+                                && pendingItems.isEmpty()
                                 && conv.emptyView == null) {
                             TextView empty = Ui.lineText(act,
                                 "No messages yet. Write the "
@@ -1235,7 +1831,23 @@ public final class PersonalMessages {
                                     : " unread messages from ")
                                 + title + ".");
                         }
-                        if (firstUnread != null) {
+                        View focusTarget = null;
+                        if (!conv.focusMessageId.isEmpty()) {
+                            for (View v : conv.messageViews) {
+                                if (conv.focusMessageId.equals(
+                                        v.getTag())) {
+                                    focusTarget = v;
+                                    break;
+                                }
+                            }
+                            if (focusTarget != null) {
+                                screen.announce(
+                                    "Matching message.");
+                            }
+                        }
+                        if (focusTarget != null) {
+                            Ui.focusView(focusTarget);
+                        } else if (firstUnread != null) {
                             Ui.focusView(firstUnread);
                         } else {
                             act.scrollToBottom();
@@ -1332,6 +1944,7 @@ public final class PersonalMessages {
         screen.onResume = new Runnable() {
             public void run() {
                 conv.stopped = false;
+                Attachments.flushPending(act);
                 PushClient.registerChatPush(pushHandler);
                 if (conv.voice != null) conv.voice.refresh();
                 handler.removeCallbacks(poll[0]);
@@ -1350,11 +1963,21 @@ public final class PersonalMessages {
         return screen;
     }
 
-    private static String notFriendsText(String name) {
-        return "Only accepted friends can send personal "
-            + "messages. You and " + name + " are not friends "
-            + "now, so new messages cannot be sent. Old "
-            + "messages stay here.";
+    private static String notFriendsText(Conv conv,
+            String name) {
+        if ("blocked_by_me".equals(conv.state)) {
+            return "You have blocked " + name + ". Unblock "
+                + "them from their profile to message again. "
+                + "Old messages stay here.";
+        }
+        if ("unavailable".equals(conv.state)) {
+            return name + " is not receiving personal "
+                + "messages from you. Old messages stay here.";
+        }
+        return "Personal messages between ordinary members "
+            + "are coming soon, so new messages to " + name
+            + " cannot be sent yet. Messaging the Owner by "
+            + "text is open. Old messages stay here.";
     }
 
     private static JSONArray single(JSONObject msg) {
@@ -1363,13 +1986,28 @@ public final class PersonalMessages {
         return a;
     }
 
+    /**
+     * Immediate optimistic send through the shared FIFO
+     * queue (owner order 2026-12-25): the message appears
+     * in my chat at once, the edit box is already free,
+     * and text, voice and file sends reach the server in
+     * the order they were sent. Offline it is saved on
+     * the phone and sends by itself, same client message
+     * id on every retry; the waiting line stays until the
+     * server accepts it, then the real message replaces
+     * it in place.
+     */
     private static void sendText(final MainActivity act,
             final Ui.Screen screen, final Conv conv,
             final String otherId, final String title,
             final TextView notice, final String text) {
+        final String replyToId = conv.replyToId;
         final TextView pending = Ui.lineText(act,
-            "You: Waiting to send: " + text);
-        screen.insertAt(screen.root.indexOfChild(notice), pending);
+            "You, sending: " + text);
+        pending.setContentDescription(
+            "Your message, sending: " + text);
+        screen.insertAt(screen.root.indexOfChild(notice),
+            pending);
         act.scrollToBottom();
         if (conv.emptyView != null) {
             screen.remove(conv.emptyView);
@@ -1377,30 +2015,77 @@ public final class PersonalMessages {
         }
         screen.announce("Sending message.");
         JSONObject payload = ApiClient.body("body", text);
-        if (!conv.replyToId.isEmpty()) {
-            try { payload.put("replyToId", conv.replyToId); }
-            catch (Exception ignored) {}
+        if (!replyToId.isEmpty()) {
+            try {
+                payload.put("replyToId", replyToId);
+            } catch (Exception ignored) {}
         }
-        // Offline: ApiClient outbox keeps it pending and sends
-        // it by itself when internet returns; the pending line
-        // above stays until the server accepts it.
-        ApiClient.post(act,
+        JSONObject meta = new JSONObject();
+        try {
+            meta.put("type", "text");
+            meta.put("text", text);
+            meta.put("place", "personal");
+            meta.put("otherId", otherId);
+        } catch (Exception ignored) {}
+        Attachments.enqueueJsonSend(act,
             "/api/personal/conversations/"
                 + ApiClient.enc(otherId) + "/messages",
-            payload, new ApiClient.Callback() {
+            payload, meta,
+            new Attachments.TransferListener() {
             public void onOk(JSONObject data) {
                 screen.remove(pending);
-                JSONObject msg = ApiClient.obj(data, "message");
+                JSONObject msg = ApiClient.obj(data,
+                    "message");
                 if (msg.length() > 0) {
-                    appendMessages(act, screen, conv, otherId,
-                        title, notice, single(msg), false);
+                    appendMessages(act, screen, conv,
+                        otherId, title, notice,
+                        single(msg), false);
                 }
-                SentSound.play(act);
-                screen.announce("Message sent.");
+                if (act.isCurrent(screen)
+                        && act.isForeground()) {
+                    SentSound.play(act);
+                    screen.announce("Message sent.");
+                }
+            }
+            public void onPending() {
+                pending.setText(
+                    "You, waiting to send: " + text
+                        + ". It will send by itself "
+                        + "when internet returns.");
+                pending.setContentDescription(
+                    "Your message, waiting to send: "
+                        + text);
+                screen.announce("No internet. Your "
+                    + "message is saved and will send "
+                    + "by itself when internet returns.");
+            }
+            public void onCancelled() {
+                pending.setText("You, sending cancelled: "
+                    + text);
+                pending.setContentDescription(
+                    "Your message, sending cancelled: "
+                        + text);
+                screen.announce(
+                    "Message sending cancelled.");
             }
             public void onError(ApiClient.ApiException e) {
-                pending.setText("You: Not sent: " + text
+                pending.setText("You, not sent: " + text
                     + ". " + e.getMessage());
+                final Button[] retry = new Button[1];
+                retry[0] = Ui.makeButton(act,
+                    "Retry sending message: " + text, 0,
+                    new Ui.Action() {
+                    public void run() {
+                        screen.remove(pending);
+                        screen.remove(retry[0]);
+                        conv.replyToId = replyToId;
+                        sendText(act, screen, conv,
+                            otherId, title, notice, text);
+                        conv.replyToId = "";
+                    }
+                });
+                screen.insertAt(screen.root
+                    .indexOfChild(notice), retry[0]);
                 screen.err("Message not sent. "
                     + e.getMessage());
             }
@@ -1437,6 +2122,48 @@ public final class PersonalMessages {
         return base + replyPart + ApiClient.s(m, "body") + seen;
     }
 
+    /** One message = one swipe stop for the message line,
+     *  then its Play/Open controls (voice duration and
+     *  file detail are in the label; download progress and
+     *  cancel behaviour come from VoiceNote/Attachments). */
+    private static LinearLayout messageBlock(
+            final MainActivity act, final Ui.Screen screen,
+            final Conv conv, final String otherId,
+            final String title, final TextView notice,
+            final JSONObject m) {
+        String id = ApiClient.s(m, "id");
+        final LinearLayout block = new LinearLayout(act);
+        block.setOrientation(LinearLayout.VERTICAL);
+        String label = messageLabel(m, title);
+        TextView line = Ui.lineText(act, label);
+        line.setContentDescription(label
+            + ". Long press for message options.");
+        block.addView(line);
+        if (VoiceNote.isVoice(m)) {
+            VoiceNote.addMessageButtons(act, screen, block,
+                label,
+                "/api/personal/messages/"
+                    + ApiClient.enc(id) + "/audio",
+                m.optLong("audioDurationMs", 0),
+                m.optLong("audioSizeBytes",
+                    m.optLong("sizeBytes", 0)),
+                line, label, null);
+        }
+        if (Attachments.hasAttachment(m)) {
+            Attachments.addOpenButton(act, screen, block, m,
+                "/api/personal/messages/"
+                    + ApiClient.enc(id) + "/attachment");
+        }
+        block.setTag(id);
+        ChatOptions.attach(line, new Ui.Action() {
+            public void run() {
+                messageOptions(act, screen, conv, otherId,
+                    title, notice, m, block);
+            }
+        });
+        return block;
+    }
+
     /** Append messages; returns the first unread view, if any. */
     private static View appendMessages(final MainActivity act,
             final Ui.Screen screen, final Conv conv,
@@ -1456,32 +2183,10 @@ public final class PersonalMessages {
                 conv.firstSeq = seq;
             }
             if (seq > conv.lastSeq) conv.lastSeq = seq;
-            final LinearLayout block = new LinearLayout(act);
-            block.setOrientation(LinearLayout.VERTICAL);
             final String label = messageLabel(m, title);
-            TextView line = Ui.lineText(act, label);
-            line.setContentDescription(label
-                + ". Long press for message options.");
-            block.addView(line);
-            if (VoiceNote.isVoice(m)) {
-                VoiceNote.addMessageButtons(act, screen, block,
-                    label,
-                    "/api/personal/messages/"
-                        + ApiClient.enc(id) + "/audio",
-                    m.optLong("audioDurationMs", 0), null);
-            }
-            if (Attachments.hasAttachment(m)) {
-                Attachments.addOpenButton(act, screen, block, m,
-                    "/api/personal/messages/"
-                        + ApiClient.enc(id) + "/attachment");
-            }
-            block.setTag(id);
-            ChatOptions.attach(line, new Ui.Action() {
-                public void run() {
-                    messageOptions(act, screen, conv, otherId,
-                        title, notice, m, block);
-                }
-            });
+            LinearLayout block = messageBlock(act, screen, conv,
+                otherId, title, notice, m);
+            TextView line = (TextView) block.getChildAt(0);
             screen.insertAt(screen.root.indexOfChild(notice),
                 block);
             conv.messageViews.add(block);
@@ -1520,7 +2225,7 @@ public final class PersonalMessages {
     private static void loadOlder(final MainActivity act,
             final Ui.Screen screen, final Conv conv,
             final String otherId, final String title,
-            final Button olderBtn) {
+            final TextView notice, final Button olderBtn) {
         if (conv.firstSeq <= 0) return;
         ApiClient.get(act,
             "/api/personal/conversations/"
@@ -1550,14 +2255,12 @@ public final class PersonalMessages {
                     if (seq > 0 && seq < conv.firstSeq) {
                         conv.firstSeq = seq;
                     }
-                    LinearLayout block = new LinearLayout(act);
-                    block.setOrientation(LinearLayout.VERTICAL);
-                    String label = messageLabel(m, title);
-                    TextView line = Ui.lineText(act, label);
-                    line.setContentDescription(label
-                        + ". Long press for message options.");
-                    block.addView(line);
-                    block.setTag(id);
+                    // Same block as new messages: voice
+                    // Play/progress, file Download/Open and
+                    // long-press options on older messages
+                    // too, not plain text.
+                    LinearLayout block = messageBlock(act,
+                        screen, conv, otherId, title, notice, m);
                     screen.insertAt(insertAt++, block);
                     added.add(block);
                 }
@@ -1666,74 +2369,75 @@ public final class PersonalMessages {
             final Conv conv, final String otherId,
             final String title, final TextView notice,
             final EditText compose, final Button sendBtn) {
-        ChatOptions.show(act, "More options",
-            new String[]{
-                "View profile",
-                conv.muted ? "Unmute notifications"
-                    : "Mute notifications",
-                "Clear chat for me",
-                "Delete conversation for me",
-                "Block " + title,
-                "Unfriend " + title,
-            },
-            new Ui.Action[]{
-                new Ui.Action() { public void run() {
-                    openProfile(act, otherId, title);
-                }},
-                new Ui.Action() { public void run() {
-                    ApiClient.post(act,
-                        "/api/personal/conversations/"
-                            + ApiClient.enc(otherId) + "/mute",
-                        ApiClient.body("muted", !conv.muted),
-                        new ApiClient.Callback() {
-                        public void onOk(JSONObject data) {
-                            conv.muted = ApiClient.b(data,
-                                "muted");
-                            screen.ok(ApiClient.s(data,
-                                "message"));
-                        }
-                        public void onError(
-                                ApiClient.ApiException e) {
-                            screen.err(e.getMessage());
-                        }
-                    });
-                }},
-                new Ui.Action() { public void run() {
-                    clearForMe(act, screen, conv, otherId, title,
-                        notice, false);
-                }},
-                new Ui.Action() { public void run() {
-                    clearForMe(act, screen, conv, otherId, title,
-                        notice, true);
-                }},
-                new Ui.Action() { public void run() {
-                    confirmBlock(act, screen, otherId, title,
-                        new Runnable() {
-                        public void run() { act.navBack(); }
-                    });
-                }},
-                new Ui.Action() { public void run() {
-                    ChatOptions.confirmDelete(act,
-                        "Unfriend " + title + "?",
-                        "Old messages stay, but neither of "
-                            + "you can send new personal "
-                            + "messages until you are friends "
-                            + "again.",
-                        "Unfriend", new Ui.Action() {
-                        public void run() {
-                            postAction(act, screen,
-                                "/api/personal/friends/"
-                                    + ApiClient.enc(otherId)
-                                    + "/unfriend",
-                                new Runnable() {
-                                public void run() {
-                                    act.navBack();
-                                }
-                            });
-                        }
-                    });
-                }},
+        List<String> labels = new ArrayList<String>();
+        List<Ui.Action> actions = new ArrayList<Ui.Action>();
+        labels.add("View profile");
+        actions.add(new Ui.Action() { public void run() {
+            openProfile(act, otherId, title, "conversation");
+        }});
+        labels.add(conv.muted ? "Unmute notifications"
+            : "Mute notifications");
+        actions.add(new Ui.Action() { public void run() {
+            ApiClient.post(act,
+                "/api/personal/conversations/"
+                    + ApiClient.enc(otherId) + "/mute",
+                ApiClient.body("muted", !conv.muted),
+                new ApiClient.Callback() {
+                public void onOk(JSONObject data) {
+                    conv.muted = ApiClient.b(data, "muted");
+                    screen.ok(ApiClient.s(data, "message"));
+                }
+                public void onError(ApiClient.ApiException e) {
+                    screen.err(e.getMessage());
+                }
             });
+        }});
+        labels.add("Clear chat for me");
+        actions.add(new Ui.Action() { public void run() {
+            clearForMe(act, screen, conv, otherId, title,
+                notice, false);
+        }});
+        labels.add("Delete conversation for me");
+        actions.add(new Ui.Action() { public void run() {
+            clearForMe(act, screen, conv, otherId, title,
+                notice, true);
+        }});
+        // No Block/Unfriend against the Owner, and no
+        // Unfriend when this pair are not friends (Owner
+        // exception chat without a friendship).
+        if (!conv.otherIsOwner) {
+            labels.add("Block " + title);
+            actions.add(new Ui.Action() { public void run() {
+                confirmBlock(act, screen, otherId, title,
+                    new Runnable() {
+                    public void run() { act.navBack(); }
+                });
+            }});
+        }
+        if ("friends".equals(conv.state)) {
+            labels.add("Unfriend " + title);
+            actions.add(new Ui.Action() { public void run() {
+                ChatOptions.confirmDelete(act,
+                    "Unfriend " + title + "?",
+                    "Old messages stay, but neither of you "
+                        + "can send new personal messages "
+                        + "until you are friends again.",
+                    "Unfriend", new Ui.Action() {
+                    public void run() {
+                        postAction(act, screen,
+                            "/api/personal/friends/"
+                                + ApiClient.enc(otherId)
+                                + "/unfriend",
+                            new Runnable() {
+                            public void run() { act.navBack(); }
+                        });
+                    }
+                });
+            }});
+        }
+        ChatOptions.show(act, "More options",
+            labels.toArray(new String[0]),
+            actions.toArray(new Ui.Action[0]));
     }
 
     private static void clearForMe(final MainActivity act,

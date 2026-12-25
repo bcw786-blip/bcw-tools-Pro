@@ -22,10 +22,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.security.MessageDigest;
-import java.util.ArrayDeque;
-import java.util.HashSet;
 import java.util.Locale;
-import java.util.Set;
 import org.json.JSONObject;
 
 /**
@@ -67,6 +64,16 @@ public final class VoiceNote {
     public interface SentListener {
         void onSent(JSONObject message);
         default void onSending(long durationMs) {}
+        /** Optimistic item + transfer id (percent / cancel
+         *  via Attachments.transferPercent/cancelTransfer).
+         *  VoiceNote already inserted the item itself. */
+        default void onSendingItem(JSONObject optimisticMessage,
+                String transferId) {}
+        default void onSendPending(JSONObject optimisticMessage,
+                String transferId) {}
+        default void onSendCancelled(
+                JSONObject optimisticMessage,
+                String transferId) {}
         default void onSendFailed(String message) {}
     }
 
@@ -127,6 +134,15 @@ public final class VoiceNote {
     private float holdDownY;
     private long suppressRecordClickUntil;
     private Button composeBtn;
+    private View optimisticAnchor;
+
+    /** Chat anchor the optimistic voice item is inserted
+     *  before, so voice, text and file items stay in the
+     *  order they were sent. Null keeps the old place
+     *  beside the record controls (report screens). */
+    public void setOptimisticAnchor(View anchor) {
+        optimisticAnchor = anchor;
+    }
     private boolean lastSendWasHold;
 
     private VoiceNote(MainActivity act, Ui.Screen screen,
@@ -1031,20 +1047,16 @@ public final class VoiceNote {
                     + "voice note.");
             return;
         }
-        final byte[] bytes;
-        try {
-            bytes = readAll(recordingFile);
-        } catch (Exception e) {
-            screen.err("Voice note could not be read. "
-                + "Please record it again.");
-            return;
-        }
         stopPreview();
         // Detach this recording from the compose state at
         // once (owner order 2026-12-24): Send is free
         // immediately for the next message, a new recording
         // can start while this one uploads, and this upload
         // can never delete or overwrite that new recording.
+        // The file streams from disk through the shared FIFO
+        // send queue (owner order 2026-12-25): voice, file
+        // and text sends keep their order, with live percent
+        // and cancel, and nothing is loaded whole into memory.
         final File sentFile = recordingFile;
         final long sentDurationMs = durationMs;
         final boolean wasHold = lastSendWasHold;
@@ -1054,31 +1066,61 @@ public final class VoiceNote {
         sendingCount++;
         paint();
         // Optimistic own message, playable at once from the
-        // local bytes (same message / Play / progress swipes
-        // as a received voice note). It is removed when the
-        // server message arrives, so it never doubles; the
-        // client message id dedupes a slow-network retry on
-        // the server as well.
+        // local file (same message / Play / progress swipes
+        // as a received voice note). The item line carries
+        // duration, then upload percent; focusing it speaks
+        // the percent at that moment, it is never announced
+        // continuously (owner order 2026-12-25). It is
+        // removed when the server message arrives, so it
+        // never doubles; the client message id dedupes a
+        // slow-network retry on the server as well.
         final String localPath = "/local-voice/"
             + java.util.UUID.randomUUID().toString();
-        writeCache(act, localPath, bytes);
+        LOCAL_VOICE_FILES.put(localPath, sentFile);
         final android.widget.LinearLayout optimistic =
             new android.widget.LinearLayout(act);
         optimistic.setOrientation(
             android.widget.LinearLayout.VERTICAL);
+        final String baseLine = "You: Sending voice note, "
+            + durationText(sentDurationMs);
         final android.widget.TextView optimisticLine =
-            Ui.lineText(act, "You: Sending voice note, "
-                + durationText(sentDurationMs) + ".");
+            Ui.lineText(act, baseLine + ", 0 percent uploaded.");
         optimistic.addView(optimisticLine,
             Ui.matchWrapParams(act, 10));
         addMessageButtons(act, screen, optimistic,
             "your voice message, "
                 + durationText(sentDurationMs),
             localPath, sentDurationMs, null);
-        int at = screen.root.indexOfChild(statusLine);
+        final Button[] cancelBtn = new Button[1];
+        final String[] transferId = new String[1];
+        cancelBtn[0] = screen.buttonIn(optimistic,
+            "Cancel sending", 0, new Ui.Action() {
+            public void run() {
+                if (transferId[0] != null) {
+                    Attachments.cancelTransfer(transferId[0]);
+                }
+            }
+        });
+        int at = optimisticAnchor == null ? -1
+            : screen.root.indexOfChild(optimisticAnchor);
+        if (at < 0) at = screen.root.indexOfChild(statusLine);
         if (at < 0) at = screen.root.getChildCount();
         screen.insertAt(at, optimistic);
-        if (listener != null) listener.onSending(sentDurationMs);
+        JSONObject optimisticMsg = new JSONObject();
+        try {
+            optimisticMsg.put("id", "local-voice-"
+                + System.currentTimeMillis());
+            optimisticMsg.put("mine", true);
+            optimisticMsg.put("type", "voice");
+            optimisticMsg.put("hasAudio", true);
+            optimisticMsg.put("audioDurationMs",
+                sentDurationMs);
+            optimisticMsg.put("durationMs", sentDurationMs);
+            optimisticMsg.put("localAudioPath", localPath);
+        } catch (Exception ignored) {}
+        if (listener != null) {
+            listener.onSending(sentDurationMs);
+        }
         if (!wasHold) {
             screen.announce("Sending voice note.");
         }
@@ -1086,25 +1128,46 @@ public final class VoiceNote {
             new java.util.HashMap<String,String>();
         headers.put("X-BCW-Voice-Duration-Ms",
             String.valueOf(sentDurationMs));
-        ApiClient.postBytes(act, sendPath, bytes, "audio/mp4", headers,
-            new ApiClient.Callback() {
+        JSONObject meta = new JSONObject();
+        try {
+            meta.put("type", "voice");
+            meta.put("durationMs", sentDurationMs);
+            meta.put("localAudioPath", localPath);
+            meta.put("optimistic", optimisticMsg);
+        } catch (Exception ignored) {}
+        transferId[0] = Attachments.enqueueUpload(act, sendPath,
+            sentFile, "audio/mp4", headers, meta,
+            new Attachments.TransferListener() {
+            public void onProgress(int percent) {
+                if (percent < 0) return;
+                // Read on focus only; updating the text does
+                // not announce it (no live region).
+                String text = baseLine + ", " + percent
+                    + " percent uploaded.";
+                optimisticLine.setText(text);
+                optimisticLine.setContentDescription(text);
+            }
             public void onOk(JSONObject data) {
                 sendingCount--;
-                // Cache my own sent voice message from the
-                // local bytes, so Play on it is instant too
-                // (no download, no Please wait).
                 JSONObject sentMessage =
                     ApiClient.obj(data, "message");
                 String audioPath = deriveAudioPath(sendPath,
                     ApiClient.s(sentMessage, "id"));
                 if (audioPath != null) {
-                    writeCacheAsync(act, audioPath, bytes);
+                    // Own copy plays from this phone under the
+                    // server path too, while it is copied
+                    // into the voice cache in the background.
+                    LOCAL_VOICE_FILES.put(audioPath, sentFile);
+                    copyToCacheAsync(act, audioPath, sentFile);
+                } else {
+                    sentFile.delete();
                 }
+                LOCAL_VOICE_FILES.remove(localPath);
                 screen.remove(optimistic);
-                sentFile.delete();
                 paint();
                 // Sent sound + announcement only; no persistent
-                // Sent status line above the edit box.
+                // Sent status line above the edit box. Sound
+                // unchanged.
                 if (act.isCurrent(screen) && act.isForeground()) {
                     SentSound.play(act);
                     handler.postDelayed(new Runnable() {
@@ -1126,41 +1189,60 @@ public final class VoiceNote {
                     listener.onSent(sentMessage);
                 }
             }
+            public void onPending() {
+                // Saved on this phone, sends by itself; the
+                // optimistic message stays, playable, marked
+                // waiting, and is replaced by the server
+                // message when it sends. No sent sound until
+                // it actually sends.
+                String text = "You: Voice note waiting to "
+                    + "send, " + durationText(sentDurationMs)
+                    + ". It will send by itself when internet "
+                    + "returns.";
+                optimisticLine.setText(text);
+                optimisticLine.setContentDescription(text);
+                paint();
+                screen.announce("No internet. Your voice "
+                    + "message is saved and will send by "
+                    + "itself when internet returns.");
+                if (recorder == null && !startingRecording) {
+                    focusButton(recordFocusButton());
+                }
+                if (listener != null) {
+                    listener.onSendPending(optimisticMsg,
+                        transferId[0]);
+                }
+            }
+            public void onCancelled() {
+                sendingCount--;
+                LOCAL_VOICE_FILES.remove(localPath);
+                screen.remove(optimistic);
+                sentFile.delete();
+                paint();
+                screen.announce("Voice note sending "
+                    + "cancelled.");
+                if (listener != null) {
+                    listener.onSendCancelled(optimisticMsg,
+                        transferId[0]);
+                }
+            }
             public void onError(ApiClient.ApiException e) {
                 sendingCount--;
-                if (ApiClient.isPending(e)) {
-                    // Saved in the pending outbox, sends by
-                    // itself; the optimistic message stays,
-                    // playable, marked waiting, and is replaced
-                    // by the server message when it sends. No
-                    // sent sound until it actually sends.
-                    optimisticLine.setText(
-                        "You: Voice note waiting to send, "
-                            + durationText(sentDurationMs)
-                            + ". It will send by itself when "
-                            + "internet returns.");
-                    sentFile.delete();
-                    paint();
-                    screen.announce("No internet. Your voice "
-                        + "message is saved and will send by "
-                        + "itself when internet returns.");
-                    if (recorder == null && !startingRecording) {
-                        focusButton(recordFocusButton());
-                    }
-                    return;
-                }
                 // Real refusal: keep the optimistic message
                 // playable, marked not sent, and restore the
                 // recording for a retry when no newer
                 // recording has taken its place.
-                optimisticLine.setText(
-                    "You: Voice note not sent, "
-                        + durationText(sentDurationMs) + ".");
+                String text = "You: Voice note not sent, "
+                    + durationText(sentDurationMs) + ".";
+                optimisticLine.setText(text);
+                optimisticLine.setContentDescription(text);
+                optimistic.removeView(cancelBtn[0]);
                 if (recordingFile == null && recorder == null
                         && !startingRecording) {
                     recordingFile = sentFile;
                     durationMs = sentDurationMs;
                 } else {
+                    LOCAL_VOICE_FILES.remove(localPath);
                     sentFile.delete();
                 }
                 paint();
@@ -1174,6 +1256,59 @@ public final class VoiceNote {
                 screen.err(msg);
             }
         });
+        try {
+            optimisticMsg.put("transferId", transferId[0]);
+        } catch (Exception ignored) {}
+        if (listener != null) {
+            listener.onSendingItem(optimisticMsg,
+                transferId[0]);
+        }
+    }
+
+    /** Copy a sent voice file into the persistent cache. */
+    private static void copyToCacheAsync(final MainActivity act,
+            final String audioPath, final File source) {
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    synchronized (CACHE_LOCK) {
+                        File dest = cacheFile(act, audioPath);
+                        if (!dest.exists()
+                                || dest.length() == 0) {
+                            File tmp = new File(cacheDir(act),
+                                cacheKey(act, audioPath)
+                                    + ".tmp-"
+                                    + System.nanoTime());
+                            java.io.InputStream in =
+                                new FileInputStream(source);
+                            try {
+                                FileOutputStream out =
+                                    new FileOutputStream(tmp);
+                                try {
+                                    byte[] buf =
+                                        new byte[65536];
+                                    int n;
+                                    while ((n = in.read(buf))
+                                            > 0) {
+                                        out.write(buf, 0, n);
+                                    }
+                                } finally {
+                                    out.close();
+                                }
+                            } finally {
+                                in.close();
+                            }
+                            if (!tmp.renameTo(dest)) tmp.delete();
+                            pruneCache(act);
+                        }
+                    }
+                } catch (Exception ignored) {
+                } finally {
+                    LOCAL_VOICE_FILES.remove(audioPath);
+                    source.delete();
+                }
+            }
+        }, "bcw-voice-cache").start();
     }
 
     private static byte[] readAll(File file) throws Exception {
@@ -1224,13 +1359,12 @@ public final class VoiceNote {
      */
     private static final long CACHE_MAX_BYTES =
         200L * 1024L * 1024L;
-    private static final int PREFETCH_PARALLEL = 3;
     private static final Object CACHE_LOCK = new Object();
-    private static final Set<String> downloading =
-        new HashSet<String>();
-    private static final ArrayDeque<Object[]> prefetchQueue =
-        new ArrayDeque<Object[]>();
-    private static int prefetchActive;
+    // Sender's own voice files by local/server audio path,
+    // so Play never downloads the sender's own note back.
+    private static final java.util.Map<String, File>
+        LOCAL_VOICE_FILES =
+        new java.util.concurrent.ConcurrentHashMap<String, File>();
 
     private static File cacheDir(Context ctx) {
         File dir = new File(ctx.getFilesDir(), "voice-cache");
@@ -1267,11 +1401,36 @@ public final class VoiceNote {
             cacheKey(ctx, audioPath) + ".m4a");
     }
 
+    /** Sender's own voice file by local path (also the
+     *  saved offline copy after an app restart), so Play
+     *  never downloads the sender's own note back. */
+    public static void rememberLocalVoice(String localPath,
+            File file) {
+        if (localPath == null || localPath.isEmpty()
+                || file == null) return;
+        if (LOCAL_VOICE_FILES.size() > 200) {
+            LOCAL_VOICE_FILES.clear();
+        }
+        LOCAL_VOICE_FILES.put(localPath, file);
+    }
+
     /** True when this voice message is already on the phone. */
     public static boolean isCached(Context ctx, String audioPath) {
         if (audioPath == null || audioPath.isEmpty()) return false;
+        File local = LOCAL_VOICE_FILES.get(audioPath);
+        if (local != null && local.exists()
+                && local.length() > 0) return true;
         File f = cacheFile(ctx, audioPath);
         return f.exists() && f.length() > 0;
+    }
+
+    private static File playableFile(Context ctx,
+            String audioPath) {
+        File local = LOCAL_VOICE_FILES.get(audioPath);
+        if (local != null && local.exists()
+                && local.length() > 0) return local;
+        File f = cacheFile(ctx, audioPath);
+        return f.exists() && f.length() > 0 ? f : null;
     }
 
     private static void writeCache(Context ctx, String audioPath,
@@ -1292,14 +1451,6 @@ public final class VoiceNote {
         }
     }
 
-    private static void writeCacheAsync(final Context ctx,
-            final String audioPath, final byte[] bytes) {
-        new Thread(new Runnable() {
-            public void run() {
-                writeCache(ctx, audioPath, bytes);
-            }
-        }, "bcw-voice-cache").start();
-    }
 
     private static void pruneCache(Context ctx) {
         try {
@@ -1350,33 +1501,139 @@ public final class VoiceNote {
             return "/api/chat/admin-thread/messages/" + id
                 + "/audio";
         }
+        if (sendPath.startsWith(
+                "/api/personal/conversations/")
+                && sendPath.endsWith("/voice")) {
+            return "/api/personal/messages/" + id + "/audio";
+        }
         return null;
+    }
+
+    // ---- voice download percent (owner order 2026-12-25):
+    // in the voice item, after duration, the current
+    // download percent. Focusing the item speaks the percent
+    // at that moment; changing percent is never announced
+    // continuously. Downloads run through the shared transfer
+    // engine (capped parallel, deduped, cancellable, no
+    // polling thread of their own). ----
+    private static final java.util.Map<String, Integer>
+        DOWNLOAD_PERCENT =
+        new java.util.concurrent.ConcurrentHashMap<String,
+            Integer>();
+    private static final java.util.Map<String, Long>
+        DOWNLOAD_FAILED_AT =
+        new java.util.concurrent.ConcurrentHashMap<String, Long>();
+    private static final java.util.Map<String,
+        java.util.List<Object[]>> LINE_VIEWS =
+        new java.util.concurrent.ConcurrentHashMap<String,
+            java.util.List<Object[]>>();
+
+    /** Current download percent for a voice message, or -1. */
+    public static int downloadPercent(String audioPath) {
+        Integer pct = DOWNLOAD_PERCENT.get(audioPath);
+        return pct == null ? -1 : pct.intValue();
+    }
+
+    public static boolean isDownloading(String audioPath) {
+        return Attachments.activeDownloadId(audioPath) != null;
+    }
+
+    /** Cancel a voice download, if one is running. */
+    public static boolean cancelDownload(String audioPath) {
+        return Attachments.cancelDownload(audioPath);
+    }
+
+    /** Voice item label with download percent after the
+     *  duration already in baseLabel, while downloading. */
+    public static String voiceItemLabel(String baseLabel,
+            String audioPath) {
+        int pct = downloadPercent(audioPath);
+        if (pct < 0 || !isDownloading(audioPath)) {
+            return baseLabel;
+        }
+        return baseLabel + ", " + pct + " percent downloaded";
+    }
+
+    private static void registerLineView(String audioPath,
+            TextView line, String baseLabel) {
+        if (line == null || audioPath == null) return;
+        java.util.List<Object[]> list = LINE_VIEWS.get(audioPath);
+        if (list == null) {
+            list = java.util.Collections.synchronizedList(
+                new java.util.ArrayList<Object[]>());
+            LINE_VIEWS.put(audioPath, list);
+        }
+        synchronized (list) {
+            for (Object[] entry : list) {
+                if (((java.lang.ref.WeakReference) entry[0])
+                        .get() == line) {
+                    entry[1] = baseLabel;
+                    updateLineView(line, baseLabel, audioPath);
+                    return;
+                }
+            }
+            list.add(new Object[]{
+                new java.lang.ref.WeakReference<TextView>(line),
+                baseLabel});
+            while (list.size() > 8) list.remove(0);
+        }
+        updateLineView(line, baseLabel, audioPath);
+    }
+
+    private static void updateLineView(TextView line,
+            String baseLabel, String audioPath) {
+        String text = voiceItemLabel(baseLabel, audioPath);
+        if (!text.equals(line.getText().toString())) {
+            line.setText(text);
+            line.setContentDescription(
+                ChatOptions.hint(text));
+        }
+    }
+
+    private static void updateLineViews(String audioPath) {
+        java.util.List<Object[]> list = LINE_VIEWS.get(audioPath);
+        if (list == null) return;
+        java.util.List<Object[]> copy;
+        synchronized (list) {
+            copy = new java.util.ArrayList<Object[]>(list);
+        }
+        for (Object[] entry : copy) {
+            TextView line = (TextView)
+                ((java.lang.ref.WeakReference) entry[0]).get();
+            if (line != null) {
+                updateLineView(line, (String) entry[1],
+                    audioPath);
+            }
+        }
+        if (!isDownloading(audioPath)) {
+            LINE_VIEWS.remove(audioPath);
+        }
     }
 
     /**
      * Background auto-download of one voice message. Safe to
      * call repeatedly (chat render, poll arrival, push): a
      * cached or already-downloading message is skipped, at
-     * most a few downloads run at once, newest first.
+     * most a few downloads run at once (transfer engine),
+     * and a failure cools down for a minute instead of
+     * retrying on every render.
      */
     public static void prefetch(final MainActivity act,
             final String audioPath) {
+        prefetch(act, audioPath, 0);
+    }
+
+    public static void prefetch(final MainActivity act,
+            final String audioPath, long sizeBytes) {
         if (act == null || audioPath == null
                 || audioPath.isEmpty()
-                || isCached(act, audioPath)) return;
-        synchronized (CACHE_LOCK) {
-            if (downloading.contains(audioPath)) return;
-            for (Object[] queued : prefetchQueue) {
-                if (audioPath.equals(queued[1])) return;
-            }
-            // Newest first: the latest message is the one most
-            // likely to be played.
-            prefetchQueue.addFirst(new Object[]{act, audioPath});
-            while (prefetchQueue.size() > 200) {
-                prefetchQueue.removeLast();
-            }
-        }
-        pumpPrefetch();
+                || audioPath.startsWith("/local-")
+                || isCached(act, audioPath)
+                || isDownloading(audioPath)) return;
+        Long failed = DOWNLOAD_FAILED_AT.get(audioPath);
+        if (failed != null && System.currentTimeMillis()
+                - failed.longValue() < 60000L) return;
+        startVoiceDownload(act, audioPath, sizeBytes, null);
     }
 
     /** Prefetch every voice message in a list of audio paths. */
@@ -1386,61 +1643,95 @@ public final class VoiceNote {
         for (String path : audioPaths) prefetch(act, path);
     }
 
-    private static void pumpPrefetch() {
-        while (true) {
-            final Object[] next;
-            synchronized (CACHE_LOCK) {
-                if (prefetchActive >= PREFETCH_PARALLEL
-                        || prefetchQueue.isEmpty()) return;
-                next = prefetchQueue.removeFirst();
-                if (downloading.contains((String) next[1])) {
-                    continue;
-                }
-                downloading.add((String) next[1]);
-                prefetchActive++;
+    /**
+     * Download one voice message into the cache with percent.
+     * The listener's onOk fires after the cache file is
+     * written, so Play can start at once. Returns transfer id.
+     */
+    public static String startVoiceDownload(
+            final MainActivity act, final String audioPath,
+            long sizeBytes,
+            final Attachments.TransferListener listener) {
+        if (isCached(act, audioPath)) {
+            if (listener != null) {
+                listener.onDownloaded(
+                    playableFile(act, audioPath));
             }
-            final MainActivity act = (MainActivity) next[0];
-            final String audioPath = (String) next[1];
-            if (isCached(act, audioPath)) {
-                finishPrefetch(audioPath);
-                continue;
-            }
-            ApiClient.get(act, audioPath, true,
-                    new ApiClient.Callback() {
-                public void onOk(JSONObject data) {
-                    final String base64 =
-                        ApiClient.s(data, "audioBase64");
-                    if (base64.isEmpty()) {
-                        finishPrefetch(audioPath);
-                        return;
-                    }
-                    new Thread(new Runnable() {
-                        public void run() {
-                            try {
-                                writeCache(act, audioPath,
-                                    Base64.decode(base64,
-                                        Base64.DEFAULT));
-                            } catch (Exception ignored) {}
-                            finishPrefetch(audioPath);
-                        }
-                    }, "bcw-voice-prefetch").start();
-                }
-                public void onError(ApiClient.ApiException e) {
-                    // Quiet: a later chat render retries, and
-                    // Play still downloads on demand.
-                    finishPrefetch(audioPath);
-                }
-            });
+            return null;
         }
+        DOWNLOAD_FAILED_AT.remove(audioPath);
+        if (downloadPercent(audioPath) < 0) {
+            DOWNLOAD_PERCENT.put(audioPath, 0);
+        }
+        String transferId = Attachments.enqueueJsonDownload(
+            act, audioPath,
+            sizeBytes, new Attachments.TransferListener() {
+            public void onProgress(int percent) {
+                if (percent >= 0) {
+                    DOWNLOAD_PERCENT.put(audioPath, percent);
+                    updateLineViews(audioPath);
+                }
+                if (listener != null) {
+                    listener.onProgress(percent);
+                }
+            }
+            public void onOk(JSONObject data) {
+                final String base64 =
+                    ApiClient.s(data, "audioBase64");
+                if (base64.isEmpty()) {
+                    DOWNLOAD_PERCENT.remove(audioPath);
+                    DOWNLOAD_FAILED_AT.put(audioPath,
+                        System.currentTimeMillis());
+                    updateLineViews(audioPath);
+                    if (listener != null) {
+                        listener.onError(
+                            new ApiClient.ApiException(0,
+                                "empty",
+                                "Voice message could not "
+                                    + "load. Please try "
+                                    + "again.", null));
+                    }
+                    return;
+                }
+                new Thread(new Runnable() {
+                    public void run() {
+                        try {
+                            writeCache(act, audioPath,
+                                Base64.decode(base64,
+                                    Base64.DEFAULT));
+                        } catch (Exception ignored) {}
+                        act.runOnUiThread(new Runnable() {
+                            public void run() {
+                                DOWNLOAD_PERCENT.remove(
+                                    audioPath);
+                                updateLineViews(audioPath);
+                                if (listener != null) {
+                                    listener.onDownloaded(
+                                        playableFile(act,
+                                            audioPath));
+                                }
+                            }
+                        });
+                    }
+                }, "bcw-voice-cache").start();
+            }
+            public void onError(ApiClient.ApiException e) {
+                DOWNLOAD_PERCENT.remove(audioPath);
+                DOWNLOAD_FAILED_AT.put(audioPath,
+                    System.currentTimeMillis());
+                updateLineViews(audioPath);
+                if (listener != null) listener.onError(e);
+            }
+            public void onCancelled() {
+                DOWNLOAD_PERCENT.remove(audioPath);
+                updateLineViews(audioPath);
+                if (listener != null) listener.onCancelled();
+            }
+        });
+        updateLineViews(audioPath);
+        return transferId;
     }
 
-    private static void finishPrefetch(String audioPath) {
-        synchronized (CACHE_LOCK) {
-            downloading.remove(audioPath);
-            if (prefetchActive > 0) prefetchActive--;
-        }
-        pumpPrefetch();
-    }
 
     /**
      * Once per app version, only when battery optimisation is
@@ -1685,7 +1976,28 @@ public final class VoiceNote {
             final Ui.Screen screen, LinearLayout block,
             final String label, final String audioPath,
             final long durationMs, final Runnable onPlayed) {
-        prefetch(act, audioPath);
+        addMessageButtons(act, screen, block, label, audioPath,
+            durationMs, 0, null, null, onPlayed);
+    }
+
+    /**
+     * Full form: lineView is the voice item line whose text
+     * is baseLabel (sender, date, duration, without the
+     * long-press hint); while the note downloads, percent is
+     * shown after the duration in that same item, spoken
+     * when focused, never announced continuously.
+     * sizeBytes is the server size when known (0 = unknown).
+     */
+    public static void addMessageButtons(final MainActivity act,
+            final Ui.Screen screen, LinearLayout block,
+            final String label, final String audioPath,
+            final long durationMs, final long sizeBytes,
+            final TextView lineView, final String baseLabel,
+            final Runnable onPlayed) {
+        if (lineView != null && baseLabel != null) {
+            registerLineView(audioPath, lineView, baseLabel);
+        }
+        prefetch(act, audioPath, sizeBytes);
         maybeAskBatteryExemption(act, screen);
         final Button[] playBtn = new Button[1];
         final TextView progress = Ui.lineText(act, "");
@@ -1768,8 +2080,8 @@ public final class VoiceNote {
                 }
                 stopPlaying();
                 Attachments.stopInlineAudio();
-                File cached = cacheFile(act, audioPath);
-                if (cached.exists() && cached.length() > 0) {
+                File cached = playableFile(act, audioPath);
+                if (cached != null) {
                     startPlayback(act, screen, playBtn[0],
                         progress, seek, label, audioPath, cached,
                         durationMs, onPlayed);
@@ -1781,58 +2093,34 @@ public final class VoiceNote {
                 playBtn[0].setContentDescription(
                     "Loading voice message");
                 screen.announce("Downloading voice message.");
-                ApiClient.get(act, audioPath, true,
-                        new ApiClient.Callback() {
-                    public void onOk(JSONObject data) {
-                        final String base64 =
-                            ApiClient.s(data, "audioBase64");
-                        if (base64.isEmpty()) {
+                startVoiceDownload(act, audioPath, sizeBytes,
+                    new Attachments.TransferListener() {
+                    public void onDownloaded(File file) {
+                        if (file != null && file.exists()
+                                && file.length() > 0) {
+                            startPlayback(act, screen,
+                                playBtn[0], progress, seek,
+                                label, audioPath, file,
+                                durationMs, onPlayed);
+                        } else {
                             resetPlayButton(playBtn[0]);
-                            screen.err("Voice message could not "
-                                + "load. Please try again.");
-                            return;
+                            screen.err("Voice message could "
+                                + "not play. Please try "
+                                + "again.");
                         }
-                        new Thread(new Runnable() {
-                            public void run() {
-                                try {
-                                    writeCache(act, audioPath,
-                                        Base64.decode(base64,
-                                            Base64.DEFAULT));
-                                } catch (Exception ignored) {}
-                                act.runOnUiThread(new Runnable() {
-                                    public void run() {
-                                        File file = cacheFile(
-                                            act, audioPath);
-                                        if (file.exists()
-                                                && file.length()
-                                                    > 0) {
-                                            startPlayback(act,
-                                                screen,
-                                                playBtn[0],
-                                                progress, seek,
-                                                label, audioPath,
-                                                file, durationMs,
-                                                onPlayed);
-                                        } else {
-                                            resetPlayButton(
-                                                playBtn[0]);
-                                            screen.err(
-                                                "Voice message "
-                                                + "could not "
-                                                + "play. Please "
-                                                + "try again.");
-                                        }
-                                    }
-                                });
-                            }
-                        }, "bcw-voice-play").start();
                     }
-                    public void onError(ApiClient.ApiException e) {
+                    public void onError(
+                            ApiClient.ApiException e) {
                         resetPlayButton(playBtn[0]);
                         screen.err(e.status == 0
                             ? "Voice message needs internet. "
                                 + "You are offline now."
                             : e.getMessage());
+                    }
+                    public void onCancelled() {
+                        resetPlayButton(playBtn[0]);
+                        screen.announce("Voice message "
+                            + "download cancelled.");
                     }
                 });
             }

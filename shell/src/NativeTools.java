@@ -421,6 +421,18 @@ public final class NativeTools {
                         BcwPhone.open(a, BcwPhone.TAB_RECENTS, "", "");
                     }
                 }),
+            new ToolEntry(FeatureStates.LIVE_STUDIO,
+                "BCW Live Studio",
+                "Go live to YouTube, Facebook, Twitch and other "
+                    + "places with scenes, camera, screen, "
+                    + "pictures and sound",
+                "Files and media",
+                android.R.drawable.presence_video_online,
+                nativeTool(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return LiveStudio.screen(act);
+                    }
+                })),
             new ToolEntry("tool:stopwatch", "Stopwatch", "Timer with laps",
                 "Daily and Islamic", android.R.drawable.ic_lock_idle_alarm,
                 nativeTool(new Ui.Factory() {

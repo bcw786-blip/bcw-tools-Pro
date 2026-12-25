@@ -628,6 +628,11 @@ public final class Ui {
         }
         /** Insert a view at a position (chat older messages, diag lists). */
         public void insertAt(int index, View v) {
+            // An anchor that left the screen must never
+            // crash a send: the item lands at the end.
+            if (index < 0 || index > root.getChildCount()) {
+                index = root.getChildCount();
+            }
             root.addView(v, index, matchWrap(act, 10));
         }
         public int childCount() { return root.getChildCount(); }

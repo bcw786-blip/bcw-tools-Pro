@@ -1,9 +1,21 @@
 package __PACKAGE__;
 
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.media.AudioDeviceCallback;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
+import android.media.AudioPlaybackConfiguration;
 import android.net.Uri;
+import android.os.Build;
+import android.os.PowerManager;
+import android.view.HapticFeedbackConstants;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewTreeObserver;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.os.Handler;
 import android.os.Looper;
@@ -12,6 +24,7 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -112,11 +125,19 @@ public final class VoiceRoom {
                 }
             });
         if (!off) {
+            // Present-count poll, battery-audited: it runs only
+            // while this Home button is actually attached and
+            // the app is in front. The old version reposted
+            // itself every 20 s forever, so every Home rebuild
+            // left another permanent poll behind. Detach (any
+            // navigation away) stops it; Back reattaches the
+            // same button and the attach listener restarts it.
             final Handler handler = new Handler(Looper.getMainLooper());
             final Runnable[] poll = new Runnable[1];
             poll[0] = new Runnable() {
                 public void run() {
-                    if (act.isCurrent(screen)) {
+                    if (!btn.isAttachedToWindow()) return;
+                    if (act.isCurrent(screen) && act.isForeground()) {
                         ApiClient.get(act, "/api/voice-room/state", true,
                             new ApiClient.Callback() {
                                 public void onOk(JSONObject data) {
@@ -135,10 +156,20 @@ public final class VoiceRoom {
                                 }
                             });
                     }
+                    handler.removeCallbacks(poll[0]);
                     handler.postDelayed(poll[0], 20000);
                 }
             };
-            poll[0].run();
+            btn.addOnAttachStateChangeListener(
+                new View.OnAttachStateChangeListener() {
+                    public void onViewAttachedToWindow(View v) {
+                        handler.removeCallbacks(poll[0]);
+                        poll[0].run();
+                    }
+                    public void onViewDetachedFromWindow(View v) {
+                        handler.removeCallbacks(poll[0]);
+                    }
+                });
         }
         return btn;
     }
@@ -214,6 +245,10 @@ public final class VoiceRoom {
                 st.seatCount = Math.max(st.seatCount,
                     st.seats.length());
             }
+            // A malformed count must never crash the seat grid
+            // (negative/huge array) - clamp to a sane room size.
+            if (st.seatCount < 1) st.seatCount = 12;
+            if (st.seatCount > 48) st.seatCount = 48;
             return st;
         }
 
@@ -266,6 +301,27 @@ public final class VoiceRoom {
         }
         boolean meMicMuted() {
             return VoiceEngine.firstBool(me, "micMuted");
+        }
+        /** Server may-speak standing: false under admin mute,
+         *  mic ban, listen-only, or an event where I am not a
+         *  granted host/stage. Older servers without canMic
+         *  fall back to the parts they do send. This is the
+         *  block neither Unmute nor Hold to talk may override;
+         *  a seat alone is never enough in an event. */
+        boolean meMicBlocked() {
+            if (me.has("canMic") && !me.isNull("canMic")) {
+                return !me.optBoolean("canMic", false);
+            }
+            return meMicMuted()
+                || (eventActive() && !meHost());
+        }
+        String micBlockedReason() {
+            if (eventActive() && !meHost()) {
+                return "An event is live. Only granted hosts "
+                    + "can use the mic during the event.";
+            }
+            return "Your mic is muted by the admin team. "
+                + "Only an admin can unmute it.";
         }
         boolean meChatMuted() {
             return VoiceEngine.firstBool(me, "chatMuted")
@@ -388,7 +444,7 @@ public final class VoiceRoom {
         lastHeartbeatAt = now;
         VoiceEngine engine = VoiceEngine.get();
         JSONObject body = ApiClient.body(
-            "speaking", engine.isSpeaking(),
+            "speaking", engine.heartbeatSpeaking(),
             "musicPlaying", engine.isMusicAudible());
         ApiClient.post(heartbeatAct, "/api/voice-room/heartbeat",
             body, new ApiClient.Callback() {
@@ -433,10 +489,40 @@ public final class VoiceRoom {
         Button seatBtn;
         Button muteBtn;
         Button readerMuteBtn;
+        Button holdBtn;
+        // Push-to-talk UI state (engine owns mode/held truth).
+        boolean holdTouchActive;
+        long suppressHoldClickUntil;
+        boolean lastMicBlocked;
+        // Announcement held back while a PTT mic is open, so
+        // screen-reader speech is never sent to the room;
+        // spoken once on release instead.
+        String pendingAnnounce = "";
+        final Runnable holdWatchdog = new Runnable() {
+            public void run() { holdWatchdogTick(); }
+        };
+        BroadcastReceiver screenOffReceiver;
+        ViewTreeObserver.OnWindowFocusChangeListener
+            windowFocusListener;
+        boolean windowFocusWatching;
+        // Reader mute: actual accessibility-speech playback
+        // (API 26+) is authoritative; the focus-label estimate
+        // is only the fallback for readers that expose no
+        // accessibility playback / older Android.
         String lastFocusLabel = "";
+        boolean readerWatcherRunning;
+        boolean readerSpeechActive;
+        boolean readerActualSeen;
+        long readerEstimateUntil;
+        AudioManager.AudioPlaybackCallback readerPlaybackCallback;
+        AudioDeviceCallback readerDeviceCallback;
+        final Runnable readerEstimatePoll = new Runnable() {
+            public void run() { readerEstimateTick(); }
+        };
         final Runnable readerUnmute = new Runnable() {
             public void run() {
-                VoiceEngine.get().setReaderMuted(false);
+                readerEstimateUntil = 0;
+                evaluateReaderGate();
             }
         };
         Button handBtn;
@@ -457,6 +543,12 @@ public final class VoiceRoom {
         // Chat messages live outside state: GET /chat?after=seq.
         final java.util.List<JSONObject> chatMessages =
             new java.util.ArrayList<JSONObject>();
+        // Optimistic own items (text/file/waiting saved
+        // sends) in send order; paintChat re-adds them
+        // after the server messages on every rebuild.
+        final java.util.List<View> optimisticViews =
+            new java.util.ArrayList<View>();
+        boolean pendingRendered;
         int chatLastSeq;
         boolean chatLoading;
         String lastNotice = "";
@@ -610,7 +702,19 @@ public final class VoiceRoom {
             poll[0] = new Runnable() {
                 public void run() {
                     if (stopped) return;
-                    if (act.isCurrent(screen)) refresh(false);
+                    // Battery/network audit: while joined, the
+                    // 5-second heartbeat already returns and
+                    // applies the full state (seats, notices,
+                    // chat sequence), so a second state GET
+                    // here was pure duplication. This poll now
+                    // refreshes only before joining, and never
+                    // while the app is in the background (the
+                    // heartbeat keeps presence; returning to
+                    // the front refreshes within one tick).
+                    if (act.isCurrent(screen) && act.isForeground()
+                            && !VoiceEngine.get().isJoined()) {
+                        refresh(false);
+                    }
                     handler.postDelayed(poll[0], 5000);
                 }
             };
@@ -619,30 +723,42 @@ public final class VoiceRoom {
                 public void run() {
                     stopped = true;
                     handler.removeCallbacks(poll[0]);
-                    handler.removeCallbacks(readerUnmute);
-                    VoiceEngine.get().setReaderMuted(false);
+                    // Leaving this screen must never leave a
+                    // PTT mic open or a reader gate stuck:
+                    // release the hold (baseline muted), stop
+                    // every watcher/receiver this screen owns.
+                    // The room itself keeps playing as before.
+                    endHold();
+                    stopReaderWatcher();
+                    unregisterHoldGuards();
                     lastFocusLabel = "";
                 }
             };
             screen.onResume = new Runnable() {
                 public void run() {
                     stopped = false;
+                    Attachments.flushPending(act);
                     handler.removeCallbacks(poll[0]);
                     handler.postDelayed(poll[0], 5000);
+                    registerHoldGuards();
+                    startReaderWatcher();
                     refresh(false);
+                    paint();
                 }
             };
             paintReaderMute();
-            startReaderFocusWatcher();
+            registerHoldGuards();
+            startReaderWatcher();
             refresh(true);
             paint();
         }
 
         /** Fixed bottom area: edit row (Attach, edit box, Send)
          *  above the control line. Control line order, left to
-         *  right: mute, add music, screen-reader auto-mute, raise
-         *  hand, mic seat, listeners total, Leave/End call at the
-         *  far right end. */
+         *  right: mute, add music, screen-reader auto-mute, hold
+         *  to talk (only with a mic seat/stage), raise hand, mic
+         *  seat, listeners total, Leave/End call at the far
+         *  right end. */
         void buildBottomBar() {
             LinearLayout bar = new LinearLayout(act);
             bar.setOrientation(LinearLayout.VERTICAL);
@@ -665,13 +781,64 @@ public final class VoiceRoom {
                         }
                     },
                     new Attachments.SentListener() {
-                        public void onSent(JSONObject message) {
+                        final java.util.Map<String, View>
+                            sendingItems =
+                            new java.util.HashMap<String, View>();
+                        public boolean onSending(
+                                JSONObject optimistic,
+                                String transferId) {
+                            if (chatBox == null) return false;
+                            android.widget.LinearLayout item =
+                                Attachments.addOptimisticItem(
+                                    act, screen, optimistic,
+                                    transferId);
+                            sendingItems.put(transferId, item);
+                            optimisticViews.add(item);
+                            chatBox.addView(item,
+                                Ui.matchWrapParams(act, 0));
+                            return true;
+                        }
+                        public void onSentItem(
+                                JSONObject message,
+                                String transferId) {
+                            View item = sendingItems.remove(
+                                transferId);
+                            if (item != null) {
+                                optimisticViews.remove(item);
+                                if (chatBox != null) {
+                                    chatBox.removeView(item);
+                                }
+                            }
                             if (message != null
                                     && message.length() > 0) {
                                 addChatMessage(message);
+                                chatSignature = "";
                                 paintChat();
                             } else {
                                 loadChat();
+                            }
+                        }
+                        public void onSendCancelled(
+                                JSONObject optimistic,
+                                String transferId) {
+                            View item = sendingItems.remove(
+                                transferId);
+                            if (item != null) {
+                                optimisticViews.remove(item);
+                                if (chatBox != null) {
+                                    chatBox.removeView(item);
+                                }
+                            }
+                        }
+                        public void onSendError(
+                                JSONObject optimistic,
+                                String transferId,
+                                String message) {
+                            View item = sendingItems.get(
+                                transferId);
+                            if (item != null) {
+                                Attachments.markSendingError(
+                                    item, message);
                             }
                         }
                     });
@@ -711,6 +878,16 @@ public final class VoiceRoom {
                     public void run() { toggleReaderMute(); }
                 });
             controls.addView(readerMuteBtn, Ui.barParams(act, 1f));
+            // Hold to talk sits beside Mute/Reader mute. It is
+            // shown only with a mic seat/stage (paintHoldToTalk);
+            // bindHoldButton replaces the plain click action
+            // with press-and-hold handling.
+            holdBtn = Ui.barButton(act, "Hold", new Ui.Action() {
+                public void run() { holdClicked(); }
+            });
+            holdBtn.setVisibility(View.GONE);
+            bindHoldButton();
+            controls.addView(holdBtn, Ui.barParams(act, 1f));
             handBtn = Ui.barButton(act, "Hand", new Ui.Action() {
                 public void run() { toggleHand(); }
             });
@@ -753,6 +930,17 @@ public final class VoiceRoom {
         static void barRelabel(Button btn, String shortText,
                 String fullLabel) {
             if (btn == null) return;
+            // Skip identical rewrites: paint runs on every
+            // heartbeat, and rewriting a focused button's
+            // label can make the screen reader speak it again
+            // (fatal while a PTT mic is held open).
+            CharSequence text = btn.getText();
+            CharSequence desc = btn.getContentDescription();
+            if (shortText.equals(text == null ? "" : text.toString())
+                    && fullLabel.equals(
+                        desc == null ? "" : desc.toString())) {
+                return;
+            }
             btn.setText(shortText);
             btn.setContentDescription(fullLabel);
         }
@@ -932,8 +1120,46 @@ public final class VoiceRoom {
             engine.setRemoteSpeaking(anyRemoteSpeaking);
             speakingIds.clear();
             speakingIds.addAll(nowSpeaking);
+            // Sync the server block FIRST: admin mute, mic ban,
+            // listen-only, or an event where I am not a granted
+            // host/stage. Blocking ends any PTT hold and mutes
+            // the baseline before anything is announced, and
+            // neither Unmute nor Hold to talk can override it.
+            // Unblocking never opens the mic by itself.
+            boolean blocked = state.meMicBlocked();
+            boolean blockStarted = blocked && !lastMicBlocked;
+            lastMicBlocked = blocked;
+            if (blocked != engine.isMicBlocked()) {
+                boolean wasHeld = engine.isPttHeld();
+                engine.setMicBlocked(blocked);
+                if (wasHeld) endHoldUi();
+            }
+            if (blockStarted && engine.isJoined()
+                    && engine.hasMicSeat() && act.isCurrent(screen)) {
+                screen.info(state.micBlockedReason()
+                    + " You can still listen.");
+            }
+            // Server may have freed my seat (idle/event/removed).
+            if (engine.isJoined() && engine.hasMicSeat()
+                    && state.meJoined() && state.mySeat() < 0
+                    && state.participants.length() > 0
+                    && System.currentTimeMillis() - seatClaimedAt
+                        > 15000) {
+                endHold();
+                engine.setMicSeat(false);
+                evaluateReaderGate();
+                if (act.isCurrent(screen)) {
+                    screen.info("Your mic seat was released. "
+                        + "You are listening now. "
+                        + "Take a seat again any time.");
+                }
+            }
             long now = System.currentTimeMillis();
+            // Nothing is announced into an open PTT mic: who-is-
+            // speaking is skipped while held, recording/notice
+            // wait until release (pendingAnnounce).
             if (newSpeakers.length() > 0 && act.isCurrent(screen)
+                    && !engine.isPttHeld()
                     && now - lastSpeakingAnnounceAt > 3000) {
                 lastSpeakingAnnounceAt = now;
                 screen.announce(newSpeakers + " speaking.");
@@ -941,7 +1167,7 @@ public final class VoiceRoom {
             if (state.recordingOn() != wasRecording) {
                 wasRecording = state.recordingOn();
                 if (!firstPaint && act.isCurrent(screen)) {
-                    screen.announce(wasRecording
+                    announceUnlessHeld(wasRecording
                         ? "Recording has started in this room."
                         : "Recording has stopped.");
                 }
@@ -952,28 +1178,8 @@ public final class VoiceRoom {
             if (notice.isEmpty()) lastNotice = "";
             if (!notice.isEmpty() && !notice.equals(lastNotice)) {
                 lastNotice = notice;
-                if (act.isCurrent(screen)) screen.info(notice);
-            }
-            // Admin muted my mic: close the gate here too.
-            if (engine.isJoined() && engine.hasMicSeat()
-                    && state.meMicMuted() && !engine.isMicMuted()) {
-                engine.setMicMuted(true);
                 if (act.isCurrent(screen)) {
-                    screen.info("Your mic was muted by the admin "
-                        + "team. You can still listen.");
-                }
-            }
-            // Server may have freed my seat (idle) or muted me.
-            if (engine.isJoined() && engine.hasMicSeat()
-                    && state.meJoined() && state.mySeat() < 0
-                    && state.participants.length() > 0
-                    && System.currentTimeMillis() - seatClaimedAt
-                        > 15000) {
-                engine.setMicSeat(false);
-                if (act.isCurrent(screen)) {
-                    screen.info("Your mic seat was released. "
-                        + "You are listening now. "
-                        + "Take a seat again any time.");
+                    announceUnlessHeld(notice);
                 }
             }
             if (engine.isJoined()) {
@@ -1107,10 +1313,30 @@ public final class VoiceRoom {
                     + (state.mySeat() >= 1000 ? ", admin mic"
                         : state.mySeat() > 0
                         ? ", seat " + state.mySeat() : "")
-                    + ". Your mic is muted. Nobody can hear you.");
+                    + ". Your mic is muted. Nobody can hear you."
+                    + (engine.isMicBlocked()
+                        ? " " + state.micBlockedReason()
+                        : engine.isPttMode()
+                        ? " Push-to-talk is on: hold Hold to talk "
+                            + "to speak, release to mute. Tap "
+                            + "Unmute to leave push-to-talk."
+                        : ""));
                 barRelabel(seatBtn, "Release",
                     "Release my mic seat");
-                barRelabel(muteBtn, "Unmute", "Unmute my mic");
+                barRelabel(muteBtn, "Unmute",
+                    engine.isMicBlocked()
+                        ? "Unmute my mic. "
+                            + state.micBlockedReason()
+                        : engine.isPttMode()
+                        ? "Unmute my mic and leave push-to-talk"
+                        : "Unmute my mic");
+            } else if (engine.isPttHeld()) {
+                myMicLine.setText("You have a mic seat. "
+                    + "Push-to-talk: your mic is open while you "
+                    + "hold Hold to talk. Release to mute.");
+                barRelabel(seatBtn, "Release",
+                    "Release my mic seat");
+                barRelabel(muteBtn, "Mute", "Mute my mic");
             } else if (engine.isSpeaking()) {
                 myMicLine.setText("You have a mic seat. "
                     + "You are speaking now. The room can hear you.");
@@ -1129,6 +1355,47 @@ public final class VoiceRoom {
                 state.meHandRaised() ? "Hand down" : "Hand",
                 state.meHandRaised()
                     ? "Lower hand" : "Raise hand");
+            paintHoldToTalk();
+        }
+
+        /** Hold to talk is shown only with a mic seat/stage.
+         *  Its label is never rewritten while held: changing a
+         *  focused button's label can make the screen reader
+         *  speak into the open mic. State is spoken on focus
+         *  before the hold and after release instead. */
+        void paintHoldToTalk() {
+            if (holdBtn == null) return;
+            VoiceEngine engine = VoiceEngine.get();
+            boolean show = engine.isJoined() && engine.hasMicSeat();
+            int vis = show ? View.VISIBLE : View.GONE;
+            if (holdBtn.getVisibility() != vis) {
+                holdBtn.setVisibility(vis);
+            }
+            if (!show || engine.isPttHeld()) return;
+            String label;
+            if (engine.isMicBlocked()) {
+                label = "Hold to talk. " + state.micBlockedReason()
+                    + " Holding will not open your mic.";
+            } else if (engine.isPttMode()) {
+                label = "Hold to talk, push-to-talk on, mic "
+                    + "muted. Press and hold, or double-tap and "
+                    + "hold with screen reader, to speak. "
+                    + "Release to mute. Tap Unmute to leave "
+                    + "push-to-talk.";
+            } else if (engine.isMicMuted()) {
+                label = "Hold to talk, mic muted. Press and "
+                    + "hold, or double-tap and hold with screen "
+                    + "reader: your mic opens only while held, "
+                    + "then stays muted. Tap Unmute to leave "
+                    + "push-to-talk.";
+            } else {
+                label = "Hold to talk, mic open. Press and "
+                    + "hold, or double-tap and hold with screen "
+                    + "reader: mic stays open while held, then "
+                    + "mutes and stays muted until you hold "
+                    + "again or tap Unmute.";
+            }
+            barRelabel(holdBtn, "Hold", label);
         }
 
         void paintSpeaker() {
@@ -1462,6 +1729,9 @@ public final class VoiceRoom {
         }
 
         void leave() {
+            endHold();
+            stopReaderWatcher();
+            unregisterHoldGuards();
             ApiClient.post(act, "/api/voice-room/leave",
                 new JSONObject(), new ApiClient.Callback() {
                     public void onOk(JSONObject data) {}
@@ -1484,6 +1754,7 @@ public final class VoiceRoom {
                 return;
             }
             if (engine.hasMicSeat() && seatNo < 0) {
+                endHold();
                 ApiClient.post(act, "/api/voice-room/seat/release",
                     new JSONObject(), new ApiClient.Callback() {
                         public void onOk(JSONObject data) {
@@ -1494,6 +1765,7 @@ public final class VoiceRoom {
                         }
                     });
                 engine.setMicSeat(false);
+                evaluateReaderGate();
                 sendHeartbeat(true);
                 screen.ok("You released your mic seat. "
                     + "You are listening now.");
@@ -1554,12 +1826,26 @@ public final class VoiceRoom {
             new Thread(new Runnable() {
                 public void run() {
                     VoiceEngine.get().setMicSeat(true);
+                    act.runOnUiThread(new Runnable() {
+                        public void run() {
+                            evaluateReaderGate();
+                            paint();
+                        }
+                    });
                 }
             }, "bcw-voice-mic").start();
             sendHeartbeat(true);
-            screen.ok("You have a mic seat. Your mic is open. "
-                + "Only your speech is sent. "
-                + "Tap Mute my mic any time.");
+            // If the server already blocks this mic (admin
+            // mute / event stage rule) it starts muted; say
+            // so instead of promising an open mic.
+            if (state.meMicBlocked()) {
+                screen.ok("You have a mic seat. "
+                    + state.micBlockedReason());
+            } else {
+                screen.ok("You have a mic seat. Your mic is open. "
+                    + "Only your speech is sent. "
+                    + "Tap Mute my mic any time.");
+            }
             paint();
         }
 
@@ -1570,21 +1856,386 @@ public final class VoiceRoom {
                     + "Then you can mute and unmute your mic.");
                 return;
             }
-            boolean muted = !engine.isMicMuted();
-            if (!muted && state.meMicMuted()) {
-                screen.info("Your mic is muted by the admin "
-                    + "team. Only an admin can unmute it.");
+            if (engine.isPttHeld()) {
+                // Mute during a hold ends the hold at once;
+                // push-to-talk itself stays engaged.
+                endHold();
+                screen.ok("Your mic is muted. Push-to-talk "
+                    + "stays on: hold Hold to talk to speak, "
+                    + "or tap Unmute to leave push-to-talk.");
+                paintMyMic();
                 return;
             }
-            engine.setMicMuted(muted);
-            if (!muted) engine.republishMic();
-            sendHeartbeat(true);
-            screen.ok(muted
-                ? "Your mic is muted. Nobody can hear you."
-                : "Your mic is open. The room can hear you speak.");
+            if (engine.isMicMuted()) {
+                // Unmute is the way out of push-to-talk, but
+                // it can never override an admin/event block.
+                if (state.meMicBlocked() || engine.isMicBlocked()) {
+                    screen.info(state.micBlockedReason());
+                    return;
+                }
+                boolean wasPtt = engine.isPttMode();
+                engine.exitPttMode(true);
+                engine.republishMic();
+                sendHeartbeat(true);
+                screen.ok(wasPtt
+                    ? "Push-to-talk off. Your mic is open. "
+                        + "The room can hear you speak."
+                    : "Your mic is open. "
+                        + "The room can hear you speak.");
+            } else {
+                engine.setMicMuted(true);
+                sendHeartbeat(true);
+                screen.ok("Your mic is muted. "
+                    + "Nobody can hear you.");
+            }
             paintMyMic();
         }
 
+        // ---------- Hold to talk (push-to-talk) ----------
+        // Owner final design 2026-12-25, normal room and event
+        // alike: shown only with a mic seat/stage; first hold
+        // engages push-to-talk (an already-open mic stays open
+        // while held), release mutes and the baseline stays
+        // muted, each hold opens only while held, normal
+        // Unmute exits the mode. Admin mute / event stage rule
+        // can never be overridden. No speech is announced
+        // while the mic is open - haptics only, sounds
+        // unchanged. Every stuck-mic path (release outside,
+        // focus/window loss, screen off, background, leaving,
+        // seat loss, admin block, phone call via audio focus
+        // in VoiceEngine) ends the hold into the muted
+        // baseline.
+        void bindHoldButton() {
+            holdBtn.setLongClickable(true);
+            holdBtn.setHapticFeedbackEnabled(true);
+            // Plain click (double-tap without holding, switch
+            // access): explain, never toggle the mic open.
+            holdBtn.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    act.noteActivatedView(v);
+                    if (System.currentTimeMillis()
+                            < suppressHoldClickUntil) {
+                        return;
+                    }
+                    holdClicked();
+                }
+            });
+            holdBtn.setOnLongClickListener(
+                new View.OnLongClickListener() {
+                    public boolean onLongClick(View v) {
+                        // Screen reader double-tap-and-hold
+                        // reaches here (the touch stream's
+                        // release ends the hold); a sighted
+                        // long press is already held via touch.
+                        if (!VoiceEngine.get().isPttHeld()
+                                && System.currentTimeMillis()
+                                    >= suppressHoldClickUntil) {
+                            beginHold();
+                        }
+                        return true;
+                    }
+                });
+            holdBtn.setOnTouchListener(new View.OnTouchListener() {
+                public boolean onTouch(View v, MotionEvent event) {
+                    int action = event.getActionMasked();
+                    if (action == MotionEvent.ACTION_DOWN) {
+                        holdTouchActive = true;
+                        if (v.getParent() != null) {
+                            v.getParent()
+                                .requestDisallowInterceptTouchEvent(
+                                    true);
+                        }
+                        // Open at once for a direct touch, so
+                        // the first words are not cut waiting
+                        // for the long-press timeout. If it
+                        // cannot open (no seat/blocked), the
+                        // reason is spoken now and the click /
+                        // long-press that follows is suppressed
+                        // so it is not spoken twice.
+                        boolean opened = beginHold();
+                        if (!opened) {
+                            suppressHoldClickUntil =
+                                System.currentTimeMillis() + 700;
+                        }
+                        return opened;
+                    }
+                    if (action == MotionEvent.ACTION_MOVE) {
+                        if (VoiceEngine.get().isPttHeld()
+                                && touchOutsideHold(v, event)) {
+                            // Slid off the button: that is a
+                            // release, never a stuck mic.
+                            endHold();
+                            suppressHoldClickUntil =
+                                System.currentTimeMillis() + 700;
+                            return true;
+                        }
+                        return VoiceEngine.get().isPttHeld();
+                    }
+                    if (action == MotionEvent.ACTION_UP
+                            || action == MotionEvent.ACTION_CANCEL) {
+                        holdTouchActive = false;
+                        if (v.getParent() != null) {
+                            v.getParent()
+                                .requestDisallowInterceptTouchEvent(
+                                    false);
+                        }
+                        if (VoiceEngine.get().isPttHeld()) {
+                            suppressHoldClickUntil =
+                                System.currentTimeMillis() + 700;
+                            endHold();
+                            return true;
+                        }
+                    }
+                    return false;
+                }
+            });
+            // Keyboard / switch-device hold: key down opens,
+            // key up releases, repeats are ignored.
+            holdBtn.setOnKeyListener(new View.OnKeyListener() {
+                public boolean onKey(View v, int keyCode,
+                                     KeyEvent event) {
+                    if (keyCode != KeyEvent.KEYCODE_DPAD_CENTER
+                            && keyCode != KeyEvent.KEYCODE_ENTER
+                            && keyCode != KeyEvent.KEYCODE_SPACE) {
+                        return false;
+                    }
+                    if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                        if (event.getRepeatCount() == 0
+                                && !VoiceEngine.get().isPttHeld()) {
+                            beginHold();
+                        }
+                        return true;
+                    }
+                    if (event.getAction() == KeyEvent.ACTION_UP) {
+                        if (VoiceEngine.get().isPttHeld()) {
+                            suppressHoldClickUntil =
+                                System.currentTimeMillis() + 700;
+                            endHold();
+                        }
+                        return true;
+                    }
+                    return false;
+                }
+            });
+        }
+
+        boolean touchOutsideHold(View v, MotionEvent event) {
+            int[] loc = new int[2];
+            v.getLocationOnScreen(loc);
+            float margin = Ui.dp(act, 48);
+            float x = event.getRawX();
+            float y = event.getRawY();
+            return x < loc[0] - margin
+                || x > loc[0] + v.getWidth() + margin
+                || y < loc[1] - margin
+                || y > loc[1] + v.getHeight() + margin;
+        }
+
+        void holdClicked() {
+            VoiceEngine engine = VoiceEngine.get();
+            if (engine.isPttHeld()) return;
+            if (!engine.hasMicSeat()) {
+                screen.info("Take a mic seat first. Then hold "
+                    + "Hold to talk to speak only while held.");
+            } else if (engine.isMicBlocked()
+                    || state.meMicBlocked()) {
+                screen.info(state.micBlockedReason()
+                    + " Holding Hold to talk will not open "
+                    + "your mic.");
+            } else {
+                screen.info("Press and hold Hold to talk, or "
+                    + "double-tap and hold with screen reader. "
+                    + "Your mic opens only while held; release "
+                    + "to mute. Tap Unmute to leave "
+                    + "push-to-talk.");
+            }
+        }
+
+        /** Engage PTT and open the mic. False (with the reason
+         *  spoken, mic still closed) without seat/stage or
+         *  under an admin/event block. No announcement on
+         *  success: the mic is open, haptic only. */
+        boolean beginHold() {
+            VoiceEngine engine = VoiceEngine.get();
+            if (engine.isPttHeld()) return true;
+            if (!engine.isJoined() || !engine.hasMicSeat()) {
+                holdClicked();
+                return false;
+            }
+            if (engine.isMicBlocked() || state.meMicBlocked()) {
+                holdClicked();
+                return false;
+            }
+            if (!engine.beginPttHold()) {
+                holdClicked();
+                return false;
+            }
+            if (holdBtn != null) {
+                holdBtn.setPressed(true);
+                holdBtn.performHapticFeedback(
+                    HapticFeedbackConstants.LONG_PRESS);
+            }
+            handler.removeCallbacks(holdWatchdog);
+            handler.postDelayed(holdWatchdog, 500);
+            sendHeartbeat(true);
+            // Mute button now reads Mute; Hold label itself is
+            // deliberately not rewritten while held.
+            paintMyMic();
+            return true;
+        }
+
+        /** Release into the muted PTT baseline. Idempotent;
+         *  no speech, light haptic only. Anything announced
+         *  while held is spoken now that the mic is closed. */
+        void endHold() {
+            VoiceEngine engine = VoiceEngine.get();
+            boolean wasHeld = engine.isPttHeld();
+            engine.endPttHold();
+            endHoldUi();
+            if (wasHeld) {
+                if (holdBtn != null) {
+                    holdBtn.performHapticFeedback(
+                        HapticFeedbackConstants.CLOCK_TICK);
+                }
+                sendHeartbeat(true);
+                paintMyMic();
+                if (!pendingAnnounce.isEmpty()
+                        && act.isCurrent(screen)) {
+                    String msg = pendingAnnounce;
+                    pendingAnnounce = "";
+                    screen.announce(msg);
+                }
+            }
+        }
+
+        /** UI cleanup for a hold the engine already ended
+         *  (admin block, audio-focus loss): no re-mute, no
+         *  announcement into a possibly open mic. */
+        void endHoldUi() {
+            handler.removeCallbacks(holdWatchdog);
+            holdTouchActive = false;
+            if (holdBtn != null) holdBtn.setPressed(false);
+        }
+
+        void announceUnlessHeld(String message) {
+            if (message == null || message.isEmpty()) return;
+            if (VoiceEngine.get().isPttHeld()) {
+                pendingAnnounce = message;
+            } else {
+                screen.announce(message);
+            }
+        }
+
+        /** While held only (500 ms, stops on release): any
+         *  sign the hold is no longer a deliberate, visible
+         *  press ends it into the muted baseline. Covers
+         *  screen off, background, another screen, seat loss,
+         *  admin block and engine-side ends (call/audio
+         *  focus) even if a touch release was never delivered. */
+        void holdWatchdogTick() {
+            VoiceEngine engine = VoiceEngine.get();
+            if (!engine.isPttHeld()) {
+                endHoldUi();
+                paintMyMic();
+                return;
+            }
+            boolean screenOn = true;
+            try {
+                PowerManager pm = (PowerManager) act
+                    .getSystemService(Context.POWER_SERVICE);
+                if (pm != null) screenOn = pm.isInteractive();
+            } catch (Throwable ignored) {}
+            if (!screenOn || !act.isForeground()
+                    || !act.isCurrent(screen)
+                    || !engine.isJoined() || !engine.hasMicSeat()
+                    || engine.isMicBlocked()) {
+                endHold();
+                return;
+            }
+            handler.postDelayed(holdWatchdog, 500);
+        }
+
+        /** Screen-off and window-focus guards for the hold.
+         *  Registered only while this screen is showing. */
+        void registerHoldGuards() {
+            try {
+                if (screenOffReceiver == null) {
+                    screenOffReceiver = new BroadcastReceiver() {
+                        public void onReceive(Context ctx,
+                                              Intent intent) {
+                            endHold();
+                            evaluateReaderGate();
+                        }
+                    };
+                    IntentFilter filter =
+                        new IntentFilter(Intent.ACTION_SCREEN_OFF);
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        act.registerReceiver(screenOffReceiver,
+                            filter, Context.RECEIVER_NOT_EXPORTED);
+                    } else {
+                        act.registerReceiver(screenOffReceiver,
+                            filter);
+                    }
+                }
+            } catch (Throwable ignored) {
+                screenOffReceiver = null;
+            }
+            try {
+                if (!windowFocusWatching) {
+                    if (windowFocusListener == null) {
+                        windowFocusListener =
+                            new ViewTreeObserver
+                                .OnWindowFocusChangeListener() {
+                                public void onWindowFocusChanged(
+                                        boolean hasFocus) {
+                                    if (!hasFocus) endHold();
+                                }
+                            };
+                    }
+                    ViewTreeObserver observer =
+                        screen.root.getViewTreeObserver();
+                    if (observer.isAlive()) {
+                        observer.addOnWindowFocusChangeListener(
+                            windowFocusListener);
+                        windowFocusWatching = true;
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+
+        void unregisterHoldGuards() {
+            try {
+                if (screenOffReceiver != null) {
+                    act.unregisterReceiver(screenOffReceiver);
+                }
+            } catch (Throwable ignored) {}
+            screenOffReceiver = null;
+            try {
+                if (windowFocusWatching
+                        && windowFocusListener != null) {
+                    ViewTreeObserver observer =
+                        screen.root.getViewTreeObserver();
+                    if (observer.isAlive()) {
+                        observer.removeOnWindowFocusChangeListener(
+                            windowFocusListener);
+                    }
+                }
+            } catch (Throwable ignored) {}
+            windowFocusWatching = false;
+        }
+
+        // ---------- Reader mute ----------
+        // Default Off for a new member (prefBool default), an
+        // existing member's saved choice is preserved exactly.
+        // When On, only the mic voice is gated while the
+        // screen reader actually speaks; music, seat and
+        // connection are untouched, headphones exempt it
+        // (reader speech cannot reach the mic), and manual
+        // mute precedence holds both ways (see VoiceEngine).
+        // Honest limit: gating the mic also gates the member's
+        // own simultaneous speech - Android gives no separate
+        // reader track to subtract; headphones are the clean
+        // simultaneous route.
         boolean readerMuteOn() {
             return ApiClient.prefBool(act, "bcw_reader_auto_mute");
         }
@@ -1597,15 +2248,19 @@ public final class VoiceRoom {
         void toggleReaderMute() {
             boolean on = !readerMuteOn();
             ApiClient.putPrefBool(act, "bcw_reader_auto_mute", on);
-            if (!on) {
-                handler.removeCallbacks(readerUnmute);
-                VoiceEngine.get().setReaderMuted(false);
+            if (on) {
+                startReaderWatcher();
+            } else {
+                stopReaderWatcher();
             }
             paintReaderMute();
             screen.ok(on
-                ? "On. Swiping here will briefly mute only your "
-                    + "mic voice while your screen reader speaks. "
-                    + "Music keeps playing."
+                ? "On. Only your mic voice will mute while your "
+                    + "screen reader speaks, and open again when "
+                    + "it stops. Music keeps playing. With "
+                    + "headphones it does not mute. Your own "
+                    + "voice is also muted while the reader "
+                    + "speaks."
                 : "Off. Your mic will not mute by itself.");
         }
         boolean headphonesInUse() {
@@ -1628,50 +2283,201 @@ public final class VoiceRoom {
             } catch (Throwable ignored) {}
             return false;
         }
-        /**
-         * Any screen reader: poll the system accessibility focus
-         * (not tied to one reader). On a focus change, mute only
-         * the mic voice for the estimated speech time of the new
-         * label plus a buffer; a new swipe extends it. The only
-         * cap is a very long anti-stuck limit, never a short
-         * fixed failsafe that would reopen mid-speech.
-         */
-        void startReaderFocusWatcher() {
-            final Runnable[] watch = new Runnable[1];
-            watch[0] = new Runnable() {
-                public void run() {
-                    if (!stopped && act.isCurrent(screen)
-                            && readerMuteOn()
-                            && VoiceEngine.get().hasMicSeat()
-                            && !VoiceEngine.get().isMicMuted()
-                            && !headphonesInUse()) {
-                        String label = accessibilityFocusLabel();
-                        if (!label.isEmpty()
-                                && !label.equals(lastFocusLabel)) {
-                            lastFocusLabel = label;
-                            VoiceEngine.get().setReaderMuted(true);
-                            // ~14 chars/sec slow reader + 900ms
-                            // buffer, min 1200ms, cap 120s.
-                            long ms = 900 + label.length() * 72L;
-                            if (ms < 1200) ms = 1200;
-                            if (ms > 120000) ms = 120000;
-                            handler.removeCallbacks(readerUnmute);
-                            handler.postDelayed(readerUnmute, ms);
-                        }
-                    }
-                    handler.postDelayed(watch[0], 300);
-                }
-            };
-            handler.postDelayed(watch[0], 300);
+
+        /** The one gate decision, from every input: feature
+         *  On, seat held, no headphones, and reader speech
+         *  either actually playing (API 26+) or estimated
+         *  from a focus change (fallback). */
+        void evaluateReaderGate() {
+            boolean gate = readerMuteOn()
+                && VoiceEngine.get().hasMicSeat()
+                && !headphonesInUse()
+                && (readerSpeechActive
+                    || System.currentTimeMillis()
+                        < readerEstimateUntil);
+            if (gate != VoiceEngine.get().isReaderMuted()) {
+                VoiceEngine.get().setReaderMuted(gate);
+            }
         }
-        String accessibilityFocusLabel() {
+
+        /**
+         * Start watching reader speech. Primary signal on
+         * Android 8+ (API 26): active playback configurations
+         * with accessibility usage - the reader's real speech,
+         * whatever the member's speech speed, ending the
+         * moment playback ends. Only accessibility usage
+         * counts, so room voices, music and media never gate
+         * the mic. The focus-label estimate runs beside it as
+         * fallback (and closes the gate a moment before speech
+         * starts on a swipe); once real playback has been seen
+         * for an utterance, its end is authoritative and the
+         * estimate is discarded. Watchers run only while this
+         * screen shows and the feature is On - the old watcher
+         * polled every 300 ms forever, even after leaving.
+         */
+        void startReaderWatcher() {
+            if (readerWatcherRunning || !readerMuteOn()) {
+                evaluateReaderGate();
+                return;
+            }
+            readerWatcherRunning = true;
             try {
-                android.view.View decor = act.getWindow()
-                    .getDecorView();
-                AccessibilityNodeInfo root =
-                    decor.createAccessibilityNodeInfo();
+                AudioManager am = (AudioManager) act
+                    .getSystemService(Context.AUDIO_SERVICE);
+                if (am != null && Build.VERSION.SDK_INT >= 26) {
+                    readerPlaybackCallback =
+                        new AudioManager.AudioPlaybackCallback() {
+                            public void onPlaybackConfigChanged(
+                                    List<AudioPlaybackConfiguration>
+                                        configs) {
+                                boolean speaking =
+                                    accessibilitySpeechPlaying(
+                                        configs);
+                                if (speaking) {
+                                    readerActualSeen = true;
+                                    readerSpeechActive = true;
+                                    // Real speech owns the gate
+                                    // now; no estimate timer.
+                                    handler.removeCallbacks(
+                                        readerUnmute);
+                                } else if (readerSpeechActive) {
+                                    readerSpeechActive = false;
+                                    // Speech really ended: drop
+                                    // any estimate so the mic
+                                    // reopens at once, not when
+                                    // a guessed duration expires.
+                                    readerEstimateUntil = 0;
+                                    handler.removeCallbacks(
+                                        readerUnmute);
+                                }
+                                evaluateReaderGate();
+                            }
+                        };
+                    am.registerAudioPlaybackCallback(
+                        readerPlaybackCallback, handler);
+                    readerSpeechActive = accessibilitySpeechPlaying(
+                        am.getActivePlaybackConfigurations());
+                    if (readerSpeechActive) {
+                        readerActualSeen = true;
+                    }
+                }
+                if (am != null && Build.VERSION.SDK_INT >= 23) {
+                    // Headphones plugged/unplugged mid-speech
+                    // re-decides the exemption at once.
+                    readerDeviceCallback = new AudioDeviceCallback() {
+                        public void onAudioDevicesAdded(
+                                AudioDeviceInfo[] added) {
+                            evaluateReaderGate();
+                        }
+                        public void onAudioDevicesRemoved(
+                                AudioDeviceInfo[] removed) {
+                            evaluateReaderGate();
+                        }
+                    };
+                    am.registerAudioDeviceCallback(
+                        readerDeviceCallback, handler);
+                }
+            } catch (Throwable ignored) {
+                // Estimate fallback below still protects.
+            }
+            handler.removeCallbacks(readerEstimatePoll);
+            handler.postDelayed(readerEstimatePoll, 300);
+            evaluateReaderGate();
+        }
+
+        void stopReaderWatcher() {
+            readerWatcherRunning = false;
+            handler.removeCallbacks(readerEstimatePoll);
+            handler.removeCallbacks(readerUnmute);
+            readerSpeechActive = false;
+            readerEstimateUntil = 0;
+            lastFocusLabel = "";
+            try {
+                AudioManager am = (AudioManager) act
+                    .getSystemService(Context.AUDIO_SERVICE);
+                if (am != null) {
+                    if (readerPlaybackCallback != null
+                            && Build.VERSION.SDK_INT >= 26) {
+                        am.unregisterAudioPlaybackCallback(
+                            readerPlaybackCallback);
+                    }
+                    if (readerDeviceCallback != null
+                            && Build.VERSION.SDK_INT >= 23) {
+                        am.unregisterAudioDeviceCallback(
+                            readerDeviceCallback);
+                    }
+                }
+            } catch (Throwable ignored) {}
+            readerPlaybackCallback = null;
+            readerDeviceCallback = null;
+            VoiceEngine.get().setReaderMuted(false);
+        }
+
+        boolean accessibilitySpeechPlaying(
+                List<AudioPlaybackConfiguration> configs) {
+            if (configs == null) return false;
+            for (AudioPlaybackConfiguration config : configs) {
+                try {
+                    if (config.getAudioAttributes() != null
+                            && config.getAudioAttributes().getUsage()
+                                == android.media.AudioAttributes
+                                    .USAGE_ASSISTANCE_ACCESSIBILITY) {
+                        return true;
+                    }
+                } catch (Throwable ignored) {}
+            }
+            return false;
+        }
+
+        /** Estimate fallback tick: only while the feature is
+         *  On, this screen is current and in front, a seat is
+         *  held and no headphones are in use. A focus change
+         *  closes the gate for the label's estimated speech
+         *  time; real playback (above) overrides the estimate
+         *  whenever the reader exposes it. */
+        void readerEstimateTick() {
+            if (!readerWatcherRunning) return;
+            if (!stopped && act.isCurrent(screen)
+                    && act.isForeground() && readerMuteOn()
+                    && VoiceEngine.get().hasMicSeat()) {
+                String label = accessibilityFocusLabel();
+                if (!label.isEmpty()
+                        && !label.equals(lastFocusLabel)) {
+                    lastFocusLabel = label;
+                    // Headphones exempt the gate; the label is
+                    // still tracked so unplugging them does not
+                    // estimate-mute for speech already finished.
+                    if (!readerSpeechActive && !headphonesInUse()) {
+                        // ~14 chars/sec slow reader + 900 ms
+                        // buffer, min 1200 ms, cap 120 s. The
+                        // cap is only an anti-stuck limit; real
+                        // playback end reopens far sooner.
+                        long ms = 900 + label.length() * 72L;
+                        if (ms < 1200) ms = 1200;
+                        if (ms > 120000) ms = 120000;
+                        readerEstimateUntil =
+                            System.currentTimeMillis() + ms;
+                        handler.removeCallbacks(readerUnmute);
+                        handler.postDelayed(readerUnmute, ms);
+                        evaluateReaderGate();
+                    }
+                }
+            }
+            // Once real accessibility playback has proven
+            // itself on this phone, the estimate is only an
+            // early close on swipe, so poll it more slowly.
+            handler.postDelayed(readerEstimatePoll,
+                readerActualSeen ? 600 : 300);
+        }
+
+        String accessibilityFocusLabel() {
+            AccessibilityNodeInfo root = null;
+            AccessibilityNodeInfo focused = null;
+            try {
+                View decor = act.getWindow().getDecorView();
+                root = decor.createAccessibilityNodeInfo();
                 if (root == null) return "";
-                AccessibilityNodeInfo focused = root.findFocus(
+                focused = root.findFocus(
                     AccessibilityNodeInfo.FOCUS_ACCESSIBILITY);
                 if (focused == null) return "";
                 CharSequence cd = focused.getContentDescription();
@@ -1687,6 +2493,17 @@ public final class VoiceRoom {
                 return label + "@" + r.left + "," + r.top;
             } catch (Throwable t) {
                 return "";
+            } finally {
+                // Node infos are pooled; the old watcher leaked
+                // two per poll, several times a second.
+                try {
+                    if (focused != null && focused != root) {
+                        focused.recycle();
+                    }
+                } catch (Throwable ignored) {}
+                try {
+                    if (root != null) root.recycle();
+                } catch (Throwable ignored) {}
             }
         }
 
@@ -1961,6 +2778,39 @@ public final class VoiceRoom {
                                 messages.optJSONObject(i);
                             if (m != null) addChatMessage(m);
                         }
+                        if (!pendingRendered
+                                && chatBox != null) {
+                            pendingRendered = true;
+                            optimisticViews.addAll(
+                                Attachments.renderPending(
+                                    act, screen, null, chatBox,
+                                    new String[]{
+                                        "/api/voice-room/chat",
+                                        "/api/voice-room/chat/attach"},
+                                    new Attachments
+                                        .PendingSent() {
+                                        public void onSent(
+                                                JSONObject
+                                                    message) {
+                                            if (message != null
+                                                    && message
+                                                        .length()
+                                                        > 0) {
+                                                addChatMessage(
+                                                    message);
+                                                chatSignature = "";
+                                                paintChat();
+                                            } else {
+                                                loadChat();
+                                            }
+                                        }
+                                        public void onRemoved(
+                                                View view) {
+                                            optimisticViews
+                                                .remove(view);
+                                        }
+                                    }));
+                        }
                         paintChat();
                     }
                     public void onError(ApiClient.ApiException e) {
@@ -2015,13 +2865,32 @@ public final class VoiceRoom {
                 screen.err("Write a room chat message first.");
                 return;
             }
-            ApiClient.post(act, "/api/voice-room/chat",
-                ApiClient.body("body", text),
-                new ApiClient.Callback() {
+            chatField.setText("");
+            final TextView pendingLine = Ui.lineText(act,
+                "You: Sending message: " + text);
+            pendingLine.setContentDescription(
+                "Your message, sending: " + text);
+            optimisticViews.add(pendingLine);
+            if (chatBox != null) {
+                chatBox.addView(pendingLine,
+                    Ui.matchWrapParams(act, 10));
+            }
+            screen.announce("Sending message.");
+            JSONObject meta = new JSONObject();
+            try {
+                meta.put("type", "text");
+                meta.put("text", text);
+                meta.put("place", "voice-room");
+            } catch (Exception ignored) {}
+            Attachments.enqueueJsonSend(act,
+                "/api/voice-room/chat",
+                ApiClient.body("body", text), meta,
+                new Attachments.TransferListener() {
                     public void onOk(JSONObject data) {
-                        chatField.setText("");
-                        // Announce only; no persistent Sent
-                        // line above the edit box.
+                        optimisticViews.remove(pendingLine);
+                        if (chatBox != null) {
+                            chatBox.removeView(pendingLine);
+                        }
                         SentSound.playSentThenAnnounce(act,
                             screen,
                             "Room chat message sent.");
@@ -2029,22 +2898,36 @@ public final class VoiceRoom {
                             ApiClient.obj(data, "message");
                         if (message.length() > 0) {
                             addChatMessage(message);
+                            chatSignature = "";
                             paintChat();
                         } else {
                             loadChat();
                         }
                     }
-                    public void onError(ApiClient.ApiException e) {
-                        if (ApiClient.isPending(e)) {
-                            chatField.setText("");
-                            screen.announce("No internet. Your "
-                                + "message is saved and will "
-                                + "send by itself when internet "
-                                + "returns.");
-                        } else {
-                            screen.err("Message not sent. "
-                                + e.getMessage());
-                        }
+                    public void onPending() {
+                        pendingLine.setText(
+                            "You: Waiting to send: " + text
+                                + ". It will send by itself "
+                                + "when internet returns.");
+                        screen.announce("No internet. Your "
+                            + "message is saved and will "
+                            + "send by itself when internet "
+                            + "returns.");
+                    }
+                    public void onCancelled() {
+                        pendingLine.setText(
+                            "You: Message sending "
+                                + "cancelled: " + text);
+                        screen.announce(
+                            "Message sending cancelled.");
+                    }
+                    public void onError(
+                            ApiClient.ApiException e) {
+                        pendingLine.setText(
+                            "You: Message not sent: " + text
+                                + ". " + e.getMessage());
+                        screen.err("Message not sent. "
+                            + e.getMessage());
                     }
                 });
         }
@@ -2107,7 +2990,8 @@ public final class VoiceRoom {
                     "You are muted in the room chat by the admin "
                     + "team. You can still listen."));
             }
-            if (chatMessages.isEmpty()) {
+            if (chatMessages.isEmpty()
+                    && optimisticViews.isEmpty()) {
                 chatBox.addView(Ui.lineText(act,
                     "No room chat messages yet."));
             } else {
@@ -2143,7 +3027,9 @@ public final class VoiceRoom {
                             new android.widget.LinearLayout(act);
                         block.setOrientation(
                             android.widget.LinearLayout.VERTICAL);
-                        block.addView(Ui.lineText(act, lastLabel),
+                        TextView voiceLine =
+                            Ui.lineText(act, lastLabel);
+                        block.addView(voiceLine,
                             Ui.matchWrapParams(act, 10));
                         VoiceNote.addMessageButtons(act, screen,
                             block,
@@ -2156,7 +3042,10 @@ public final class VoiceRoom {
                                 + ApiClient.enc(
                                     VoiceEngine.firstStr(m, "id"))
                                 + "/audio",
-                            voiceDurationMs, null);
+                            voiceDurationMs,
+                            m.optLong("audioSizeBytes",
+                                m.optLong("sizeBytes", 0)),
+                            voiceLine, lastLabel, null);
                         chatBox.addView(block,
                             Ui.matchWrapParams(act, 0));
                         continue;
@@ -2188,6 +3077,15 @@ public final class VoiceRoom {
                         && !lastLabel.isEmpty()) {
                     screen.announce("Room chat. " + lastLabel);
                 }
+            }
+            for (View item : optimisticViews) {
+                if (item.getParent() instanceof
+                        android.view.ViewGroup) {
+                    ((android.view.ViewGroup)
+                        item.getParent()).removeView(item);
+                }
+                chatBox.addView(item,
+                    Ui.matchWrapParams(act, 0));
             }
             Ui.applyTheme(chatBox);
         }

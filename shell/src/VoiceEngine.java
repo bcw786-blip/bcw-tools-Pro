@@ -129,11 +129,29 @@ public final class VoiceEngine {
     private volatile boolean joined;
     private volatile boolean published;
     private volatile boolean micSeat;
+    // Baseline/manual mute: what the Mute/Unmute button shows.
+    // In push-to-talk mode the baseline is muted and holding
+    // Hold to talk clears this only while held.
     private volatile boolean micMuted;
-    // Screen-reader auto-mute (owner option, default off in UI):
-    // zeroes only the mic voice in gateAndMix; music mix and the
-    // connection/seat are untouched.
+    // Screen-reader auto-mute (owner option, default Off in UI,
+    // saved choice preserved): an independent gate input. It
+    // closes only the mic voice while the reader speaks; the
+    // connection, seat and music are untouched. Manual mute
+    // takes precedence in the sense that reader speech ending
+    // never unmutes a manually muted mic, and a manual/PTT
+    // unmute never clears this gate mid-utterance.
     private volatile boolean readerMuted;
+    // Server-side block (admin mute, mic ban, listen-only, or
+    // an event where this member is not a granted host/stage).
+    // Nothing local - Mute button or Hold to talk - can open
+    // the mic while this is set; VoiceRoom syncs it from state.
+    private volatile boolean micBlocked;
+    // Push-to-talk (owner final design 2026-12-25): the first
+    // hold engages the mode; while held the mic is open, on
+    // release the baseline is muted, and each later hold opens
+    // it again only while held. Normal Unmute exits the mode.
+    private volatile boolean pttMode;
+    private volatile boolean pttHeld;
     private volatile boolean eventHost;
     private volatile boolean remoteSpeaking;
     private String sessionId = "";
@@ -147,6 +165,8 @@ public final class VoiceEngine {
     private boolean speakerOn = true;
     private AudioManager audioManager;
     private AudioFocusRequest focusRequest;
+    private AudioManager.OnAudioFocusChangeListener
+        focusListenerRef;
     private int previousAudioMode = AudioManager.MODE_NORMAL;
 
     // Voice gate state (capture thread writes, UI reads speaking).
@@ -160,12 +180,103 @@ public final class VoiceEngine {
     public boolean hasMicSeat() { return micSeat; }
     public boolean isMicMuted() { return micMuted; }
     public boolean isReaderMuted() { return readerMuted; }
+    public boolean isMicBlocked() { return micBlocked; }
+    public boolean isPttMode() { return pttMode; }
+    public boolean isPttHeld() { return pttHeld; }
+
+    /** True only when mic voice may actually reach the room:
+     *  joined, seat/stage held, baseline unmuted (in PTT mode
+     *  that means the button is being held right now), reader
+     *  gate open, and no admin/event block. */
+    public boolean isMicOpen() {
+        return joined && micSeat && !micMuted && !readerMuted
+            && !micBlocked;
+    }
+
+    /**
+     * Apply the voice gate to the published track itself.
+     * The capture-processing tap (gateAndMix) is deliberately
+     * not wired into the audio module since the 2026-12-18
+     * native crash, so flags alone would not stop the audio:
+     * disabling the local track is what actually silences the
+     * mic for manual mute, reader mute, PTT release, seat
+     * release and admin/event block. Music mixing into the
+     * room rides the same track and is paused with that tap,
+     * so this cannot cut music that is really reaching the
+     * room today; when the tap returns, gateAndMix already
+     * zeroes only the voice and this must then keep the track
+     * enabled while music plays. Local music monitor playback
+     * is a separate AudioTrack and is never touched here.
+     */
+    private void applyVoiceGate() {
+        try {
+            if (localTrack != null) {
+                localTrack.setEnabled(isMicOpen());
+            }
+        } catch (Throwable ignored) {}
+        if (!isMicOpen()) vadSpeaking = false;
+    }
+
     public void setReaderMuted(boolean muted) {
         readerMuted = muted;
-        if (muted) vadSpeaking = false;
+        applyVoiceGate();
     }
+
+    /** Sync the server block (admin mute / event stage rule).
+     *  Blocking ends any PTT hold at once and returns the
+     *  baseline to muted; unblocking never opens the mic by
+     *  itself - the member unmutes or holds again. */
+    public void setMicBlocked(boolean blocked) {
+        micBlocked = blocked;
+        if (blocked) {
+            pttHeld = false;
+            micMuted = true;
+        }
+        applyVoiceGate();
+    }
+
+    /** Engage push-to-talk and open the mic while held.
+     *  Returns false, opening nothing, without a seat/stage
+     *  or under an admin/event block. If the mic was already
+     *  open it simply stays open for the hold; either way
+     *  release leaves the baseline muted. */
+    public synchronized boolean beginPttHold() {
+        if (!joined || !micSeat || micBlocked) return false;
+        pttMode = true;
+        pttHeld = true;
+        micMuted = false;
+        applyVoiceGate();
+        return true;
+    }
+
+    /** Release: baseline muted again, PTT mode stays engaged
+     *  until normal Unmute. Safe to call when not held. */
+    public synchronized void endPttHold() {
+        if (!pttHeld && !pttMode) return;
+        pttHeld = false;
+        micMuted = true;
+        applyVoiceGate();
+    }
+
+    /** Leave push-to-talk (normal Unmute, seat release, leave).
+     *  openMic=true is the Unmute path; callers check the
+     *  admin/event block first, and the gate still applies. */
+    public synchronized void exitPttMode(boolean openMic) {
+        pttMode = false;
+        pttHeld = false;
+        micMuted = !openMic || micBlocked;
+        applyVoiceGate();
+    }
+
     public boolean isSpeaking() {
-        return micSeat && !micMuted && vadSpeaking;
+        return isMicOpen() && vadSpeaking;
+    }
+    /** Heartbeat speaking flag: a held PTT button is the
+     *  member speaking on purpose, so it keeps the seat from
+     *  idle release even while voice-activity detection is
+     *  paused with the capture tap. */
+    public boolean heartbeatSpeaking() {
+        return isMicOpen() && (vadSpeaking || pttHeld);
     }
     public boolean isSpeakerOn() { return speakerOn; }
     public void setListener(Listener l) { listener = l; }
@@ -297,10 +408,7 @@ public final class VoiceEngine {
         diag(app, "join: start");
         if (!nativeInitialised) {
             diag(app, "join: loading voice engine");
-            PeerConnectionFactory.initialize(
-                PeerConnectionFactory.InitializationOptions
-                    .builder(app)
-                    .createInitializationOptions());
+            WebRtcInit.ensure(app);
             nativeInitialised = true;
             diag(app, "join: voice engine loaded");
         }
@@ -367,6 +475,11 @@ public final class VoiceEngine {
         micMidValue = "";
         micSeat = false;
         micMuted = false;
+        readerMuted = false;
+        micBlocked = false;
+        pttMode = false;
+        pttHeld = false;
+        vadSpeaking = false;
         pulledTracks.clear();
         requestAudioFocus();
         diag(app, "join: starting room notification");
@@ -393,6 +506,12 @@ public final class VoiceEngine {
     }
     private synchronized void leaveInner() {
         if (!joined) {
+            pttMode = false;
+            pttHeld = false;
+            readerMuted = false;
+            micBlocked = false;
+            micSeat = false;
+            applyVoiceGate();
             stopMusic();
             stopRecording(false);
             return;
@@ -414,8 +533,16 @@ public final class VoiceEngine {
         }
         stopMusic();
         stopRecording(false);
+        // No stuck-open mic past leaving: every gate input
+        // resets and the track is disabled before disposal.
+        pttMode = false;
+        pttHeld = false;
+        readerMuted = false;
+        micBlocked = false;
+        micMuted = true;
         micSeat = false;
         vadSpeaking = false;
+        applyVoiceGate();
         try { if (pc != null) pc.close(); } catch (Throwable ignored) {}
         try { if (pc != null) pc.dispose(); } catch (Throwable ignored) {}
         pc = null;
@@ -503,6 +630,34 @@ public final class VoiceEngine {
             previousAudioMode = audioManager.getMode();
             audioManager.setMode(AudioManager.MODE_IN_COMMUNICATION);
             audioManager.setSpeakerphoneOn(speakerOn);
+            // A phone call or another app taking sound must
+            // never leave the mic stuck open, including a PTT
+            // hold in progress: end the hold (PTT baseline
+            // muted) or mute the open mic. Focus returning
+            // never reopens it by itself.
+            AudioManager.OnAudioFocusChangeListener focusListener =
+                new AudioManager.OnAudioFocusChangeListener() {
+                    public void onAudioFocusChange(int change) {
+                        if (change
+                                == AudioManager.AUDIOFOCUS_LOSS
+                                || change == AudioManager
+                                    .AUDIOFOCUS_LOSS_TRANSIENT) {
+                            if (pttHeld) {
+                                endPttHold();
+                                notifyConnection(
+                                    "Another app took the "
+                                    + "sound, so your mic was "
+                                    + "muted.");
+                            } else if (micSeat && !micMuted) {
+                                setMicMuted(true);
+                                notifyConnection(
+                                    "Another app took the "
+                                    + "sound, so your mic was "
+                                    + "muted.");
+                            }
+                        }
+                    }
+                };
             if (Build.VERSION.SDK_INT >= 26) {
                 AudioAttributes attrs = new AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
@@ -511,27 +666,12 @@ public final class VoiceEngine {
                 focusRequest = new AudioFocusRequest.Builder(
                     AudioManager.AUDIOFOCUS_GAIN)
                     .setAudioAttributes(attrs)
-                    .setOnAudioFocusChangeListener(
-                        new AudioManager.OnAudioFocusChangeListener() {
-                            public void onAudioFocusChange(int change) {
-                                if (change
-                                        == AudioManager.AUDIOFOCUS_LOSS
-                                        || change == AudioManager
-                                            .AUDIOFOCUS_LOSS_TRANSIENT) {
-                                    if (micSeat && !micMuted) {
-                                        setMicMuted(true);
-                                        notifyConnection(
-                                            "Another app took the "
-                                            + "sound, so your mic was "
-                                            + "muted.");
-                                    }
-                                }
-                            }
-                        })
+                    .setOnAudioFocusChangeListener(focusListener)
                     .build();
                 audioManager.requestAudioFocus(focusRequest);
             } else {
-                audioManager.requestAudioFocus(null,
+                focusListenerRef = focusListener;
+                audioManager.requestAudioFocus(focusListener,
                     AudioManager.STREAM_VOICE_CALL,
                     AudioManager.AUDIOFOCUS_GAIN);
             }
@@ -543,8 +683,10 @@ public final class VoiceEngine {
                 if (Build.VERSION.SDK_INT >= 26
                         && focusRequest != null) {
                     audioManager.abandonAudioFocusRequest(focusRequest);
-                } else {
-                    audioManager.abandonAudioFocus(null);
+                    focusRequest = null;
+                } else if (focusListenerRef != null) {
+                    audioManager.abandonAudioFocus(focusListenerRef);
+                    focusListenerRef = null;
                 }
                 audioManager.setMode(previousAudioMode);
                 audioManager.setSpeakerphoneOn(false);
@@ -576,6 +718,9 @@ public final class VoiceEngine {
         } catch (Throwable th) {
             android.util.Log.e("BCW-VOICE", "mic seat failed", th);
             micSeat = false;
+            pttMode = false;
+            pttHeld = false;
+            applyVoiceGate();
             notifyConnection("Your mic could not start on this "
                 + "phone. You are still in the app and can "
                 + "listen. Please try the mic again.");
@@ -587,7 +732,13 @@ public final class VoiceEngine {
         micSeat = seat;
         diag(app, seat ? "mic: opening" : "mic: closing");
         if (seat) {
-            micMuted = false;
+            // A fresh seat starts in normal open-mic mode,
+            // unless the server already blocks this mic
+            // (admin mute / event stage rule): then it starts
+            // muted and Hold to talk cannot open it either.
+            pttMode = false;
+            pttHeld = false;
+            micMuted = micBlocked;
             VoiceRoomService.start(app, true,
                 "You are in the Live Voice Room with a mic seat.");
             if (localTrack == null) {
@@ -597,7 +748,7 @@ public final class VoiceEngine {
                 diag(app, "mic: microphone source created");
                 localTrack = factory.createAudioTrack(
                     "bcw-mic", audioSource);
-                localTrack.setEnabled(true);
+                localTrack.setEnabled(isMicOpen());
                 RtpTransceiver.RtpTransceiverInit sendInit =
                     new RtpTransceiver.RtpTransceiverInit(
                         RtpTransceiver.RtpTransceiverDirection.SEND_ONLY);
@@ -606,12 +757,20 @@ public final class VoiceEngine {
                 micSender = micTransceiver.getSender();
                 capSenderBitrate();
             }
+            applyVoiceGate();
             diag(app, "mic: publishing");
             signalQueue.execute(new Runnable() {
                 public void run() { publishLocked(); }
             });
         } else {
+            // Releasing the seat ends PTT and disables the
+            // local track at once, so the microphone is not
+            // left capturing while only listening.
+            pttMode = false;
+            pttHeld = false;
+            readerMuted = false;
             vadSpeaking = false;
+            applyVoiceGate();
             stopMusic();
             VoiceRoomService.start(app, false,
                 "You are listening in the Live Voice Room.");
@@ -640,9 +799,13 @@ public final class VoiceEngine {
 
     public void setMicMuted(boolean muted) {
         micMuted = muted;
-        // Manual mic button always overrides reader auto-mute.
-        readerMuted = false;
-        if (muted) vadSpeaking = false;
+        // Manual mute ends a PTT hold (mode itself is exited
+        // only by Unmute/seat release/leave). It deliberately
+        // does NOT clear the reader gate: unmuting while the
+        // screen reader is still speaking must not leak that
+        // speech; the gate lifts when the speech ends.
+        if (muted) pttHeld = false;
+        applyVoiceGate();
     }
 
     private void capSenderBitrate() {
@@ -1310,7 +1473,8 @@ public final class VoiceEngine {
         double threshold = gentle
             ? Math.max(0.006, noiseFloor * 2.0)
             : Math.max(0.014, noiseFloor * 3.5);
-        boolean voiceNow = micSeat && !micMuted && !readerMuted && rms > threshold;
+        boolean voiceNow = micSeat && !micMuted && !readerMuted
+            && !micBlocked && rms > threshold;
         if (voiceNow) {
             lastVoiceAt = now;
         } else if (rms < noiseFloor * 1.5) {
@@ -1321,6 +1485,7 @@ public final class VoiceEngine {
         }
         long hangover = gentle ? 1500 : 350;
         boolean speaking = micSeat && !micMuted && !readerMuted
+            && !micBlocked
             && now - lastVoiceAt <= hangover && lastVoiceAt > 0;
         if (speaking != vadSpeaking) {
             vadSpeaking = speaking;
@@ -1424,6 +1589,11 @@ public final class VoiceEngine {
         volatile long positionMs;
         volatile long durationMs;
         private volatile boolean stopFlag;
+        // Generation guards a restart race: stop() cannot join
+        // the decode thread (it may be blocked in a codec call),
+        // so a superseded thread must not revive when the next
+        // start clears stopFlag.
+        private volatile int generation;
         private Thread decodeThread;
         private Thread monitorThread;
         private final RingBuffer mixRing = new RingBuffer(SAMPLE_RATE * 3);
@@ -1439,18 +1609,20 @@ public final class VoiceEngine {
             positionMs = 0;
             durationMs = 0;
             final Uri fileUri = uri;
+            final int gen = ++generation;
             decodeThread = new Thread(new Runnable() {
-                public void run() { decode(fileUri); }
+                public void run() { decode(fileUri, gen); }
             }, "bcw-music-decode");
             decodeThread.start();
             monitorThread = new Thread(new Runnable() {
-                public void run() { monitorLoop(); }
+                public void run() { monitorLoop(gen); }
             }, "bcw-music-monitor");
             monitorThread.start();
             notifyMusic("Music playing in the room: " + title);
         }
 
         synchronized void stop() {
+            generation++;
             if (!playing && decodeThread == null) return;
             stopFlag = true;
             playing = false;
@@ -1461,13 +1633,17 @@ public final class VoiceEngine {
             monitorThread = null;
         }
 
+        private boolean stopped(int gen) {
+            return stopFlag || gen != generation;
+        }
+
         short[] readFrame(int frames) {
             short[] out = new short[frames];
             mixRing.read(out);
             return out;
         }
 
-        private void decode(Uri uri) {
+        private void decode(Uri uri, final int gen) {
             MediaExtractor extractor = new MediaExtractor();
             MediaCodec codec = null;
             try {
@@ -1506,7 +1682,7 @@ public final class VoiceEngine {
                 int outChannels = 1;
                 boolean outFloat = false;
                 Resampler resampler = new Resampler();
-                while (!stopFlag && !outputDone) {
+                while (!stopped(gen) && !outputDone) {
                     if (paused) {
                         Thread.sleep(80);
                         continue;
@@ -1572,15 +1748,25 @@ public final class VoiceEngine {
                         }
                         short[] resampled = resampler.convert(
                             mono, outRate, SAMPLE_RATE);
-                        mixRing.writeBlocking(resampled,
+                        // Pace decoding by the monitor ring,
+                        // which the monitor thread drains in
+                        // real time. Blocking on mixRing instead
+                        // deadlocked once it filled, because
+                        // the capture mixer that reads it is
+                        // paused with the crash-suspect tap:
+                        // decode stuck, music never finished,
+                        // threads stayed alive. mixRing keeps
+                        // the newest frames for that mixer when
+                        // it returns; pause blocks here (the
+                        // monitor stops draining) instead of
+                        // discarding decoded audio.
+                        mixRing.writeDrop(resampled);
+                        monitorRing.writeBlocking(resampled,
                             new RingBuffer.StopCheck() {
                                 public boolean stopped() {
-                                    // Pause blocks here instead of
-                                    // discarding decoded audio.
-                                    return stopFlag;
+                                    return MusicPlayer.this.stopped(gen);
                                 }
                             });
-                        monitorRing.writeDrop(resampled);
                         codec.releaseOutputBuffer(outIndex, false);
                         if ((info.flags
                                 & MediaCodec.BUFFER_FLAG_END_OF_STREAM)
@@ -1589,18 +1775,20 @@ public final class VoiceEngine {
                         }
                     }
                 }
-                if (!stopFlag) {
-                    // Let the mixer drain what is already buffered.
+                if (!stopped(gen)) {
+                    // Let the monitor drain what is buffered.
                     long waitUntil = System.currentTimeMillis() + 3500;
-                    while (!stopFlag && mixRing.size() > 0
+                    while (!stopped(gen) && monitorRing.size() > 0
                             && System.currentTimeMillis() < waitUntil) {
                         Thread.sleep(100);
                     }
-                    playing = false;
-                    notifyMusic("Music finished: " + title);
+                    if (!stopped(gen)) {
+                        playing = false;
+                        notifyMusic("Music finished: " + title);
+                    }
                 }
             } catch (Exception e) {
-                if (!stopFlag) {
+                if (!stopped(gen)) {
                     playing = false;
                     notifyMusic("Music could not play. "
                         + plainError(e));
@@ -1614,7 +1802,7 @@ public final class VoiceEngine {
             }
         }
 
-        private void monitorLoop() {
+        private void monitorLoop(int gen) {
             AudioTrack track = null;
             try {
                 int minBuffer = AudioTrack.getMinBufferSize(SAMPLE_RATE,
@@ -1635,9 +1823,16 @@ public final class VoiceEngine {
                     AudioManager.AUDIO_SESSION_ID_GENERATE);
                 track.play();
                 short[] frame = new short[FRAME];
-                while (!stopFlag && playing) {
+                while (!stopped(gen) && playing) {
+                    if (paused) {
+                        // Do not drain while paused: reading
+                        // here would throw the paused music
+                        // away and unblock the decoder.
+                        Thread.sleep(50);
+                        continue;
+                    }
                     monitorRing.read(frame);
-                    if (monitorOn && !paused) {
+                    if (monitorOn) {
                         short[] scaled = new short[FRAME];
                         // Same gain as the room mix, so what the host hears
                         // locally matches what is sent (no hidden 0.9 cut).

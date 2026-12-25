@@ -159,37 +159,83 @@ public final class Polls {
                         body.put("multiple", multiple[0]);
                     } catch (Exception ignored) {}
                     screen.busy(createBtn[0], true);
-                    ApiClient.post(act, pollPath, body,
-                        new ApiClient.Callback() {
-                            public void onOk(JSONObject data) {
-                                screen.busy(createBtn[0], false);
-                                if (act.isCurrent(screen)
-                                        && act.isForeground()) {
-                                    playPollSound(act,
-                                        "bcw_poll_create");
-                                    screen.ok("Poll created.");
-                                }
-                                if (sent != null) {
-                                    sent.onSent(ApiClient.obj(
-                                        data, "message"));
-                                }
-                                act.navBack();
-                            }
-                            public void onError(
-                                    ApiClient.ApiException e) {
-                                screen.busy(createBtn[0], false);
-                                if (ApiClient.isPending(e)) {
-                                    screen.announce("No internet. "
-                                        + "Your poll is saved and "
-                                        + "will send by itself when "
-                                        + "internet returns.");
-                                    act.navBack();
-                                } else {
-                                    screen.err("Poll not created. "
-                                        + e.getMessage());
-                                }
-                            }
-                        });
+                    // Shared FIFO queue with voice, files and
+                // text: the poll appears in the chat at
+                // once in send order and can never overtake
+                // an earlier voice note or file. Offline it
+                // is saved and sends by itself.
+                final JSONObject optimistic = new JSONObject();
+                JSONObject meta = new JSONObject();
+                try {
+                    JSONObject attachment = new JSONObject();
+                    attachment.put("kind", "poll");
+                    attachment.put("name", pollTitle);
+                    optimistic.put("mine", true);
+                    optimistic.put("body", "");
+                    optimistic.put("attachment", attachment);
+                    meta.put("type", "poll");
+                    meta.put("text", pollTitle);
+                    meta.put("optimistic", optimistic);
+                } catch (Exception ignored) {}
+                final String[] transferId = new String[1];
+                transferId[0] = Attachments.enqueueJsonSend(
+                    act, pollPath, body, meta,
+                    new Attachments.TransferListener() {
+                    public void onOk(JSONObject data) {
+                        screen.busy(createBtn[0], false);
+                        JSONObject message =
+                            ApiClient.obj(data, "message");
+                        if (sent != null) {
+                            sent.onSentItem(message,
+                                transferId[0]);
+                        }
+                        if (act.isCurrent(screen)
+                                && act.isForeground()) {
+                            playPollSound(act,
+                                "bcw_poll_create");
+                            screen.ok("Poll created.");
+                            act.navBack();
+                        }
+                    }
+                    public void onPending() {
+                        screen.busy(createBtn[0], false);
+                        if (act.isCurrent(screen)) {
+                            screen.announce("No internet. "
+                                + "Your poll is saved and "
+                                + "will send by itself when "
+                                + "internet returns.");
+                            act.navBack();
+                        }
+                    }
+                    public void onCancelled() {
+                        screen.busy(createBtn[0], false);
+                        if (sent != null) {
+                            sent.onSendCancelled(optimistic,
+                                transferId[0]);
+                        }
+                        if (act.isCurrent(screen)) {
+                            screen.announce(
+                                "Poll sending cancelled.");
+                        }
+                    }
+                    public void onError(
+                            ApiClient.ApiException e) {
+                        screen.busy(createBtn[0], false);
+                        if (sent != null) {
+                            sent.onSendError(optimistic,
+                                transferId[0],
+                                e.getMessage());
+                        }
+                        if (act.isCurrent(screen)) {
+                            screen.err("Poll not created. "
+                                + e.getMessage());
+                        }
+                    }
+                });
+                if (sent != null) {
+                    sent.onSending(optimistic,
+                        transferId[0]);
+                }
                 }
             });
         screen.button("Back", new Ui.Action() {

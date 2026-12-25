@@ -61,8 +61,15 @@ public class VoiceRoomService extends Service {
     }
     private int onStartCommandInner(Intent intent, int flags,
                                     int startId) {
-        boolean mic = intent != null
-            && intent.getBooleanExtra(EXTRA_MIC, false);
+        if (intent == null) {
+            // Restarted by the system after the process died:
+            // the engine (and the room) died with it, so there
+            // is nothing to keep alive. Stop instead of leaving
+            // a stuck "listening" notification with no room.
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        boolean mic = intent.getBooleanExtra(EXTRA_MIC, false);
         String text = intent == null ? ""
             : intent.getStringExtra(EXTRA_TEXT);
         if (text == null || text.isEmpty()) {
@@ -123,7 +130,22 @@ public class VoiceRoomService extends Service {
                 stopSelf();
             }
         }
-        return START_STICKY;
+        // Not sticky: the peer connection lives in this process,
+        // so a system restart after process death could only
+        // resurrect an empty notification (see above). While
+        // the process lives, the foreground service itself is
+        // what keeps the room running in the background.
+        return START_NOT_STICKY;
+    }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        // Member swiped the app away: leave the room properly
+        // (mic gate closed, seat/heartbeat end server-side by
+        // TTL) instead of holding mic/service with no UI.
+        try { VoiceEngine.get().leave(); } catch (Throwable ignored) {}
+        stopSelf();
+        super.onTaskRemoved(rootIntent);
     }
 
     @Override

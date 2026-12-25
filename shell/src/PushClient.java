@@ -524,6 +524,19 @@ public interface ChatPushHandler {
         if (parsed > 0) when = parsed;
 
         String messageId = first(data, "messageId");
+        // Waiting-user alerts belong only to the Owner and
+        // Admins with the approveUsers Right, and only while
+        // Manual account approval is On (owner order
+        // 2026-12-25). The server sends them the same way;
+        // this drop also covers a Right taken away, or
+        // approval turned Off, after the push was queued.
+        if (ApiClient.isAdmin()
+                && ("waiting-users".equals(section)
+                    || type.contains("waiting"))
+                && !(ApiClient.can(ctx, "approveUsers")
+                    && FeatureStates.manualApprovalOn(ctx))) {
+            return;
+        }
         if ("message_deleted".equals(type)
                 || "delete_notification".equals(
                     first(data, "action"))) {
@@ -629,6 +642,19 @@ public interface ChatPushHandler {
                     "cricket/" + chat),
                 title.isEmpty() ? "Live Blind Cricket Matches" : title,
                 body, "cricket", chat);
+            return;
+        }
+        if ("live-studio-guests".equals(section)) {
+            // Tapping opens the simple guest screen (section
+            // live-studio-guests), even while Live Studio is
+            // Hidden for ordinary members.
+            BcwNotifications.showSimple(ctx,
+                BcwNotifications.CHANNEL_GENERAL,
+                BcwNotifications.notificationId(
+                    "live-studio-guests"),
+                title.isEmpty()
+                    ? "Live Studio guest invitation" : title,
+                body, "live-studio-guests", "");
             return;
         }
         if (type.contains("update")) {

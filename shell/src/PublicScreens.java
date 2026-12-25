@@ -68,6 +68,19 @@ public final class PublicScreens {
             ApiClient.putPrefBool(act, "bcw_admin_tag",
                 ApiClient.b(user, "adminTag"));
         }
+        // Linked Owner account (public app): drives Find a
+        // member, Message Owner and never-excluded feature
+        // access. Server confirms it; a different account
+        // on this phone must never inherit it.
+        if (user.has("isOwner") || user.has("adminRole")) {
+            ApiClient.putPrefBool(act, "bcw_is_owner",
+                ApiClient.b(user, "isOwner")
+                    || "owner".equals(ApiClient.s(user,
+                        "adminRole")));
+        } else if (!email.isEmpty() && !oldEmail.isEmpty()
+                && !email.equalsIgnoreCase(oldEmail)) {
+            ApiClient.putPrefBool(act, "bcw_is_owner", false);
+        }
         if (user.has("linkedAdmin")) {
             ApiClient.putPrefBool(act, "bcw_linked_admin",
                 ApiClient.b(user, "linkedAdmin"));
@@ -1729,6 +1742,55 @@ public final class PublicScreens {
         // count; hidden/off follow Feature control.
         VoiceRoom.addHomeButton(act, screen);
         Cricket.addHomeButton(act, screen);
+        // BCW Live Studio (owner order 2026-12-25): Hidden
+        // for ordinary members, so no Home button for them;
+        // Owner/Admin-tagged (and testers only when the
+        // owner turns For testers On) see it as testing
+        // until the owner turns it On for everyone.
+        if (!FeatureStates.isHidden(act,
+                FeatureStates.LIVE_STUDIO)) {
+            final boolean studioOpen = FeatureStates.isOn(act,
+                FeatureStates.LIVE_STUDIO);
+            final boolean studioTesting = studioOpen
+                && !FeatureStates.rawIsOn(act,
+                    FeatureStates.LIVE_STUDIO);
+            screen.button("BCW Live Studio"
+                    + (studioTesting ? ", testing"
+                        : studioOpen ? "" : ", coming soon"),
+                new Ui.Action() {
+                public void run() {
+                    if (!studioOpen) {
+                        screen.info(FeatureStates
+                            .comingSoonNotice(
+                                "BCW Live Studio"));
+                        return;
+                    }
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return LiveStudio.screen(act);
+                        }
+                    });
+                }
+            });
+        }
+        // Guest invitation entry (owner decision 2026-12-25):
+        // only shown when the Home summary says an invitation
+        // is waiting, so an invited ordinary member can reach
+        // the simple guest screen even while Live Studio is
+        // Hidden. No polling: the existing summary fills it.
+        final Button guestInviteBtn = screen.button(
+            "Live Studio guest invitation",
+            new Ui.Action() {
+                public void run() {
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return LiveStudio
+                                .guestInvitationScreen(act);
+                        }
+                    });
+                }
+            });
+        guestInviteBtn.setVisibility(View.GONE);
         final Ui.Action refreshChat = new Ui.Action() {
             public void run() {
                 ApiClient.get(act, "/api/chat/summary", true,
@@ -1750,6 +1812,26 @@ public final class PublicScreens {
                                     + " online, tap to see list");
                                 onlineTotal.setVisibility(
                                     View.VISIBLE);
+                            }
+                            if (act.isCurrent(screen)) {
+                                int guestInvites = ApiClient.i(data,
+                                    "guestInvites");
+                                String guestHost = ApiClient.s(data,
+                                    "guestInviteHost");
+                                if (guestInvites > 0) {
+                                    guestInviteBtn.setText(
+                                        "Live Studio guest "
+                                        + "invitation from "
+                                        + (guestHost.isEmpty()
+                                            ? "the host"
+                                            : guestHost)
+                                        + ", tap to accept");
+                                    guestInviteBtn.setVisibility(
+                                        View.VISIBLE);
+                                } else {
+                                    guestInviteBtn.setVisibility(
+                                        View.GONE);
+                                }
                             }
                             if (act.isCurrent(screen) && chatBtn != null
                                     && !chatComingSoon) {
@@ -3024,13 +3106,14 @@ public final class PublicScreens {
                 if (!act.isCurrent(screen)) return;
                 body.removeAllViews();
                 JSONArray members = ApiClient.arr(data, "members");
-                // Owner/Admin-team viewers may tap a name
-                // to open that member's profile here too
-                // (owner order 2026-12-22); the server
-                // says so with canOpenProfiles. Ordinary
-                // members keep plain swipeable names.
-                final boolean canOpenProfiles =
-                    ApiClient.b(data, "canOpenProfiles");
+                // Every approved member may tap an online
+                // name to open that member's public profile
+                // (owner order 2026-12-25): while Find a
+                // member is Off for ordinary members, this
+                // online profile is their only place to
+                // send a friend request, and the Owner's
+                // profile here carries Message Owner. Only
+                // public profile fields are ever shown.
                 hintView.setText(
                     "Members online in BCW Tools Pro right now. "
                     + "Swipe through the names. Tap a name to "
@@ -3054,9 +3137,9 @@ public final class PublicScreens {
                         memberId = ApiClient.s(m, "id");
                     }
                     final String profileId = memberId;
-                    if (canOpenProfiles
-                            && !profileId.isEmpty()) {
-                        screen.buttonIn(body, label, 0,
+                    if (!profileId.isEmpty()) {
+                        screen.buttonIn(body,
+                            label + ". Tap to open profile", 0,
                             new Ui.Action() {
                                 public void run() {
                                     act.navShow(
@@ -3065,7 +3148,8 @@ public final class PublicScreens {
                                                     create() {
                                                 return memberProfile(
                                                     act, profileId,
-                                                    memberName);
+                                                    memberName,
+                                                    "online");
                                             }
                                         });
                                 }
@@ -3097,6 +3181,15 @@ public final class PublicScreens {
 
     public static Ui.Screen memberProfile(final MainActivity act,
             final String userId, String knownName) {
+        return memberProfile(act, userId, knownName, "");
+    }
+
+    /** Source: "online" / "find-member" may offer a new
+     *  friend request; every other source (Public chat
+     *  included) never does. */
+    public static Ui.Screen memberProfile(final MainActivity act,
+            final String userId, String knownName,
+            final String source) {
         final String titleName = knownName == null
             || knownName.trim().isEmpty() ? "Member" : knownName.trim();
         final Ui.Screen screen =
@@ -3130,7 +3223,8 @@ public final class PublicScreens {
                 // Decline / Message, then the details below.
                 PersonalMessages.addRelationshipButtons(act,
                     screen, body, userId, name,
-                    ApiClient.obj(profile, "relationship"));
+                    ApiClient.obj(profile, "relationship"),
+                    source);
                 // WhatsApp-style presence, only when this member's
                 // privacy choice allows us to see it (backend
                 // omits it otherwise; nothing is shown then).
@@ -3995,6 +4089,7 @@ public final class PublicScreens {
             || "polls".equals(section)
             || "personal".equals(section)
             || "personal-friends".equals(section)
+            || "live-studio-guests".equals(section)
             || section.startsWith("tool:");
     }
     public static Ui.Screen sectionScreen(final MainActivity act,
@@ -4019,6 +4114,11 @@ public final class PublicScreens {
         }
         if ("personal-friends".equals(section)) {
             return PersonalMessages.friendsScreen(act);
+        }
+        if ("live-studio-guests".equals(section)) {
+            // Invited BCW guest: simple guest screen even while
+            // Live Studio is Hidden for ordinary members.
+            return LiveStudio.guestInvitationScreen(act);
         }
         if ("email-change".equals(section)) return gmailChange(act);
         if ("polls".equals(section)) {
@@ -4068,32 +4168,23 @@ public final class PublicScreens {
                 }
             });
         }
-        final Button personalBtn;
-        if (FeatureStates.isHidden(act,
-                FeatureStates.PERSONAL_MESSAGES)) {
-            personalBtn = null;
-        } else {
-            final boolean off = !FeatureStates.isOn(act,
-                FeatureStates.PERSONAL_MESSAGES);
-            personalBtn = screen.button(off
-                    ? "Personal messages, coming soon"
-                    : "Personal messages",
-                new Ui.Action() {
-                public void run() {
-                    if (off) {
-                        screen.info(FeatureStates
-                            .comingSoonNotice("Personal messages"));
-                        return;
+        // Personal messages is visible to everyone and
+        // always opens (owner order 2026-12-25): ordinary
+        // members cannot message each other until the
+        // facility is turned On, but messaging the Owner
+        // by text is open, so the section/inbox itself is
+        // never Coming soon or Hidden here.
+        final Button personalBtn = screen.button(
+            "Personal messages", new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return PersonalMessages
+                            .inboxScreen(act);
                     }
-                    act.navShow(new Ui.Factory() {
-                        public Ui.Screen create() {
-                            return PersonalMessages
-                                .inboxScreen(act);
-                        }
-                    });
-                }
-            });
-        }
+                });
+            }
+        });
         // While Personal messages is Coming soon, My friends
         // sits in Chat too (Friend requests is On), so people
         // can start making friends now. Once Personal
@@ -4164,9 +4255,7 @@ public final class PublicScreens {
                             ? " friend request waiting"
                             : " friend requests waiting"));
                 }
-                if (personalBtn != null && act.isCurrent(screen)
-                        && FeatureStates.isOn(act,
-                            FeatureStates.PERSONAL_MESSAGES)
+                if (act.isCurrent(screen)
                         && (pu > 0 || pp > 0)) {
                     String label = "Personal messages";
                     if (pu > 0) {
@@ -4301,7 +4390,47 @@ public final class PublicScreens {
                                                         act,
                                                         "/api/chat/public/poll",
                                                         new Attachments.SentListener() {
-                                                            public void onSent(JSONObject message) {
+                                                            final java.util.Map<String, View>
+                                                                sendingItems =
+                                                                new java.util.HashMap<String, View>();
+                                                            public boolean onSending(
+                                                                    JSONObject optimistic,
+                                                                    String transferId) {
+                                                                ChatState st =
+                                                                    screenState.get(screen);
+                                                                if (st == null
+                                                                        || st.notice == null) {
+                                                                    return false;
+                                                                }
+                                                                android.widget.LinearLayout item =
+                                                                    Attachments.addOptimisticItem(
+                                                                        act, screen,
+                                                                        optimistic,
+                                                                        transferId);
+                                                                sendingItems.put(
+                                                                    transferId, item);
+                                                                screen.insertAt(
+                                                                    screen.root
+                                                                        .indexOfChild(
+                                                                            st.notice),
+                                                                    item);
+                                                                if (st.emptyView != null) {
+                                                                    screen.remove(
+                                                                        st.emptyView);
+                                                                    st.emptyView = null;
+                                                                }
+                                                                act.scrollToBottom();
+                                                                return true;
+                                                            }
+                                                            public void onSentItem(
+                                                                    JSONObject message,
+                                                                    String transferId) {
+                                                                View item =
+                                                                    sendingItems.remove(
+                                                                        transferId);
+                                                                if (item != null) {
+                                                                    screen.remove(item);
+                                                                }
                                                                 if (message != null
                                                                         && message.length() > 0) {
                                                                     appendMessages(act, screen,
@@ -4310,6 +4439,30 @@ public final class PublicScreens {
                                                                             : screenState.get(screen).notice,
                                                                         true,
                                                                         single(message), false);
+                                                                }
+                                                            }
+                                                            public void onSendCancelled(
+                                                                    JSONObject optimistic,
+                                                                    String transferId) {
+                                                                View item =
+                                                                    sendingItems.remove(
+                                                                        transferId);
+                                                                if (item != null) {
+                                                                    screen.remove(item);
+                                                                }
+                                                            }
+                                                            public void onSendError(
+                                                                    JSONObject optimistic,
+                                                                    String transferId,
+                                                                    String message) {
+                                                                View item =
+                                                                    sendingItems.get(
+                                                                        transferId);
+                                                                if (item != null) {
+                                                                    Attachments
+                                                                        .markSendingError(
+                                                                            item,
+                                                                            message);
                                                                 }
                                                             }
                                                         });
@@ -4583,6 +4736,8 @@ public final class PublicScreens {
                 ? FeatureStates.CHAT_FILES_PUBLIC
                 : FeatureStates.CHAT_FILES_ADMINTEAM;
             if (Attachments.visible(act, attachFeature)) {
+                final java.util.Map<String, View> sendingItems =
+                    new java.util.HashMap<String, View>();
                 Button attachBtn = Attachments.button(act, screen,
                     publicRoom ? "/api/chat/public/attach"
                         : "/api/chat/admin-thread/attach",
@@ -4596,12 +4751,52 @@ public final class PublicScreens {
                         }
                     },
                     new Attachments.SentListener() {
-                        public void onSent(JSONObject message) {
+                        // Optimistic file item in list order,
+                        // before the notice like every other
+                        // message, so text/voice/file items
+                        // stay in the order they were sent.
+                        public boolean onSending(
+                                JSONObject optimistic,
+                                String transferId) {
+                            android.widget.LinearLayout item =
+                                Attachments.addOptimisticItem(
+                                    act, screen, optimistic,
+                                    transferId);
+                            sendingItems.put(transferId, item);
+                            screen.insertAt(screen.root
+                                .indexOfChild(notice), item);
+                            ChatState st =
+                                screenState.get(screen);
+                            if (st != null
+                                    && st.emptyView != null) {
+                                screen.remove(st.emptyView);
+                                st.emptyView = null;
+                            }
+                            act.scrollToBottom();
+                            return true;
+                        }
+                        public void onSentItem(
+                                JSONObject message,
+                                String transferId) {
+                            View item = sendingItems.remove(
+                                transferId);
+                            if (item != null) {
+                                screen.remove(item);
+                            }
                             if (message != null
                                     && message.length() > 0) {
                                 appendMessages(act, screen,
                                     notice, publicRoom,
                                     single(message), false);
+                            }
+                        }
+                        public void onSendCancelled(
+                                JSONObject optimistic,
+                                String transferId) {
+                            View item = sendingItems.remove(
+                                transferId);
+                            if (item != null) {
+                                screen.remove(item);
                             }
                         }
                     });
@@ -4635,6 +4830,7 @@ public final class PublicScreens {
         if (voiceHolder[0] != null) {
             voiceHolder[0].setComposeRefresh(refreshBtn[0]);
             voiceHolder[0].bindComposeButton(sendBtn[0]);
+            voiceHolder[0].setOptimisticAnchor(notice);
         }
         refreshBtn[0].run();
         screen.button("Back", new Ui.Action() {
@@ -4668,6 +4864,36 @@ public final class PublicScreens {
                         state.loaded = true;
                         appendMessages(act, screen, notice, publicRoom,
                             ApiClient.arr(data, "messages"), false);
+                        // Saved offline sends for this chat
+                        // show as waiting items in list order
+                        // and retry now (chat open).
+                        java.util.List<View> pendingItems =
+                            Attachments.renderPending(act,
+                                screen, notice, null,
+                                publicRoom
+                                    ? new String[]{
+                                        "/api/chat/public",
+                                        "/api/chat/public/attach",
+                                        "/api/chat/public/voice",
+                                        "/api/chat/public/poll"}
+                                    : new String[]{
+                                        "/api/chat/admin-thread",
+                                        "/api/chat/admin-thread/attach",
+                                        "/api/chat/admin-thread/voice"},
+                                new Attachments.PendingSent() {
+                                    public void onSent(
+                                            JSONObject message) {
+                                        if (message != null
+                                                && message.length()
+                                                    > 0) {
+                                            appendMessages(act,
+                                                screen, notice,
+                                                publicRoom,
+                                                single(message),
+                                                false);
+                                        }
+                                    }
+                                });
                         state.hasOlder = ApiClient.b(data, "hasOlder")
                             && !(publicRoom && state.firstSeq >= 0
                                 && state.firstSeq
@@ -4682,6 +4908,7 @@ public final class PublicScreens {
                                 ApiClient.b(data, "adminThreadBlocked"));
                         }
                         if (state.messageViews.isEmpty()
+                                && pendingItems.isEmpty()
                                 && state.emptyView == null) {
                             android.widget.TextView empty = Ui.lineText(act, emptyText);
                             state.emptyView = empty;
@@ -4811,6 +5038,7 @@ public final class PublicScreens {
         screen.onResume = new Runnable() {
             public void run() {
                 state.stopped = false;
+                Attachments.flushPending(act);
                 PushClient.registerChatPush(pushHandler);
                 screenState.put(screen, state);
                 if (state.voice != null) state.voice.refresh();
@@ -4896,7 +5124,20 @@ public final class PublicScreens {
             try { payload.put("replyToId", replyId); }
             catch (Exception ignored) {}
         }
-        ApiClient.post(act, path, payload, new ApiClient.Callback() {
+        // Same FIFO queue as voice and files, so a text
+        // sent after a voice note or file can never reach
+        // the server before it. Offline it is saved on the
+        // phone and sends by itself, same client message
+        // id on every retry.
+        JSONObject meta = new JSONObject();
+        try {
+            meta.put("type", "text");
+            meta.put("text", text);
+            meta.put("place",
+                publicRoom ? "public" : "adminteam");
+        } catch (Exception ignored) {}
+        Attachments.enqueueJsonSend(act, path, payload, meta,
+            new Attachments.TransferListener() {
             public void onOk(JSONObject data) {
                 screen.remove(pending);
                 JSONObject msg = ApiClient.obj(data, "message");
@@ -4909,15 +5150,19 @@ public final class PublicScreens {
                     screen.announce("Message sent.");
                 }
             }
+            public void onPending() {
+                pending.setText("You: Waiting to send: "
+                    + text);
+                screen.announce("No internet. Your message "
+                    + "is saved and will send by itself "
+                    + "when internet returns.");
+            }
+            public void onCancelled() {
+                pending.setText("You: Message sending "
+                    + "cancelled: " + text);
+                screen.announce("Message sending cancelled.");
+            }
             public void onError(ApiClient.ApiException e) {
-                if (ApiClient.isPending(e)) {
-                    pending.setText("You: Waiting to send: "
-                        + text);
-                    screen.announce("No internet. Your message "
-                        + "is saved and will send by itself "
-                        + "when internet returns.");
-                    return;
-                }
                 pending.setText("You: Message not sent: " + text);
                 final Button[] retry = new Button[1];
                 retry[0] = Ui.makeButton(act,
@@ -5476,7 +5721,10 @@ public final class PublicScreens {
             VoiceNote.addMessageButtons(act, screen, block, label,
                 "/api/chat/admin-thread/messages/"
                     + ApiClient.enc(messageId) + "/audio",
-                voiceDurationMs, null);
+                voiceDurationMs,
+                m.optLong("audioSizeBytes",
+                    m.optLong("sizeBytes", 0)),
+                line, messageLabel(m, false), null);
             viewHolder[0] = block;
             return block;
         }
@@ -5685,6 +5933,9 @@ public final class PublicScreens {
                 "/api/chat/public/messages/"
                     + ApiClient.enc(messageId) + "/audio",
                 voiceDurationMs,
+                m.optLong("audioSizeBytes",
+                    m.optLong("sizeBytes", 0)),
+                line, messageLabel(m, true),
                 mine ? null : new Runnable() {
                     public void run() {
                         sendReceipt(act, messageId, "played");
