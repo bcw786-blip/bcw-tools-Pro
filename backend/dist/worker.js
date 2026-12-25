@@ -509,8 +509,8 @@ function toBase64Url(bytes) {
   return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 function fromBase64Url(str) {
-  const b642 = str.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - str.length % 4) % 4);
-  const bin = atob(b642);
+  const b643 = str.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - str.length % 4) % 4);
+  const bin = atob(b643);
   return Uint8Array.from(bin, (c) => c.charCodeAt(0));
 }
 function randomToken(bytes = 32) {
@@ -927,6 +927,7 @@ __export(db_exports, {
   GENDER_URDU: () => GENDER_URDU,
   GENDER_VALUES: () => GENDER_VALUES,
   LEGACY_SPLIT_FEATURE_KEY: () => LEGACY_SPLIT_FEATURE_KEY,
+  MANUAL_ACCOUNT_APPROVAL_KEY: () => MANUAL_ACCOUNT_APPROVAL_KEY,
   NEW_BUNDLE_FEATURE_KEYS: () => NEW_BUNDLE_FEATURE_KEYS,
   PROFILE_JSON_FIELDS: () => PROFILE_JSON_FIELDS,
   PROFILE_JSON_TEXT_FIELDS: () => PROFILE_JSON_TEXT_FIELDS,
@@ -951,6 +952,7 @@ __export(db_exports, {
   ensureUsersGenderColumn: () => ensureUsersGenderColumn,
   ensureUsersProfileColumns: () => ensureUsersProfileColumns,
   featureAllowedForUser: () => featureAllowedForUser,
+  featureStateOnly: () => featureStateOnly,
   first: () => first,
   getBoolSetting: () => getBoolSetting,
   getCommunityModes: () => getCommunityModes,
@@ -965,10 +967,12 @@ __export(db_exports, {
   isAdminTaggedUser: () => isAdminTaggedUser,
   linkedAdminRoleForUser: () => linkedAdminRoleForUser,
   logSecurityEvent: () => logSecurityEvent,
+  manualAccountApprovalOn: () => manualAccountApprovalOn,
   normalizeCommunityMode: () => normalizeCommunityMode,
   normalizeCommunityType: () => normalizeCommunityType,
   normalizeFeatureState: () => normalizeFeatureState,
   normalizeGender: () => normalizeGender,
+  ownerUserId: () => ownerUserId,
   parseProfileFields: () => parseProfileFields,
   parseProfileVisibility: () => parseProfileVisibility,
   publicUser: () => publicUser,
@@ -1588,6 +1592,33 @@ async function linkedAdminRoleForUser(env, userId) {
     return null;
   }
 }
+async function ownerUserId(env) {
+  try {
+    const row = await first(
+      env,
+      `SELECT a.linked_user_id AS user_id FROM admins a
+        JOIN users u ON u.id = a.linked_user_id
+        WHERE a.role = 'owner' AND a.status = 'active'
+          AND a.identity_confirmed_at IS NOT NULL
+          AND u.email_verified_at IS NOT NULL
+          AND u.status = 'approved'
+        ORDER BY a.created_at ASC LIMIT 1`
+    );
+    return row?.user_id || null;
+  } catch {
+    return null;
+  }
+}
+async function featureStateOnly(env, key) {
+  const saved = await getJsonSetting(env, "feature_states", {});
+  return saved && saved[key] !== void 0 ? normalizeFeatureState(saved[key], FEATURE_DEFAULTS[key]) : FEATURE_DEFAULTS[key];
+}
+async function manualAccountApprovalOn(env) {
+  return await featureStateOnly(
+    env,
+    MANUAL_ACCOUNT_APPROVAL_KEY
+  ) !== "off";
+}
 async function testerFeatureAllowed(env, key, userId) {
   if (!userId) return false;
   try {
@@ -1640,7 +1671,7 @@ async function ensureCommunityTable(env) {
   await run(env, "CREATE INDEX IF NOT EXISTS idx_community_link ON community_submissions (link)");
   communityTableReady = true;
 }
-var ADMIN_USER_ID, SESSION_DAYS, ADMIN_SESSION_DAYS, GENDER_VALUES, GENDER_URDU, usersGenderReady, APPROVAL_BLOCKED_MESSAGE, usersEmailVerifiedReady, usersApprovalBlockedReady, PROFILE_VISIBILITY_KEYS, PROFILE_VISIBILITY_DEFAULTS, PROFILE_JSON_TEXT_FIELDS, PROFILE_YES_NO_FIELDS, PROFILE_JSON_FIELDS, PROFILE_YES_NO_VALUES, PROFILE_COLUMNS, usersProfileReady, COMMUNITY_TYPES, COMMUNITY_MODES, COMMUNITY_MODE_KEYS, FEATURE_STATES, FEATURE_KEYS, NEW_BUNDLE_FEATURE_KEYS, SPLIT_FEATURE_KEYS, LEGACY_SPLIT_FEATURE_KEY, FEATURE_DEFAULTS, FEATURE_TESTER_DEFAULTS, COMMUNITY_COLUMNS, communityTableReady;
+var ADMIN_USER_ID, SESSION_DAYS, ADMIN_SESSION_DAYS, GENDER_VALUES, GENDER_URDU, usersGenderReady, APPROVAL_BLOCKED_MESSAGE, usersEmailVerifiedReady, usersApprovalBlockedReady, PROFILE_VISIBILITY_KEYS, PROFILE_VISIBILITY_DEFAULTS, PROFILE_JSON_TEXT_FIELDS, PROFILE_YES_NO_FIELDS, PROFILE_JSON_FIELDS, PROFILE_YES_NO_VALUES, PROFILE_COLUMNS, usersProfileReady, COMMUNITY_TYPES, COMMUNITY_MODES, COMMUNITY_MODE_KEYS, FEATURE_STATES, FEATURE_KEYS, NEW_BUNDLE_FEATURE_KEYS, SPLIT_FEATURE_KEYS, LEGACY_SPLIT_FEATURE_KEY, FEATURE_DEFAULTS, FEATURE_TESTER_DEFAULTS, MANUAL_ACCOUNT_APPROVAL_KEY, COMMUNITY_COLUMNS, communityTableReady;
 var init_db = __esm({
   "src/db.js"() {
     init_util();
@@ -1791,6 +1822,53 @@ var init_db = __esm({
       // Off / Coming soon. Deliberately NOT in the new bundle
       // below, whose keys default Off.
       "friend-requests",
+      // Manual account approval (owner order 2026-12-25): On
+      // (the default, today's behaviour) means a Gmail-verified
+      // new account waits until the Owner, or an admin holding
+      // the Approve users right, approves it. Off approves a new
+      // account by itself immediately after Gmail verification;
+      // accounts already waiting stay waiting (no bulk approval).
+      // Only an explicit Off auto-approves: Hidden, a damaged
+      // value, the For-testers toggle and Admin-tagged/tester
+      // status never do (manualAccountApprovalOn below reads the
+      // saved state only). Only the Owner can change this key
+      // (enforced in admin.js), never a delegated admin.
+      "manual-account-approval",
+      // Owner exception + Find a member (owner order 2026-12-25):
+      // texting the Owner personally is open to every approved
+      // member by default (no feature key: it is the settled
+      // exception, enforced in personal.js), while voice notes to
+      // the Owner, files to the Owner and Find a member each have
+      // their own control, default Off for ordinary members. The
+      // Owner always keeps Find a member and his own sending
+      // facilities; these three are deliberately NOT in the new
+      // bundle below, so the For-testers toggle does not open
+      // them early either (personal.js checks the state itself).
+      "personal-find-member",
+      "personal-voice-owner",
+      "personal-attach-owner",
+      // BCW Live Studio (owner order 2026-12-25): new section,
+      // HIDDEN for ordinary members (not Coming soon) until the
+      // Owner turns it On; Owner/Admin-tagged members can see
+      // and test it, For-testers defaults Off. Deliberately NOT
+      // in the new bundle below (whose tester default is On).
+      // Streaming runs on the phone, so this delivered state is
+      // the server enforcement point; there is no stream action
+      // on the server to gate (battery: no server polling).
+      "live-studio",
+      // Live Studio guests (owner order 2026-12-25): its OWN
+      // control, separate from Live Studio itself, so guests can
+      // stay closed while the studio opens (or the other way
+      // round). HIDDEN for ordinary members by default,
+      // Owner/Admin-tagged members test first, For-testers
+      // default Off (deliberately NOT in the new bundle below).
+      // Unlike the studio itself, guest sessions DO have server
+      // actions (livestudio.js signalling/permissions/state), and
+      // every one of them enforces this key on the server: while
+      // it is Hidden/Off, only Owner/Admin-tagged members (and
+      // testers when the owner turns For testers On) can host or
+      // join a guest session.
+      "live-studio-guests",
       "community-youtube-channels",
       "community-whatsapp-channels",
       "join-section",
@@ -1849,12 +1927,13 @@ var init_db = __esm({
     FEATURE_DEFAULTS = Object.fromEntries(
       FEATURE_KEYS.map((k) => [
         k,
-        k.startsWith("community-") || k === "live-voice-room" || k === "live-blind-cricket" || k === "tool:cash-reader" || k === "public-chat-voice" || k === "chat-attachments" || k === "online-members-list" || SPLIT_FEATURE_KEYS.includes(k) || NEW_BUNDLE_FEATURE_KEYS.includes(k) ? "off" : "on"
+        k === "live-studio" || k === "live-studio-guests" ? "hidden" : k.startsWith("community-") || k === "live-voice-room" || k === "live-blind-cricket" || k === "tool:cash-reader" || k === "public-chat-voice" || k === "chat-attachments" || k === "online-members-list" || k === "personal-find-member" || k === "personal-voice-owner" || k === "personal-attach-owner" || SPLIT_FEATURE_KEYS.includes(k) || NEW_BUNDLE_FEATURE_KEYS.includes(k) ? "off" : "on"
       ])
     );
     FEATURE_TESTER_DEFAULTS = Object.fromEntries(
       FEATURE_KEYS.map((k) => [k, k === "tool:cash-reader" || k === "online-members-list" || k === "friend-requests" || NEW_BUNDLE_FEATURE_KEYS.includes(k)])
     );
+    MANUAL_ACCOUNT_APPROVAL_KEY = "manual-account-approval";
     COMMUNITY_COLUMNS = {
       id: "TEXT PRIMARY KEY",
       type: "TEXT NOT NULL CHECK (type IN ('whatsapp_group', 'youtube_channel'))",
@@ -2217,6 +2296,7 @@ __export(push_exports, {
   notifyAppUpdate: () => notifyAppUpdate,
   notifyDeletedAdminThread: () => notifyDeletedAdminThread,
   notifyDeletedAllAdminThreads: () => notifyDeletedAllAdminThreads,
+  notifyDeletedAllPersonal: () => notifyDeletedAllPersonal,
   notifyDeletedOfficial: () => notifyDeletedOfficial,
   notifyDeletedPersonal: () => notifyDeletedPersonal,
   notifyDeletedPublicChat: () => notifyDeletedPublicChat,
@@ -3245,6 +3325,22 @@ async function notifyPersonalMessage(env, {
     app: "public"
   }, opts);
 }
+async function notifyDeletedAllPersonal(env, opts = {}) {
+  const rows = deletionCapable(
+    await allApprovedUserTokenRows(env),
+    "public"
+  );
+  return sendPushToTokens(
+    env,
+    rows,
+    deletionPayload("personal", {
+      clearAll: true,
+      group: "personal",
+      target: "personal"
+    }),
+    { ...DELETION_OPTS, ...opts }
+  );
+}
 async function notifyFriendEvent(env, { sender, recipientId, accepted = false }, opts = {}) {
   const rows = deletionCapable(
     await userTokenRows(env, recipientId, "personalMessages"),
@@ -3494,6 +3590,26 @@ var CHANGELOG, INSTALLED_SEQ, FEATURE_NOTE_NAMES;
 var init_changelog = __esm({
   "src/changelog.js"() {
     CHANGELOG = [
+      {
+        version: "2.11.0",
+        versionCode: 75,
+        seq: 82,
+        date: "25 Dec 2026",
+        changes: "Feature control is now in seven clear categories with Search all features. Manual account approval is a Feature control, On as before; waiting users are seen only by the Owner or an Admin with the Approve new users right. Official messages have Message info with read counts and names, and no wrong member name. Home and sections refresh properly without Close all. The app is smoother and kinder to battery. No sound has changed.",
+        changesUr: "Feature control \u0627\u0628 \u0633\u0627\u062A \u0648\u0627\u0636\u062D categories \u0645\u06CC\u06BA \u06C1\u06D2 \u0627\u0648\u0631 Search all features \u0628\u06BE\u06CC \u06C1\u06D2\u06D4 Manual account approval Feature control \u0645\u06CC\u06BA \u06C1\u06D2\u060C \u067E\u06C1\u0644\u06D2 \u06A9\u06CC \u0637\u0631\u062D On\u061B waiting users \u0635\u0631\u0641 Owner \u06CC\u0627 Approve new users \u062D\u0642 \u0648\u0627\u0644\u0627 Admin \u062F\u06CC\u06A9\u06BE \u0633\u06A9\u062A\u0627 \u06C1\u06D2\u06D4 Official \u067E\u06CC\u063A\u0627\u0645\u0627\u062A \u0645\u06CC\u06BA Message info \u06C1\u06D2 \u062C\u0633 \u0645\u06CC\u06BA \u067E\u0691\u06BE\u0646\u06D2 \u06A9\u06CC \u062A\u0639\u062F\u0627\u062F \u0627\u0648\u0631 \u0646\u0627\u0645 \u06C1\u06CC\u06BA\u060C \u0627\u0648\u0631 \u063A\u0644\u0637 \u0645\u0645\u0628\u0631 \u0646\u0627\u0645 \u0646\u06C1\u06CC\u06BA \u0622\u062A\u0627\u06D4 Home \u0627\u0648\u0631 \u062D\u0635\u06D2 Close all \u06A9\u06D2 \u0628\u063A\u06CC\u0631 \u0679\u06BE\u06CC\u06A9 \u062A\u0627\u0632\u06C1 \u06C1\u0648\u062A\u06D2 \u06C1\u06CC\u06BA\u06D4 \u0627\u06CC\u067E \u0632\u06CC\u0627\u062F\u06C1 \u06C1\u0645\u0648\u0627\u0631 \u0627\u0648\u0631 \u0628\u06CC\u0679\u0631\u06CC \u06A9\u06D2 \u0644\u06CC\u06D2 \u0628\u06C1\u062A\u0631 \u06C1\u06D2\u06D4 \u06A9\u0648\u0626\u06CC \u0622\u0648\u0627\u0632 \u0646\u06C1\u06CC\u06BA \u0628\u062F\u0644\u06CC\u06D4",
+        testerChanges: "Feature control is now in seven clear categories with Search all features. Manual account approval is a Feature control, On as before; waiting users are seen only by the Owner or an Admin with the Approve new users right. Official messages have Message info with read counts and names, and no wrong member name. Home and sections refresh properly without Close all. The app is smoother and kinder to battery. No sound has changed. Owner testing: YouTube Connect settings is added for the Owner only, with Testing and Production mode; Google test users are still added by the Owner in Google Cloud Console. Please test every changed screen with your screen reader.",
+        testerChangesUr: "Feature control \u0627\u0628 \u0633\u0627\u062A \u0648\u0627\u0636\u062D categories \u0645\u06CC\u06BA \u06C1\u06D2 \u0627\u0648\u0631 Search all features \u0628\u06BE\u06CC \u06C1\u06D2\u06D4 Manual account approval Feature control \u0645\u06CC\u06BA \u06C1\u06D2\u060C \u067E\u06C1\u0644\u06D2 \u06A9\u06CC \u0637\u0631\u062D On\u061B waiting users \u0635\u0631\u0641 Owner \u06CC\u0627 Approve new users \u062D\u0642 \u0648\u0627\u0644\u0627 Admin \u062F\u06CC\u06A9\u06BE \u0633\u06A9\u062A\u0627 \u06C1\u06D2\u06D4 Official \u067E\u06CC\u063A\u0627\u0645\u0627\u062A \u0645\u06CC\u06BA Message info \u06C1\u06D2 \u062C\u0633 \u0645\u06CC\u06BA \u067E\u0691\u06BE\u0646\u06D2 \u06A9\u06CC \u062A\u0639\u062F\u0627\u062F \u0627\u0648\u0631 \u0646\u0627\u0645 \u06C1\u06CC\u06BA\u060C \u0627\u0648\u0631 \u063A\u0644\u0637 \u0645\u0645\u0628\u0631 \u0646\u0627\u0645 \u0646\u06C1\u06CC\u06BA \u0622\u062A\u0627\u06D4 Home \u0627\u0648\u0631 \u062D\u0635\u06D2 Close all \u06A9\u06D2 \u0628\u063A\u06CC\u0631 \u0679\u06BE\u06CC\u06A9 \u062A\u0627\u0632\u06C1 \u06C1\u0648\u062A\u06D2 \u06C1\u06CC\u06BA\u06D4 \u0627\u06CC\u067E \u0632\u06CC\u0627\u062F\u06C1 \u06C1\u0645\u0648\u0627\u0631 \u0627\u0648\u0631 \u0628\u06CC\u0679\u0631\u06CC \u06A9\u06D2 \u0644\u06CC\u06D2 \u0628\u06C1\u062A\u0631 \u06C1\u06D2\u06D4 \u06A9\u0648\u0626\u06CC \u0622\u0648\u0627\u0632 \u0646\u06C1\u06CC\u06BA \u0628\u062F\u0644\u06CC\u06D4 Owner \u062C\u0627\u0646\u0686: YouTube Connect settings \u0635\u0631\u0641 Owner \u06A9\u06D2 \u0644\u06CC\u06D2 \u0634\u0627\u0645\u0644 \u06C1\u06D2\u060C Testing \u0627\u0648\u0631 Production mode \u06A9\u06D2 \u0633\u0627\u062A\u06BE\u061B Google test users \u0627\u0628 \u0628\u06BE\u06CC Owner \u062E\u0648\u062F Google Cloud Console \u0645\u06CC\u06BA \u0634\u0627\u0645\u0644 \u06A9\u0631\u06D2 \u06AF\u0627\u06D4 \u0628\u0631\u0627\u06C1 \u06A9\u0631\u0645 \u06C1\u0631 \u0628\u062F\u0644\u06CC \u06C1\u0648\u0626\u06CC \u0627\u0633\u06A9\u0631\u06CC\u0646 \u0627\u067E\u0646\u06D2 \u0627\u0633\u06A9\u0631\u06CC\u0646 \u0631\u06CC\u0688\u0631 \u0633\u06D2 \u0622\u0632\u0645\u0627\u0626\u06CC\u06BA\u06D4"
+      },
+      {
+        version: "2.12.0",
+        versionCode: 75,
+        seq: 81,
+        date: "25 Dec 2026",
+        changes: "Home and sections refresh properly when you return to the app, without Close all. Player no longer speaks the file name over Play. In Recents and SIM Messages the country is spoken last. SIM notification Reply, Mark as read and Delete now work, and SIM Messages has Samsung-style multi-select. Sent voice notes and files appear at once, play from your phone while sending, queue in order, and show upload or download percentage; video can play while downloading. Personal messages is visible to everyone: every approved member can now send a text message to the Owner personally; voice messages and files to the Owner stay off until turned on, and ordinary member-to-member personal messages stay Coming soon. Friend requests are from the online members list. Voice Room microphone mute and Reader mute now truly stop your voice, Reader mute starts Off, and Hold to talk is added. Incoming call ringtone stays full before the first announcement and lowers only while your screen reader speaks. The app is smoother and kinder to battery, and newer Android phones are supported better. No sound has changed.",
+        changesUr: "\u0627\u06CC\u067E \u0645\u06CC\u06BA \u0648\u0627\u067E\u0633 \u0622\u0646\u06D2 \u067E\u0631 Home \u0627\u0648\u0631 \u062D\u0635\u06D2 Close all \u06A9\u06D2 \u0628\u063A\u06CC\u0631 \u0679\u06BE\u06CC\u06A9 \u062A\u0627\u0632\u06C1 \u06C1\u0648\u062A\u06D2 \u06C1\u06CC\u06BA\u06D4 Player \u0627\u0628 Play \u067E\u0631 \u0641\u0627\u0626\u0644 \u06A9\u0627 \u0646\u0627\u0645 \u0646\u06C1\u06CC\u06BA \u0628\u0648\u0644\u062A\u0627\u06D4 Recents \u0627\u0648\u0631 SIM Messages \u0645\u06CC\u06BA \u0645\u0644\u06A9 \u0633\u0628 \u0633\u06D2 \u0622\u062E\u0631 \u0645\u06CC\u06BA \u0628\u0648\u0644\u0627 \u062C\u0627\u062A\u0627 \u06C1\u06D2\u06D4 SIM \u0646\u0648\u0679\u06CC\u0641\u06A9\u06CC\u0634\u0646 \u06A9\u06D2 Reply\u060C Mark as read \u0627\u0648\u0631 Delete \u0627\u0628 \u06A9\u0627\u0645 \u06A9\u0631\u062A\u06D2 \u06C1\u06CC\u06BA\u060C \u0627\u0648\u0631 SIM Messages \u0645\u06CC\u06BA Samsung \u062C\u06CC\u0633\u0627 multi-select \u06C1\u06D2\u06D4 \u0628\u06BE\u06CC\u062C\u06D2 \u06AF\u0626\u06D2 \u0648\u0627\u0626\u0633 \u067E\u06CC\u063A\u0627\u0645\u0627\u062A \u0627\u0648\u0631 \u0641\u0627\u0626\u0644\u06CC\u06BA \u0641\u0648\u0631\u0627\u064B \u0622\u062A\u06CC \u06C1\u06CC\u06BA\u060C \u0628\u06BE\u06CC\u062C\u062A\u06D2 \u06C1\u0648\u0626\u06D2 \u0622\u067E \u06A9\u06D2 \u0641\u0648\u0646 \u0633\u06D2 \u0686\u0644\u062A\u06CC \u06C1\u06CC\u06BA\u060C \u062A\u0631\u062A\u06CC\u0628 \u0633\u06D2 \u0642\u0637\u0627\u0631 \u0645\u06CC\u06BA \u062C\u0627\u062A\u06CC \u06C1\u06CC\u06BA \u0627\u0648\u0631 upload \u06CC\u0627 download \u0641\u06CC\u0635\u062F \u062F\u06A9\u06BE\u0627\u062A\u06CC \u06C1\u06CC\u06BA\u061B \u0648\u06CC\u0688\u06CC\u0648 download \u06C1\u0648\u062A\u06D2 \u06C1\u0648\u0626\u06D2 \u0686\u0644 \u0633\u06A9\u062A\u06CC \u06C1\u06D2\u06D4 Personal messages \u0633\u0628 \u06A9\u0648 \u062F\u06A9\u06BE\u062A\u0627 \u06C1\u06D2: \u06C1\u0631 \u0645\u0646\u0638\u0648\u0631 \u0634\u062F\u06C1 \u0645\u0645\u0628\u0631 \u0627\u0628 Owner \u06A9\u0648 \u0630\u0627\u062A\u06CC \u0637\u0648\u0631 \u067E\u0631 \u062A\u062D\u0631\u06CC\u0631\u06CC \u067E\u06CC\u063A\u0627\u0645 \u0628\u06BE\u06CC\u062C \u0633\u06A9\u062A\u0627 \u06C1\u06D2\u061B Owner \u06A9\u0648 \u0648\u0627\u0626\u0633 \u067E\u06CC\u063A\u0627\u0645 \u0627\u0648\u0631 \u0641\u0627\u0626\u0644 \u0628\u0646\u062F \u0631\u06C1\u06CC\u06BA \u06AF\u06D2 \u062C\u0628 \u062A\u06A9 \u0622\u0646 \u0646\u06C1 \u06A9\u06CC\u06D2 \u062C\u0627\u0626\u06CC\u06BA\u060C \u0627\u0648\u0631 \u0639\u0627\u0645 \u0645\u0645\u0628\u0631 \u0633\u06D2 \u0645\u0645\u0628\u0631 \u0630\u0627\u062A\u06CC \u067E\u06CC\u063A\u0627\u0645\u0627\u062A Coming soon \u0631\u06C1\u06CC\u06BA \u06AF\u06D2\u06D4 \u062F\u0648\u0633\u062A \u062F\u0631\u062E\u0648\u0627\u0633\u062A\u06CC\u06BA \u0622\u0646 \u0644\u0627\u0626\u0646 \u0645\u0645\u0628\u0631\u0627\u0646 \u06A9\u06CC \u0641\u06C1\u0631\u0633\u062A \u0633\u06D2 \u06C1\u06CC\u06BA\u06D4 Voice Room \u0645\u06CC\u06BA microphone mute \u0627\u0648\u0631 Reader mute \u0627\u0628 \u0648\u0627\u0642\u0639\u06CC \u0622\u067E \u06A9\u06CC \u0622\u0648\u0627\u0632 \u0631\u0648\u06A9\u062A\u06D2 \u06C1\u06CC\u06BA\u060C Reader mute \u0634\u0631\u0648\u0639 \u0645\u06CC\u06BA Off \u06C1\u06D2\u060C \u0627\u0648\u0631 Hold to talk \u0634\u0627\u0645\u0644 \u06C1\u06D2\u06D4 \u0622\u0646\u06D2 \u0648\u0627\u0644\u06CC \u06A9\u0627\u0644 \u06A9\u06CC \u06AF\u06BE\u0646\u0679\u06CC \u067E\u06C1\u0644\u06D2 \u0627\u0639\u0644\u0627\u0646 \u0633\u06D2 \u067E\u06C1\u0644\u06D2 \u067E\u0648\u0631\u06CC \u0631\u06C1\u062A\u06CC \u06C1\u06D2 \u0627\u0648\u0631 \u0635\u0631\u0641 \u0627\u0633\u06A9\u0631\u06CC\u0646 \u0631\u06CC\u0688\u0631 \u06A9\u06D2 \u0628\u0648\u0644\u062A\u06D2 \u0648\u0642\u062A \u06A9\u0645 \u06C1\u0648\u062A\u06CC \u06C1\u06D2\u06D4 \u0627\u06CC\u067E \u0632\u06CC\u0627\u062F\u06C1 \u06C1\u0645\u0648\u0627\u0631 \u0627\u0648\u0631 \u0628\u06CC\u0679\u0631\u06CC \u06A9\u06D2 \u0644\u06CC\u06D2 \u0628\u06C1\u062A\u0631 \u06C1\u06D2\u060C \u0627\u0648\u0631 \u0646\u0626\u06D2 Android \u0641\u0648\u0646\u0648\u06BA \u06A9\u06CC \u0645\u062F\u062F \u0628\u06C1\u062A\u0631 \u06C1\u06D2\u06D4 \u06A9\u0648\u0626\u06CC \u0622\u0648\u0627\u0632 \u0646\u06C1\u06CC\u06BA \u0628\u062F\u0644\u06CC\u06D4",
+        testerChanges: "Home and sections refresh properly when you return to the app, without Close all. Player no longer speaks the file name over Play. In Recents and SIM Messages the country is spoken last. SIM notification Reply, Mark as read and Delete now work, and SIM Messages has Samsung-style multi-select. Sent voice notes and files appear at once, play from your phone while sending, queue in order, and show upload or download percentage; video can play while downloading. Personal messages is visible to everyone: every approved member can now send a text message to the Owner personally; voice messages and files to the Owner stay off until turned on, and ordinary member-to-member personal messages stay Coming soon. Friend requests are from the online members list. Voice Room microphone mute and Reader mute now truly stop your voice, Reader mute starts Off, and Hold to talk is added. Incoming call ringtone stays full before the first announcement and lowers only while your screen reader speaks. The app is smoother and kinder to battery, and newer Android phones are supported better. No sound has changed. Owner/Admin testing: BCW Live Studio now has Connect YouTube channel for testing, with title, description, privacy and category in BCW, disconnect and reconnect, and stream-key destinations kept as fallback. In Google Testing only Owner-added test users can connect and the connection expires about every 7 days. Please test every changed screen with your screen reader.",
+        testerChangesUr: "\u0627\u06CC\u067E \u0645\u06CC\u06BA \u0648\u0627\u067E\u0633 \u0622\u0646\u06D2 \u067E\u0631 Home \u0627\u0648\u0631 \u062D\u0635\u06D2 Close all \u06A9\u06D2 \u0628\u063A\u06CC\u0631 \u0679\u06BE\u06CC\u06A9 \u062A\u0627\u0632\u06C1 \u06C1\u0648\u062A\u06D2 \u06C1\u06CC\u06BA\u06D4 Player \u0627\u0628 Play \u067E\u0631 \u0641\u0627\u0626\u0644 \u06A9\u0627 \u0646\u0627\u0645 \u0646\u06C1\u06CC\u06BA \u0628\u0648\u0644\u062A\u0627\u06D4 Recents \u0627\u0648\u0631 SIM Messages \u0645\u06CC\u06BA \u0645\u0644\u06A9 \u0633\u0628 \u0633\u06D2 \u0622\u062E\u0631 \u0645\u06CC\u06BA \u0628\u0648\u0644\u0627 \u062C\u0627\u062A\u0627 \u06C1\u06D2\u06D4 SIM \u0646\u0648\u0679\u06CC\u0641\u06A9\u06CC\u0634\u0646 \u06A9\u06D2 Reply\u060C Mark as read \u0627\u0648\u0631 Delete \u0627\u0628 \u06A9\u0627\u0645 \u06A9\u0631\u062A\u06D2 \u06C1\u06CC\u06BA\u060C \u0627\u0648\u0631 SIM Messages \u0645\u06CC\u06BA Samsung \u062C\u06CC\u0633\u0627 multi-select \u06C1\u06D2\u06D4 \u0628\u06BE\u06CC\u062C\u06D2 \u06AF\u0626\u06D2 \u0648\u0627\u0626\u0633 \u067E\u06CC\u063A\u0627\u0645\u0627\u062A \u0627\u0648\u0631 \u0641\u0627\u0626\u0644\u06CC\u06BA \u0641\u0648\u0631\u0627\u064B \u0622\u062A\u06CC \u06C1\u06CC\u06BA\u060C \u0628\u06BE\u06CC\u062C\u062A\u06D2 \u06C1\u0648\u0626\u06D2 \u0622\u067E \u06A9\u06D2 \u0641\u0648\u0646 \u0633\u06D2 \u0686\u0644\u062A\u06CC \u06C1\u06CC\u06BA\u060C \u062A\u0631\u062A\u06CC\u0628 \u0633\u06D2 \u0642\u0637\u0627\u0631 \u0645\u06CC\u06BA \u062C\u0627\u062A\u06CC \u06C1\u06CC\u06BA \u0627\u0648\u0631 upload \u06CC\u0627 download \u0641\u06CC\u0635\u062F \u062F\u06A9\u06BE\u0627\u062A\u06CC \u06C1\u06CC\u06BA\u061B \u0648\u06CC\u0688\u06CC\u0648 download \u06C1\u0648\u062A\u06D2 \u06C1\u0648\u0626\u06D2 \u0686\u0644 \u0633\u06A9\u062A\u06CC \u06C1\u06D2\u06D4 Personal messages \u0633\u0628 \u06A9\u0648 \u062F\u06A9\u06BE\u062A\u0627 \u06C1\u06D2: \u06C1\u0631 \u0645\u0646\u0638\u0648\u0631 \u0634\u062F\u06C1 \u0645\u0645\u0628\u0631 \u0627\u0628 Owner \u06A9\u0648 \u0630\u0627\u062A\u06CC \u0637\u0648\u0631 \u067E\u0631 \u062A\u062D\u0631\u06CC\u0631\u06CC \u067E\u06CC\u063A\u0627\u0645 \u0628\u06BE\u06CC\u062C \u0633\u06A9\u062A\u0627 \u06C1\u06D2\u061B Owner \u06A9\u0648 \u0648\u0627\u0626\u0633 \u067E\u06CC\u063A\u0627\u0645 \u0627\u0648\u0631 \u0641\u0627\u0626\u0644 \u0628\u0646\u062F \u0631\u06C1\u06CC\u06BA \u06AF\u06D2 \u062C\u0628 \u062A\u06A9 \u0622\u0646 \u0646\u06C1 \u06A9\u06CC\u06D2 \u062C\u0627\u0626\u06CC\u06BA\u060C \u0627\u0648\u0631 \u0639\u0627\u0645 \u0645\u0645\u0628\u0631 \u0633\u06D2 \u0645\u0645\u0628\u0631 \u0630\u0627\u062A\u06CC \u067E\u06CC\u063A\u0627\u0645\u0627\u062A Coming soon \u0631\u06C1\u06CC\u06BA \u06AF\u06D2\u06D4 \u062F\u0648\u0633\u062A \u062F\u0631\u062E\u0648\u0627\u0633\u062A\u06CC\u06BA \u0622\u0646 \u0644\u0627\u0626\u0646 \u0645\u0645\u0628\u0631\u0627\u0646 \u06A9\u06CC \u0641\u06C1\u0631\u0633\u062A \u0633\u06D2 \u06C1\u06CC\u06BA\u06D4 Voice Room \u0645\u06CC\u06BA microphone mute \u0627\u0648\u0631 Reader mute \u0627\u0628 \u0648\u0627\u0642\u0639\u06CC \u0622\u067E \u06A9\u06CC \u0622\u0648\u0627\u0632 \u0631\u0648\u06A9\u062A\u06D2 \u06C1\u06CC\u06BA\u060C Reader mute \u0634\u0631\u0648\u0639 \u0645\u06CC\u06BA Off \u06C1\u06D2\u060C \u0627\u0648\u0631 Hold to talk \u0634\u0627\u0645\u0644 \u06C1\u06D2\u06D4 \u0622\u0646\u06D2 \u0648\u0627\u0644\u06CC \u06A9\u0627\u0644 \u06A9\u06CC \u06AF\u06BE\u0646\u0679\u06CC \u067E\u06C1\u0644\u06D2 \u0627\u0639\u0644\u0627\u0646 \u0633\u06D2 \u067E\u06C1\u0644\u06D2 \u067E\u0648\u0631\u06CC \u0631\u06C1\u062A\u06CC \u06C1\u06D2 \u0627\u0648\u0631 \u0635\u0631\u0641 \u0627\u0633\u06A9\u0631\u06CC\u0646 \u0631\u06CC\u0688\u0631 \u06A9\u06D2 \u0628\u0648\u0644\u062A\u06D2 \u0648\u0642\u062A \u06A9\u0645 \u06C1\u0648\u062A\u06CC \u06C1\u06D2\u06D4 \u0627\u06CC\u067E \u0632\u06CC\u0627\u062F\u06C1 \u06C1\u0645\u0648\u0627\u0631 \u0627\u0648\u0631 \u0628\u06CC\u0679\u0631\u06CC \u06A9\u06D2 \u0644\u06CC\u06D2 \u0628\u06C1\u062A\u0631 \u06C1\u06D2\u060C \u0627\u0648\u0631 \u0646\u0626\u06D2 Android \u0641\u0648\u0646\u0648\u06BA \u06A9\u06CC \u0645\u062F\u062F \u0628\u06C1\u062A\u0631 \u06C1\u06D2\u06D4 \u06A9\u0648\u0626\u06CC \u0622\u0648\u0627\u0632 \u0646\u06C1\u06CC\u06BA \u0628\u062F\u0644\u06CC\u06D4 Owner/Admin \u062C\u0627\u0646\u0686: BCW Live Studio \u0645\u06CC\u06BA \u0627\u0628 \u062C\u0627\u0646\u0686 \u06A9\u06D2 \u0644\u06CC\u06D2 Connect YouTube channel \u06C1\u06D2\u060C \u0639\u0646\u0648\u0627\u0646\u060C \u062A\u0641\u0635\u06CC\u0644\u060C \u067E\u0631\u0627\u0626\u06CC\u0648\u06CC\u0633\u06CC \u0627\u0648\u0631 \u06A9\u06CC\u0679\u06CC\u06AF\u0631\u06CC BCW \u0645\u06CC\u06BA\u060C disconnect \u0627\u0648\u0631 reconnect \u06A9\u06D2 \u0633\u0627\u062A\u06BE\u060C \u0627\u0648\u0631 stream-key destinations fallback \u06A9\u06D2 \u0637\u0648\u0631 \u067E\u0631 \u0645\u0648\u062C\u0648\u062F \u06C1\u06CC\u06BA\u06D4 Google Testing \u0645\u06CC\u06BA \u0635\u0631\u0641 Owner \u06A9\u06D2 \u0634\u0627\u0645\u0644 \u06A9\u06CC\u06D2 \u06C1\u0648\u0626\u06D2 test users \u062C\u0691 \u0633\u06A9\u062A\u06D2 \u06C1\u06CC\u06BA \u0627\u0648\u0631 \u06A9\u0646\u06A9\u0634\u0646 \u062A\u0642\u0631\u06CC\u0628\u0627\u064B \u06C1\u0631 7 \u062F\u0646 \u0628\u0639\u062F \u062E\u062A\u0645 \u06C1\u0648\u062A\u0627 \u06C1\u06D2\u06D4 \u0628\u0631\u0627\u06C1 \u06A9\u0631\u0645 \u06C1\u0631 \u0628\u062F\u0644\u06CC \u06C1\u0648\u0626\u06CC \u0627\u0633\u06A9\u0631\u06CC\u0646 \u0627\u067E\u0646\u06D2 \u0627\u0633\u06A9\u0631\u06CC\u0646 \u0631\u06CC\u0688\u0631 \u0633\u06D2 \u0622\u0632\u0645\u0627\u0626\u06CC\u06BA\u06D4"
+      },
       {
         version: "2.10.13",
         versionCode: 74,
@@ -4291,8 +4407,8 @@ var init_changelog = __esm({
       }
     ];
     INSTALLED_SEQ = {
-      public: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33, 37: 34, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56, 60: 57, 61: 58, 62: 59, 63: 60, 64: 61, 65: 62, 66: 63, 67: 65, 68: 67, 69: 69, 70: 71, 71: 73, 72: 75, 73: 77, 74: 79 },
-      admin: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 23: 20, 24: 23, 25: 25, 26: 26, 27: 27, 28: 28, 29: 29, 30: 30, 31: 31, 32: 32, 33: 33, 34: 34, 38: 35, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56, 60: 57, 61: 58, 62: 59, 63: 60, 64: 61, 65: 62, 66: 64, 67: 66, 68: 68, 69: 70, 70: 72, 71: 74, 72: 76, 73: 78, 74: 80 }
+      public: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33, 37: 34, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56, 60: 57, 61: 58, 62: 59, 63: 60, 64: 61, 65: 62, 66: 63, 67: 65, 68: 67, 69: 69, 70: 71, 71: 73, 72: 75, 73: 77, 74: 79, 75: 81 },
+      admin: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 23: 20, 24: 23, 25: 25, 26: 26, 27: 27, 28: 28, 29: 29, 30: 30, 31: 31, 32: 32, 33: 33, 34: 34, 38: 35, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56, 60: 57, 61: 58, 62: 59, 63: 60, 64: 61, 65: 62, 66: 64, 67: 66, 68: 68, 69: 70, 70: 72, 71: 74, 72: 76, 73: 78, 74: 80, 75: 82 }
     };
     FEATURE_NOTE_NAMES = {
       "tool:document-reader": ["Document Reader", "Document Reader"],
@@ -4350,8 +4466,58 @@ var init_changelog = __esm({
       "message-admin-team": [
         "Message Admin team",
         "Message Admin team"
+      ],
+      "personal-find-member": ["Find a member", "Find a member"],
+      "personal-voice-owner": [
+        "voice messages to the Owner",
+        "Owner \u06A9\u0648 \u0648\u0627\u0626\u0633 \u067E\u06CC\u063A\u0627\u0645"
+      ],
+      "personal-attach-owner": [
+        "sending files to the Owner",
+        "Owner \u06A9\u0648 \u0641\u0627\u0626\u0644 \u0628\u06BE\u06CC\u062C\u0646\u0627"
+      ],
+      "live-studio": ["BCW Live Studio", "BCW Live Studio"],
+      "live-studio-guests": [
+        "Live Studio guests",
+        "Live Studio guests"
       ]
     };
+  }
+});
+
+// src/publicdownload.js
+function validPartsInfo(info) {
+  return Boolean(info && typeof info === "object" && !Array.isArray(info) && typeof info.partsBase === "string" && info.partsBase && Number(info.parts) > 0 && Number(info.size) > 0 && typeof info.sha256 === "string" && info.sha256);
+}
+function publicDownloadSnapshot(info) {
+  if (!info || info.stage === "testers") return null;
+  if (!validPartsInfo(info)) return null;
+  return {
+    versionName: String(info.versionName || ""),
+    versionCode: Number(info.versionCode) || null,
+    sha256: String(info.sha256),
+    size: Number(info.size),
+    partsBase: String(info.partsBase),
+    parts: Number(info.parts),
+    stage: "all",
+    publicDownloadAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+}
+function resolvePublicDownloadInfo(snapshot, current) {
+  if (validPartsInfo(snapshot) && snapshot.stage !== "testers") {
+    return snapshot;
+  }
+  if (current && current.stage !== "testers" && validPartsInfo(current)) {
+    return publicDownloadSnapshot(current);
+  }
+  return null;
+}
+var PUBLIC_DOWNLOAD_KEY, PUBLIC_DOWNLOAD_PATH, PUBLIC_DOWNLOAD_URL;
+var init_publicdownload = __esm({
+  "src/publicdownload.js"() {
+    PUBLIC_DOWNLOAD_KEY = "apk_info_public_download";
+    PUBLIC_DOWNLOAD_PATH = "/download/bcw-tools-pro.apk";
+    PUBLIC_DOWNLOAD_URL = "https://bcw-tools-pro-api.bcw786.workers.dev" + PUBLIC_DOWNLOAD_PATH;
   }
 });
 
@@ -5849,6 +6015,23 @@ var init_accounts = __esm({
 });
 
 // src/attachments.js
+function cleanAttachDurationMs(value) {
+  if (value === null || value === void 0 || value === "") {
+    return null;
+  }
+  const n = Math.round(Number(value));
+  if (!Number.isFinite(n) || n <= 0 || n > ATTACH_DURATION_MAX_MS) return null;
+  return n;
+}
+function attachDurationFromRequest(request) {
+  try {
+    return cleanAttachDurationMs(
+      request?.headers?.get("x-bcw-media-duration-ms")
+    );
+  } catch {
+    return null;
+  }
+}
 function attachKindLabel(kind) {
   return {
     document: "document",
@@ -6077,8 +6260,8 @@ async function assertAndCountAttachDaily(env, userId, sizeBytes, privileged) {
     sizeBytes
   );
 }
-function b64ToBytes(b642) {
-  const bin = atob(b642);
+function b64ToBytes(b643) {
+  const bin = atob(b643);
   const out2 = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out2[i] = bin.charCodeAt(i);
   return out2;
@@ -6092,35 +6275,86 @@ function bytesToB64(bytes) {
   return btoa(bin);
 }
 async function storeAttachment(env, id, bytes, mime2) {
-  if (env.BCW_FILES) {
-    const key = `attachments/${id}`;
-    try {
-      await env.BCW_FILES.put(
-        key,
-        bytes,
-        { httpMetadata: { contentType: mime2 } }
-      );
-      return { key, base64: null };
-    } catch {
-    }
-  }
+  const key = await storeObjectBytes(
+    env,
+    `attachments/${id}`,
+    bytes,
+    mime2
+  );
+  if (key) return { key, base64: null };
   return { key: null, base64: bytesToB64(bytes) };
 }
 async function readAttachmentBytes(env, row) {
   if (row.attach_base64) return b64ToBytes(row.attach_base64);
-  if (row.attach_key && env.BCW_FILES) {
-    const obj = await env.BCW_FILES.get(row.attach_key);
-    if (obj) return new Uint8Array(await obj.arrayBuffer());
+  if (row.attach_key) {
+    const bytes = await readObjectBytes(env, row.attach_key);
+    if (bytes) return bytes;
   }
   return null;
 }
 async function deleteAttachmentObject(env, row) {
-  if (row?.attach_key && env.BCW_FILES) {
+  await deleteObjectKeys(env, [row?.attach_key]);
+}
+function bulkStorageConfigured(env) {
+  return Boolean(env?.BCW_FILES && typeof env.BCW_FILES.put === "function" && typeof env.BCW_FILES.get === "function");
+}
+async function storeObjectBytes(env, key, bytes, mime2) {
+  if (!bulkStorageConfigured(env)) return null;
+  try {
+    await env.BCW_FILES.put(
+      key,
+      bytes,
+      { httpMetadata: { contentType: mime2 || "application/octet-stream" } }
+    );
+    return key;
+  } catch {
+    return null;
+  }
+}
+async function readObjectBytes(env, key) {
+  if (!key || !bulkStorageConfigured(env)) return null;
+  try {
+    const obj = await env.BCW_FILES.get(key);
+    if (!obj) return null;
+    return new Uint8Array(await obj.arrayBuffer());
+  } catch {
+    return null;
+  }
+}
+async function deleteObjectKeys(env, keys) {
+  const list = [...new Set((keys || []).filter(Boolean))];
+  if (!list.length || !env?.BCW_FILES) return 0;
+  let deleted = 0;
+  for (let i = 0; i < list.length; i += 500) {
+    const chunk = list.slice(i, i + 500);
     try {
-      await env.BCW_FILES.delete(row.attach_key);
+      await env.BCW_FILES.delete(chunk);
+      deleted += chunk.length;
     } catch {
+      for (const key of chunk) {
+        try {
+          await env.BCW_FILES.delete(key);
+          deleted++;
+        } catch {
+        }
+      }
     }
   }
+  return deleted;
+}
+async function storeTextArchive(env, key, text) {
+  const bytes = new TextEncoder().encode(String(text || ""));
+  const stored = await storeObjectBytes(
+    env,
+    key,
+    bytes,
+    "text/plain; charset=utf-8"
+  );
+  return stored ? { key: stored, bytes: bytes.length } : null;
+}
+async function readTextArchive(env, key) {
+  const bytes = await readObjectBytes(env, key);
+  return bytes ? new TextDecoder().decode(bytes) : null;
 }
 async function ensureAttachColumns(env, table) {
   const cols = await all(env, `PRAGMA table_info(${table})`);
@@ -6130,6 +6364,7 @@ async function ensureAttachColumns(env, table) {
     attach_name: "TEXT NOT NULL DEFAULT ''",
     attach_mime: "TEXT NOT NULL DEFAULT ''",
     attach_size: "INTEGER",
+    attach_duration_ms: "INTEGER",
     attach_key: "TEXT",
     attach_base64: "TEXT",
     contact_name: "TEXT NOT NULL DEFAULT ''",
@@ -6172,6 +6407,9 @@ function attachmentOut(row) {
     name: row.attach_name || "",
     mime: row.attach_mime || "",
     sizeBytes: Number(row.attach_size || 0),
+    // Sender-measured audio/video length (0 = not known, e.g.
+    // files sent before this column existed or by old builds).
+    durationMs: Number(row.attach_duration_ms || 0),
     expired: !(row.attach_key || row.attach_base64 || row.attach_has_bytes)
   };
 }
@@ -6203,7 +6441,118 @@ function cleanContact(body) {
   }
   return { name, phone };
 }
-async function attachmentDownload(env, row) {
+function parseByteRange(header, size) {
+  const total = Number(size);
+  if (!header || !Number.isFinite(total) || total < 0) return null;
+  const m = String(header).trim().match(/^bytes=(\d*)-(\d*)$/i);
+  if (!m || m[1] === "" && m[2] === "") return null;
+  if (total === 0) return "unsatisfiable";
+  if (m[1] === "") {
+    const suffix = Number(m[2]);
+    if (!Number.isSafeInteger(suffix) || suffix <= 0) return null;
+    return { start: Math.max(0, total - suffix), end: total - 1 };
+  }
+  const start = Number(m[1]);
+  if (!Number.isSafeInteger(start)) return null;
+  if (start >= total) return "unsatisfiable";
+  if (m[2] === "") return { start, end: total - 1 };
+  const end = Number(m[2]);
+  if (!Number.isSafeInteger(end) || end < start) return null;
+  return { start, end: Math.min(end, total - 1) };
+}
+function byteRangeResponse(request, bytes, headers = {}) {
+  const total = bytes.length;
+  const base = {
+    ...headers,
+    "accept-ranges": "bytes",
+    "x-content-type-options": "nosniff"
+  };
+  const rangeHeader = request?.headers?.get("range");
+  const ifRange = request?.headers?.get("if-range");
+  const range = rangeHeader && !ifRange ? parseByteRange(rangeHeader, total) : null;
+  if (range === "unsatisfiable") {
+    return new Response(null, {
+      status: 416,
+      headers: {
+        ...base,
+        "content-range": `bytes */${total}`,
+        "content-length": "0"
+      }
+    });
+  }
+  if (!range) {
+    return new Response(bytes, {
+      headers: { ...base, "content-length": String(total) }
+    });
+  }
+  const slice = bytes.subarray(range.start, range.end + 1);
+  return new Response(slice, {
+    status: 206,
+    headers: {
+      ...base,
+      "content-range": `bytes ${range.start}-${range.end}/${total}`,
+      "content-length": String(slice.length)
+    }
+  });
+}
+async function readAttachmentRange(env, row, start, end) {
+  if (!row.attach_key || row.attach_base64 || !bulkStorageConfigured(env)) return null;
+  try {
+    const obj = await env.BCW_FILES.get(row.attach_key, {
+      range: { offset: start, length: end - start + 1 }
+    });
+    if (!obj) return null;
+    const bytes = new Uint8Array(await obj.arrayBuffer());
+    return bytes.length === end - start + 1 ? bytes : null;
+  } catch {
+    return null;
+  }
+}
+async function attachmentDownload(env, row, request = null) {
+  const name = cleanFileName(row.attach_name) || "file";
+  const headers = {
+    "content-type": row.attach_mime || "application/octet-stream",
+    "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(name)}`,
+    "cache-control": "private, no-store"
+  };
+  const knownSize = Number(row.attach_size || 0);
+  const rangeHeader = request?.headers?.get("range");
+  const ifRange = request?.headers?.get("if-range");
+  if (rangeHeader && !ifRange && knownSize > 0) {
+    const range = parseByteRange(rangeHeader, knownSize);
+    if (range === "unsatisfiable") {
+      return new Response(null, {
+        status: 416,
+        headers: {
+          ...headers,
+          "accept-ranges": "bytes",
+          "x-content-type-options": "nosniff",
+          "content-range": `bytes */${knownSize}`,
+          "content-length": "0"
+        }
+      });
+    }
+    if (range) {
+      const slice = await readAttachmentRange(
+        env,
+        row,
+        range.start,
+        range.end
+      );
+      if (slice) {
+        return new Response(slice, {
+          status: 206,
+          headers: {
+            ...headers,
+            "accept-ranges": "bytes",
+            "x-content-type-options": "nosniff",
+            "content-range": `bytes ${range.start}-${range.end}/${knownSize}`,
+            "content-length": String(slice.length)
+          }
+        });
+      }
+    }
+  }
   const bytes = await readAttachmentBytes(env, row);
   if (!bytes) {
     throw new ApiError(
@@ -6212,16 +6561,7 @@ async function attachmentDownload(env, row) {
       `This file is no longer available. Files are kept for ${ATTACH_RETENTION_DAYS} days. Please ask the sender to send it again. \u06CC\u06C1 \u0641\u0627\u0626\u0644 \u0627\u0628 \u0645\u0648\u062C\u0648\u062F \u0646\u06C1\u06CC\u06BA \u06C1\u06D2\u06D4`
     );
   }
-  const name = cleanFileName(row.attach_name) || "file";
-  return new Response(bytes, {
-    headers: {
-      "content-type": row.attach_mime || "application/octet-stream",
-      "content-length": String(bytes.length),
-      "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(name)}`,
-      "x-content-type-options": "nosniff",
-      "cache-control": "private, no-store"
-    }
-  });
+  return byteRangeResponse(request, bytes, headers);
 }
 async function cleanupOldAttachments(env, table) {
   try {
@@ -6249,7 +6589,7 @@ async function cleanupOldAttachments(env, table) {
   } catch {
   }
 }
-var ATTACH_FEATURE_KEY, ATTACH_FEATURE_KEYS, ATTACH_MAX_BYTES, ATTACH_ADMIN_MAX_BYTES, ATTACH_DAILY_MAX_COUNT, ATTACH_DAILY_MAX_BYTES, ATTACH_RETENTION_DAYS, TYPES;
+var ATTACH_FEATURE_KEY, ATTACH_FEATURE_KEYS, ATTACH_MAX_BYTES, ATTACH_ADMIN_MAX_BYTES, ATTACH_DAILY_MAX_COUNT, ATTACH_DAILY_MAX_BYTES, ATTACH_RETENTION_DAYS, ATTACH_DURATION_MAX_MS, TYPES;
 var init_attachments = __esm({
   "src/attachments.js"() {
     init_util();
@@ -6260,13 +6600,18 @@ var init_attachments = __esm({
       voiceroom: "chat-files-voiceroom",
       adminteam: "chat-files-adminteam",
       polls: "public-chat-polls",
-      personal: "chat-files-personal"
+      personal: "chat-files-personal",
+      // Files TO the Owner personally (owner order 2026-12-25):
+      // separate control, default Off; enforced literally in
+      // personal.js (state On, or the Owner himself sending).
+      personalOwner: "personal-attach-owner"
     };
     ATTACH_MAX_BYTES = 10 * 1024 * 1024;
     ATTACH_ADMIN_MAX_BYTES = 25 * 1024 * 1024;
     ATTACH_DAILY_MAX_COUNT = 20;
     ATTACH_DAILY_MAX_BYTES = 50 * 1024 * 1024;
     ATTACH_RETENTION_DAYS = 90;
+    ATTACH_DURATION_MAX_MS = 24 * 60 * 60 * 1e3;
     TYPES = {
       pdf: ["document", "application/pdf"],
       doc: ["document", "application/msword"],
@@ -6941,6 +7286,7 @@ __export(chat_exports, {
   VOICE_MAX_BYTES: () => VOICE_MAX_BYTES,
   VOICE_MAX_DURATION_MS: () => VOICE_MAX_DURATION_MS,
   VOICE_RETENTION_DAYS: () => VOICE_RETENTION_DAYS,
+  adminBroadcastMessageInfo: () => adminBroadcastMessageInfo,
   adminChatAttachDownload: () => adminChatAttachDownload,
   adminChatAttachReply: () => adminChatAttachReply,
   adminChatBroadcast: () => adminChatBroadcast,
@@ -6986,6 +7332,7 @@ __export(chat_exports, {
   adminThreadAttachDownload: () => adminThreadAttachDownload,
   adminThreadAttachSend: () => adminThreadAttachSend,
   adminThreadList: () => adminThreadList,
+  adminThreadReceipt: () => adminThreadReceipt,
   adminThreadSearch: () => adminThreadSearch,
   adminThreadSend: () => adminThreadSend,
   adminThreadVoiceAudio: () => adminThreadVoiceAudio,
@@ -7020,8 +7367,8 @@ __export(chat_exports, {
   unreadReportCount: () => unreadReportCount,
   voiceAudioBase64: () => voiceAudioBase64
 });
-function b64ToBytes2(b642) {
-  const bin = atob(b642);
+function b64ToBytes2(b643) {
+  const bin = atob(b643);
   const out2 = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out2[i] = bin.charCodeAt(i);
   return out2;
@@ -7231,6 +7578,16 @@ async function ensureChatTables(env) {
       }
     }
   }
+  await run(env, `CREATE TABLE IF NOT EXISTS admin_thread_receipts (
+    message_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    seen_at TEXT,
+    played_at TEXT,
+    PRIMARY KEY (message_id, user_id)
+  )`);
+  await run(env, `CREATE INDEX IF NOT EXISTS
+    idx_admin_thread_broadcast
+    ON admin_thread_messages (broadcast_id, seq)`);
   await run(env, `CREATE UNIQUE INDEX IF NOT EXISTS
     idx_admin_thread_report_once
     ON admin_thread_messages (user_id, report_message_id)
@@ -7712,6 +8069,7 @@ async function readAttachCols(request, env, id, privileged, dailyUserId) {
       attach_name: "",
       attach_mime: "",
       attach_size: null,
+      attach_duration_ms: null,
       attach_key: null,
       attach_base64: null,
       contact_name: contact.name,
@@ -7761,6 +8119,7 @@ async function readAttachCols(request, env, id, privileged, dailyUserId) {
     attach_name: valid.name,
     attach_mime: valid.mime,
     attach_size: bytes.length,
+    attach_duration_ms: attachDurationFromRequest(request),
     attach_key: stored.key,
     attach_base64: stored.base64,
     contact_name: "",
@@ -7773,6 +8132,7 @@ function attachInsertValues(cols) {
     cols.attach_name,
     cols.attach_mime,
     cols.attach_size,
+    cols.attach_duration_ms ?? null,
     cols.attach_key,
     cols.attach_base64,
     cols.contact_name,
@@ -7814,7 +8174,7 @@ async function adminThreadAttachSend(request, env, ctx) {
     `INSERT INTO admin_thread_messages
        (id, user_id, sender_type, sender_name, body, created_at,
         read_by_user_at, ${ATTACH_INSERT_COLS})
-     VALUES (?, ?, 'user', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     VALUES (?, ?, 'user', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      RETURNING seq`,
     id,
     user.id,
@@ -7847,6 +8207,7 @@ async function adminThreadAttachDownload(request, env, messageId) {
   const row = await first(
     env,
     `SELECT attach_kind, attach_name, attach_mime, attach_size,
+       attach_duration_ms,
        attach_key, attach_base64, contact_name, contact_phone
      FROM admin_thread_messages
      WHERE id = ? AND user_id = ?
@@ -7861,7 +8222,7 @@ async function adminThreadAttachDownload(request, env, messageId) {
       "This file was not found."
     );
   }
-  return attachmentDownload(env, row);
+  return attachmentDownload(env, row, request);
 }
 async function adminChatAttachReply(request, env, userId, ctx) {
   const admin = await requireChatAdmin(request, env, "reply");
@@ -7891,7 +8252,7 @@ async function adminChatAttachReply(request, env, userId, ctx) {
        (id, user_id, sender_type, sender_admin_id, sender_name,
         body, created_at, read_by_admin_at, ${ATTACH_INSERT_COLS})
      VALUES (?, ?, 'admin', ?, 'Admin team', ?, ?, ?,
-             ?, ?, ?, ?, ?, ?, ?, ?)
+             ?, ?, ?, ?, ?, ?, ?, ?, ?)
      RETURNING seq`,
     id,
     userId,
@@ -7926,6 +8287,7 @@ async function adminChatAttachDownload(request, env, userId, messageId) {
   const row = await first(
     env,
     `SELECT attach_kind, attach_name, attach_mime, attach_size,
+       attach_duration_ms,
        attach_key, attach_base64, contact_name, contact_phone
      FROM admin_thread_messages
      WHERE id = ? AND user_id = ?
@@ -7940,7 +8302,7 @@ async function adminChatAttachDownload(request, env, userId, messageId) {
       "This file was not found."
     );
   }
-  return attachmentDownload(env, row);
+  return attachmentDownload(env, row, request);
 }
 async function publicChatSearch(request, env, url) {
   const { user } = await requireApprovedUser(request, env);
@@ -8019,6 +8381,7 @@ async function publicChatAttachSend(request, env, ctx) {
       attach_name: "",
       attach_mime: "",
       attach_size: null,
+      attach_duration_ms: null,
       attach_key: null,
       attach_base64: null,
       contact_name: contact.name,
@@ -8066,6 +8429,7 @@ async function publicChatAttachSend(request, env, ctx) {
       attach_name: valid.name,
       attach_mime: valid.mime,
       attach_size: bytes.length,
+      attach_duration_ms: attachDurationFromRequest(request),
       attach_key: stored.key,
       attach_base64: stored.base64,
       contact_name: "",
@@ -8076,9 +8440,9 @@ async function publicChatAttachSend(request, env, ctx) {
     env,
     `INSERT INTO chat_messages
        (id, user_id, body, created_at, attach_kind, attach_name,
-        attach_mime, attach_size, attach_key, attach_base64,
-        contact_name, contact_phone)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING seq`,
+        attach_mime, attach_size, attach_duration_ms, attach_key,
+        attach_base64, contact_name, contact_phone)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING seq`,
     id,
     user.id,
     caption,
@@ -8087,6 +8451,7 @@ async function publicChatAttachSend(request, env, ctx) {
     cols.attach_name,
     cols.attach_mime,
     cols.attach_size,
+    cols.attach_duration_ms ?? null,
     cols.attach_key,
     cols.attach_base64,
     cols.contact_name,
@@ -8211,6 +8576,7 @@ async function adminPublicChatAttachDownload(request, env, messageId) {
   const row = await first(
     env,
     `SELECT attach_kind, attach_name, attach_mime, attach_size,
+       attach_duration_ms,
        attach_key, attach_base64, contact_name, contact_phone
      FROM chat_messages
      WHERE id = ? AND deleted_at IS NULL
@@ -8224,7 +8590,7 @@ async function adminPublicChatAttachDownload(request, env, messageId) {
       "This file was not found."
     );
   }
-  return attachmentDownload(env, row);
+  return attachmentDownload(env, row, request);
 }
 async function publicChatAttachDownload(request, env, messageId) {
   await requireApprovedUser(request, env);
@@ -8232,6 +8598,7 @@ async function publicChatAttachDownload(request, env, messageId) {
   const row = await first(
     env,
     `SELECT attach_kind, attach_name, attach_mime, attach_size,
+       attach_duration_ms,
        attach_key, attach_base64, contact_name, contact_phone
      FROM chat_messages
      WHERE id = ? AND deleted_at IS NULL
@@ -8245,7 +8612,7 @@ async function publicChatAttachDownload(request, env, messageId) {
       "This file was not found."
     );
   }
-  return attachmentDownload(env, row);
+  return attachmentDownload(env, row, request);
 }
 function pakistanDateTime(iso) {
   const d = new Date(iso || "");
@@ -8273,6 +8640,7 @@ async function publicChatReport(request, env, messageId, ctx) {
     env,
     `SELECT m.id, m.user_id, m.body, m.created_at, u.name AS name,
        m.attach_kind, m.attach_name, m.attach_mime, m.attach_size,
+    m.attach_duration_ms,
        m.attach_key, m.contact_name, m.contact_phone, m.poll_id,
        (m.attach_base64 IS NOT NULL AND m.attach_base64 != '')
          AS attach_has_bytes
@@ -8441,6 +8809,7 @@ function threadOut(row) {
     // quoted original separately for any client that wants it.
     kind: row.kind || "",
     broadcast: Boolean(row.broadcast_id),
+    broadcastId: row.broadcast_id || "",
     isReport: row.kind === "report",
     reportMessageId: row.report_message_id || "",
     reportAuthorId: row.report_author_id || "",
@@ -8821,6 +9190,153 @@ async function publicChatMessageInfo(request, env, messageId) {
     ...isVoice ? { seenBy: seen, playedBy: played } : { readBy: seen }
   });
 }
+async function adminThreadReceipt(request, env, messageId) {
+  const { user } = await requireApprovedUser(request, env);
+  await ensureChatTables(env);
+  const body = await readBody(request, 2048);
+  const kind = cleanString(pick(body, "kind"), 20);
+  if (kind !== "seen" && kind !== "played") {
+    throw new ApiError(
+      400,
+      "receipt_kind_invalid",
+      "Receipt kind must be seen or played."
+    );
+  }
+  const msg = await first(
+    env,
+    `SELECT id, audio_base64, audio_key
+       FROM admin_thread_messages
+      WHERE id = ? AND user_id = ?`,
+    messageId,
+    user.id
+  );
+  if (!msg) throw new ApiError(
+    404,
+    "message_not_found",
+    "Message not found."
+  );
+  const isVoice = Boolean(msg.audio_base64 || msg.audio_key);
+  if (kind === "played" && !isVoice) {
+    throw new ApiError(
+      400,
+      "not_voice",
+      "Only a voice note can be marked played."
+    );
+  }
+  const now = nowIso();
+  await run(
+    env,
+    `INSERT INTO admin_thread_receipts
+       (message_id, user_id, seen_at, played_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(message_id, user_id) DO UPDATE SET
+       seen_at = COALESCE(admin_thread_receipts.seen_at,
+         excluded.seen_at),
+       played_at = COALESCE(admin_thread_receipts.played_at,
+         excluded.played_at)`,
+    messageId,
+    user.id,
+    now,
+    kind === "played" ? now : null
+  );
+  if (kind === "seen") {
+    await run(
+      env,
+      `UPDATE admin_thread_messages SET read_by_user_at = ?
+        WHERE id = ? AND user_id = ?
+          AND read_by_user_at IS NULL`,
+      now,
+      messageId,
+      user.id
+    );
+  }
+  return ok({ recorded: true, kind });
+}
+async function adminBroadcastMessageInfo(request, env, idOrBroadcastId) {
+  const admin = await requireChatAdmin(request, env, "broadcast");
+  let broadcastId = idOrBroadcastId;
+  let rep = await first(
+    env,
+    `SELECT ${THREAD_COLS} FROM admin_thread_messages
+      WHERE broadcast_id = ? ORDER BY seq ASC LIMIT 1`,
+    broadcastId
+  );
+  if (!rep) {
+    const copy = await first(
+      env,
+      `SELECT broadcast_id FROM admin_thread_messages
+        WHERE id = ?`,
+      idOrBroadcastId
+    );
+    if (copy?.broadcast_id) {
+      broadcastId = copy.broadcast_id;
+      rep = await first(
+        env,
+        `SELECT ${THREAD_COLS} FROM admin_thread_messages
+          WHERE broadcast_id = ? ORDER BY seq ASC LIMIT 1`,
+        broadcastId
+      );
+    }
+  }
+  if (!rep) {
+    throw new ApiError(
+      404,
+      "official_message_not_found",
+      "That official message is no longer available."
+    );
+  }
+  const rows = await all(
+    env,
+    `SELECT m.user_id, m.read_by_user_at, u.name AS name,
+       r.seen_at, r.played_at
+     FROM admin_thread_messages m
+     JOIN users u ON u.id = m.user_id
+     LEFT JOIN admin_thread_receipts r
+       ON r.message_id = m.id AND r.user_id = m.user_id
+     WHERE m.broadcast_id = ?
+     ORDER BY u.name COLLATE NOCASE ASC LIMIT 1000`,
+    broadcastId
+  );
+  const totals = await first(
+    env,
+    `SELECT COUNT(*) AS recipients,
+       SUM(CASE WHEN read_by_user_at IS NOT NULL
+         THEN 1 ELSE 0 END) AS read_count
+     FROM admin_thread_messages WHERE broadcast_id = ?`,
+    broadcastId
+  );
+  const isVoice = Boolean(rep.has_audio);
+  const readBy = rows.filter((r) => r.read_by_user_at).map((r) => ({
+    name: r.name || "Member",
+    at: r.read_by_user_at
+  })).sort((a, b) => String(a.at).localeCompare(String(b.at)));
+  const unreadMembers = rows.filter((r) => !r.read_by_user_at).map((r) => ({ name: r.name || "Member" }));
+  const playedBy = rows.filter((r) => r.played_at).map((r) => ({ name: r.name || "Member", at: r.played_at })).sort((a, b) => String(a.at).localeCompare(String(b.at)));
+  const playedTotals = await first(
+    env,
+    `SELECT COUNT(*) AS n FROM admin_thread_receipts r
+      JOIN admin_thread_messages m ON m.id = r.message_id
+      WHERE m.broadcast_id = ? AND r.played_at IS NOT NULL`,
+    broadcastId
+  );
+  const recipients = Number(totals?.recipients || 0);
+  const readCount = Number(totals?.read_count || 0);
+  return ok({
+    broadcastId,
+    message: threadOut(rep),
+    isVoice,
+    createdAt: rep.created_at,
+    senderLabel: rep.sender_admin_role === "owner" ? "Owner" : "Admin team",
+    recipients,
+    readCount,
+    unreadCount: Math.max(0, recipients - readCount),
+    playedCount: Number(playedTotals?.n || 0),
+    readBy,
+    unreadMembers,
+    ...isVoice ? { playedBy } : {},
+    listsCappedAt: 1e3
+  });
+}
 async function chatSummary(request, env) {
   const { user } = await requireApprovedUser(request, env);
   await ensureChatTables(env);
@@ -8849,6 +9365,20 @@ async function chatSummary(request, env) {
         user.id
       );
       personalUnread = Number(pu?.n || 0);
+    } else {
+      const ownerId = await ownerUserId(env);
+      if (ownerId && String(ownerId) !== String(user.id)) {
+        const pu = await first(
+          env,
+          `SELECT COUNT(*) AS n FROM personal_messages
+            WHERE sender_id = ? AND read_at IS NULL
+              AND (pair_low = ? OR pair_high = ?)`,
+          ownerId,
+          user.id,
+          user.id
+        );
+        personalUnread = Number(pu?.n || 0);
+      }
     }
     if (await featureAllowedForUser2(env, "friend-requests", user.id)) {
       const pp = await first(
@@ -8864,7 +9394,27 @@ async function chatSummary(request, env) {
     }
   } catch {
   }
+  let guestInvites = 0, guestInviteHost = "";
+  try {
+    const rows = await all(
+      env,
+      `SELECT s.host_name, s.last_seen_at
+         FROM live_studio_invites i
+         JOIN live_studio_sessions s ON s.id = i.session_id
+        WHERE i.member_user_id = ? AND i.status = 'invited'
+          AND s.status = 'open' AND s.expires_at > ?
+        ORDER BY i.created_at DESC LIMIT 20`,
+      user.id,
+      (/* @__PURE__ */ new Date()).toISOString()
+    );
+    const live = rows.filter((r) => Date.now() - Date.parse(r.last_seen_at || "") <= 15 * 6e4);
+    guestInvites = live.length;
+    guestInviteHost = live[0]?.host_name || "";
+  } catch {
+  }
   return ok({
+    guestInvites,
+    guestInviteHost,
     personalUnread,
     personalPendingRequests: personalPending,
     unreadAdminReplies: row?.n || 0,
@@ -9113,36 +9663,78 @@ async function adminChatReply(request, env, userId, ctx) {
   }));
   return ok({ message: threadOut(row) }, 201);
 }
+async function insertBroadcastCopies(env, admin, broadcastId, now, bodyText2, extra = {}) {
+  const users = await all(
+    env,
+    "SELECT id FROM users WHERE status = 'approved' ORDER BY id"
+  );
+  const extraCols = Object.keys(extra);
+  const sent = [];
+  let representative = null;
+  for (const u of users) {
+    const id = crypto.randomUUID();
+    const ownCopy = admin.linked_user_id && String(u.id) === String(admin.linked_user_id);
+    const inserted = await first(
+      env,
+      `INSERT INTO admin_thread_messages
+         (id, user_id, sender_type, sender_admin_id, sender_name,
+          body, created_at, read_by_admin_at, read_by_user_at,
+          broadcast_id${extraCols.length ? ", " + extraCols.join(", ") : ""})
+       VALUES (?, ?, 'admin', ?, 'Admin team', ?, ?, ?, ?, ?
+         ${extraCols.map(() => ", ?").join("")})
+       RETURNING seq`,
+      id,
+      u.id,
+      admin.id,
+      bodyText2,
+      now,
+      now,
+      ownCopy ? now : null,
+      broadcastId,
+      ...extraCols.map((c) => extra[c])
+    );
+    const entry = {
+      userId: u.id,
+      messageId: id,
+      seq: inserted?.seq || 0,
+      ownCopy: Boolean(ownCopy)
+    };
+    sent.push(entry);
+    if (!representative) representative = entry;
+  }
+  return {
+    sent,
+    notified: sent.filter((r) => !r.ownCopy),
+    representative
+  };
+}
+function broadcastMessageOut(admin, broadcastId, now, bodyText2, representative, extra = {}) {
+  return threadOut({
+    seq: representative?.seq || 0,
+    id: representative?.messageId || "",
+    user_id: representative?.userId || "",
+    sender_type: "admin",
+    sender_admin_role: admin.role,
+    body: bodyText2,
+    created_at: now,
+    broadcast_id: broadcastId,
+    ...extra
+  });
+}
 async function adminChatBroadcast(request, env, ctx) {
   const admin = await requireChatAdmin(request, env, "broadcast");
   const body = await readBody(request, 8192);
   await rateLimit(env, `chat-admin-broadcast:${admin.id}`, 10, 3600);
   const text = cleanBody(body);
-  const users = await all(
-    env,
-    "SELECT id FROM users WHERE status = 'approved'"
-  );
   const broadcastId = crypto.randomUUID();
   const now = nowIso();
-  const sent = [];
-  for (const u of users) {
-    const id = crypto.randomUUID();
-    await run(
-      env,
-      `INSERT INTO admin_thread_messages
-         (id, user_id, sender_type, sender_admin_id, sender_name,
-          body, created_at, read_by_admin_at, broadcast_id)
-       VALUES (?, ?, 'admin', ?, 'Admin team', ?, ?, ?, ?)`,
-      id,
-      u.id,
-      admin.id,
-      text,
-      now,
-      now,
-      broadcastId
-    );
-    sent.push({ userId: u.id, messageId: id });
-  }
+  const { sent, notified, representative } = await insertBroadcastCopies(
+    env,
+    admin,
+    broadcastId,
+    now,
+    text
+  );
   const logPromise = logSecurityEvent(
     env,
     "chat_admin_broadcast",
@@ -9152,7 +9744,7 @@ async function adminChatBroadcast(request, env, ctx) {
   );
   if (ctx?.waitUntil) ctx.waitUntil(logPromise);
   else await logPromise;
-  await schedulePush(ctx, Promise.all(sent.map((r) => notifyAdminReplyToUser(env, {
+  await schedulePush(ctx, Promise.all(notified.map((r) => notifyAdminReplyToUser(env, {
     userId: r.userId,
     adminRole: admin.role,
     text,
@@ -9160,47 +9752,43 @@ async function adminChatBroadcast(request, env, ctx) {
     messageId: r.messageId
   }).catch(() => {
   }))));
-  return ok({ sent: true, recipients: sent.length }, 201);
+  return ok({
+    sent: true,
+    recipients: sent.length,
+    notified: notified.length,
+    broadcastId,
+    message: broadcastMessageOut(
+      admin,
+      broadcastId,
+      now,
+      text,
+      representative
+    )
+  }, 201);
 }
 async function adminChatBroadcastVoice(request, env, ctx) {
   const admin = await requireChatAdmin(request, env, "broadcast");
   await rateLimit(env, `chat-admin-broadcast:${admin.id}`, 10, 3600);
   const voice = await readVoiceUpload(request, true);
-  const users = await all(
-    env,
-    "SELECT id FROM users WHERE status = 'approved'"
-  );
   const broadcastId = crypto.randomUUID();
   const now = nowIso();
   const stored = await storeVoiceAudio(env, broadcastId, voice);
-  const sent = [];
-  for (const u of users) {
-    const id = crypto.randomUUID();
-    await run(
-      env,
-      `INSERT INTO admin_thread_messages
-         (id, user_id, sender_type, sender_admin_id, sender_name,
-          body, created_at, read_by_admin_at, broadcast_id,
-          audio_base64, audio_key, audio_mime,
-          audio_duration_ms, audio_size_bytes)
-       VALUES (?, ?, 'admin', ?, 'Admin team', ?, ?, ?, ?,
-               ?, ?, ?, ?, ?)`,
-      id,
-      u.id,
-      admin.id,
-      voice.caption,
-      now,
-      now,
-      broadcastId,
-      stored.base64,
-      stored.key,
-      voice.mime,
-      voice.durationMs,
-      voice.sizeBytes
-    );
-    sent.push({ userId: u.id, messageId: id });
-  }
-  await schedulePush(ctx, Promise.all(sent.map((r) => notifyAdminReplyToUser(env, {
+  const extra = {
+    audio_base64: stored.base64,
+    audio_key: stored.key,
+    audio_mime: voice.mime,
+    audio_duration_ms: voice.durationMs,
+    audio_size_bytes: voice.sizeBytes
+  };
+  const { sent, notified, representative } = await insertBroadcastCopies(
+    env,
+    admin,
+    broadcastId,
+    now,
+    voice.caption,
+    extra
+  );
+  await schedulePush(ctx, Promise.all(notified.map((r) => notifyAdminReplyToUser(env, {
     userId: r.userId,
     adminRole: admin.role,
     voice: true,
@@ -9208,7 +9796,20 @@ async function adminChatBroadcastVoice(request, env, ctx) {
     messageId: r.messageId
   }).catch(() => {
   }))));
-  return ok({ sent: true, recipients: sent.length }, 201);
+  return ok({
+    sent: true,
+    recipients: sent.length,
+    notified: notified.length,
+    broadcastId,
+    message: broadcastMessageOut(
+      admin,
+      broadcastId,
+      now,
+      voice.caption,
+      representative,
+      { ...extra, has_audio: 1 }
+    )
+  }, 201);
 }
 async function adminChatBroadcastAttach(request, env, ctx) {
   const admin = await requireChatAdmin(request, env, "broadcast");
@@ -9228,35 +9829,17 @@ async function adminChatBroadcastAttach(request, env, ctx) {
     true,
     null
   );
-  const users = await all(
-    env,
-    "SELECT id FROM users WHERE status = 'approved'"
-  );
   const now = nowIso();
-  const sent = [];
-  for (const u of users) {
-    const id = crypto.randomUUID();
-    await run(
-      env,
-      `INSERT INTO admin_thread_messages
-         (id, user_id, sender_type, sender_admin_id, sender_name,
-          body, created_at, read_by_admin_at, broadcast_id,
-          ${ATTACH_INSERT_COLS})
-       VALUES (?, ?, 'admin', ?, 'Admin team', ?, ?, ?, ?,
-               ?, ?, ?, ?, ?, ?, ?, ?)`,
-      id,
-      u.id,
-      admin.id,
-      caption,
-      now,
-      now,
-      broadcastId,
-      ...attachInsertValues(cols)
-    );
-    sent.push({ userId: u.id, messageId: id });
-  }
+  const { sent, notified, representative } = await insertBroadcastCopies(
+    env,
+    admin,
+    broadcastId,
+    now,
+    caption,
+    cols
+  );
   const summary = attachmentSummary(cols);
-  await schedulePush(ctx, Promise.all(sent.map((r) => notifyAdminReplyToUser(env, {
+  await schedulePush(ctx, Promise.all(notified.map((r) => notifyAdminReplyToUser(env, {
     userId: r.userId,
     adminRole: admin.role,
     official: true,
@@ -9267,7 +9850,19 @@ async function adminChatBroadcastAttach(request, env, ctx) {
   return ok({
     sent: true,
     recipients: sent.length,
-    message: { body: caption }
+    notified: notified.length,
+    broadcastId,
+    message: broadcastMessageOut(
+      admin,
+      broadcastId,
+      now,
+      caption,
+      representative,
+      {
+        ...cols,
+        attach_has_bytes: Boolean(cols.attach_base64)
+      }
+    )
   }, 201);
 }
 async function adminPublicChatList(request, env, url) {
@@ -9374,6 +9969,7 @@ async function adminPublicChatAttachSend(request, env, ctx) {
       attach_name: "",
       attach_mime: "",
       attach_size: null,
+      attach_duration_ms: null,
       attach_key: null,
       attach_base64: null,
       contact_name: contact.name,
@@ -9416,6 +10012,7 @@ async function adminPublicChatAttachSend(request, env, ctx) {
       attach_name: valid.name,
       attach_mime: valid.mime,
       attach_size: bytes.length,
+      attach_duration_ms: attachDurationFromRequest(request),
       attach_key: stored.key,
       attach_base64: stored.base64,
       contact_name: "",
@@ -9426,9 +10023,10 @@ async function adminPublicChatAttachSend(request, env, ctx) {
     env,
     `INSERT INTO chat_messages
        (id, user_id, body, created_at, attach_kind, attach_name,
-        attach_mime, attach_size, attach_key, attach_base64,
-        contact_name, contact_phone, admin_label)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING seq`,
+        attach_mime, attach_size, attach_duration_ms, attach_key,
+        attach_base64, contact_name, contact_phone, admin_label)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     RETURNING seq`,
     id,
     user.id,
     caption,
@@ -9437,6 +10035,7 @@ async function adminPublicChatAttachSend(request, env, ctx) {
     cols.attach_name,
     cols.attach_mime,
     cols.attach_size,
+    cols.attach_duration_ms ?? null,
     cols.attach_key,
     cols.attach_base64,
     cols.contact_name,
@@ -9938,7 +10537,16 @@ async function adminChatFeed(request, env, url) {
       u.last_seen_at AS member_last_seen_at,
       u.presence_visibility AS member_presence_visibility,
       u.presence_state AS member_presence_state,
-      u.last_country AS member_country, u.whatsapp AS member_whatsapp
+      u.last_country AS member_country, u.whatsapp AS member_whatsapp,
+      (SELECT COUNT(*) FROM admin_thread_messages b
+        WHERE b.broadcast_id = m.broadcast_id
+          AND COALESCE(m.broadcast_id,'') != '')
+        AS broadcast_recipients,
+      (SELECT COUNT(*) FROM admin_thread_messages b
+        WHERE b.broadcast_id = m.broadcast_id
+          AND COALESCE(m.broadcast_id,'') != ''
+          AND b.read_by_user_at IS NOT NULL)
+        AS broadcast_read
     FROM admin_thread_messages m
     JOIN users u ON u.id = m.user_id
     WHERE (COALESCE(m.broadcast_id,'') = ''
@@ -9978,21 +10586,32 @@ async function adminChatFeed(request, env, url) {
     hasOlder = Boolean(older);
   }
   return ok({
-    messages: rows.map((r) => ({
-      ...threadOut(r),
-      userId: r.user_id,
-      memberName: r.member_name,
-      unread: r.sender_type === "user" && !r.read_by_admin_at,
-      presence: presenceOut({
-        last_seen_at: r.member_last_seen_at,
-        presence_visibility: r.member_presence_visibility,
-        presence_state: r.member_presence_state
-      }, "admin"),
-      ...countryFields(resolveCountry({
-        connectionCode: r.member_country,
-        whatsapp: r.member_whatsapp
-      }))
-    })),
+    messages: rows.map((r) => {
+      const official = Boolean(r.broadcast_id);
+      return {
+        ...threadOut(r),
+        // An official message belongs to all members, never
+        // to the representative row's member (owner fault
+        // 2026-12-25: "View conversation with <one member>"
+        // on an official message). No single userId/name.
+        userId: official ? "" : r.user_id,
+        memberName: official ? "All approved members" : r.member_name,
+        ...official ? {
+          recipients: Number(r.broadcast_recipients || 0),
+          readCount: Number(r.broadcast_read || 0)
+        } : {},
+        unread: r.sender_type === "user" && !r.read_by_admin_at,
+        presence: official ? { online: false, lastSeenAt: null, visible: false } : presenceOut({
+          last_seen_at: r.member_last_seen_at,
+          presence_visibility: r.member_presence_visibility,
+          presence_state: r.member_presence_state
+        }, "admin"),
+        ...official ? {} : countryFields(resolveCountry({
+          connectionCode: r.member_country,
+          whatsapp: r.member_whatsapp
+        }))
+      };
+    }),
     hasOlder
   });
 }
@@ -11165,7 +11784,9 @@ async function adminReportMedia(request, env, type, id) {
       "The reported message is no longer available. Its written snapshot stays in the report."
     );
   }
-  if (orig.attach_kind) return attachmentDownload(env, orig);
+  if (orig.attach_kind) {
+    return attachmentDownload(env, orig, request);
+  }
   return audioOut(env, orig);
 }
 var CHAT_MAX_LENGTH, VOICE_MAX_DURATION_MS, VOICE_MAX_BYTES, VOICE_DAILY_MAX_COUNT, VOICE_DAILY_MAX_BYTES, ADMIN_VOICE_MAX_DURATION_MS, ADMIN_VOICE_MAX_BYTES, VOICE_RETENTION_DAYS, REPORT_HOURLY_MAX, ADMIN_THREAD_BLOCKED_MESSAGE, VOICE_MIME_TYPES, PAGE, chatTablesReady, PUBLIC_SELECT, ATTACH_INSERT_COLS, THREAD_COLS, voiceCleanupAt, REPORT_ACTIONS;
@@ -11203,6 +11824,7 @@ var init_chat = __esm({
     m.audio_base64, m.audio_key, m.audio_mime, m.audio_duration_ms,
     m.reply_to_id, m.reply_to_name, m.reply_to_body,
     m.attach_kind, m.attach_name, m.attach_mime, m.attach_size,
+    m.attach_duration_ms,
     m.attach_key, m.contact_name, m.contact_phone, m.poll_id,
     m.admin_label, m.hidden_from_users,
     (m.attach_base64 IS NOT NULL AND m.attach_base64 != '')
@@ -11220,8 +11842,8 @@ var init_chat = __esm({
     AND a.identity_confirmed_at IS NOT NULL
     AND u.email_verified_at IS NOT NULL
   WHERE m.deleted_at IS NULL`;
-    ATTACH_INSERT_COLS = "attach_kind, attach_name, attach_mime, attach_size, attach_key, attach_base64, contact_name, contact_phone";
-    THREAD_COLS = "seq, id, user_id, sender_type, sender_admin_id, sender_name, body, created_at, read_by_admin_at, read_by_user_at, (SELECT role FROM admins WHERE id = sender_admin_id) AS sender_admin_role, audio_mime, audio_duration_ms, audio_size_bytes, kind, report_status, report_source, report_message_id, report_author_id, report_author_name, reply_to_id, reply_to_name, reply_to_body, broadcast_id, report_body, report_message_at, attach_kind, attach_name, attach_mime, attach_size, attach_key, contact_name, contact_phone, (attach_base64 IS NOT NULL AND attach_base64 != '') AS attach_has_bytes, ((audio_base64 IS NOT NULL AND audio_base64 != '') OR (audio_key IS NOT NULL AND audio_key != '')) AS has_audio";
+    ATTACH_INSERT_COLS = "attach_kind, attach_name, attach_mime, attach_size, attach_duration_ms, attach_key, attach_base64, contact_name, contact_phone";
+    THREAD_COLS = "seq, id, user_id, sender_type, sender_admin_id, sender_name, body, created_at, read_by_admin_at, read_by_user_at, (SELECT role FROM admins WHERE id = sender_admin_id) AS sender_admin_role, audio_mime, audio_duration_ms, audio_size_bytes, kind, report_status, report_source, report_message_id, report_author_id, report_author_name, reply_to_id, reply_to_name, reply_to_body, broadcast_id, report_body, report_message_at, attach_kind, attach_name, attach_mime, attach_size, attach_duration_ms, attach_key, contact_name, contact_phone, (attach_base64 IS NOT NULL AND attach_base64 != '') AS attach_has_bytes, ((audio_base64 IS NOT NULL AND audio_base64 != '') OR (audio_key IS NOT NULL AND audio_key != '')) AS has_audio";
     voiceCleanupAt = /* @__PURE__ */ new Map();
     REPORT_ACTIONS = [
       "seen",
@@ -11239,10 +11861,17 @@ var init_chat = __esm({
 // src/personal.js
 var personal_exports = {};
 __export(personal_exports, {
+  ATTACH_OWNER_FEATURE: () => ATTACH_OWNER_FEATURE,
+  BODY_ARCHIVE_MIN_CHARS: () => BODY_ARCHIVE_MIN_CHARS,
+  FIND_MEMBER_FEATURE: () => FIND_MEMBER_FEATURE,
   FRIEND_FEATURE: () => FRIEND_FEATURE,
   PERSONAL_FEATURE: () => PERSONAL_FEATURE,
+  VOICE_OWNER_FEATURE: () => VOICE_OWNER_FEATURE,
+  adminClearAllPersonal: () => adminClearAllPersonal,
+  adminPersonalStorage: () => adminPersonalStorage,
   deletePersonalDataForUser: () => deletePersonalDataForUser,
   ensurePersonalTables: () => ensurePersonalTables,
+  isOwnerPair: () => isOwnerPair,
   personalAcceptRequest: () => personalAcceptRequest,
   personalAttachDownload: () => personalAttachDownload,
   personalBlock: () => personalBlock,
@@ -11253,6 +11882,8 @@ __export(personal_exports, {
   personalDeleteForMe: () => personalDeleteForMe,
   personalFriends: () => personalFriends,
   personalInbox: () => personalInbox,
+  personalInboxSearch: () => personalInboxSearch,
+  personalMembers: () => personalMembers,
   personalMessages: () => personalMessages,
   personalMute: () => personalMute,
   personalRelationship: () => personalRelationship,
@@ -11264,6 +11895,7 @@ __export(personal_exports, {
   personalSendText: () => personalSendText,
   personalSendVoice: () => personalSendVoice,
   personalSettings: () => personalSettings,
+  personalStorageStats: () => personalStorageStats,
   personalUnblock: () => personalUnblock,
   personalUnfriend: () => personalUnfriend,
   personalVoiceAudio: () => personalVoiceAudio,
@@ -11301,11 +11933,16 @@ async function ensurePersonalTables(env) {
     attach_kind TEXT NOT NULL DEFAULT '',
     attach_name TEXT NOT NULL DEFAULT '',
     attach_mime TEXT NOT NULL DEFAULT '',
-    attach_size INTEGER, attach_key TEXT, attach_base64 TEXT,
+    attach_size INTEGER, attach_duration_ms INTEGER,
+    attach_key TEXT, attach_base64 TEXT,
     contact_name TEXT NOT NULL DEFAULT '',
     contact_phone TEXT NOT NULL DEFAULT '')`);
   await run(env, `CREATE INDEX IF NOT EXISTS idx_personal_pair_seq
     ON personal_messages (pair_low, pair_high, seq)`);
+  await run(env, `CREATE TABLE IF NOT EXISTS personal_conversations (
+    pair_low TEXT NOT NULL, pair_high TEXT NOT NULL,
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    PRIMARY KEY (pair_low, pair_high))`);
   await run(env, `CREATE TABLE IF NOT EXISTS personal_hides (
     user_id TEXT NOT NULL, message_id TEXT NOT NULL,
     PRIMARY KEY (user_id, message_id))`);
@@ -11315,7 +11952,50 @@ async function ensurePersonalTables(env) {
     hidden INTEGER NOT NULL DEFAULT 0,
     muted INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (user_id, other_id))`);
+  await ensureAttachColumns(env, "personal_messages");
+  const msgCols = await all(
+    env,
+    "PRAGMA table_info(personal_messages)"
+  );
+  for (const [name, def] of Object.entries({
+    body_key: "TEXT",
+    body_bytes: "INTEGER",
+    body_preview: "TEXT NOT NULL DEFAULT ''"
+  })) {
+    if (msgCols.length && !msgCols.some((c) => c.name === name)) {
+      try {
+        await run(
+          env,
+          `ALTER TABLE personal_messages ADD COLUMN ${name} ${def}`
+        );
+      } catch (err) {
+        if (!/duplicate column/i.test(String(err?.message || err))) {
+          throw err;
+        }
+      }
+    }
+  }
+  await run(env, `INSERT OR IGNORE INTO personal_conversations
+      (pair_low, pair_high, created_at, updated_at)
+    SELECT pair_low, pair_high, MIN(created_at), MAX(created_at)
+      FROM personal_messages GROUP BY pair_low, pair_high`);
   tablesReady = true;
+}
+async function touchConversation(env, a, b) {
+  const [low, high] = pair(a, b);
+  const now = nowIso();
+  await run(
+    env,
+    `INSERT INTO personal_conversations
+       (pair_low, pair_high, created_at, updated_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(pair_low, pair_high) DO UPDATE SET
+       updated_at = excluded.updated_at`,
+    low,
+    high,
+    now,
+    now
+  );
 }
 function pair(a, b) {
   return String(a) < String(b) ? [String(a), String(b)] : [String(b), String(a)];
@@ -11346,23 +12026,45 @@ async function blockState(env, a, b) {
     blockedMe: rows.some((r) => r.blocker_id === b)
   };
 }
-async function relationshipFor(env, meId, otherId) {
+function isOwnerPair(meId, otherId, ownerId) {
+  return Boolean(ownerId) && String(meId) !== String(otherId) && (String(meId) === String(ownerId) || String(otherId) === String(ownerId));
+}
+async function relationshipFor(env, meId, otherId, opts = {}) {
   await ensurePersonalTables(env);
-  if (String(meId) === String(otherId)) return { state: "self" };
+  const ownerId = opts.ownerId !== void 0 ? opts.ownerId : await ownerUserId(env);
+  const meIsOwner = Boolean(ownerId) && String(meId) === String(ownerId);
+  const otherIsOwner = Boolean(ownerId) && String(otherId) === String(ownerId);
+  if (String(meId) === String(otherId)) {
+    return {
+      state: "self",
+      isOwner: meIsOwner,
+      otherIsOwner,
+      ownerPair: false,
+      canMessage: false,
+      canVoice: false,
+      canAttach: false
+    };
+  }
   const [
     row,
     blocks,
     meAllowed,
     otherAllowed,
     friendMeAllowed,
-    friendOtherAllowed
+    friendOtherAllowed,
+    findState,
+    voiceOwnerState,
+    attachOwnerState
   ] = await Promise.all([
     friendRow(env, meId, otherId),
     blockState(env, meId, otherId),
     featureAllowedForUser(env, PERSONAL_FEATURE, meId),
     featureAllowedForUser(env, PERSONAL_FEATURE, otherId),
     featureAllowedForUser(env, FRIEND_FEATURE, meId),
-    featureAllowedForUser(env, FRIEND_FEATURE, otherId)
+    featureAllowedForUser(env, FRIEND_FEATURE, otherId),
+    featureStateOnly(env, FIND_MEMBER_FEATURE),
+    featureStateOnly(env, VOICE_OWNER_FEATURE),
+    featureStateOnly(env, ATTACH_OWNER_FEATURE)
   ]);
   let state = "none";
   if (blocks.blockedByMe) state = "blocked_by_me";
@@ -11371,26 +12073,39 @@ async function relationshipFor(env, meId, otherId) {
   else if (row?.status === "pending") {
     state = row.requester_id === meId ? "sent" : "received";
   }
+  const ownerPair = isOwnerPair(meId, otherId, ownerId);
+  const blocked = blocks.blockedByMe || blocks.blockedMe;
+  const friendChat = state === "friends" && meAllowed && otherAllowed;
+  const canMessage = !blocked && (friendChat || ownerPair);
   return {
     state,
+    isOwner: meIsOwner,
+    otherIsOwner,
+    ownerPair,
     // featureAllowed* keeps its old meaning: Personal messages.
     featureAllowedMe: meAllowed,
     featureAllowedOther: otherAllowed,
     friendFeatureAllowedMe: friendMeAllowed,
     friendFeatureAllowedOther: friendOtherAllowed,
-    canMessage: state === "friends" && meAllowed && otherAllowed
+    findMemberAllowed: meIsOwner || findState === "on",
+    canMessage,
+    // Voice/Attach buttons: Owner sending always; a member to
+    // the Owner only when that separate control is On; friend
+    // chat keeps its own voice/file controls (checked again
+    // on send, this is the button hint).
+    canVoice: canMessage && (meIsOwner || ownerPair && voiceOwnerState === "on" || !ownerPair && friendChat),
+    canAttach: canMessage && (meIsOwner || ownerPair && attachOwnerState === "on" || !ownerPair && friendChat),
+    voiceToOwnerAllowed: voiceOwnerState === "on",
+    attachToOwnerAllowed: attachOwnerState === "on"
   };
 }
-async function requirePersonal(request, env) {
+async function approvedPersonalUser(request, env) {
   const { user } = await requireApprovedUser(request, env);
   await ensurePersonalTables(env);
-  await assertFeatureOn(
-    env,
-    PERSONAL_FEATURE,
-    "Personal messages",
-    user.id
-  );
   return user;
+}
+async function requirePersonal(request, env) {
+  return approvedPersonalUser(request, env);
 }
 async function requireFriends(request, env) {
   const { user } = await requireApprovedUser(request, env);
@@ -11428,10 +12143,20 @@ async function requireOtherFriendAccess(env, otherId) {
     );
   }
 }
-function memberOut(r) {
+async function assertCanOpenConversation(env, user, target, ownerId) {
+  if (isOwnerPair(user.id, target.id, ownerId)) return;
+  await assertFeatureOn(
+    env,
+    PERSONAL_FEATURE,
+    "Personal messages",
+    user.id
+  );
+}
+function memberOut(r, ownerId = null) {
   return {
     userId: r.user_id,
     name: r.name,
+    isOwner: Boolean(ownerId) && String(r.user_id) === String(ownerId),
     adminTag: Boolean(r.admin_tag),
     adminTagLabel: r.admin_tag ? r.admin_role === "owner" ? "Owner" : "Admin" : "",
     presence: presenceOut(r, "public")
@@ -11454,6 +12179,40 @@ async function personalSendRequest(request, env, otherId, ctx) {
     );
   }
   await requireOtherFriendAccess(env, target.id);
+  const reqBody = await readBody(request, 4096).catch(() => ({}));
+  const source = cleanString(pick(reqBody, "source"), 30).toLowerCase();
+  if (source && !["online", "find-member"].includes(source)) {
+    throw new ApiError(
+      400,
+      "friend_request_source_invalid",
+      "Friend request source must be online or find-member."
+    );
+  }
+  const ownerId = await ownerUserId(env);
+  const meIsOwner = Boolean(ownerId) && String(user.id) === String(ownerId);
+  if (!meIsOwner && await featureStateOnly(env, FIND_MEMBER_FEATURE) !== "on") {
+    if (source === "find-member") {
+      throw new ApiError(
+        403,
+        "find_member_coming_soon",
+        "Find a member is coming soon. You can send a friend request from the profile of a member who is online. \u0645\u0645\u0628\u0631\u0627\u0646 \u062A\u0644\u0627\u0634 \u06A9\u0631\u0646\u0627 \u062C\u0644\u062F \u0622 \u0631\u06C1\u0627 \u06C1\u06D2\u06D4 \u0622\u0646 \u0644\u0627\u0626\u0646 \u0645\u0645\u0628\u0631 \u06A9\u06CC \u067E\u0631\u0648\u0641\u0627\u0626\u0644 \u0633\u06D2 \u062F\u0648\u0633\u062A \u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0628\u06BE\u06CC\u062C \u0633\u06A9\u062A\u06D2 \u06C1\u06CC\u06BA\u06D4"
+      );
+    }
+    await ensurePresenceColumns(env);
+    const fresh = await getUserById(env, target.id);
+    const visibleOnline = fresh && (fresh.presence_visibility || "everyone") === "everyone" && isOnline(
+      fresh.last_seen_at,
+      Date.now(),
+      fresh.presence_state
+    );
+    if (!visibleOnline) {
+      throw new ApiError(
+        403,
+        "friend_request_online_only",
+        "You can send a friend request only from the profile of a member who is online right now. \u062F\u0648\u0633\u062A \u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0635\u0631\u0641 \u0627\u0633 \u0645\u0645\u0628\u0631 \u06A9\u06CC \u067E\u0631\u0648\u0641\u0627\u0626\u0644 \u0633\u06D2 \u0628\u06BE\u06CC\u062C \u0633\u06A9\u062A\u06D2 \u06C1\u06CC\u06BA \u062C\u0648 \u0627\u0633 \u0648\u0642\u062A \u0622\u0646 \u0644\u0627\u0626\u0646 \u06C1\u0648\u06D4"
+      );
+    }
+  }
   await rateLimit(env, `personal-friend-req:${user.id}`, 20, 86400);
   const blocks = await blockState(env, user.id, target.id);
   if (blocks.blockedByMe) {
@@ -11630,20 +12389,23 @@ async function personalFriends(request, env) {
     user.id,
     user.id
   );
+  const ownerId = await ownerUserId(env);
   const states = await getFeatureStates(env);
   const personalOnForAll = states[PERSONAL_FEATURE] === "on";
   const meCanMessage = personalOnForAll || await featureAllowedForUser(env, PERSONAL_FEATURE, user.id);
   const friends = [], sent = [], received = [];
   for (const r of rows) {
     const item = {
-      ...memberOut(r),
+      ...memberOut(r, ownerId),
       since: r.updated_at,
       requestedAt: r.created_at,
-      canMessage: r.status === "accepted" && meCanMessage && (personalOnForAll || await featureAllowedForUser(
+      // Accepted friend + Personal messages both sides, or
+      // the Owner pair (text always open).
+      canMessage: r.status === "accepted" && (isOwnerPair(user.id, r.user_id, ownerId) || meCanMessage && (personalOnForAll || await featureAllowedForUser(
         env,
         PERSONAL_FEATURE,
         r.user_id
-      ))
+      )))
     };
     if (r.status === "accepted") friends.push(item);
     else if (r.requester_id === user.id) sent.push(item);
@@ -11661,8 +12423,76 @@ async function personalFriends(request, env) {
     }
   });
 }
+async function requireFindMember(request, env) {
+  const { user } = await requireApprovedUser(request, env);
+  await ensurePersonalTables(env);
+  const ownerId = await ownerUserId(env);
+  const meIsOwner = Boolean(ownerId) && String(user.id) === String(ownerId);
+  if (!meIsOwner && await featureStateOnly(env, FIND_MEMBER_FEATURE) !== "on") {
+    throw new ApiError(
+      403,
+      "find_member_coming_soon",
+      "Find a member is coming soon. It is not open yet. \u0645\u0645\u0628\u0631\u0627\u0646 \u062A\u0644\u0627\u0634 \u06A9\u0631\u0646\u0627 \u062C\u0644\u062F \u0622 \u0631\u06C1\u0627 \u06C1\u06D2\u060C \u0627\u0628\u06BE\u06CC \u06A9\u06BE\u0644\u0627 \u0646\u06C1\u06CC\u06BA \u06C1\u06D2\u06D4"
+    );
+  }
+  return { user, ownerId, meIsOwner };
+}
+function pageParams(url, defLimit = 50, maxLimit = 100) {
+  const rawLimit = Number(url?.searchParams?.get("limit") || 0);
+  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(maxLimit, Math.floor(rawLimit)) : defLimit;
+  const rawOffset = Number(url?.searchParams?.get("offset") || 0);
+  const offset = Number.isFinite(rawOffset) && rawOffset > 0 ? Math.floor(rawOffset) : 0;
+  return { limit, offset };
+}
+async function personalMembers(request, env, url) {
+  const { user, ownerId } = await requireFindMember(request, env);
+  await ensurePresenceColumns(env);
+  const q = cleanString(url?.searchParams?.get("q") || "", 60);
+  const { limit, offset } = pageParams(url);
+  await rateLimit(env, `personal-members:${user.id}`, 60, 60);
+  const like = q ? `%${q.replace(/[%_\\]/g, "\\$&")}%` : null;
+  const where = `u.status = 'approved' AND u.id != ?
+    ${like ? "AND u.name LIKE ? ESCAPE '\\'" : ""}`;
+  const params = like ? [user.id, like] : [user.id];
+  const totalRow = await first(
+    env,
+    `SELECT COUNT(*) AS n FROM users u WHERE ${where}`,
+    ...params
+  );
+  const total = Number(totalRow?.n || 0);
+  const rows = await all(
+    env,
+    `SELECT ${MEMBER_SELECT} FROM users u ${MEMBER_JOIN}
+      WHERE ${where}
+      ORDER BY u.name COLLATE NOCASE ASC, u.id ASC
+      LIMIT ? OFFSET ?`,
+    ...params,
+    limit,
+    offset
+  );
+  const members = [];
+  for (const r of rows) {
+    members.push({
+      ...memberOut(r, ownerId),
+      relationship: await relationshipFor(
+        env,
+        user.id,
+        r.user_id,
+        { ownerId }
+      )
+    });
+  }
+  return ok({
+    members,
+    total,
+    limit,
+    offset,
+    hasMore: offset + rows.length < total,
+    nextOffset: offset + rows.length < total ? offset + rows.length : null
+  });
+}
 async function personalSearch(request, env, url) {
-  const user = await requireFriends(request, env);
+  const { user, ownerId } = await requireFindMember(request, env);
   await ensurePresenceColumns(env);
   const q = cleanString(url?.searchParams?.get("q") || "", 60);
   if (q.length < 2) {
@@ -11685,8 +12515,13 @@ async function personalSearch(request, env, url) {
   const members = [];
   for (const r of rows) {
     members.push({
-      ...memberOut(r),
-      relationship: await relationshipFor(env, user.id, r.user_id)
+      ...memberOut(r, ownerId),
+      relationship: await relationshipFor(
+        env,
+        user.id,
+        r.user_id,
+        { ownerId }
+      )
     });
   }
   return ok({ members });
@@ -11778,15 +12613,53 @@ async function personalSettings(request, env) {
     blocked: blocked.map(memberOut)
   });
 }
+function bodyText(r) {
+  return r.body || r.body_preview || "";
+}
+async function hydrateBodies(env, rows) {
+  await Promise.all((rows || []).map(async (r) => {
+    if (r.body_key && !r.body) {
+      const text = await readTextArchive(env, r.body_key);
+      if (text !== null) r.body = text;
+      else r.bodyUnavailable = true;
+    } else if (!r.body_key && r.body && r.body.length > BODY_ARCHIVE_MIN_CHARS && bulkStorageConfigured(env)) {
+      const archived = await storeTextArchive(
+        env,
+        `personal-text/${r.id}.txt`,
+        r.body
+      );
+      if (archived) {
+        try {
+          await run(
+            env,
+            `UPDATE personal_messages
+               SET body = '', body_key = ?, body_bytes = ?,
+                   body_preview = ?
+             WHERE id = ? AND COALESCE(body_key, '') = ''`,
+            archived.key,
+            archived.bytes,
+            r.body.slice(0, BODY_PREVIEW_CHARS),
+            r.id
+          );
+          r.body_key = archived.key;
+          r.body_preview = r.body.slice(0, BODY_PREVIEW_CHARS);
+        } catch {
+        }
+      }
+    }
+  }));
+  return rows;
+}
 function messageSummary(r) {
+  const text = bodyText(r);
   if (r.attach_kind) {
-    return attachmentSummary(r) + (r.body ? `, ${r.body}` : "");
+    return attachmentSummary(r) + (text ? `, ${text}` : "");
   }
   if (r.audio_duration_ms) {
     const secs = Math.round(r.audio_duration_ms / 1e3);
-    return `Voice note, ${secs} seconds` + (r.body ? `, ${r.body}` : "");
+    return `Voice note, ${secs} seconds` + (text ? `, ${text}` : "");
   }
-  return r.body || "";
+  return text;
 }
 function messageOut(r, meId, otherName) {
   const mine = r.sender_id === meId;
@@ -11796,7 +12669,7 @@ function messageOut(r, meId, otherName) {
     senderId: r.sender_id,
     mine,
     name: mine ? "You" : otherName,
-    body: r.body || "",
+    body: bodyText(r),
     createdAt: r.created_at,
     readAt: r.read_at || "",
     replyToId: r.reply_to_id || "",
@@ -11820,26 +12693,51 @@ async function chatState(env, meId, otherId) {
     otherId
   ) || { cleared_before_seq: 0, hidden: 0, muted: 0 };
 }
+async function conversationOut(env, user, r, ownerId, extra = {}) {
+  const [low, high] = pair(user.id, r.user_id);
+  const unreadRow = await first(
+    env,
+    `SELECT COUNT(*) AS n FROM personal_messages
+      WHERE pair_low = ? AND pair_high = ?
+        AND sender_id = ? AND read_at IS NULL AND seq > ?
+        AND id NOT IN (SELECT message_id FROM personal_hides
+          WHERE user_id = ?)`,
+    low,
+    high,
+    r.user_id,
+    r.cleared_seq || 0,
+    user.id
+  );
+  const hasMessage = r.seq !== null && r.seq !== void 0;
+  return {
+    ...memberOut(r, ownerId),
+    lastMessage: hasMessage ? (r.sender_id === user.id ? "You: " : "") + messageSummary(r) : "",
+    lastMessageAt: hasMessage ? r.created_at : r.conversation_updated_at || "",
+    unread: Number(unreadRow?.n || 0),
+    muted: Boolean(r.muted),
+    relationship: await relationshipFor(
+      env,
+      user.id,
+      r.user_id,
+      { ownerId }
+    ),
+    ...extra
+  };
+}
 async function personalInbox(request, env) {
   const user = await requirePersonal(request, env);
   await ensurePresenceColumns(env);
+  const ownerId = await ownerUserId(env);
+  const personalAllowed = await featureAllowedForUser(
+    env,
+    PERSONAL_FEATURE,
+    user.id
+  );
   const rows = await all(
     env,
-    `SELECT m.*, ${MEMBER_SELECT},
-       COALESCE(s.cleared_before_seq, 0) AS cleared_seq,
-       COALESCE(s.muted, 0) AS muted
-     FROM personal_messages m
-     JOIN users u ON u.id = CASE WHEN m.pair_low = ?
-       THEN m.pair_high ELSE m.pair_low END
-     ${MEMBER_JOIN}
-     LEFT JOIN personal_chat_state s
-       ON s.user_id = ? AND s.other_id = u.id
-     WHERE (m.pair_low = ? OR m.pair_high = ?)
-       AND u.status = 'approved'
-       AND m.seq = (SELECT MAX(m2.seq) FROM personal_messages m2
-         WHERE m2.pair_low = m.pair_low
-           AND m2.pair_high = m.pair_high)
-     ORDER BY m.seq DESC LIMIT 200`,
+    `${INBOX_SELECT}
+     ORDER BY COALESCE(m.seq, 0) DESC,
+       c.updated_at DESC LIMIT 200`,
     user.id,
     user.id,
     user.id,
@@ -11848,31 +12746,14 @@ async function personalInbox(request, env) {
   const conversations = [];
   let unreadTotal = 0;
   for (const r of rows) {
-    if (r.seq <= (r.cleared_seq || 0)) continue;
-    const [low, high] = pair(user.id, r.user_id);
-    const unreadRow = await first(
-      env,
-      `SELECT COUNT(*) AS n FROM personal_messages
-        WHERE pair_low = ? AND pair_high = ?
-          AND sender_id = ? AND read_at IS NULL AND seq > ?
-          AND id NOT IN (SELECT message_id FROM personal_hides
-            WHERE user_id = ?)`,
-      low,
-      high,
-      r.user_id,
-      r.cleared_seq || 0,
-      user.id
-    );
-    const unread = Number(unreadRow?.n || 0);
-    unreadTotal += unread;
-    conversations.push({
-      ...memberOut(r),
-      lastMessage: (r.sender_id === user.id ? "You: " : "") + messageSummary(r),
-      lastMessageAt: r.created_at,
-      unread,
-      muted: Boolean(r.muted),
-      relationship: await relationshipFor(env, user.id, r.user_id)
-    });
+    if (!personalAllowed && !isOwnerPair(user.id, r.user_id, ownerId)) continue;
+    const hasMessage = r.seq !== null && r.seq !== void 0;
+    if (r.hidden && !hasMessage) continue;
+    if (hasMessage && r.seq <= (r.cleared_seq || 0)) continue;
+    if (!hasMessage && (r.cleared_seq || 0) > 0) continue;
+    const conv = await conversationOut(env, user, r, ownerId);
+    unreadTotal += conv.unread;
+    conversations.push(conv);
   }
   const pending = await first(
     env,
@@ -11886,13 +12767,116 @@ async function personalInbox(request, env) {
   return ok({
     conversations,
     unreadTotal,
-    pendingReceived: Number(pending?.n || 0)
+    pendingReceived: Number(pending?.n || 0),
+    ownerUserId: ownerId || "",
+    personalMessagesAllowed: personalAllowed,
+    findMemberAllowed: Boolean(ownerId) && String(user.id) === String(ownerId) || await featureStateOnly(env, FIND_MEMBER_FEATURE) === "on"
   });
+}
+async function personalInboxSearch(request, env, url) {
+  const user = await requirePersonal(request, env);
+  await ensurePresenceColumns(env);
+  const q = cleanString(url?.searchParams?.get("q") || "", 200).trim();
+  if (!q) {
+    throw new ApiError(
+      400,
+      "search_too_short",
+      "Write something to search your personal chats."
+    );
+  }
+  await rateLimit(env, `personal-inbox-search:${user.id}`, 30, 60);
+  const ownerId = await ownerUserId(env);
+  const personalAllowed = await featureAllowedForUser(
+    env,
+    PERSONAL_FEATURE,
+    user.id
+  );
+  const like = `%${q.replace(/[%_\\]/g, "\\$&")}%`;
+  const rows = await all(
+    env,
+    `${INBOX_SELECT}
+     ORDER BY COALESCE(m.seq, 0) DESC,
+       c.updated_at DESC LIMIT 200`,
+    user.id,
+    user.id,
+    user.id,
+    user.id
+  );
+  const visible = rows.filter((r) => (personalAllowed || isOwnerPair(user.id, r.user_id, ownerId)) && !(r.seq !== null && r.seq !== void 0 && r.seq <= (r.cleared_seq || 0)));
+  const results = [];
+  const needle = q.toLowerCase();
+  for (const r of visible) {
+    if (results.length >= 50) break;
+    let matched = null;
+    if (String(r.name || "").toLowerCase().includes(needle)) {
+      matched = { byName: true };
+    } else {
+      const [low, high] = pair(user.id, r.user_id);
+      const hit = await first(
+        env,
+        `SELECT ${MSG_COLS} FROM personal_messages
+          WHERE pair_low = ? AND pair_high = ? AND seq > ?
+            AND id NOT IN (SELECT message_id FROM personal_hides
+              WHERE user_id = ?)
+            AND (body LIKE ? ESCAPE '\\'
+              OR body_preview LIKE ? ESCAPE '\\'
+              OR attach_name LIKE ? ESCAPE '\\'
+              OR contact_name LIKE ? ESCAPE '\\')
+          ORDER BY seq DESC LIMIT 1`,
+        low,
+        high,
+        r.cleared_seq || 0,
+        user.id,
+        like,
+        like,
+        like,
+        like
+      );
+      if (hit) {
+        await hydrateBodies(env, [hit]);
+        matched = { message: messageOut(hit, user.id, r.name) };
+      } else if (bulkStorageConfigured(env)) {
+        const archived = await all(
+          env,
+          `SELECT ${MSG_COLS} FROM personal_messages
+            WHERE pair_low = ? AND pair_high = ? AND seq > ?
+              AND body_key IS NOT NULL AND body_key != ''
+              AND id NOT IN (SELECT message_id FROM personal_hides
+                WHERE user_id = ?)
+            ORDER BY seq DESC LIMIT 100`,
+          low,
+          high,
+          r.cleared_seq || 0,
+          user.id
+        );
+        await hydrateBodies(env, archived);
+        const found = archived.find((m) => String(m.body || "").toLowerCase().includes(needle));
+        if (found) {
+          matched = { message: messageOut(found, user.id, r.name) };
+        }
+      }
+    }
+    if (matched) {
+      results.push(await conversationOut(env, user, r, ownerId, {
+        matchedByName: Boolean(matched.byName),
+        matchedMessage: matched.message || null
+      }));
+    }
+  }
+  return ok({ query: q, conversations: results });
 }
 async function personalMessages(request, env, otherId, url) {
   const user = await requirePersonal(request, env);
   const target = await targetUser(env, otherId);
-  const rel = await relationshipFor(env, user.id, target.id);
+  const ownerId = await ownerUserId(env);
+  await assertCanOpenConversation(env, user, target, ownerId);
+  const rel = await relationshipFor(
+    env,
+    user.id,
+    target.id,
+    { ownerId }
+  );
+  if (rel.canMessage) await touchConversation(env, user.id, target.id);
   const [low, high] = pair(user.id, target.id);
   const state = await chatState(env, user.id, target.id);
   const before = Number(url?.searchParams?.get("before") || 0);
@@ -11910,6 +12894,7 @@ async function personalMessages(request, env, otherId, url) {
   );
   const hasMore = rows.length > PAGE2;
   const page = after > 0 ? rows.slice(0, PAGE2) : rows.slice(0, PAGE2).reverse();
+  await hydrateBodies(env, page);
   const firstUnread = page.find(
     (r) => r.sender_id === target.id && !r.read_at
   );
@@ -11941,7 +12926,7 @@ async function personalMessages(request, env, otherId, url) {
     target.id
   );
   return ok({
-    member: memberOut(memberRow),
+    member: memberOut(memberRow, ownerId),
     relationship: rel,
     muted: Boolean(state.muted),
     messages: page.map((r) => messageOut(r, user.id, target.name)),
@@ -11954,6 +12939,12 @@ async function personalMessages(request, env, otherId, url) {
 async function personalSeen(request, env, otherId) {
   const user = await requirePersonal(request, env);
   const target = await targetUser(env, otherId);
+  await assertCanOpenConversation(
+    env,
+    user,
+    target,
+    await ownerUserId(env)
+  );
   const [low, high] = pair(user.id, target.id);
   await run(
     env,
@@ -11968,29 +12959,47 @@ async function personalSeen(request, env, otherId) {
   return ok({ seen: true });
 }
 async function requireCanSend(env, user, target) {
-  await requireOtherAccess(env, target.id);
-  const rel = await relationshipFor(env, user.id, target.id);
+  const ownerId = await ownerUserId(env);
+  const rel = await relationshipFor(
+    env,
+    user.id,
+    target.id,
+    { ownerId }
+  );
   if (rel.state === "blocked_by_me") {
     throw new ApiError(
       403,
       "personal_blocked_by_me",
-      "You have blocked this member. Unblock them and become friends again before messaging."
+      "You have blocked this member. Unblock them before messaging. \u0622\u067E \u0646\u06D2 \u0627\u0633 \u0645\u0645\u0628\u0631 \u06A9\u0648 \u0628\u0644\u0627\u06A9 \u06A9\u06CC\u0627 \u06C1\u0648\u0627 \u06C1\u06D2\u06D4"
     );
   }
+  if (rel.state === "unavailable") {
+    throw new ApiError(403, "personal_unavailable", UNAVAILABLE);
+  }
+  if (rel.ownerPair) return rel;
+  await assertFeatureOn(
+    env,
+    PERSONAL_FEATURE,
+    "Personal messages",
+    user.id
+  );
+  await requireOtherAccess(env, target.id);
   if (rel.state !== "friends") {
     throw new ApiError(
       403,
       "personal_not_friends",
-      rel.state === "unavailable" ? UNAVAILABLE : "Only accepted friends can send personal messages. Send a friend request from their profile and wait for them to accept. \u0635\u0631\u0641 \u0642\u0628\u0648\u0644 \u0634\u062F\u06C1 \u062F\u0648\u0633\u062A \u0630\u0627\u062A\u06CC \u067E\u06CC\u063A\u0627\u0645 \u0628\u06BE\u06CC\u062C \u0633\u06A9\u062A\u06D2 \u06C1\u06CC\u06BA\u06D4"
+      "Only accepted friends can send personal messages. Send a friend request from their profile and wait for them to accept. \u0635\u0631\u0641 \u0642\u0628\u0648\u0644 \u0634\u062F\u06C1 \u062F\u0648\u0633\u062A \u0630\u0627\u062A\u06CC \u067E\u06CC\u063A\u0627\u0645 \u0628\u06BE\u06CC\u062C \u0633\u06A9\u062A\u06D2 \u06C1\u06CC\u06BA\u06D4"
     );
   }
+  return rel;
 }
 async function replySnapshot(env, user, target, replyToId) {
   if (!replyToId) return "";
   const [low, high] = pair(user.id, target.id);
   const row = await first(
     env,
-    `SELECT sender_id, body, audio_duration_ms, attach_kind,
+    `SELECT sender_id, body, body_key, body_preview,
+       audio_duration_ms, attach_kind,
        attach_name, attach_mime, attach_size, attach_key,
        contact_name, contact_phone
      FROM personal_messages
@@ -12000,6 +13009,7 @@ async function replySnapshot(env, user, target, replyToId) {
     high
   );
   if (!row) return "";
+  await hydrateBodies(env, [row]);
   const who = row.sender_id === user.id ? "You" : target.name;
   return `${who}: ${messageSummary(row)}`.slice(0, 300);
 }
@@ -12007,22 +13017,41 @@ async function insertMessage(env, user, target, fields) {
   const [low, high] = pair(user.id, target.id);
   const id = fields.id || crypto.randomUUID();
   const now = nowIso();
+  const fullBody = fields.body || "";
+  let storedBody = fullBody, bodyKey = null, bodyBytes = null;
+  if (fullBody.length > BODY_ARCHIVE_MIN_CHARS && bulkStorageConfigured(env)) {
+    const archived = await storeTextArchive(
+      env,
+      `personal-text/${id}.txt`,
+      fullBody
+    );
+    if (archived) {
+      storedBody = "";
+      bodyKey = archived.key;
+      bodyBytes = archived.bytes;
+    }
+  }
   const inserted = await first(
     env,
     `INSERT INTO personal_messages
-       (id, pair_low, pair_high, sender_id, body, created_at,
+       (id, pair_low, pair_high, sender_id, body, body_key,
+        body_bytes, body_preview, created_at,
         reply_to_id, reply_snapshot,
         audio_base64, audio_key, audio_mime, audio_duration_ms,
         audio_size_bytes, attach_kind, attach_name, attach_mime,
-        attach_size, attach_key, attach_base64, contact_name,
-        contact_phone)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        attach_size, attach_duration_ms, attach_key, attach_base64,
+        contact_name, contact_phone)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+             ?, ?, ?, ?, ?, ?, ?, ?)
      RETURNING seq`,
     id,
     low,
     high,
     user.id,
-    fields.body || "",
+    storedBody,
+    bodyKey,
+    bodyBytes,
+    fullBody.slice(0, BODY_PREVIEW_CHARS),
     now,
     fields.replyToId || "",
     fields.replySnapshot || "",
@@ -12035,18 +13064,22 @@ async function insertMessage(env, user, target, fields) {
     fields.attachName || "",
     fields.attachMime || "",
     fields.attachSize || null,
+    fields.attachDurationMs || null,
     fields.attachKey || null,
     fields.attachBase64 || null,
     fields.contactName || "",
     fields.contactPhone || ""
   );
+  await touchConversation(env, user.id, target.id);
   await run(
     env,
     `UPDATE personal_chat_state SET hidden = 0
-      WHERE other_id = ? AND user_id IN (?, ?)`,
-    target.id,
+      WHERE (user_id = ? AND other_id = ?)
+         OR (user_id = ? AND other_id = ?)`,
     user.id,
-    target.id
+    target.id,
+    target.id,
+    user.id
   );
   return { id, seq: inserted?.seq || 0, createdAt: now };
 }
@@ -12090,17 +13123,28 @@ async function personalSendText(request, env, otherId, ctx) {
 async function personalSendVoice(request, env, otherId, ctx) {
   const user = await requirePersonal(request, env);
   const target = await targetUser(env, otherId);
-  await requireCanSend(env, user, target);
-  await assertFeatureOn(
-    env,
-    "chat-voice-personal",
-    "Voice messages in Personal messages",
-    user.id
-  );
+  const rel = await requireCanSend(env, user, target);
+  if (rel.ownerPair && !rel.isOwner) {
+    if (await featureStateOnly(env, VOICE_OWNER_FEATURE) !== "on") {
+      throw new ApiError(
+        403,
+        "voice_to_owner_coming_soon",
+        "Voice messages to the Owner are coming soon. You can write a text message to the Owner now. Owner \u06A9\u0648 \u0648\u0627\u0626\u0633 \u067E\u06CC\u063A\u0627\u0645 \u062C\u0644\u062F \u0622 \u0631\u06C1\u0627 \u06C1\u06D2\u060C \u0627\u0628\u06BE\u06CC \u0644\u06A9\u06BE \u06A9\u0631 \u067E\u06CC\u063A\u0627\u0645 \u0628\u06BE\u06CC\u062C \u0633\u06A9\u062A\u06D2 \u06C1\u06CC\u06BA\u06D4"
+      );
+    }
+  } else if (!rel.isOwner) {
+    await assertFeatureOn(
+      env,
+      "chat-voice-personal",
+      "Voice messages in Personal messages",
+      user.id
+    );
+  }
   await rateLimit(env, `personal-voice:${user.id}`, 15, 60);
   const privileged = Boolean(await adminTaggedRole(env, user.id));
   const voice = await readVoiceUpload(request, privileged);
   if (!privileged) {
+    await ensureChatTables(env);
     await assertVoiceDailyLimit(env, user.id, voice.sizeBytes);
   }
   const id = crypto.randomUUID();
@@ -12138,14 +13182,24 @@ async function personalSendVoice(request, env, otherId, ctx) {
 async function personalSendAttach(request, env, otherId, ctx) {
   const user = await requirePersonal(request, env);
   const target = await targetUser(env, otherId);
-  await requireCanSend(env, user, target);
+  const rel = await requireCanSend(env, user, target);
   const privileged = Boolean(await adminTaggedRole(env, user.id));
-  await assertAttachmentsAllowed(
-    env,
-    user.id,
-    false,
-    ATTACH_FEATURE_KEYS.personal
-  );
+  if (rel.ownerPair && !rel.isOwner) {
+    if (await featureStateOnly(env, ATTACH_OWNER_FEATURE) !== "on") {
+      throw new ApiError(
+        403,
+        "attach_to_owner_coming_soon",
+        "Sending files to the Owner is coming soon. You can write a text message to the Owner now. Owner \u06A9\u0648 \u0641\u0627\u0626\u0644 \u0628\u06BE\u06CC\u062C\u0646\u0627 \u062C\u0644\u062F \u0622 \u0631\u06C1\u0627 \u06C1\u06D2\u060C \u0627\u0628\u06BE\u06CC \u0644\u06A9\u06BE \u06A9\u0631 \u067E\u06CC\u063A\u0627\u0645 \u0628\u06BE\u06CC\u062C \u0633\u06A9\u062A\u06D2 \u06C1\u06CC\u06BA\u06D4"
+      );
+    }
+  } else if (!rel.isOwner) {
+    await assertAttachmentsAllowed(
+      env,
+      user.id,
+      false,
+      ATTACH_FEATURE_KEYS.personal
+    );
+  }
   await rateLimit(env, `personal-attach:${user.id}`, 15, 60);
   const id = crypto.randomUUID();
   const type = (request.headers.get("content-type") || "").toLowerCase();
@@ -12208,6 +13262,7 @@ async function personalSendAttach(request, env, otherId, ctx) {
       attachName: valid.name,
       attachMime: valid.mime,
       attachSize: bytes.length,
+      attachDurationMs: attachDurationFromRequest(request),
       attachKey: stored.key,
       attachBase64: stored.base64
     };
@@ -12222,6 +13277,7 @@ async function personalSendAttach(request, env, otherId, ctx) {
     attach_name: cols.attachName || "",
     attach_mime: cols.attachMime || "",
     attach_size: cols.attachSize || null,
+    attach_duration_ms: cols.attachDurationMs || null,
     attach_key: cols.attachKey || null,
     attach_has_bytes: Boolean(cols.attachBase64),
     contact_name: cols.contactName || "",
@@ -12266,9 +13322,20 @@ async function ownConversationMessage(env, user, messageId) {
 function otherOf(row, meId) {
   return row.pair_low === meId ? row.pair_high : row.pair_low;
 }
+async function assertMessageAccess(env, user, row) {
+  const otherId = otherOf(row, user.id);
+  if (isOwnerPair(user.id, otherId, await ownerUserId(env))) return;
+  await assertFeatureOn(
+    env,
+    PERSONAL_FEATURE,
+    "Personal messages",
+    user.id
+  );
+}
 async function personalVoiceAudio(request, env, messageId) {
   const user = await requirePersonal(request, env);
   const row = await ownConversationMessage(env, user, messageId);
+  await assertMessageAccess(env, user, row);
   const base64 = await voiceAudioBase64(env, row);
   if (!base64) {
     throw new ApiError(
@@ -12286,6 +13353,7 @@ async function personalVoiceAudio(request, env, messageId) {
 async function personalAttachDownload(request, env, messageId) {
   const user = await requirePersonal(request, env);
   const row = await ownConversationMessage(env, user, messageId);
+  await assertMessageAccess(env, user, row);
   if (!row.attach_kind || row.attach_kind === "contact") {
     throw new ApiError(
       404,
@@ -12293,11 +13361,12 @@ async function personalAttachDownload(request, env, messageId) {
       "That file is no longer available."
     );
   }
-  return attachmentDownload(env, row);
+  return attachmentDownload(env, row, request);
 }
 async function personalDeleteForMe(request, env, messageId) {
   const user = await requirePersonal(request, env);
-  await ownConversationMessage(env, user, messageId);
+  const row = await ownConversationMessage(env, user, messageId);
+  await assertMessageAccess(env, user, row);
   await run(
     env,
     `INSERT OR IGNORE INTO personal_hides (user_id, message_id)
@@ -12313,6 +13382,7 @@ async function personalDeleteForMe(request, env, messageId) {
 async function personalDeleteForEveryone(request, env, messageId, ctx) {
   const user = await requirePersonal(request, env);
   const row = await ownConversationMessage(env, user, messageId);
+  await assertMessageAccess(env, user, row);
   if (row.sender_id !== user.id) {
     throw new ApiError(
       403,
@@ -12329,6 +13399,7 @@ async function personalDeleteForEveryone(request, env, messageId, ctx) {
   );
   await deleteVoiceObjects(env, [row.audio_key]);
   await deleteAttachmentObject(env, row);
+  await deleteObjectKeys(env, [row.body_key]);
   await schedulePush(ctx, notifyDeletedPersonal(env, {
     recipientId: otherId,
     messageId,
@@ -12342,6 +13413,12 @@ async function personalDeleteForEveryone(request, env, messageId, ctx) {
 async function personalClearForMe(request, env, otherId) {
   const user = await requirePersonal(request, env);
   const target = await targetUser(env, otherId);
+  await assertCanOpenConversation(
+    env,
+    user,
+    target,
+    await ownerUserId(env)
+  );
   const [low, high] = pair(user.id, target.id);
   const max = await first(
     env,
@@ -12373,6 +13450,12 @@ async function personalClearForMe(request, env, otherId) {
 async function personalMute(request, env, otherId) {
   const user = await requirePersonal(request, env);
   const target = await targetUser(env, otherId);
+  await assertCanOpenConversation(
+    env,
+    user,
+    target,
+    await ownerUserId(env)
+  );
   const body = await readBody(request, 4096);
   const muted = pick(body, "muted") ? 1 : 0;
   await run(
@@ -12393,6 +13476,7 @@ async function personalMute(request, env, otherId) {
 async function personalReport(request, env, messageId, ctx) {
   const user = await requirePersonal(request, env);
   const row = await ownConversationMessage(env, user, messageId);
+  await assertMessageAccess(env, user, row);
   if (row.sender_id === user.id) {
     throw new ApiError(
       400,
@@ -12448,6 +13532,7 @@ async function personalReport(request, env, messageId, ctx) {
   if (voice && !privileged) {
     await assertVoiceDailyLimit(env, user.id, voice.sizeBytes);
   }
+  await hydrateBodies(env, [row]);
   const snapshot = messageSummary(row);
   const reportText = "Personal message report. Reported message by " + author.name + ': "' + snapshot + '" Reason: ' + (reason || "given in the attached voice note.") + (voice && reason ? " Voice note attached." : "");
   const id = crypto.randomUUID();
@@ -12515,13 +13600,15 @@ async function deletePersonalDataForUser(env, userId) {
   await ensurePersonalTables(env);
   const rows = await all(
     env,
-    `SELECT id, audio_key, attach_key FROM personal_messages
+    `SELECT id, audio_key, attach_key, body_key
+       FROM personal_messages
       WHERE pair_low = ? OR pair_high = ?`,
     userId,
     userId
   );
   await deleteVoiceObjects(env, rows.map((r) => r.audio_key));
   for (const r of rows) await deleteAttachmentObject(env, r);
+  await deleteObjectKeys(env, rows.map((r) => r.body_key));
   await run(
     env,
     `DELETE FROM personal_messages
@@ -12560,12 +13647,181 @@ async function deletePersonalDataForUser(env, userId) {
     "DELETE FROM personal_hides WHERE user_id = ?",
     userId
   );
+  await run(
+    env,
+    `DELETE FROM personal_conversations
+      WHERE pair_low = ? OR pair_high = ?`,
+    userId,
+    userId
+  );
 }
-var PERSONAL_FEATURE, FRIEND_FEATURE, PAGE2, UNAVAILABLE, tablesReady, MEMBER_SELECT, MEMBER_JOIN, MSG_COLS;
+async function tableStats(env, sql) {
+  try {
+    const row = await first(env, sql);
+    return row || {};
+  } catch {
+    return {};
+  }
+}
+async function personalStorageStats(env) {
+  await ensurePersonalTables(env);
+  const p = await tableStats(
+    env,
+    `SELECT COUNT(*) AS messages,
+       COUNT(DISTINCT pair_low || ':' || pair_high) AS conversations,
+       COALESCE(SUM(LENGTH(body)), 0) AS text_db_chars,
+       COALESCE(SUM(LENGTH(body_preview)), 0) AS preview_chars,
+       SUM(CASE WHEN body_key IS NOT NULL AND body_key != ''
+         THEN 1 ELSE 0 END) AS text_archived,
+       COALESCE(SUM(body_bytes), 0) AS text_archived_bytes,
+       SUM(CASE WHEN audio_duration_ms IS NOT NULL
+         THEN 1 ELSE 0 END) AS voice_notes,
+       COALESCE(SUM(audio_size_bytes), 0) AS voice_bytes,
+       SUM(CASE WHEN audio_key IS NOT NULL AND audio_key != ''
+         THEN 1 ELSE 0 END) AS voice_in_bulk,
+       SUM(CASE WHEN audio_base64 IS NOT NULL AND audio_base64 != ''
+         THEN 1 ELSE 0 END) AS voice_in_db,
+       SUM(CASE WHEN attach_kind != '' AND attach_kind != 'contact'
+         THEN 1 ELSE 0 END) AS files,
+       COALESCE(SUM(attach_size), 0) AS file_bytes,
+       SUM(CASE WHEN attach_key IS NOT NULL AND attach_key != ''
+         THEN 1 ELSE 0 END) AS files_in_bulk,
+       SUM(CASE WHEN attach_base64 IS NOT NULL AND attach_base64 != ''
+         THEN 1 ELSE 0 END) AS files_in_db
+     FROM personal_messages`
+  );
+  const conv = await tableStats(
+    env,
+    "SELECT COUNT(*) AS n FROM personal_conversations"
+  );
+  const friends = await tableStats(
+    env,
+    `SELECT COUNT(*) AS n FROM personal_friends
+      WHERE status = 'accepted'`
+  );
+  const thread = await tableStats(
+    env,
+    `SELECT COUNT(*) AS messages,
+       COALESCE(SUM(LENGTH(body)), 0) AS text_db_chars,
+       COALESCE(SUM(audio_size_bytes), 0) AS voice_bytes,
+       COALESCE(SUM(attach_size), 0) AS file_bytes
+     FROM admin_thread_messages`
+  );
+  const pub = await tableStats(
+    env,
+    `SELECT COUNT(*) AS messages,
+       COALESCE(SUM(LENGTH(body)), 0) AS text_db_chars,
+       COALESCE(SUM(audio_size_bytes), 0) AS voice_bytes,
+       COALESCE(SUM(attach_size), 0) AS file_bytes
+     FROM chat_messages`
+  );
+  const num = (v) => Number(v || 0);
+  const bulkBytes = num(p.text_archived_bytes) + num(p.voice_bytes) + num(p.file_bytes);
+  return {
+    bulkStorageConfigured: bulkStorageConfigured(env),
+    // Owner-stated plan sizes (approximate): small database
+    // about 500 MB, bulk object storage 10 GB. Counts below
+    // are measured; percentages are against those sizes.
+    databaseLimitBytesApprox: 500 * 1024 * 1024,
+    bulkLimitBytesApprox: 10 * 1024 * 1024 * 1024,
+    personal: {
+      messages: num(p.messages),
+      conversationsWithMessages: num(p.conversations),
+      conversationsKept: num(conv.n),
+      acceptedFriendships: num(friends.n),
+      textInDatabaseChars: num(p.text_db_chars),
+      textPreviewChars: num(p.preview_chars),
+      textArchivedMessages: num(p.text_archived),
+      textArchivedBytes: num(p.text_archived_bytes),
+      voiceNotes: num(p.voice_notes),
+      voiceBytes: num(p.voice_bytes),
+      voiceInBulkStorage: num(p.voice_in_bulk),
+      voiceInDatabase: num(p.voice_in_db),
+      files: num(p.files),
+      fileBytes: num(p.file_bytes),
+      filesInBulkStorage: num(p.files_in_bulk),
+      filesInDatabase: num(p.files_in_db),
+      bulkBytesApprox: bulkBytes
+    },
+    adminTeamThread: {
+      messages: num(thread.messages),
+      textInDatabaseChars: num(thread.text_db_chars),
+      voiceBytes: num(thread.voice_bytes),
+      fileBytes: num(thread.file_bytes)
+    },
+    publicChat: {
+      messages: num(pub.messages),
+      textInDatabaseChars: num(pub.text_db_chars),
+      voiceBytes: num(pub.voice_bytes),
+      fileBytes: num(pub.file_bytes)
+    }
+  };
+}
+async function adminPersonalStorage(request, env) {
+  await requirePermission(request, env, "personalClearAll");
+  return ok({ storage: await personalStorageStats(env) });
+}
+async function adminClearAllPersonal(request, env, ctx) {
+  const admin = await requirePermission(
+    request,
+    env,
+    "personalClearAll"
+  );
+  await ensurePersonalTables(env);
+  const body = await readBody(request, 4096).catch(() => ({}));
+  if (pick(body, "confirm") !== true) {
+    throw new ApiError(
+      400,
+      "clear_all_confirm_required",
+      "Confirmation is required before clearing all personal messages. Voice notes and files that members have not downloaded yet will be gone and cannot be recovered."
+    );
+  }
+  const before = await personalStorageStats(env);
+  const rows = await all(
+    env,
+    `SELECT audio_key, attach_key, body_key
+       FROM personal_messages
+      WHERE (audio_key IS NOT NULL AND audio_key != '')
+         OR (attach_key IS NOT NULL AND attach_key != '')
+         OR (body_key IS NOT NULL AND body_key != '')`
+  );
+  await deleteObjectKeys(env, [
+    ...rows.map((r) => r.audio_key),
+    ...rows.map((r) => r.attach_key),
+    ...rows.map((r) => r.body_key)
+  ]);
+  await run(env, "DELETE FROM personal_messages");
+  await run(env, "DELETE FROM personal_hides");
+  await logSecurityEvent(
+    env,
+    "personal_messages_cleared_all",
+    `${before.personal.messages} personal messages cleared by ${admin.email}`,
+    "",
+    null
+  );
+  await alertOwnerOfAdminAction(
+    env,
+    admin,
+    `cleared all personal messages (${before.personal.messages} messages deleted, friends and empty inboxes kept)`
+  );
+  await schedulePush(ctx, notifyDeletedAllPersonal(env));
+  return ok({
+    cleared: true,
+    deletedMessages: before.personal.messages,
+    conversationsKept: before.personal.conversationsKept,
+    acceptedFriendshipsKept: before.personal.acceptedFriendships,
+    reportsKept: true,
+    storageBefore: before,
+    storageAfter: await personalStorageStats(env),
+    message: "All personal messages and files cleared for everyone. Friends and empty inbox names remain. Submitted reports were not deleted."
+  });
+}
+var PERSONAL_FEATURE, FRIEND_FEATURE, FIND_MEMBER_FEATURE, VOICE_OWNER_FEATURE, ATTACH_OWNER_FEATURE, BODY_ARCHIVE_MIN_CHARS, BODY_PREVIEW_CHARS, PAGE2, UNAVAILABLE, tablesReady, MEMBER_SELECT, MEMBER_JOIN, MSG_COLS, INBOX_SELECT;
 var init_personal = __esm({
   "src/personal.js"() {
     init_util();
     init_db();
+    init_admin();
     init_auth();
     init_presence();
     init_push();
@@ -12573,6 +13829,11 @@ var init_personal = __esm({
     init_chat();
     PERSONAL_FEATURE = "personal-messages";
     FRIEND_FEATURE = "friend-requests";
+    FIND_MEMBER_FEATURE = "personal-find-member";
+    VOICE_OWNER_FEATURE = "personal-voice-owner";
+    ATTACH_OWNER_FEATURE = "personal-attach-owner";
+    BODY_ARCHIVE_MIN_CHARS = 200;
+    BODY_PREVIEW_CHARS = 120;
     PAGE2 = 50;
     UNAVAILABLE = "This member is not receiving personal messages from you. \u06CC\u06C1 \u0645\u0645\u0628\u0631 \u0622\u067E \u0633\u06D2 \u0630\u0627\u062A\u06CC \u067E\u06CC\u063A\u0627\u0645\u0627\u062A \u0648\u0635\u0648\u0644 \u0646\u06C1\u06CC\u06BA \u06A9\u0631 \u0631\u06C1\u0627\u06D4";
     tablesReady = false;
@@ -12585,13 +13846,42 @@ var init_personal = __esm({
   AND a.status = 'active' AND a.show_admin_tag = 1
   AND a.identity_confirmed_at IS NOT NULL
   AND u.email_verified_at IS NOT NULL`;
-    MSG_COLS = `seq, id, sender_id, body, created_at, read_at,
+    MSG_COLS = `seq, id, sender_id, body, body_key, body_preview,
+  created_at, read_at,
   reply_to_id, reply_snapshot, audio_key, audio_mime,
   audio_duration_ms, audio_size_bytes,
   (audio_base64 IS NOT NULL AND audio_base64 != '') AS audio_has_bytes,
-  attach_kind, attach_name, attach_mime, attach_size, attach_key,
+  attach_kind, attach_name, attach_mime, attach_size,
+  attach_duration_ms, attach_key,
   (attach_base64 IS NOT NULL AND attach_base64 != '') AS attach_has_bytes,
   contact_name, contact_phone`;
+    INBOX_SELECT = `
+  SELECT c.pair_low, c.pair_high,
+    c.updated_at AS conversation_updated_at,
+    m.seq, m.id, m.sender_id, m.body, m.body_preview,
+    m.created_at, m.audio_duration_ms, m.attach_kind,
+    m.attach_name, m.attach_mime, m.attach_size,
+    m.attach_duration_ms, m.attach_key,
+    m.contact_name, m.contact_phone,
+    (m.attach_base64 IS NOT NULL AND m.attach_base64 != '')
+      AS attach_has_bytes,
+    ${MEMBER_SELECT},
+    COALESCE(s.cleared_before_seq, 0) AS cleared_seq,
+    COALESCE(s.hidden, 0) AS hidden,
+    COALESCE(s.muted, 0) AS muted
+  FROM personal_conversations c
+  JOIN users u ON u.id = CASE WHEN c.pair_low = ?
+    THEN c.pair_high ELSE c.pair_low END
+  ${MEMBER_JOIN}
+  LEFT JOIN personal_messages m
+    ON m.pair_low = c.pair_low AND m.pair_high = c.pair_high
+   AND m.seq = (SELECT MAX(m2.seq) FROM personal_messages m2
+     WHERE m2.pair_low = c.pair_low
+       AND m2.pair_high = c.pair_high)
+  LEFT JOIN personal_chat_state s
+    ON s.user_id = ? AND s.other_id = u.id
+  WHERE (c.pair_low = ? OR c.pair_high = ?)
+    AND u.status = 'approved'`;
   }
 });
 
@@ -13830,13 +15120,13 @@ async function fetchVerifiedName(type, link) {
     let html = "";
     if (res.body && typeof res.body.getReader === "function") {
       const reader = res.body.getReader();
-      const decoder2 = new TextDecoder();
+      const decoder3 = new TextDecoder();
       let bytes = 0;
       while (bytes < FETCH_MAX_BYTES) {
         const { done, value } = await reader.read();
         if (done) break;
         bytes += value.byteLength;
-        html += decoder2.decode(value, { stream: true });
+        html += decoder3.decode(value, { stream: true });
         if (html.includes("</head>")) break;
       }
       try {
@@ -14557,9 +15847,18 @@ __export(voiceroom_exports, {
   adminVoiceRoomReports: () => adminVoiceRoomReports,
   adminVoiceRoomSettings: () => adminVoiceRoomSettings,
   adminVoiceRoomUsage: () => adminVoiceRoomUsage,
+  cleanRtcSdp: () => cleanRtcSdp,
   ensureVoiceRoomTables: () => ensureVoiceRoomTables,
   musicMembersAllowed: () => musicMembersAllowed,
   pendingEventRequestCount: () => pendingEventRequestCount,
+  rtcAssertSfuConfigured: () => rtcAssertSfuConfigured,
+  rtcMissingSecretNames: () => rtcMissingSecretNames,
+  rtcProvider: () => rtcProvider,
+  rtcProviderTracksOut: () => rtcProviderTracksOut,
+  rtcSfuConfigured: () => rtcSfuConfigured,
+  rtcStatusOut: () => rtcStatusOut,
+  rtcTurnConfigured: () => rtcTurnConfigured,
+  sharedRtcUsageMonth: () => sharedRtcUsageMonth,
   unreadVoiceRoomReportCount: () => unreadVoiceRoomReportCount,
   voiceRoomChatAttachDownload: () => voiceRoomChatAttachDownload,
   voiceRoomChatAttachSend: () => voiceRoomChatAttachSend,
@@ -15301,6 +16600,56 @@ function rtcStatus(env, room) {
     turnConfigured: turn,
     setupNeeded: !configured,
     message: !configured ? SETUP_NEEDED_MESSAGE : !turn ? "Voice is ready. Some networks may not connect yet." : ""
+  };
+}
+function rtcSfuConfigured(env) {
+  return sfuConfigured(env);
+}
+function rtcTurnConfigured(env) {
+  return turnConfigured(env);
+}
+function rtcMissingSecretNames(env) {
+  return missingSecretNames(env);
+}
+function rtcAssertSfuConfigured(env) {
+  assertSfuConfigured(env);
+}
+function rtcProvider() {
+  return PROVIDERS.cloudflare;
+}
+function rtcStatusOut(env) {
+  return rtcStatus(env, { provider: "cloudflare" });
+}
+async function sharedRtcUsageMonth(env) {
+  await ensureVoiceRoomTables(env);
+  const monthPrefix = pakistanDate().slice(0, 7);
+  const voice = await first(
+    env,
+    `SELECT COALESCE(SUM(egress_bytes_estimate), 0) AS bytes
+       FROM voice_room_usage_daily WHERE date_pk LIKE ?`,
+    `${monthPrefix}-%`
+  );
+  let guestBytes = 0;
+  try {
+    const guest = await first(
+      env,
+      `SELECT COALESCE(SUM(egress_bytes_estimate), 0) AS bytes
+         FROM live_studio_usage_daily WHERE date_pk LIKE ?`,
+      `${monthPrefix}-%`
+    );
+    guestBytes = Number(guest?.bytes) || 0;
+  } catch {
+    guestBytes = 0;
+  }
+  const voiceBytes = Number(voice?.bytes) || 0;
+  const monthBytes = voiceBytes + guestBytes;
+  return {
+    monthPk: monthPrefix,
+    voiceRoomBytesEstimate: Math.round(voiceBytes),
+    liveStudioGuestBytesEstimate: Math.round(guestBytes),
+    monthBytesEstimate: Math.round(monthBytes),
+    monthGb: Math.round(monthBytes / 1e9 * 1e3) / 1e3,
+    freeLimitGb: FREE_EGRESS_LIMIT_GB
   };
 }
 async function buildState(env, room, actor) {
@@ -16140,6 +17489,7 @@ async function voiceRoomChatAttachSend(request, env) {
       attach_name: "",
       attach_mime: "",
       attach_size: null,
+      attach_duration_ms: null,
       attach_key: null,
       attach_base64: null,
       contact_name: contact.name,
@@ -16190,6 +17540,7 @@ async function voiceRoomChatAttachSend(request, env) {
       attach_name: valid.name,
       attach_mime: valid.mime,
       attach_size: bytes.length,
+      attach_duration_ms: attachDurationFromRequest(request),
       attach_key: stored.key,
       attach_base64: stored.base64,
       contact_name: "",
@@ -16200,9 +17551,9 @@ async function voiceRoomChatAttachSend(request, env) {
     env,
     `INSERT INTO voice_room_messages
        (id, room_id, user_id, name, body, created_at, attach_kind,
-        attach_name, attach_mime, attach_size, attach_key,
-        attach_base64, contact_name, contact_phone)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        attach_name, attach_mime, attach_size, attach_duration_ms,
+        attach_key, attach_base64, contact_name, contact_phone)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     id,
     VOICE_ROOM_ID,
     actor.id,
@@ -16213,6 +17564,7 @@ async function voiceRoomChatAttachSend(request, env) {
     cols.attach_name,
     cols.attach_mime,
     cols.attach_size,
+    cols.attach_duration_ms ?? null,
     cols.attach_key,
     cols.attach_base64,
     cols.contact_name,
@@ -16234,6 +17586,7 @@ async function voiceRoomChatAttachDownload(request, env, messageId) {
   const row = await first(
     env,
     `SELECT attach_kind, attach_name, attach_mime, attach_size,
+       attach_duration_ms,
        attach_key, attach_base64, contact_name, contact_phone
      FROM voice_room_messages
      WHERE id = ? AND room_id = ? AND deleted_at IS NULL
@@ -16248,7 +17601,7 @@ async function voiceRoomChatAttachDownload(request, env, messageId) {
       "This file was not found."
     );
   }
-  return attachmentDownload(env, row);
+  return attachmentDownload(env, row, request);
 }
 async function voiceRoomChatAudio(request, env, messageId) {
   const { actor } = await roomContext(request, env);
@@ -16256,6 +17609,7 @@ async function voiceRoomChatAudio(request, env, messageId) {
   const row = await first(
     env,
     `SELECT attach_kind, attach_name, attach_mime, attach_size,
+       attach_duration_ms,
        attach_key, attach_base64, contact_name, contact_phone
      FROM voice_room_messages
      WHERE id = ? AND room_id = ? AND deleted_at IS NULL
@@ -16278,10 +17632,10 @@ async function voiceRoomChatAudio(request, env, messageId) {
       "This audio was not found."
     );
   }
-  return new Response(bytes, { headers: {
+  return byteRangeResponse(request, bytes, {
     "content-type": row.attach_mime || "audio/mpeg",
     "cache-control": "private, max-age=86400"
-  } });
+  });
 }
 async function voiceRoomChatDelete(request, env, messageId) {
   const { actor } = await roomContext(request, env);
@@ -16495,6 +17849,12 @@ async function requireOwnSfuSession(env, actor, body) {
     );
   }
   return { sessionId, presence };
+}
+function cleanRtcSdp(body, expectedType) {
+  return cleanSdp(body, expectedType);
+}
+function rtcProviderTracksOut(data) {
+  return providerTracksOut(data);
 }
 function providerTracksOut(data) {
   const tracks = Array.isArray(data?.tracks) ? data.tracks : [];
@@ -18146,7 +19506,8 @@ var init_voiceroom = __esm({
       }
     };
     ROOM_CHAT_SELECT = `SELECT seq, id, user_id, name, body, created_at,
-    attach_kind, attach_name, attach_mime, attach_size, attach_key,
+    attach_kind, attach_name, attach_mime, attach_size,
+    attach_duration_ms, attach_key,
     contact_name, contact_phone, poll_id,
     (attach_base64 IS NOT NULL AND attach_base64 != '')
       AS attach_has_bytes
@@ -22641,8 +24002,8 @@ function extOf(name) {
   const dot = String(name || "").lastIndexOf(".");
   return dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
 }
-function b64ToBytes3(b642) {
-  const bin = atob(b642);
+function b64ToBytes3(b643) {
+  const bin = atob(b643);
   const out2 = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out2[i] = bin.charCodeAt(i);
   return out2;
@@ -23918,7 +25279,8 @@ function sanitizePermissions(input, actor, current) {
       "chatDeleteAll",
       "pollDelete",
       "chatBroadcast",
-      "personalReports"
+      "personalReports",
+      "personalClearAll"
     ]) {
       out2[k] = current ? Boolean(effectivePermissions(current)[k]) : false;
     }
@@ -24695,10 +26057,13 @@ async function adminLinkIdentity(request, env, id) {
     target.id
   );
   let approvedNow = false;
-  if (member.status === "pending") {
+  if (member.status === "waiting" || member.status === "pending") {
     await run(
       env,
-      "UPDATE users SET status = 'approved', updated_at = ? WHERE id = ?",
+      `UPDATE users SET status = 'approved',
+         approved_at = COALESCE(approved_at, ?), updated_at = ?
+       WHERE id = ?`,
+      now,
       now,
       member.id
     );
@@ -24927,8 +26292,24 @@ async function adminStats(request, env) {
   ]);
   const byStatus = Object.fromEntries(counts.map((r) => [r.status, r.n]));
   const total = Object.values(byStatus).reduce((a, b) => a + b, 0);
-  const waiting = byStatus.waiting || 0;
-  const registeredToday = registeredTodayRow?.n || 0;
+  const canApproveUsers = hasPermission(me2, "approveUsers");
+  const waitingAll = (byStatus.waiting || 0) + (byStatus.pending || 0);
+  const waiting = canApproveUsers ? waitingAll : 0;
+  const visibleTotal = canApproveUsers ? total : total - waitingAll;
+  let registeredToday = registeredTodayRow?.n || 0;
+  if (!canApproveUsers) {
+    const waitingToday = await first(
+      env,
+      `SELECT COUNT(*) AS n FROM users
+        WHERE status IN ('waiting', 'pending')
+          AND date(created_at, '+5 hours') = ?`,
+      today
+    ).catch(() => null);
+    registeredToday = Math.max(
+      0,
+      registeredToday - (waitingToday?.n || 0)
+    );
+  }
   const safe = (fn) => fn().catch(() => 0);
   const [
     profileCounts,
@@ -24974,8 +26355,13 @@ async function adminStats(request, env) {
   const pendingNameChanges = profileCounts.withNameChange;
   return ok({
     membersOnline,
-    totalUsers: total,
-    registeredUsers: total,
+    // So BCW Admin can show/hide the Waiting section and say
+    // whether new accounts approve themselves; the server
+    // enforces both regardless of what the client shows.
+    canApproveUsers,
+    manualAccountApproval: await manualAccountApprovalOn(env),
+    totalUsers: visibleTotal,
+    registeredUsers: visibleTotal,
     waitingUsers: waiting,
     pendingUsers: waiting,
     approvedUsers: byStatus.approved || 0,
@@ -24984,7 +26370,7 @@ async function adminStats(request, env) {
     registeredToday,
     today: registeredToday,
     categories: {
-      registered: total,
+      registered: visibleTotal,
       waiting,
       pending: waiting,
       approved: byStatus.approved || 0,
@@ -25098,6 +26484,13 @@ async function adminUserDetail(request, env, userId) {
   await ensurePresenceColumns(env);
   const user = await getUserById(env, userId);
   if (!user) throw new ApiError(404, "user_not_found", "User not found.");
+  if ((user.status === "waiting" || user.status === "pending") && !hasPermission(admin, "approveUsers")) {
+    throw new ApiError(
+      403,
+      "permission_denied",
+      "You do not have permission for waiting accounts. Ask the owner to turn on Approve users in Admin team, Rights."
+    );
+  }
   const [full] = await enrichUsers(env, [user], admin);
   let blockHistory = [];
   try {
@@ -25131,7 +26524,8 @@ function memberCategoryValue(user, group, admin = null, nowMs = Date.now()) {
       return c.code ? { value: c.code, label: c.name } : unknown("Country not known yet");
     }
     case "status": {
-      const v = cleanCatText(user.status).toLowerCase() || "waiting";
+      const raw = cleanCatText(user.status).toLowerCase();
+      const v = raw === "pending" ? "waiting" : raw || "waiting";
       const labels = {
         approved: "Approved",
         waiting: "Waiting for approval",
@@ -25249,16 +26643,19 @@ async function requireMemberSurvey(request, env) {
   }
   return admin;
 }
-async function memberCategoryRows(env) {
+async function memberCategoryRows(env, admin = null) {
   await ensureUsersGenderColumn(env);
   await ensureUsersApprovalBlockedColumn(env);
   await ensureUsersProfileColumns(env);
   await ensurePresenceColumns(env);
-  return all(env, "SELECT * FROM users ORDER BY created_at DESC");
+  const hideWaiting = admin && !hasPermission(admin, "approveUsers");
+  return all(env, `SELECT * FROM users
+    ${hideWaiting ? "WHERE status NOT IN ('waiting', 'pending')" : ""}
+    ORDER BY created_at DESC`);
 }
 async function adminMemberCategories(request, env) {
   const admin = await requireMemberSurvey(request, env);
-  const users = await memberCategoryRows(env);
+  const users = await memberCategoryRows(env, admin);
   return ok({
     totalMembers: users.length,
     registeredMembers: users.length,
@@ -25283,6 +26680,14 @@ async function adminUsers(request, env, url) {
       "Category must be registered, waiting, approved, blocked, unverified or today."
     );
   }
+  const canApproveUsers = hasPermission(admin, "approveUsers");
+  if ((category === "waiting" || category === "pending") && !canApproveUsers) {
+    throw new ApiError(
+      403,
+      "permission_denied",
+      "You do not have permission for waiting accounts. Ask the owner to turn on Approve users in Admin team, Rights."
+    );
+  }
   const search = normalizeSearch(url.searchParams.get("search") || "");
   const page = Math.max(1, Number.parseInt(url.searchParams.get("page") || "1", 10) || 1);
   const pageSize = 20;
@@ -25304,7 +26709,7 @@ async function adminUsers(request, env, url) {
     }
     const value = url.searchParams.get("value") || "";
     const nowMs = Date.now();
-    let matched = (await memberCategoryRows(env)).filter((u) => memberCategoryValue(u, group, admin, nowMs).value === value);
+    let matched = (await memberCategoryRows(env, admin)).filter((u) => memberCategoryValue(u, group, admin, nowMs).value === value);
     if (search) {
       matched = matched.filter((u) => exactSubstringMatch(
         userSearchFields(u, {
@@ -25333,9 +26738,14 @@ async function adminUsers(request, env, url) {
   }
   const where = [];
   const params = [];
+  if (!canApproveUsers) {
+    where.push("status NOT IN ('waiting', 'pending')");
+  }
   if (category === "today") {
     where.push("date(created_at, '+5 hours') = ?");
     params.push(pakistanDate());
+  } else if (CATEGORIES[category] === "waiting") {
+    where.push("status IN ('waiting', 'pending')");
   } else if (CATEGORIES[category]) {
     where.push("status = ?");
     params.push(CATEGORIES[category]);
@@ -25436,11 +26846,18 @@ async function setUserStatus(request, env, userId, action, ctx) {
   }
   const now = nowIso();
   if (action === "approve") {
+    if (user.status !== "waiting" && user.status !== "pending") {
+      throw new ApiError(
+        409,
+        "not_waiting",
+        user.status === "blocked" ? "This account is blocked. Unblock it first; it will return to waiting, then it can be approved." : user.status === "unverified" ? "This account's Gmail is not verified yet, so it cannot be approved. The member must enter the Gmail code, or an admin with the Mark email verified right must mark it verified first." : "This account is already approved."
+      );
+    }
     await run(
       env,
       `UPDATE users SET status = 'approved', approved_at = ?,
-         email_verified_at = COALESCE(email_verified_at, ?), updated_at = ? WHERE id = ?`,
-      now,
+                  updated_at = ? WHERE id = ?
+           AND status IN ('waiting', 'pending')`,
       now,
       now,
       userId
@@ -25481,13 +26898,11 @@ async function setUserStatus(request, env, userId, action, ctx) {
     clientIp(request),
     userId
   );
-  if (action !== "approve") {
-    await alertOwnerOfAdminAction(
-      env,
-      actor,
-      `${action === "block" ? "blocked" : "unblocked"} member ${user.name || user.email}`
-    );
-  }
+  await alertOwnerOfAdminAction(
+    env,
+    actor,
+    `${action === "approve" ? "approved" : action === "block" ? "blocked" : "unblocked"} member ${user.name || user.email}`
+  );
   if (action === "approve") {
     await schedulePush(ctx, notifyUserApproval(env, {
       userId,
@@ -25516,7 +26931,7 @@ function adminBlock(request, env, userId, ctx) {
 function adminUnblock(request, env, userId, ctx) {
   return setUserStatus(request, env, userId, "unblock", ctx);
 }
-async function adminMarkEmailVerified(request, env, userId) {
+async function adminMarkEmailVerified(request, env, userId, ctx) {
   const actor = await requirePermission(request, env, "markEmailVerified");
   const user = await getUserById(env, userId);
   if (!user) throw new ApiError(404, "user_not_found", "User not found.");
@@ -25528,12 +26943,18 @@ async function adminMarkEmailVerified(request, env, userId) {
     );
   }
   const now = nowIso();
-  const nextStatus = user.status === "approved" ? "approved" : "waiting";
+  const manual = await manualAccountApprovalOn(env);
+  const nextStatus = user.status === "unverified" ? manual ? "waiting" : "approved" : user.status;
   await run(
     env,
     `UPDATE users SET status = ?,
-       email_verified_at = COALESCE(email_verified_at, ?), updated_at = ?
+       email_verified_at = COALESCE(email_verified_at, ?),
+       approved_at = CASE WHEN ? = 'approved'
+         THEN COALESCE(approved_at, ?) ELSE approved_at END,
+       updated_at = ?
      WHERE id = ?`,
+    nextStatus,
+    now,
     nextStatus,
     now,
     now,
@@ -25554,10 +26975,23 @@ async function adminMarkEmailVerified(request, env, userId) {
     clientIp(request),
     userId
   );
+  if (nextStatus === "waiting" && user.status === "unverified") {
+    try {
+      const push = await Promise.resolve().then(() => (init_push(), push_exports));
+      await push.schedulePush(ctx, push.notifyAdminApproval(env, {
+        permissionKey: "approveUsers",
+        title: "New member waiting for approval",
+        message: `${fresh.name} is waiting for approval.`,
+        target: "waiting-users"
+      }));
+    } catch {
+    }
+  }
   return ok({
     user: maskUserContact(publicUser(fresh), actor),
     status: fresh.status,
-    message: nextStatus === "approved" ? "Email marked verified. This user is already approved." : "Email marked verified. This user is now waiting for approval."
+    manualAccountApproval: manual,
+    message: nextStatus === "approved" ? user.status === "approved" ? "Email marked verified. This user is already approved." : "Email marked verified. Manual account approval is off, so this user is approved now." : "Email marked verified. This user is now waiting for approval."
   });
 }
 async function adminSetApprovalBlock(request, env, userId) {
@@ -25612,6 +27046,11 @@ async function adminVisits(request, env, url) {
   const search = normalizeSearch(url.searchParams.get("search") || "");
   const conditions = [];
   const params = [];
+  if (!perms.approveUsers) {
+    conditions.push(
+      "(u.id IS NULL OR u.status NOT IN ('waiting', 'pending'))"
+    );
+  }
   if (date) {
     conditions.push("v.visit_date_pk = ?");
     params.push(date);
@@ -25829,6 +27268,20 @@ async function adminSetSettings(request, env, ctx) {
     "featureTesterAccess"
   ].some((k) => body[k] !== void 0) && !hasPermission(actor, "manageFeatureControl")) {
     deny("feature control");
+  }
+  const featureInputEarly = body.featureStates !== void 0 ? body.featureStates : body.feature_states;
+  if (featureInputEarly && typeof featureInputEarly === "object" && !Array.isArray(featureInputEarly) && featureInputEarly[MANUAL_ACCOUNT_APPROVAL_KEY] !== void 0 && actor.role !== "owner") {
+    const wanted = String(
+      featureInputEarly[MANUAL_ACCOUNT_APPROVAL_KEY]
+    ).trim().toLowerCase();
+    const current = (await getFeatureStates(env))[MANUAL_ACCOUNT_APPROVAL_KEY];
+    if (wanted !== current) {
+      throw new ApiError(
+        403,
+        "owner_only",
+        "Only the owner can change Manual account approval."
+      );
+    }
   }
   let extraChanged = {};
   if (body.extraControls !== void 0) {
@@ -26263,6 +27716,12 @@ async function adminSetUpdateStage(request, env, ctx) {
   info.stage = stage;
   if (stage === "all") info.mandatory = true;
   await setSetting(env, `apk_info_${app}`, JSON.stringify(info));
+  if (stage === "all" && app === "public") {
+    const snapshot = publicDownloadSnapshot(info);
+    if (snapshot) {
+      await setSetting(env, PUBLIC_DOWNLOAD_KEY, JSON.stringify(snapshot));
+    }
+  }
   await logSecurityEvent(env, "update_stage_" + stage, app, clientIp(request));
   let push = null;
   if (stage === "testers" && app === "public") {
@@ -26407,6 +27866,7 @@ var init_admin = __esm({
     init_presence();
     init_push();
     init_changelog();
+    init_publicdownload();
     init_extracontrols();
     PERMISSION_KEYS = [
       "viewUsers",
@@ -26497,7 +27957,14 @@ var init_admin = __esm({
       // and handle reports about personal 1-to-1 messages in the
       // Reports hub. Default OFF for every admin; otherwise Owner
       // only. Only the Owner may give or take it.
-      "personalReports"
+      "personalReports",
+      // Clear all personal messages (owner order 2026-12-25):
+      // holder may see personal storage counts and clear every
+      // personal message/file from the server for everyone
+      // (friends and empty inbox names stay; submitted reports
+      // stay). Default OFF for every admin, Owner always, and
+      // only the Owner may give or take it.
+      "personalClearAll"
     ];
     DEFAULT_PERMISSIONS = Object.freeze(
       // Owner order 2026-12-21: a new team admin starts with NO
@@ -26525,6 +27992,7 @@ var init_admin = __esm({
       "admin_tag_hidden",
       "admin_identity_unlinked",
       "user_approve",
+      "user_auto_approved",
       "user_block",
       "user_unblock",
       "email_marked_verified",
@@ -26606,6 +28074,7 @@ var init_admin = __esm({
       admin_tag_hidden: "Admin tag hidden",
       admin_identity_unlinked: "Admin identity link removed",
       user_approve: "Member approved",
+      user_auto_approved: "Member approved automatically after Gmail verification",
       user_block: "Member blocked",
       user_unblock: "Member unblocked",
       email_marked_verified: "Email marked verified",
@@ -27559,14 +29028,23 @@ async function verify(request, env, ctx) {
     return ok({
       user: publicUser(user),
       status: user.status,
+      manualAccountApproval: await manualAccountApprovalOn(env),
       message: "Your email is already verified. \u0622\u067E \u06A9\u06D2 \u0627\u06CC \u0645\u06CC\u0644 \u06A9\u06CC \u062A\u0635\u062F\u06CC\u0642 \u067E\u06C1\u0644\u06D2 \u0633\u06D2 \u06C1\u0648 \u0686\u06A9\u06CC \u06C1\u06D2\u06D4"
     });
   }
   await verifyCode(env, "email_verifications", user, pick(body, "code"));
   const now = nowIso();
+  const manual = await manualAccountApprovalOn(env);
+  const nextStatus = user.status === "unverified" ? manual ? "waiting" : "approved" : user.status;
   await run(
     env,
-    "UPDATE users SET status = 'waiting', email_verified_at = ?, updated_at = ? WHERE id = ?",
+    `UPDATE users SET status = ?, email_verified_at = ?,
+       approved_at = CASE WHEN ? = 'approved'
+         THEN COALESCE(approved_at, ?) ELSE approved_at END,
+       updated_at = ? WHERE id = ?`,
+    nextStatus,
+    now,
+    nextStatus,
     now,
     now,
     user.id
@@ -27578,22 +29056,35 @@ async function verify(request, env, ctx) {
     buildSearchText(userSearchFields(fresh)),
     user.id
   );
-  try {
-    const push = await Promise.resolve().then(() => (init_push(), push_exports));
-    await push.schedulePush(ctx, push.notifyAdminApproval(env, {
-      permissionKey: "approveUsers",
-      title: "New member waiting for approval",
-      message: `${fresh.name} is waiting for approval.`,
-      target: "waiting-users"
-    }));
-  } catch {
+  if (nextStatus === "approved" && user.status === "unverified") {
+    await logSecurityEvent(
+      env,
+      "user_auto_approved",
+      `${fresh.email} approved automatically after Gmail verification (manual account approval off)`,
+      clientIp(request),
+      user.id
+    ).catch(() => {
+    });
+  }
+  if (nextStatus === "waiting" && user.status === "unverified") {
+    try {
+      const push = await Promise.resolve().then(() => (init_push(), push_exports));
+      await push.schedulePush(ctx, push.notifyAdminApproval(env, {
+        permissionKey: "approveUsers",
+        title: "New member waiting for approval",
+        message: `${fresh.name} is waiting for approval.`,
+        target: "waiting-users"
+      }));
+    } catch {
+    }
   }
   const sessionToken = token || await createSession(env, user.id, "user", request);
   return ok({
     token: sessionToken,
     user: publicUser(fresh),
     status: fresh.status,
-    message: "Email verified. Your account is waiting for admin approval. \u0627\u06CC \u0645\u06CC\u0644 \u06A9\u06CC \u062A\u0635\u062F\u06CC\u0642 \u06C1\u0648 \u06AF\u0626\u06CC\u06D4 \u0627\u06A9\u0627\u0624\u0646\u0679 \u0627\u06CC\u0688\u0645\u0646 \u06A9\u06CC \u0645\u0646\u0638\u0648\u0631\u06CC \u06A9\u0627 \u0627\u0646\u062A\u0638\u0627\u0631 \u06A9\u0631 \u0631\u06C1\u0627 \u06C1\u06D2\u06D4"
+    manualAccountApproval: manual,
+    message: fresh.status === "approved" ? "Email verified. Your account is approved. \u0627\u06CC \u0645\u06CC\u0644 \u06A9\u06CC \u062A\u0635\u062F\u06CC\u0642 \u06C1\u0648 \u06AF\u0626\u06CC\u06D4 \u0622\u067E \u06A9\u0627 \u0627\u06A9\u0627\u0624\u0646\u0679 \u0645\u0646\u0638\u0648\u0631 \u06C1\u0648 \u06AF\u06CC\u0627 \u06C1\u06D2\u06D4" : "Email verified. Your account is waiting for admin approval. \u0627\u06CC \u0645\u06CC\u0644 \u06A9\u06CC \u062A\u0635\u062F\u06CC\u0642 \u06C1\u0648 \u06AF\u0626\u06CC\u06D4 \u0627\u06A9\u0627\u0624\u0646\u0679 \u0627\u06CC\u0688\u0645\u0646 \u06A9\u06CC \u0645\u0646\u0638\u0648\u0631\u06CC \u06A9\u0627 \u0627\u0646\u062A\u0638\u0627\u0631 \u06A9\u0631 \u0631\u06C1\u0627 \u06C1\u06D2\u06D4"
   });
 }
 async function resend(request, env) {
@@ -28251,6 +29742,2845 @@ init_profile();
 init_personal();
 init_community();
 init_voiceroom();
+
+// src/livestudio.js
+init_util();
+init_db();
+init_auth();
+init_admin();
+init_push();
+init_voiceroom();
+var LIVE_STUDIO_GUESTS_FEATURE_KEY = "live-studio-guests";
+var GUEST_HARD_MAX = 4;
+var GUEST_CAMERA_MAX = 2;
+var GUEST_WAITING_MAX = 8;
+var GUEST_VIDEO_HEIGHTS = [144, 180, 240, 360, 480, 720];
+var GUEST_VIDEO_HEIGHT_DEFAULT = 360;
+var GUEST_AUDIO_KBPS = 32;
+var SESSION_TTL_HOURS = 12;
+var HOST_STALE_SECONDS = 15 * 60;
+var GUEST_STALE_SECONDS = 120;
+var USAGE_GUARD_DEFAULT_GB = 800;
+var USAGE_GUARD_MAX_GB = 950;
+var USAGE_WARNING_PERCENT = 80;
+var USAGE_GUARD_SETTING = "live_studio_usage_guard_gb";
+var MAX_USAGE_DELTA_SECONDS = 20;
+var NOT_OPEN_MESSAGE = "Live Studio guests are not open yet. Live Studio guests \u0627\u0628\u06BE\u06CC \u06A9\u06BE\u0644\u06D2 \u0646\u06C1\u06CC\u06BA \u06C1\u06CC\u06BA\u06D4";
+var SESSION_ENDED_MESSAGE = "This guest session has ended. Ask the host for a new BCW invitation. \u06CC\u06C1 guest session \u062E\u062A\u0645 \u06C1\u0648 \u06AF\u06CC\u0627 \u06C1\u06D2\u06D4 \u0645\u06CC\u0632\u0628\u0627\u0646 \u0633\u06D2 \u0646\u0626\u06CC BCW \u062F\u0639\u0648\u062A \u0644\u06CC\u06BA\u06D4";
+function boolVal2(value) {
+  return value === true || value === 1 || ["1", "true", "yes", "on"].includes(
+    String(value ?? "").trim().toLowerCase()
+  );
+}
+function intIn3(value, min, max, fallback) {
+  const n = Math.round(Number(value));
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+function secondsSince2(iso, nowMs = Date.now()) {
+  const t = Date.parse(iso || "");
+  if (!Number.isFinite(t)) return Infinity;
+  return Math.max(0, (nowMs - t) / 1e3);
+}
+function videoHeightCap(value) {
+  const wanted = intIn3(value, 144, 720, GUEST_VIDEO_HEIGHT_DEFAULT);
+  let cap = GUEST_VIDEO_HEIGHTS[0];
+  for (const h of GUEST_VIDEO_HEIGHTS) {
+    if (h <= wanted) cap = h;
+  }
+  return cap;
+}
+function guestVideoKbps(height) {
+  if (height >= 720) return 1200;
+  if (height >= 480) return 700;
+  return 400;
+}
+var tablesReady4 = false;
+async function ensureLiveStudioTables(env) {
+  if (tablesReady4) return;
+  await run(env, `CREATE TABLE IF NOT EXISTS live_studio_sessions (
+    id TEXT PRIMARY KEY,
+    host_user_id TEXT,
+    host_admin_id TEXT,
+    host_name TEXT NOT NULL DEFAULT '',
+    join_code_hash TEXT NOT NULL,
+    link_token_hash TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open',
+    max_guests INTEGER NOT NULL DEFAULT 3,
+    guest_video_allowed INTEGER NOT NULL DEFAULT 0,
+    guest_video_height INTEGER NOT NULL DEFAULT 360,
+    host_rtc_session_id TEXT,
+    host_published_mic INTEGER NOT NULL DEFAULT 0,
+    host_mic_mid TEXT,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    last_usage_at TEXT,
+    ended_at TEXT,
+    end_reason TEXT NOT NULL DEFAULT ''
+  )`);
+  await run(env, `CREATE INDEX IF NOT EXISTS
+    idx_live_studio_join_code
+    ON live_studio_sessions (join_code_hash, status)`);
+  await run(env, `CREATE INDEX IF NOT EXISTS
+    idx_live_studio_host
+    ON live_studio_sessions (host_user_id, status)`);
+  await run(env, `CREATE TABLE IF NOT EXISTS live_studio_guests (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL DEFAULT 'waiting',
+    camera_on INTEGER NOT NULL DEFAULT 0,
+    mic_on INTEGER NOT NULL DEFAULT 1,
+    muted_by_host INTEGER NOT NULL DEFAULT 0,
+    rtc_session_id TEXT,
+    published_mic INTEGER NOT NULL DEFAULT 0,
+    published_cam INTEGER NOT NULL DEFAULT 0,
+    mic_mid TEXT,
+    cam_mid TEXT,
+    guest_token_hash TEXT NOT NULL,
+    invite_id TEXT,
+    joined_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    admitted_at TEXT,
+    removed_at TEXT,
+    left_at TEXT,
+    UNIQUE (session_id, user_id)
+  )`);
+  await run(env, `CREATE INDEX IF NOT EXISTS
+    idx_live_studio_guests_session
+    ON live_studio_guests (session_id, state)`);
+  await run(env, `CREATE INDEX IF NOT EXISTS
+    idx_live_studio_guests_token
+    ON live_studio_guests (guest_token_hash)`);
+  await run(env, `CREATE TABLE IF NOT EXISTS live_studio_invites (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    member_user_id TEXT NOT NULL,
+    member_name TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'invited',
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    responded_at TEXT,
+    guest_id TEXT,
+    UNIQUE (session_id, member_user_id)
+  )`);
+  await run(env, `CREATE INDEX IF NOT EXISTS
+    idx_live_studio_invites_member
+    ON live_studio_invites (member_user_id, status)`);
+  await run(env, `CREATE TABLE IF NOT EXISTS
+    live_studio_usage_daily (
+    date_pk TEXT PRIMARY KEY,
+    egress_bytes_estimate REAL NOT NULL DEFAULT 0,
+    guest_seconds REAL NOT NULL DEFAULT 0,
+    sessions_started INTEGER NOT NULL DEFAULT 0,
+    peak_guests INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+  )`);
+  tablesReady4 = true;
+}
+async function requireActor(request, env) {
+  const session = await getSession(env, bearerToken(request));
+  if (session && session.role === "admin") {
+    const admin = await requireAdmin(request, env);
+    let name = admin.role === "owner" ? "Owner" : "Admin team";
+    if (admin.linked_user_id) {
+      const linked = await getUserById(env, admin.linked_user_id).catch(() => null);
+      if (linked?.name) name = linked.name;
+    }
+    return {
+      kind: "admin",
+      id: `admin:${admin.id}`,
+      adminId: admin.id,
+      userId: admin.linked_user_id || null,
+      name,
+      role: admin.role,
+      taggedRole: admin.role,
+      admin
+    };
+  }
+  const { user } = await requireApprovedUser(request, env);
+  const taggedRole = await adminTaggedRole(env, user.id).catch(() => null);
+  return {
+    kind: "user",
+    id: user.id,
+    adminId: null,
+    userId: user.id,
+    name: user.name || "Member",
+    role: taggedRole,
+    taggedRole,
+    user
+  };
+}
+async function assertGuestsAllowed(env, actor) {
+  if (actor.kind === "admin") return;
+  if (await featureAllowedForUser(
+    env,
+    LIVE_STUDIO_GUESTS_FEATURE_KEY,
+    actor.userId
+  )) return;
+  const states = await getFeatureStates(env).catch(() => ({}));
+  throw new ApiError(403, "feature_coming_soon", NOT_OPEN_MESSAGE, {
+    featureKey: LIVE_STUDIO_GUESTS_FEATURE_KEY,
+    featureState: states[LIVE_STUDIO_GUESTS_FEATURE_KEY] || "hidden"
+  });
+}
+function isOwnerActor(actor) {
+  return actor.role === "owner" || actor.taggedRole === "owner";
+}
+function cleanUsageGuardGb(value) {
+  if (value === null || value === void 0 || value === "") {
+    return null;
+  }
+  const n = Number(value);
+  if (!Number.isFinite(n)) return null;
+  return Math.min(USAGE_GUARD_MAX_GB, Math.max(0, n));
+}
+async function storedUsageGuardGb(env) {
+  const raw = await getSetting(env, USAGE_GUARD_SETTING, null);
+  const clean = cleanUsageGuardGb(raw);
+  return clean === null ? USAGE_GUARD_DEFAULT_GB : clean;
+}
+async function maybeUpdateUsageGuard(env, actor, value) {
+  const clean = cleanUsageGuardGb(value);
+  if (clean !== null && isOwnerActor(actor)) {
+    await setSetting(env, USAGE_GUARD_SETTING, String(clean));
+    return clean;
+  }
+  return storedUsageGuardGb(env);
+}
+async function usageOut2(env, guardGb = null) {
+  const guard = guardGb === null ? await storedUsageGuardGb(env) : guardGb;
+  const shared = await sharedRtcUsageMonth(env);
+  const monthGb = shared.monthGb;
+  const blocked = monthGb >= guard;
+  const warning = !blocked && guard > 0 && monthGb >= guard * (USAGE_WARNING_PERCENT / 100);
+  return {
+    monthGb,
+    guardGb: guard,
+    blocked,
+    warning,
+    warningPercent: USAGE_WARNING_PERCENT,
+    percentOfGuard: guard > 0 ? Math.round(monthGb / guard * 1e3) / 10 : 100,
+    freeLimitGb: FREE_EGRESS_LIMIT_GB,
+    percentOfFreeLimit: Math.round(monthGb / FREE_EGRESS_LIMIT_GB * 1e3) / 10,
+    voiceRoomMonthGb: Math.round(shared.voiceRoomBytesEstimate / 1e9 * 1e3) / 1e3,
+    liveStudioGuestsMonthGb: Math.round(
+      shared.liveStudioGuestBytesEstimate / 1e9 * 1e3
+    ) / 1e3,
+    monthPk: shared.monthPk,
+    estimateNote: "Estimate only, shared by the Live Voice Room and Live Studio guests. Cloudflare billing is authoritative and is not read by the BCW server.",
+    ...warning ? {
+      warningMessage: "Shared live usage is near the Owner guard. New guest sessions will pause at the guard; a running stream is never stopped by it."
+    } : {},
+    ...blocked ? {
+      blockedMessage: "Guest sessions are paused: this month's shared usage guard is reached. Your own stream still works without guests."
+    } : {}
+  };
+}
+async function addGuestUsage(env, delta = {}) {
+  await ensureLiveStudioTables(env);
+  await run(
+    env,
+    `INSERT INTO live_studio_usage_daily
+       (date_pk, egress_bytes_estimate, guest_seconds,
+        sessions_started, peak_guests, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(date_pk) DO UPDATE SET
+       egress_bytes_estimate = egress_bytes_estimate
+         + excluded.egress_bytes_estimate,
+       guest_seconds = guest_seconds + excluded.guest_seconds,
+       sessions_started = sessions_started
+         + excluded.sessions_started,
+       peak_guests = MAX(peak_guests, excluded.peak_guests),
+       updated_at = excluded.updated_at`,
+    pakistanDate(),
+    delta.egressBytes || 0,
+    delta.guestSeconds || 0,
+    delta.sessionsStarted || 0,
+    delta.peakGuests || 0,
+    nowIso()
+  );
+}
+async function accrueUsage(env, sessionRow) {
+  const nowMs = Date.now();
+  const last = sessionRow.last_usage_at || sessionRow.created_at;
+  const delta = Math.min(
+    secondsSince2(last, nowMs),
+    MAX_USAGE_DELTA_SECONDS
+  );
+  await run(
+    env,
+    `UPDATE live_studio_sessions SET last_usage_at = ?
+      WHERE id = ?`,
+    nowIso(),
+    sessionRow.id
+  );
+  sessionRow.last_usage_at = nowIso();
+  if (!(delta > 0)) return;
+  const admitted = await all(
+    env,
+    `SELECT * FROM live_studio_guests
+      WHERE session_id = ? AND state = 'admitted'`,
+    sessionRow.id
+  );
+  if (!admitted.length) return;
+  const camKbps = guestVideoKbps(sessionRow.guest_video_height);
+  const guestKbps = admitted.map((g) => (g.published_mic ? GUEST_AUDIO_KBPS : 0) + (g.published_cam && g.camera_on ? camKbps : 0));
+  const hostKbps = sessionRow.host_published_mic ? GUEST_AUDIO_KBPS : 0;
+  const totalGuestKbps = guestKbps.reduce((a, b) => a + b, 0);
+  let egressKbps = totalGuestKbps;
+  for (const own of guestKbps) {
+    egressKbps += hostKbps + (totalGuestKbps - own);
+  }
+  await addGuestUsage(env, {
+    egressBytes: delta * egressKbps * 1e3 / 8,
+    guestSeconds: delta * admitted.length,
+    peakGuests: admitted.length
+  });
+}
+function sessionIsLive(row, nowMs = Date.now()) {
+  return Boolean(row) && row.status === "open" && Date.parse(row.expires_at) > nowMs && secondsSince2(row.last_seen_at, nowMs) <= HOST_STALE_SECONDS;
+}
+async function closeRtcTracks(env, rtcSessionId, mids) {
+  const list = [...new Set((mids || []).filter(Boolean))];
+  if (!rtcSessionId || !list.length || !rtcSfuConfigured(env)) {
+    return;
+  }
+  try {
+    await rtcProvider().closeTracks(
+      env,
+      rtcSessionId,
+      list.map((mid) => ({ mid }))
+    );
+  } catch {
+  }
+}
+async function endSessionRow(env, row, reason) {
+  if (!row || row.status !== "open") return row;
+  await accrueUsage(env, row).catch(() => {
+  });
+  const now = nowIso();
+  await run(
+    env,
+    `UPDATE live_studio_sessions
+        SET status = 'ended', ended_at = ?, end_reason = ?,
+            host_published_mic = 0
+      WHERE id = ?`,
+    now,
+    reason,
+    row.id
+  );
+  const guests = await all(
+    env,
+    `SELECT * FROM live_studio_guests WHERE session_id = ?
+       AND state IN ('waiting', 'admitted')`,
+    row.id
+  );
+  await run(
+    env,
+    `UPDATE live_studio_guests
+        SET state = 'removed', removed_at = ?,
+            published_mic = 0, published_cam = 0
+      WHERE session_id = ? AND state IN ('waiting', 'admitted')`,
+    now,
+    row.id
+  );
+  await run(
+    env,
+    `UPDATE live_studio_invites SET status = 'expired'
+      WHERE session_id = ? AND status = 'invited'`,
+    row.id
+  );
+  await Promise.all([
+    closeRtcTracks(
+      env,
+      row.host_rtc_session_id,
+      [row.host_mic_mid]
+    ),
+    ...guests.map((g) => closeRtcTracks(
+      env,
+      g.rtc_session_id,
+      [g.mic_mid, g.cam_mid]
+    ))
+  ]);
+  row.status = "ended";
+  row.ended_at = now;
+  row.end_reason = reason;
+  return row;
+}
+async function sweepSession(env, row) {
+  if (!row || row.status !== "open") return row;
+  if (sessionIsLive(row)) return row;
+  const reason = Date.parse(row.expires_at) <= Date.now() ? "expired" : "host_gone";
+  return endSessionRow(env, row, reason);
+}
+async function sweepStaleGuests(env, sessionId) {
+  const cutoff = new Date(
+    Date.now() - GUEST_STALE_SECONDS * 1e3
+  ).toISOString();
+  const stale = await all(
+    env,
+    `SELECT * FROM live_studio_guests
+      WHERE session_id = ? AND state IN ('waiting', 'admitted')
+        AND last_seen_at < ?`,
+    sessionId,
+    cutoff
+  );
+  for (const g of stale) {
+    await run(
+      env,
+      `UPDATE live_studio_guests
+          SET state = 'left', left_at = ?,
+              published_mic = 0, published_cam = 0
+        WHERE id = ?`,
+      nowIso(),
+      g.id
+    );
+    await closeRtcTracks(
+      env,
+      g.rtc_session_id,
+      [g.mic_mid, g.cam_mid]
+    );
+  }
+  return stale.length;
+}
+function isHostOf(actor, row) {
+  return Boolean(row) && (row.host_user_id && actor.userId && String(row.host_user_id) === String(actor.userId) || row.host_admin_id && actor.adminId && String(row.host_admin_id) === String(actor.adminId));
+}
+async function sessionById(env, sessionId) {
+  await ensureLiveStudioTables(env);
+  const id = cleanString(sessionId, 80);
+  if (!id) return null;
+  return first(
+    env,
+    "SELECT * FROM live_studio_sessions WHERE id = ?",
+    id
+  );
+}
+async function requireHostSession(env, actor, body, { allowEnded = false } = {}) {
+  const row = await sessionById(
+    env,
+    pick(body, "sessionId", "session_id")
+  );
+  if (!row || !isHostOf(actor, row)) {
+    throw new ApiError(
+      404,
+      "guest_session_not_found",
+      "This guest session was not found. \u06CC\u06C1 guest session \u0646\u06C1\u06CC\u06BA \u0645\u0644\u0627\u06D4"
+    );
+  }
+  await sweepSession(env, row);
+  if (row.status !== "open" && !allowEnded) {
+    throw new ApiError(
+      410,
+      "guest_session_ended",
+      SESSION_ENDED_MESSAGE
+    );
+  }
+  return row;
+}
+async function touchHost(env, row) {
+  const now = nowIso();
+  await run(
+    env,
+    "UPDATE live_studio_sessions SET last_seen_at = ? WHERE id = ?",
+    now,
+    row.id
+  );
+  row.last_seen_at = now;
+}
+function guestTracksOut(g, sessionRow) {
+  const tracks = [];
+  if (g.published_mic) {
+    tracks.push({
+      kind: "guest-mic",
+      trackName: `guest-mic-${g.id}`
+    });
+  }
+  if (g.published_cam && g.camera_on && sessionRow.guest_video_allowed) {
+    tracks.push({
+      kind: "guest-cam",
+      trackName: `guest-cam-${g.id}`
+    });
+  }
+  return tracks;
+}
+function guestOut(g, sessionRow) {
+  return {
+    guestId: g.id,
+    userId: g.user_id,
+    name: g.name || "Guest",
+    state: g.state,
+    micOn: Boolean(g.mic_on),
+    cameraOn: Boolean(g.camera_on),
+    mutedByHost: Boolean(g.muted_by_host),
+    publisherUserId: g.user_id,
+    rtcSessionId: g.rtc_session_id || "",
+    tracks: guestTracksOut(g, sessionRow),
+    invited: Boolean(g.invite_id),
+    joinedAt: g.joined_at,
+    lastSeenAt: g.last_seen_at
+  };
+}
+function inviteOut(inv) {
+  return {
+    inviteId: inv.id,
+    memberUserId: inv.member_user_id,
+    memberName: inv.member_name || "Member",
+    status: inv.status,
+    createdAt: inv.created_at,
+    expiresAt: inv.expires_at,
+    guestId: inv.guest_id || ""
+  };
+}
+async function hostStatePayload(env, row) {
+  await sweepStaleGuests(env, row.id);
+  const guests = await all(
+    env,
+    `SELECT * FROM live_studio_guests
+      WHERE session_id = ? AND state IN ('waiting', 'admitted')
+      ORDER BY joined_at ASC`,
+    row.id
+  );
+  const invites = await all(
+    env,
+    `SELECT * FROM live_studio_invites WHERE session_id = ?
+      ORDER BY created_at ASC`,
+    row.id
+  );
+  return {
+    sessionId: row.id,
+    status: row.status,
+    hostName: row.host_name || "Host",
+    maxGuests: row.max_guests,
+    hardMaxGuests: GUEST_HARD_MAX,
+    maxCameraGuests: GUEST_CAMERA_MAX,
+    guestVideoAllowed: Boolean(row.guest_video_allowed),
+    guestVideoHeight: row.guest_video_height,
+    audioKbps: GUEST_AUDIO_KBPS,
+    expiresAt: row.expires_at,
+    guests: guests.map((g) => guestOut(g, row)),
+    invites: invites.map(inviteOut),
+    usage: await usageOut2(env),
+    rtc: {
+      ...rtcStatusOut(env),
+      missingSecrets: rtcMissingSecretNames(env)
+    }
+  };
+}
+function setupNeededError(env) {
+  return new ApiError(
+    503,
+    "voice_setup_needed",
+    SETUP_NEEDED_MESSAGE,
+    {
+      setupNeeded: true,
+      provider: "cloudflare",
+      sfuConfigured: rtcSfuConfigured(env),
+      turnConfigured: rtcTurnConfigured(env),
+      // Names only, never values.
+      missingSecrets: rtcMissingSecretNames(env)
+    }
+  );
+}
+async function liveStudioHostStart(request, env) {
+  const actor = await requireActor(request, env);
+  await assertGuestsAllowed(env, actor);
+  await ensureLiveStudioTables(env);
+  await rateLimit(env, `live-guests-start:${actor.id}`, 10, 3600);
+  const body = await readBody(request, 8192);
+  const guardGb = await maybeUpdateUsageGuard(
+    env,
+    actor,
+    pick(body, "usageGuardGb", "usage_guard_gb")
+  );
+  const usage = await usageOut2(env, guardGb);
+  if (usage.blocked) {
+    return ok({
+      blocked: true,
+      sessionId: "",
+      rtcSessionId: "",
+      iceServers: [],
+      usage,
+      message: usage.blockedMessage
+    });
+  }
+  if (!rtcSfuConfigured(env)) throw setupNeededError(env);
+  const existing = await all(
+    env,
+    `SELECT * FROM live_studio_sessions
+      WHERE status = 'open'
+        AND ((host_user_id IS NOT NULL AND host_user_id = ?)
+          OR (host_admin_id IS NOT NULL AND host_admin_id = ?))`,
+    actor.userId || "",
+    actor.adminId || ""
+  );
+  for (const old of existing) {
+    await sweepSession(env, old);
+    if (old.status !== "open") continue;
+    if (secondsSince2(old.last_seen_at) < 90) {
+      throw new ApiError(
+        409,
+        "guest_session_already_open",
+        "A guest session is already open. Close it first, then open a new one. \u0627\u06CC\u06A9 guest session \u067E\u06C1\u0644\u06D2 \u0633\u06D2 \u06A9\u06BE\u0644\u0627 \u06C1\u06D2\u06D4 \u067E\u06C1\u0644\u06D2 \u0627\u0633\u06D2 \u0628\u0646\u062F \u06A9\u0631\u06CC\u06BA\u06D4",
+        { sessionId: old.id }
+      );
+    }
+    await endSessionRow(env, old, "replaced");
+  }
+  const maxGuests = intIn3(
+    pick(body, "maxGuests", "max_guests"),
+    1,
+    GUEST_HARD_MAX,
+    3
+  );
+  const videoAllowed = boolVal2(pick(
+    body,
+    "guestVideoAllowed",
+    "guest_video_allowed",
+    "videoAllowed"
+  ));
+  const videoHeight = videoHeightCap(pick(
+    body,
+    "guestVideoHeight",
+    "guest_video_height",
+    "videoHeight"
+  ));
+  const provider = rtcProvider();
+  const { sessionId: rtcSessionId } = await provider.createSession(env);
+  const ice = await provider.iceServers(env, actor);
+  const id = crypto.randomUUID();
+  const now = nowIso();
+  const expiresAt = new Date(
+    Date.now() + SESSION_TTL_HOURS * 36e5
+  ).toISOString();
+  const joinCodeHash = await sha256Hex(
+    `live-studio-unused:${randomToken(32)}`
+  );
+  const linkTokenHash = await sha256Hex(
+    `live-studio-unused-link:${randomToken(32)}`
+  );
+  await run(
+    env,
+    `INSERT INTO live_studio_sessions
+       (id, host_user_id, host_admin_id, host_name,
+        join_code_hash, link_token_hash, status, max_guests,
+        guest_video_allowed, guest_video_height,
+        host_rtc_session_id, created_at, expires_at,
+        last_seen_at, last_usage_at)
+     VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?)`,
+    id,
+    actor.userId,
+    actor.adminId,
+    actor.name,
+    joinCodeHash,
+    linkTokenHash,
+    maxGuests,
+    videoAllowed ? 1 : 0,
+    videoHeight,
+    rtcSessionId,
+    now,
+    expiresAt,
+    now,
+    now
+  );
+  await addGuestUsage(env, { sessionsStarted: 1 });
+  return ok({
+    blocked: false,
+    sessionId: id,
+    rtcSessionId,
+    expiresAt,
+    hostName: actor.name,
+    maxGuests,
+    hardMaxGuests: GUEST_HARD_MAX,
+    maxCameraGuests: GUEST_CAMERA_MAX,
+    guestVideoAllowed: videoAllowed,
+    guestVideoHeight: videoHeight,
+    audioKbps: GUEST_AUDIO_KBPS,
+    iceServers: ice.iceServers,
+    turnConfigured: ice.turnConfigured,
+    ...ice.turnConfigured ? {} : {
+      setupWarning: "Some networks may not connect yet. Guest voice still works on most connections."
+    },
+    usage,
+    rtc: {
+      ...rtcStatusOut(env),
+      missingSecrets: rtcMissingSecretNames(env)
+    }
+  }, 201);
+}
+async function liveStudioHostState(request, env) {
+  const actor = await requireActor(request, env);
+  const body = await readBody(request, 8192);
+  const row = await requireHostSession(env, actor, body);
+  await accrueUsage(env, row);
+  await touchHost(env, row);
+  return ok(await hostStatePayload(env, row));
+}
+async function requireGuestRow(env, sessionId, guestId) {
+  const id = cleanString(guestId, 80);
+  const guest = id ? await first(
+    env,
+    `SELECT * FROM live_studio_guests
+      WHERE id = ? AND session_id = ?`,
+    id,
+    sessionId
+  ) : null;
+  if (!guest) {
+    throw new ApiError(
+      404,
+      "guest_not_found",
+      "This guest was not found in the session. \u06CC\u06C1 guest session \u0645\u06CC\u06BA \u0646\u06C1\u06CC\u06BA \u0645\u0644\u0627\u06D4"
+    );
+  }
+  return guest;
+}
+async function liveStudioHostAdmit(request, env) {
+  const actor = await requireActor(request, env);
+  await assertGuestsAllowed(env, actor);
+  const body = await readBody(request, 8192);
+  const row = await requireHostSession(env, actor, body);
+  await touchHost(env, row);
+  const guest = await requireGuestRow(
+    env,
+    row.id,
+    pick(body, "guestId", "guest_id")
+  );
+  if (guest.state === "admitted") {
+    return ok({
+      admitted: true,
+      guest: guestOut(guest, row),
+      ...await hostStatePayload(env, row)
+    });
+  }
+  if (guest.state !== "waiting") {
+    throw new ApiError(
+      409,
+      "guest_not_waiting",
+      "This guest is no longer waiting. They must join again with a BCW invitation. \u06CC\u06C1 guest \u0627\u0628 \u0627\u0646\u062A\u0638\u0627\u0631 \u0645\u06CC\u06BA \u0646\u06C1\u06CC\u06BA \u06C1\u06D2\u06D4"
+    );
+  }
+  const counts = await first(
+    env,
+    `SELECT
+       SUM(CASE WHEN state = 'admitted' THEN 1 ELSE 0 END)
+         AS admitted,
+       SUM(CASE WHEN state = 'admitted' AND camera_on = 1
+         THEN 1 ELSE 0 END) AS cameras
+     FROM live_studio_guests WHERE session_id = ?`,
+    row.id
+  );
+  const admitted = Number(counts?.admitted) || 0;
+  const cameras = Number(counts?.cameras) || 0;
+  if (admitted >= Math.min(row.max_guests, GUEST_HARD_MAX)) {
+    throw new ApiError(
+      409,
+      "guest_limit_reached",
+      `Guest limit reached: ${row.max_guests} admitted. Remove someone first. guest \u062D\u062F \u067E\u0648\u0631\u06CC \u06C1\u0648 \u06AF\u0626\u06CC \u06C1\u06D2\u06D4 \u067E\u06C1\u0644\u06D2 \u06A9\u0633\u06CC \u06A9\u0648 \u06C1\u0679\u0627\u0626\u06CC\u06BA\u06D4`,
+      { maxGuests: row.max_guests, admitted }
+    );
+  }
+  if (guest.camera_on && cameras >= GUEST_CAMERA_MAX) {
+    throw new ApiError(
+      409,
+      "guest_camera_limit_reached",
+      `Camera guest limit reached: ${GUEST_CAMERA_MAX} cameras at once keeps the phone and usage safe. This guest can join audio-only. camera guest \u062D\u062F \u067E\u0648\u0631\u06CC \u06C1\u0648 \u06AF\u0626\u06CC \u06C1\u06D2\u06D4`,
+      { maxCameraGuests: GUEST_CAMERA_MAX, cameras }
+    );
+  }
+  await run(
+    env,
+    `UPDATE live_studio_guests
+        SET state = 'admitted', admitted_at = ?
+      WHERE id = ? AND state = 'waiting'`,
+    nowIso(),
+    guest.id
+  );
+  guest.state = "admitted";
+  guest.admitted_at = nowIso();
+  return ok({
+    admitted: true,
+    guest: guestOut(guest, row),
+    ...await hostStatePayload(env, row)
+  });
+}
+async function liveStudioHostMute(request, env) {
+  const actor = await requireActor(request, env);
+  const body = await readBody(request, 8192);
+  const row = await requireHostSession(env, actor, body);
+  await touchHost(env, row);
+  const guest = await requireGuestRow(
+    env,
+    row.id,
+    pick(body, "guestId", "guest_id")
+  );
+  const muted = boolVal2(pick(body, "muted", "mute"));
+  await run(
+    env,
+    "UPDATE live_studio_guests SET muted_by_host = ? WHERE id = ?",
+    muted ? 1 : 0,
+    guest.id
+  );
+  guest.muted_by_host = muted ? 1 : 0;
+  return ok({
+    muted,
+    guest: guestOut(guest, row),
+    ...await hostStatePayload(env, row)
+  });
+}
+async function liveStudioHostRemove(request, env) {
+  const actor = await requireActor(request, env);
+  const body = await readBody(request, 8192);
+  const row = await requireHostSession(env, actor, body);
+  await touchHost(env, row);
+  const guest = await requireGuestRow(
+    env,
+    row.id,
+    pick(body, "guestId", "guest_id")
+  );
+  if (guest.state !== "removed") {
+    await run(
+      env,
+      `UPDATE live_studio_guests
+          SET state = 'removed', removed_at = ?,
+              published_mic = 0, published_cam = 0
+        WHERE id = ?`,
+      nowIso(),
+      guest.id
+    );
+    await closeRtcTracks(
+      env,
+      guest.rtc_session_id,
+      [guest.mic_mid, guest.cam_mid]
+    );
+    guest.state = "removed";
+    guest.published_mic = 0;
+    guest.published_cam = 0;
+  }
+  return ok({
+    removed: true,
+    guest: guestOut(guest, row),
+    ...await hostStatePayload(env, row)
+  });
+}
+async function liveStudioHostInvite(request, env, ctx) {
+  const actor = await requireActor(request, env);
+  await assertGuestsAllowed(env, actor);
+  const body = await readBody(request, 8192);
+  const row = await requireHostSession(env, actor, body);
+  await touchHost(env, row);
+  await rateLimit(env, `live-guests-invite:${actor.id}`, 30, 3600);
+  const memberUserId = cleanString(
+    pick(body, "memberUserId", "member_user_id", "userId"),
+    80
+  );
+  const memberName = cleanString(
+    pick(body, "memberName", "member_name", "name"),
+    120
+  );
+  let member = null;
+  if (memberUserId) {
+    member = await getUserById(env, memberUserId);
+    if (member && member.status !== "approved") member = null;
+  } else if (memberName) {
+    const rows = await all(
+      env,
+      `SELECT * FROM users
+        WHERE status = 'approved'
+          AND lower(trim(name)) = lower(trim(?))
+        ORDER BY created_at ASC LIMIT 6`,
+      memberName
+    );
+    if (rows.length > 1) {
+      throw new ApiError(
+        409,
+        "member_name_ambiguous",
+        "More than one approved member has this name. Please choose the exact member. \u0627\u0633 \u0646\u0627\u0645 \u06A9\u06D2 \u0627\u06CC\u06A9 \u0633\u06D2 \u0632\u06CC\u0627\u062F\u06C1 member \u06C1\u06CC\u06BA\u06D4",
+        { candidates: rows.map((u) => ({
+          userId: u.id,
+          name: u.name
+        })) }
+      );
+    }
+    member = rows[0] || null;
+  }
+  if (!member) {
+    throw new ApiError(
+      404,
+      "member_not_found",
+      "No approved BCW member with this exact name was found. Only BCW members can be invited as guests. \u0627\u0633 \u0646\u0627\u0645 \u06A9\u0627 approved member \u0646\u06C1\u06CC\u06BA \u0645\u0644\u0627\u06D4 \u0635\u0631\u0641 BCW \u0645\u0645\u0628\u0631 \u06A9\u0648 \u0645\u06C1\u0645\u0627\u0646 \u0628\u0644\u0627\u06CC\u0627 \u062C\u0627 \u0633\u06A9\u062A\u0627 \u06C1\u06D2\u06D4"
+    );
+  }
+  if (actor.userId && String(member.id) === String(actor.userId)) {
+    throw new ApiError(
+      400,
+      "cannot_invite_self",
+      "You are the host of this session."
+    );
+  }
+  const now = nowIso();
+  const existing = await first(
+    env,
+    `SELECT * FROM live_studio_invites
+      WHERE session_id = ? AND member_user_id = ?`,
+    row.id,
+    member.id
+  );
+  let invite = existing;
+  if (!invite) {
+    invite = {
+      id: crypto.randomUUID(),
+      session_id: row.id,
+      member_user_id: member.id,
+      member_name: member.name,
+      status: "invited",
+      created_at: now,
+      expires_at: row.expires_at,
+      guest_id: null
+    };
+    await run(
+      env,
+      `INSERT INTO live_studio_invites
+         (id, session_id, member_user_id, member_name, status,
+          created_at, expires_at)
+       VALUES (?, ?, ?, ?, 'invited', ?, ?)`,
+      invite.id,
+      row.id,
+      member.id,
+      member.name,
+      now,
+      row.expires_at
+    );
+  } else if (invite.status !== "invited") {
+    await run(
+      env,
+      `UPDATE live_studio_invites
+          SET status = 'invited', created_at = ?,
+              expires_at = ?, responded_at = NULL
+        WHERE id = ?`,
+      now,
+      row.expires_at,
+      invite.id
+    );
+    invite = {
+      ...invite,
+      status: "invited",
+      created_at: now,
+      expires_at: row.expires_at
+    };
+  }
+  await schedulePush(ctx, notifyUserApproval(env, {
+    userId: member.id,
+    title: "Live Studio guest invitation",
+    message: `${row.host_name || "The host"} invited you to join a BCW Live Studio stream as a guest. Tap this notification to open the simple guest screen and accept. You will wait until the host admits you.`,
+    target: "live-studio-guests"
+  }).catch(() => {
+  }));
+  return ok({
+    invited: true,
+    invite: inviteOut(invite),
+    ...await hostStatePayload(env, row)
+  }, existing ? 200 : 201);
+}
+async function liveStudioHostEnd(request, env) {
+  const actor = await requireActor(request, env);
+  const body = await readBody(request, 8192);
+  const row = await requireHostSession(
+    env,
+    actor,
+    body,
+    { allowEnded: true }
+  );
+  await endSessionRow(env, row, "host_ended");
+  return ok({
+    ended: true,
+    sessionId: row.id,
+    status: row.status,
+    usage: await usageOut2(env)
+  });
+}
+async function liveStudioUsageGuard(request, env) {
+  const actor = await requireActor(request, env);
+  if (!isOwnerActor(actor)) {
+    throw new ApiError(
+      403,
+      "owner_only",
+      "Only the Owner can change the Live Studio usage guard."
+    );
+  }
+  const body = await readBody(request, 8192);
+  const guardGb = await maybeUpdateUsageGuard(
+    env,
+    actor,
+    pick(body, "usageGuardGb", "usage_guard_gb")
+  );
+  return ok({ usage: await usageOut2(env, guardGb) });
+}
+async function liveStudioUsage(request, env) {
+  const actor = await requireActor(request, env);
+  await assertGuestsAllowed(env, actor);
+  await ensureLiveStudioTables(env);
+  const privileged = actor.kind === "admin" || Boolean(actor.taggedRole);
+  return ok({
+    usage: await usageOut2(env),
+    rtc: {
+      ...rtcStatusOut(env),
+      ...privileged ? { missingSecrets: rtcMissingSecretNames(env) } : {}
+    },
+    caps: {
+      hardMaxGuests: GUEST_HARD_MAX,
+      maxCameraGuests: GUEST_CAMERA_MAX,
+      videoHeights: GUEST_VIDEO_HEIGHTS,
+      audioKbps: GUEST_AUDIO_KBPS
+    }
+  });
+}
+async function joinSessionAsGuest(env, actor, row, body, invite = null) {
+  if (!actor.userId) {
+    throw new ApiError(
+      403,
+      "guest_requires_member_account",
+      "Only an invited BCW member can join as a guest, from the BCW Tools Pro app with their member account."
+    );
+  }
+  if (isHostOf(actor, row)) {
+    throw new ApiError(
+      409,
+      "host_cannot_join_as_guest",
+      "You are the host of this session."
+    );
+  }
+  if (!rtcSfuConfigured(env)) throw setupNeededError(env);
+  await sweepStaleGuests(env, row.id);
+  const existing = await first(
+    env,
+    `SELECT * FROM live_studio_guests
+      WHERE session_id = ? AND user_id = ?`,
+    row.id,
+    actor.userId
+  );
+  if (existing && existing.state === "removed") {
+    const reinvited = invite && existing.removed_at && invite.created_at > existing.removed_at;
+    if (!reinvited) {
+      throw new ApiError(
+        403,
+        "guest_removed",
+        "The host removed you from this guest session. \u0645\u06CC\u0632\u0628\u0627\u0646 \u0646\u06D2 \u0622\u067E \u06A9\u0648 \u0627\u0633 guest session \u0633\u06D2 \u06C1\u0679\u0627 \u062F\u06CC\u0627 \u06C1\u06D2\u06D4"
+      );
+    }
+  }
+  if (!existing || existing.state === "left" || existing.state === "removed") {
+    const counts = await first(
+      env,
+      `SELECT
+         SUM(CASE WHEN state = 'waiting' THEN 1 ELSE 0 END)
+           AS waiting,
+         SUM(CASE WHEN state = 'admitted' THEN 1 ELSE 0 END)
+           AS admitted
+       FROM live_studio_guests WHERE session_id = ?`,
+      row.id
+    );
+    const waiting = Number(counts?.waiting) || 0;
+    const admitted = Number(counts?.admitted) || 0;
+    if (waiting >= GUEST_WAITING_MAX || waiting + admitted >= GUEST_WAITING_MAX + GUEST_HARD_MAX) {
+      throw new ApiError(
+        409,
+        "guest_waiting_full",
+        "The waiting area for this stream is full. Please try again later. \u0627\u0633 stream \u06A9\u0627 waiting area \u0628\u06BE\u0631\u0627 \u06C1\u0648\u0627 \u06C1\u06D2\u06D4"
+      );
+    }
+  }
+  const name = cleanString(pick(body, "name", "guestName"), 80) || actor.name;
+  const wantsCamera = boolVal2(pick(body, "camera", "cameraOn"));
+  const cameraOn = wantsCamera && Boolean(row.guest_video_allowed);
+  const provider = rtcProvider();
+  const { sessionId: rtcSessionId } = await provider.createSession(env);
+  const ice = await provider.iceServers(env, actor);
+  const guestToken = randomToken(32);
+  const guestTokenHash = await sha256Hex(
+    `live-studio-guest:${guestToken}`
+  );
+  const now = nowIso();
+  let guest;
+  if (existing) {
+    const keepState = existing.state === "admitted" ? "admitted" : "waiting";
+    await closeRtcTracks(
+      env,
+      existing.rtc_session_id,
+      [existing.mic_mid, existing.cam_mid]
+    );
+    await run(
+      env,
+      `UPDATE live_studio_guests
+          SET name = ?, state = ?, camera_on = ?, mic_on = 1,
+              rtc_session_id = ?, published_mic = 0,
+              published_cam = 0, mic_mid = NULL, cam_mid = NULL,
+              guest_token_hash = ?,
+              invite_id = COALESCE(?, invite_id),
+              last_seen_at = ?, removed_at = NULL, left_at = NULL
+        WHERE id = ?`,
+      name,
+      keepState,
+      cameraOn ? 1 : 0,
+      rtcSessionId,
+      guestTokenHash,
+      invite?.id || null,
+      now,
+      existing.id
+    );
+    guest = {
+      ...existing,
+      name,
+      state: keepState,
+      camera_on: cameraOn ? 1 : 0,
+      rtc_session_id: rtcSessionId,
+      published_mic: 0,
+      published_cam: 0
+    };
+  } else {
+    guest = {
+      id: crypto.randomUUID(),
+      session_id: row.id,
+      user_id: actor.userId,
+      name,
+      state: "waiting",
+      camera_on: cameraOn ? 1 : 0,
+      mic_on: 1,
+      muted_by_host: 0,
+      rtc_session_id: rtcSessionId,
+      published_mic: 0,
+      published_cam: 0,
+      invite_id: invite?.id || null,
+      joined_at: now,
+      last_seen_at: now
+    };
+    await run(
+      env,
+      `INSERT INTO live_studio_guests
+         (id, session_id, user_id, name, state, camera_on,
+          rtc_session_id, guest_token_hash, invite_id,
+          joined_at, last_seen_at)
+       VALUES (?, ?, ?, ?, 'waiting', ?, ?, ?, ?, ?, ?)`,
+      guest.id,
+      row.id,
+      actor.userId,
+      name,
+      cameraOn ? 1 : 0,
+      rtcSessionId,
+      guestTokenHash,
+      invite?.id || null,
+      now,
+      now
+    );
+  }
+  if (invite) {
+    await run(
+      env,
+      `UPDATE live_studio_invites
+          SET status = 'accepted', responded_at = ?, guest_id = ?
+        WHERE id = ?`,
+      now,
+      guest.id,
+      invite.id
+    );
+  }
+  return ok({
+    sessionId: row.id,
+    rtcSessionId,
+    guestId: guest.id,
+    guestToken,
+    state: guest.state,
+    hostName: row.host_name || "Host",
+    programmeName: `${row.host_name || "Host"} programme`,
+    videoAllowed: Boolean(row.guest_video_allowed),
+    videoHeight: row.guest_video_height,
+    cameraOn,
+    maxGuests: row.max_guests,
+    hardMaxGuests: GUEST_HARD_MAX,
+    maxCameraGuests: GUEST_CAMERA_MAX,
+    audioKbps: GUEST_AUDIO_KBPS,
+    expiresAt: row.expires_at,
+    iceServers: ice.iceServers,
+    turnConfigured: ice.turnConfigured,
+    ...ice.turnConfigured ? {} : {
+      setupWarning: "Some networks may not connect yet. Guest voice still works on most connections."
+    }
+  }, existing ? 200 : 201);
+}
+async function liveStudioMyInvites(request, env) {
+  const actor = await requireActor(request, env);
+  await ensureLiveStudioTables(env);
+  if (!actor.userId) return ok({ invites: [] });
+  const rows = await all(
+    env,
+    `SELECT i.*, s.host_name, s.guest_video_allowed,
+            s.guest_video_height, s.max_guests, s.expires_at
+            AS session_expires_at, s.status AS session_status,
+            s.last_seen_at AS host_last_seen_at
+       FROM live_studio_invites i
+       JOIN live_studio_sessions s ON s.id = i.session_id
+      WHERE i.member_user_id = ? AND i.status = 'invited'
+      ORDER BY i.created_at DESC LIMIT 20`,
+    actor.userId
+  );
+  const invites = [];
+  for (const r of rows) {
+    const live = r.session_status === "open" && Date.parse(r.session_expires_at) > Date.now() && secondsSince2(r.host_last_seen_at) <= HOST_STALE_SECONDS;
+    if (!live) continue;
+    invites.push({
+      ...inviteOut(r),
+      hostName: r.host_name || "Host",
+      programmeName: `${r.host_name || "Host"} programme`,
+      videoAllowed: Boolean(r.guest_video_allowed),
+      videoHeight: r.guest_video_height,
+      maxGuests: r.max_guests
+    });
+  }
+  return ok({ invites });
+}
+async function liveStudioInviteAccept(request, env) {
+  const actor = await requireActor(request, env);
+  await ensureLiveStudioTables(env);
+  await rateLimit(env, `live-guests-accept:${actor.id}`, 10, 600);
+  const body = await readBody(request, 8192);
+  const inviteId = cleanString(
+    pick(body, "inviteId", "invite_id"),
+    80
+  );
+  const invite = inviteId ? await first(
+    env,
+    `SELECT * FROM live_studio_invites
+      WHERE id = ? AND member_user_id = ?`,
+    inviteId,
+    actor.userId || ""
+  ) : null;
+  if (!invite || invite.status !== "invited") {
+    throw new ApiError(
+      404,
+      "invite_not_found",
+      "This invitation was not found or has expired. \u06CC\u06C1 \u062F\u0639\u0648\u062A \u0646\u06C1\u06CC\u06BA \u0645\u0644\u06CC \u06CC\u0627 \u062E\u062A\u0645 \u06C1\u0648 \u06AF\u0626\u06CC \u06C1\u06D2\u06D4"
+    );
+  }
+  const row = await sessionById(env, invite.session_id);
+  if (!row) {
+    throw new ApiError(
+      410,
+      "guest_session_ended",
+      SESSION_ENDED_MESSAGE
+    );
+  }
+  await sweepSession(env, row);
+  if (row.status !== "open") {
+    throw new ApiError(
+      410,
+      "guest_session_ended",
+      SESSION_ENDED_MESSAGE
+    );
+  }
+  return joinSessionAsGuest(env, actor, row, body, invite);
+}
+async function liveStudioInviteDecline(request, env) {
+  const actor = await requireActor(request, env);
+  await ensureLiveStudioTables(env);
+  const body = await readBody(request, 8192);
+  const inviteId = cleanString(
+    pick(body, "inviteId", "invite_id"),
+    80
+  );
+  const invite = inviteId ? await first(
+    env,
+    `SELECT * FROM live_studio_invites
+      WHERE id = ? AND member_user_id = ?`,
+    inviteId,
+    actor.userId || ""
+  ) : null;
+  if (!invite) {
+    throw new ApiError(
+      404,
+      "invite_not_found",
+      "This invitation was not found."
+    );
+  }
+  if (invite.status === "invited") {
+    await run(
+      env,
+      `UPDATE live_studio_invites
+          SET status = 'declined', responded_at = ?
+        WHERE id = ?`,
+      nowIso(),
+      invite.id
+    );
+    invite.status = "declined";
+  }
+  return ok({ declined: true, invite: inviteOut(invite) });
+}
+async function guestByToken(env, actor, body) {
+  const token = cleanString(
+    pick(body, "guestToken", "guest_token"),
+    200
+  );
+  if (!token) {
+    throw new ApiError(
+      401,
+      "guest_token_required",
+      "Join the guest session first."
+    );
+  }
+  const hash = await sha256Hex(`live-studio-guest:${token}`);
+  const guest = await first(
+    env,
+    "SELECT * FROM live_studio_guests WHERE guest_token_hash = ?",
+    hash
+  );
+  if (!guest || !actor.userId || String(guest.user_id) !== String(actor.userId)) {
+    throw new ApiError(
+      401,
+      "guest_token_invalid",
+      "This guest session is no longer valid. Please accept a new BCW invitation from the host."
+    );
+  }
+  const row = await sessionById(env, guest.session_id);
+  return { guest, row };
+}
+async function liveStudioGuestState(request, env) {
+  const actor = await requireActor(request, env);
+  await ensureLiveStudioTables(env);
+  const body = await readBody(request, 8192);
+  const { guest, row } = await guestByToken(env, actor, body);
+  if (!row) {
+    return ok({
+      state: "removed",
+      sessionEnded: true,
+      mutedByHost: Boolean(guest.muted_by_host),
+      publishers: []
+    });
+  }
+  await sweepSession(env, row);
+  const now = nowIso();
+  await run(
+    env,
+    "UPDATE live_studio_guests SET last_seen_at = ? WHERE id = ?",
+    now,
+    guest.id
+  );
+  guest.last_seen_at = now;
+  if (row.status !== "open") {
+    return ok({
+      state: "removed",
+      sessionEnded: true,
+      hostName: row.host_name || "Host",
+      programmeName: `${row.host_name || "Host"} programme`,
+      mutedByHost: Boolean(guest.muted_by_host),
+      publishers: []
+    });
+  }
+  const state = guest.state === "left" ? "removed" : guest.state;
+  const publishers = [];
+  if (state === "admitted") {
+    if (row.host_published_mic && row.host_rtc_session_id) {
+      publishers.push({
+        publisherUserId: row.host_user_id || "host",
+        guestId: "",
+        name: row.host_name || "Host",
+        isHost: true,
+        rtcSessionId: row.host_rtc_session_id,
+        tracks: [{ kind: "host-mic", trackName: "host-mic" }]
+      });
+    }
+    const others = await all(
+      env,
+      `SELECT * FROM live_studio_guests
+        WHERE session_id = ? AND state = 'admitted' AND id != ?
+        ORDER BY joined_at ASC`,
+      row.id,
+      guest.id
+    );
+    for (const other of others) {
+      const tracks = guestTracksOut(other, row);
+      if (!tracks.length || !other.rtc_session_id) continue;
+      publishers.push({
+        publisherUserId: other.user_id,
+        guestId: other.id,
+        name: other.name || "Guest",
+        isHost: false,
+        rtcSessionId: other.rtc_session_id,
+        tracks
+      });
+    }
+  }
+  return ok({
+    sessionId: row.id,
+    guestId: guest.id,
+    state,
+    sessionEnded: false,
+    hostName: row.host_name || "Host",
+    programmeName: `${row.host_name || "Host"} programme`,
+    mutedByHost: Boolean(guest.muted_by_host),
+    cameraOn: Boolean(guest.camera_on),
+    videoAllowed: Boolean(row.guest_video_allowed),
+    videoHeight: row.guest_video_height,
+    maxGuests: row.max_guests,
+    expiresAt: row.expires_at,
+    publishers
+  });
+}
+async function liveStudioGuestLeave(request, env) {
+  const actor = await requireActor(request, env);
+  await ensureLiveStudioTables(env);
+  const body = await readBody(request, 8192);
+  const { guest } = await guestByToken(env, actor, body);
+  if (guest.state === "waiting" || guest.state === "admitted") {
+    await run(
+      env,
+      `UPDATE live_studio_guests
+          SET state = 'left', left_at = ?,
+              published_mic = 0, published_cam = 0
+        WHERE id = ?`,
+      nowIso(),
+      guest.id
+    );
+    await closeRtcTracks(
+      env,
+      guest.rtc_session_id,
+      [guest.mic_mid, guest.cam_mid]
+    );
+  }
+  return ok({ left: true });
+}
+async function requireRtcParticipant(env, actor, body) {
+  await ensureLiveStudioTables(env);
+  const rtcSessionId = cleanString(
+    pick(body, "sessionId", "session_id", "rtcSessionId"),
+    200
+  );
+  if (!rtcSessionId) {
+    throw new ApiError(
+      400,
+      "rtc_session_required",
+      "The guest connection is out of date. Please reconnect."
+    );
+  }
+  const guest = await first(
+    env,
+    `SELECT * FROM live_studio_guests WHERE rtc_session_id = ?
+      ORDER BY joined_at DESC LIMIT 1`,
+    rtcSessionId
+  );
+  if (guest) {
+    if (!actor.userId || String(guest.user_id) !== String(actor.userId)) {
+      throw new ApiError(
+        403,
+        "rtc_session_mismatch",
+        "The guest connection is out of date. Please reconnect."
+      );
+    }
+    const row2 = await sessionById(env, guest.session_id);
+    if (!row2) {
+      throw new ApiError(
+        410,
+        "guest_session_ended",
+        SESSION_ENDED_MESSAGE
+      );
+    }
+    await sweepSession(env, row2);
+    if (row2.status !== "open") {
+      throw new ApiError(
+        410,
+        "guest_session_ended",
+        SESSION_ENDED_MESSAGE
+      );
+    }
+    return { row: row2, guest, isHost: false, rtcSessionId };
+  }
+  const row = await first(
+    env,
+    `SELECT * FROM live_studio_sessions
+      WHERE host_rtc_session_id = ?
+      ORDER BY created_at DESC LIMIT 1`,
+    rtcSessionId
+  );
+  if (row && isHostOf(actor, row)) {
+    await sweepSession(env, row);
+    if (row.status !== "open") {
+      throw new ApiError(
+        410,
+        "guest_session_ended",
+        SESSION_ENDED_MESSAGE
+      );
+    }
+    return { row, guest: null, isHost: true, rtcSessionId };
+  }
+  throw new ApiError(
+    409,
+    "rtc_session_mismatch",
+    "The guest connection is out of date. Please reconnect. guest \u0631\u0627\u0628\u0637\u06C1 \u067E\u0631\u0627\u0646\u0627 \u06C1\u0648 \u06AF\u06CC\u0627 \u06C1\u06D2\u06D4 \u062F\u0648\u0628\u0627\u0631\u06C1 \u062C\u0648\u0691\u06CC\u06BA\u06D4"
+  );
+}
+async function liveStudioRtcPublish(request, env) {
+  const actor = await requireActor(request, env);
+  const body = await readBody(request, 262144);
+  const { row, guest, isHost, rtcSessionId } = await requireRtcParticipant(env, actor, body);
+  if (isHost) await assertGuestsAllowed(env, actor);
+  await rateLimit(env, `live-guests-publish:${actor.id}`, 30, 60);
+  if (!isHost && guest.state !== "waiting" && guest.state !== "admitted") {
+    throw new ApiError(
+      403,
+      "guest_not_in_session",
+      "You are no longer in this guest session."
+    );
+  }
+  const rawTracks = Array.isArray(body.tracks) ? body.tracks : [];
+  if (!rawTracks.length || rawTracks.length > 2) {
+    throw new ApiError(
+      400,
+      "tracks_invalid",
+      "Publish the mic track, the camera track, or both."
+    );
+  }
+  const tracks = [];
+  const kinds = /* @__PURE__ */ new Set();
+  for (const t of rawTracks) {
+    const kind = cleanString(t?.kind || t?.trackName, 30).toLowerCase();
+    const mid = cleanString(t?.mid, 20);
+    if (!mid || kinds.has(kind)) {
+      throw new ApiError(
+        400,
+        "tracks_invalid",
+        "Each track needs a mid and one kind, once each."
+      );
+    }
+    kinds.add(kind);
+    if (isHost) {
+      if (kind !== "host-mic") {
+        throw new ApiError(
+          403,
+          "track_not_allowed",
+          "The host can publish only the host mic here."
+        );
+      }
+      tracks.push({
+        location: "local",
+        mid,
+        trackName: "host-mic",
+        kind
+      });
+    } else if (kind === "guest-mic") {
+      tracks.push({
+        location: "local",
+        mid,
+        trackName: `guest-mic-${guest.id}`,
+        kind
+      });
+    } else if (kind === "guest-cam") {
+      if (!row.guest_video_allowed || !guest.camera_on) {
+        throw new ApiError(
+          403,
+          "guest_camera_not_allowed",
+          "Camera is not allowed in this guest session. You can join audio-only. \u0627\u0633 guest session \u0645\u06CC\u06BA camera \u06A9\u06CC \u0627\u062C\u0627\u0632\u062A \u0646\u06C1\u06CC\u06BA \u06C1\u06D2\u06D4"
+        );
+      }
+      tracks.push({
+        location: "local",
+        mid,
+        trackName: `guest-cam-${guest.id}`,
+        kind
+      });
+    } else {
+      throw new ApiError(
+        403,
+        "track_not_allowed",
+        "Guests can publish only guest mic and guest camera."
+      );
+    }
+  }
+  const sessionDescription = cleanRtcSdp(body, "offer");
+  const data = await rtcProvider().publish(
+    env,
+    rtcSessionId,
+    sessionDescription,
+    tracks.map(({ location, mid, trackName }) => ({ location, mid, trackName }))
+  );
+  const outTracks = rtcProviderTracksOut(data).map((t, i) => ({
+    ...t,
+    kind: tracks[i]?.kind || t.trackName,
+    trackName: tracks[i]?.trackName || t.trackName,
+    guestId: guest?.id || ""
+  }));
+  for (const [i, t] of outTracks.entries()) {
+    if (t.errorCode) continue;
+    const mid = tracks[i].mid;
+    if (isHost) {
+      await run(
+        env,
+        `UPDATE live_studio_sessions
+            SET host_published_mic = 1, host_mic_mid = ?
+          WHERE id = ?`,
+        mid,
+        row.id
+      );
+    } else if (t.kind === "guest-mic") {
+      await run(
+        env,
+        `UPDATE live_studio_guests
+            SET published_mic = 1, mic_mid = ?, mic_on = 1
+          WHERE id = ?`,
+        mid,
+        guest.id
+      );
+    } else if (t.kind === "guest-cam") {
+      await run(
+        env,
+        `UPDATE live_studio_guests
+            SET published_cam = 1, cam_mid = ?
+          WHERE id = ?`,
+        mid,
+        guest.id
+      );
+    }
+  }
+  if (isHost) await touchHost(env, row);
+  return ok({
+    sessionId: rtcSessionId,
+    guestSessionId: row.id,
+    sessionDescription: data.sessionDescription || null,
+    tracks: outTracks,
+    published: outTracks.some((t) => !t.errorCode)
+  });
+}
+async function liveStudioRtcSubscribe(request, env) {
+  const actor = await requireActor(request, env);
+  const body = await readBody(request, 65536);
+  const { row, guest, isHost, rtcSessionId } = await requireRtcParticipant(env, actor, body);
+  if (isHost) await assertGuestsAllowed(env, actor);
+  await rateLimit(
+    env,
+    `live-guests-subscribe:${actor.id}`,
+    120,
+    60
+  );
+  if (!isHost && guest.state !== "admitted") {
+    throw new ApiError(
+      403,
+      "guest_not_admitted",
+      "The host must admit you before you can hear the stream. \u0645\u06CC\u0632\u0628\u0627\u0646 \u06A9\u06D2 admit \u06A9\u0631\u0646\u06D2 \u06A9\u06D2 \u0628\u0639\u062F \u06C1\u06CC \u0622\u067E \u0633\u0646 \u0633\u06A9\u06CC\u06BA \u06AF\u06D2\u06D4"
+    );
+  }
+  const rawTracks = Array.isArray(body.tracks) ? body.tracks : [];
+  if (!rawTracks.length || rawTracks.length > GUEST_HARD_MAX * 2 + 1) {
+    throw new ApiError(
+      400,
+      "tracks_invalid",
+      "Choose at least one guest track to listen to."
+    );
+  }
+  const admitted = await all(
+    env,
+    `SELECT * FROM live_studio_guests
+      WHERE session_id = ? AND state = 'admitted'`,
+    row.id
+  );
+  const wanted = [];
+  for (const t of rawTracks) {
+    const kind = cleanString(t?.kind || t?.trackName, 30).toLowerCase();
+    const publisherUserId = cleanString(
+      t?.publisherUserId || t?.userId,
+      100
+    );
+    const publisherGuestId = cleanString(t?.guestId, 80);
+    if (kind === "host-mic") {
+      if (isHost || !row.host_published_mic || !row.host_rtc_session_id) {
+        throw new ApiError(
+          409,
+          "publisher_not_available",
+          "The host mic is not available right now."
+        );
+      }
+      wanted.push({
+        location: "remote",
+        sessionId: row.host_rtc_session_id,
+        trackName: "host-mic",
+        kind,
+        publisherUserId: row.host_user_id || "host",
+        guestId: ""
+      });
+      continue;
+    }
+    if (kind !== "guest-mic" && kind !== "guest-cam") {
+      throw new ApiError(
+        400,
+        "tracks_invalid",
+        "Each track needs kind host-mic, guest-mic or guest-cam."
+      );
+    }
+    const target = admitted.find((g) => publisherGuestId && g.id === publisherGuestId || publisherUserId && String(g.user_id) === publisherUserId);
+    const published = target && (kind === "guest-mic" ? target.published_mic : target.published_cam && target.camera_on && row.guest_video_allowed);
+    if (!target || !published || !target.rtc_session_id) {
+      throw new ApiError(
+        409,
+        "publisher_not_available",
+        "That guest is no longer publishing. Refresh and try again. \u0648\u06C1 guest \u0627\u0628 \u0646\u0634\u0631 \u0646\u06C1\u06CC\u06BA \u06A9\u0631 \u0631\u06C1\u0627\u06D4",
+        { publisherUserId }
+      );
+    }
+    if (!isHost && target.id === guest.id) {
+      throw new ApiError(
+        400,
+        "tracks_invalid",
+        "You cannot subscribe to your own track."
+      );
+    }
+    wanted.push({
+      location: "remote",
+      sessionId: target.rtc_session_id,
+      trackName: `${kind}-${target.id}`,
+      kind,
+      publisherUserId: target.user_id,
+      guestId: target.id
+    });
+  }
+  const uniqueWanted = [...new Map(wanted.map((w) => [`${w.sessionId}/${w.trackName}`, w])).values()];
+  const data = await rtcProvider().subscribe(
+    env,
+    rtcSessionId,
+    uniqueWanted.map(({ location, sessionId, trackName }) => ({ location, sessionId, trackName }))
+  );
+  const outTracks = rtcProviderTracksOut(data).map((t, i) => {
+    const match = uniqueWanted.find((w) => w.sessionId === t.sessionId && w.trackName === t.trackName) || uniqueWanted[i] || {};
+    return {
+      ...t,
+      kind: match.kind || t.trackName,
+      trackName: match.trackName || t.trackName,
+      publisherUserId: match.publisherUserId || "",
+      guestId: match.guestId || ""
+    };
+  });
+  if (isHost) await touchHost(env, row);
+  return ok({
+    sessionId: rtcSessionId,
+    guestSessionId: row.id,
+    sessionDescription: data.sessionDescription || null,
+    requiresRenegotiation: Boolean(data.sessionDescription),
+    tracks: outTracks
+  });
+}
+async function liveStudioRtcRenegotiate(request, env) {
+  const actor = await requireActor(request, env);
+  const body = await readBody(request, 262144);
+  const { row, isHost, rtcSessionId } = await requireRtcParticipant(env, actor, body);
+  await rateLimit(
+    env,
+    `live-guests-renegotiate:${actor.id}`,
+    120,
+    60
+  );
+  const sessionDescription = cleanRtcSdp(body, "answer");
+  const data = await rtcProvider().renegotiate(
+    env,
+    rtcSessionId,
+    sessionDescription
+  );
+  if (isHost) await touchHost(env, row);
+  return ok({
+    sessionId: rtcSessionId,
+    guestSessionId: row.id,
+    renegotiated: true,
+    sessionDescription: data.sessionDescription || null
+  });
+}
+async function liveStudioRtcCloseTracks(request, env) {
+  const actor = await requireActor(request, env);
+  const body = await readBody(request, 65536);
+  const { row, guest, isHost, rtcSessionId } = await requireRtcParticipant(env, actor, body);
+  const rawTracks = Array.isArray(body.tracks) ? body.tracks : [];
+  if (!rawTracks.length || rawTracks.length > 24) {
+    throw new ApiError(
+      400,
+      "tracks_invalid",
+      "Choose at least one track to close."
+    );
+  }
+  const tracks = [];
+  const kinds = [];
+  for (const t of rawTracks) {
+    const mid = cleanString(t?.mid, 20);
+    if (!mid) {
+      throw new ApiError(
+        400,
+        "tracks_invalid",
+        "Each track to close needs its mid."
+      );
+    }
+    tracks.push({ mid });
+    const kind = cleanString(t?.kind || t?.trackName, 30).toLowerCase();
+    if (["host-mic", "guest-mic", "guest-cam"].includes(kind)) {
+      kinds.push(kind);
+    }
+  }
+  const data = await rtcProvider().closeTracks(
+    env,
+    rtcSessionId,
+    tracks
+  );
+  for (const kind of kinds) {
+    if (isHost && kind === "host-mic") {
+      await run(
+        env,
+        `UPDATE live_studio_sessions SET host_published_mic = 0
+          WHERE id = ?`,
+        row.id
+      );
+    } else if (!isHost && kind === "guest-mic") {
+      await run(
+        env,
+        `UPDATE live_studio_guests SET published_mic = 0
+          WHERE id = ?`,
+        guest.id
+      );
+    } else if (!isHost && kind === "guest-cam") {
+      await run(
+        env,
+        `UPDATE live_studio_guests SET published_cam = 0
+          WHERE id = ?`,
+        guest.id
+      );
+    }
+  }
+  return ok({
+    sessionId: rtcSessionId,
+    guestSessionId: row.id,
+    closed: true,
+    tracks: rtcProviderTracksOut(data),
+    sessionDescription: data.sessionDescription || null
+  });
+}
+
+// src/youtube.js
+init_util();
+init_db();
+init_auth();
+init_admin();
+var YOUTUBE_FEATURE_KEY = "live-studio";
+var YOUTUBE_SCOPE = "https://www.googleapis.com/auth/youtube.force-ssl";
+var YOUTUBE_PACKAGE = "com.blindcommunicationworld.bcwtoolspro";
+var MODE_SETTING = "youtube_connect_mode";
+var CLIENT_ID_SETTING = "youtube_android_client_id";
+var TOKENINFO_URL = "https://oauth2.googleapis.com/tokeninfo";
+var REVOKE_URL = "https://oauth2.googleapis.com/revoke";
+var YT = "https://www.googleapis.com/youtube/v3";
+var YT_ALT = "https://youtube.googleapis.com/youtube/v3";
+var encoder2 = new TextEncoder();
+var decoder2 = new TextDecoder();
+var b642 = (bytes) => {
+  let s = "";
+  for (const x of bytes) s += String.fromCharCode(x);
+  return btoa(s);
+};
+var unb642 = (v) => Uint8Array.from(atob(v), (c) => c.charCodeAt(0));
+var tablesReady5 = false;
+async function ensureYouTubeTables(env) {
+  if (tablesReady5) return;
+  await run(env, `CREATE TABLE IF NOT EXISTS youtube_connections (
+    user_id TEXT PRIMARY KEY,
+    channel_id TEXT NOT NULL,
+    channel_title TEXT NOT NULL DEFAULT '',
+    channel_handle TEXT NOT NULL DEFAULT '',
+    channels_json TEXT NOT NULL DEFAULT '[]',
+    access_token_encrypted TEXT NOT NULL DEFAULT '',
+    access_token_expires_at TEXT NOT NULL DEFAULT '', 
+    scope TEXT NOT NULL DEFAULT '',
+    mode_at_connect TEXT NOT NULL DEFAULT 'testing',
+    connected_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    last_error_code TEXT NOT NULL DEFAULT ''
+  )`);
+  await run(env, `CREATE TABLE IF NOT EXISTS youtube_broadcasts (
+    broadcast_id TEXT PRIMARY KEY,
+    stream_id TEXT NOT NULL DEFAULT '',
+    user_id TEXT NOT NULL,
+    destination_id TEXT NOT NULL DEFAULT '',
+    channel_id TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'prepared',
+    title TEXT NOT NULL DEFAULT '',
+    privacy TEXT NOT NULL DEFAULT 'public',
+    category_id TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    started_at TEXT,
+    ended_at TEXT
+  )`);
+  await run(env, `CREATE INDEX IF NOT EXISTS
+    idx_youtube_broadcasts_user
+    ON youtube_broadcasts (user_id, created_at)`);
+  tablesReady5 = true;
+}
+async function encryptionKey2(env) {
+  if (!env.CODE_PEPPER) {
+    throw new ApiError(
+      503,
+      "youtube_key_storage_not_configured",
+      "YouTube connection storage is not configured on the server yet. The Owner must finish the server setup first."
+    );
+  }
+  const material = await crypto.subtle.importKey(
+    "raw",
+    encoder2.encode(String(env.CODE_PEPPER)),
+    "HKDF",
+    false,
+    ["deriveKey"]
+  );
+  return crypto.subtle.deriveKey(
+    {
+      name: "HKDF",
+      hash: "SHA-256",
+      salt: encoder2.encode("bcw-tools-pro"),
+      info: encoder2.encode("youtube-connect-encryption-v1")
+    },
+    material,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"]
+  );
+}
+async function encryptSecret(env, value, aad) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const data = await crypto.subtle.encrypt({
+    name: "AES-GCM",
+    iv,
+    additionalData: encoder2.encode(aad)
+  }, await encryptionKey2(env), encoder2.encode(value));
+  return JSON.stringify({
+    v: 1,
+    alg: "AES-GCM",
+    iv: b642(iv),
+    data: b642(new Uint8Array(data))
+  });
+}
+async function decryptSecret(env, raw, aad) {
+  if (!raw) return "";
+  try {
+    const s = JSON.parse(raw);
+    const plain = await crypto.subtle.decrypt({
+      name: "AES-GCM",
+      iv: unb642(s.iv),
+      additionalData: encoder2.encode(aad)
+    }, await encryptionKey2(env), unb642(s.data));
+    return decoder2.decode(plain);
+  } catch {
+    console.error("youtube_secret_decrypt_failed");
+    return "";
+  }
+}
+function cleanMode(value) {
+  return String(value || "").trim().toLowerCase() === "production" ? "production" : "testing";
+}
+async function readConfig(env) {
+  const [modeRaw, clientIdRaw] = await Promise.all([
+    getSetting(env, MODE_SETTING, "testing").catch(() => "testing"),
+    getSetting(env, CLIENT_ID_SETTING, "").catch(() => "")
+  ]);
+  const mode = cleanMode(modeRaw);
+  const androidClientId = cleanString(clientIdRaw, 300);
+  return {
+    mode,
+    androidClientId,
+    // The Android client ID is not a secret and the phone does
+    // not need it. It is kept only in Owner settings so the
+    // server can prove an access token was issued to BCW's
+    // Android OAuth client, not to some other app.
+    configured: Boolean(androidClientId && env.CODE_PEPPER),
+    keyStorageConfigured: Boolean(env.CODE_PEPPER),
+    scope: YOUTUBE_SCOPE,
+    packageName: YOUTUBE_PACKAGE
+  };
+}
+function configOut(config) {
+  return {
+    mode: config.mode,
+    androidClientId: config.androidClientId,
+    configured: config.configured,
+    keyStorageConfigured: config.keyStorageConfigured,
+    scope: config.scope,
+    packageName: config.packageName,
+    testingWarning: config.mode === "testing" ? "Google Testing: only test users added by the Owner in Google Cloud can connect. A connection expires about 7 days after consent and must be reconnected. The project allows 100 test users in its whole lifetime; removing a test user does not free a slot." : "Google Production: use this only after the Google project is published and verified. The same Connect YouTube channel button keeps working; reconnect only if Google asks."
+  };
+}
+async function adminGetYouTubeSettings(request, env) {
+  await requireOwner(request, env);
+  const config = await readConfig(env);
+  return ok({
+    youtube: configOut(config),
+    message: config.configured ? "YouTube Connect is configured in " + config.mode + " mode. No Web client, client secret or billing is needed; Google recognises the Android app by its package name and signing certificate." : "YouTube Connect needs one last Owner step: paste the Android OAuth client ID from Google Cloud Console here and tap Save. No Web client, client secret or billing is needed."
+  });
+}
+async function adminSaveYouTubeSettings(request, env) {
+  await requireOwner(request, env);
+  await rateLimit(
+    env,
+    `admin-youtube-settings:${clientIp(request)}`,
+    20,
+    3600
+  );
+  const body = await readBody(request);
+  const before = await readConfig(env);
+  const mode = pick(body, "mode", "youtubeMode");
+  if (mode !== void 0) {
+    const value = String(mode).trim().toLowerCase();
+    if (!["testing", "production"].includes(value)) {
+      throw new ApiError(
+        400,
+        "youtube_mode_invalid",
+        "Choose Testing or Production."
+      );
+    }
+    await setSetting(env, MODE_SETTING, value);
+  }
+  const clientId = pick(
+    body,
+    "androidClientId",
+    "clientId",
+    "youtubeAndroidClientId"
+  );
+  let clientChanged = false;
+  if (typeof clientId === "string" && clientId.trim()) {
+    const value = clientId.trim();
+    if (!/^[A-Za-z0-9._-]+\.apps\.googleusercontent\.com$/.test(value) || value.length > 300) {
+      throw new ApiError(
+        400,
+        "youtube_client_id_invalid",
+        "That does not look like a Google Android OAuth client ID. It ends with .apps.googleusercontent.com."
+      );
+    }
+    clientChanged = value !== before.androidClientId;
+    await setSetting(env, CLIENT_ID_SETTING, value);
+  }
+  const config = await readConfig(env);
+  return ok({
+    youtube: configOut(config),
+    message: (config.configured ? "Saved. YouTube Connect is configured in " + config.mode + " mode. No client secret is stored anywhere." : "Saved, but YouTube Connect is not complete yet. Paste the Android OAuth client ID and tap Save.") + (clientChanged && before.androidClientId ? " The Android client ID changed, so people already connected may need to reconnect." : "")
+  });
+}
+async function requireYouTubeMember(request, env) {
+  const { user } = await requireApprovedUser(request, env);
+  if (!await featureAllowedForUser(
+    env,
+    YOUTUBE_FEATURE_KEY,
+    user.id
+  )) {
+    const states = await getFeatureStates(env);
+    throw new ApiError(
+      403,
+      "feature_coming_soon",
+      "BCW Live Studio is not open yet. BCW Live Studio \u0627\u0628\u06BE\u06CC \u06A9\u06BE\u0644\u0627 \u0646\u06C1\u06CC\u06BA \u06C1\u06D2\u06D4",
+      { featureState: states[YOUTUBE_FEATURE_KEY] || "hidden" }
+    );
+  }
+  await ensureYouTubeTables(env);
+  return user;
+}
+async function connectionRow(env, userId) {
+  return first(
+    env,
+    `SELECT * FROM youtube_connections WHERE user_id = ?`,
+    userId
+  );
+}
+function parseChannels(row) {
+  try {
+    const list = JSON.parse(row?.channels_json || "[]");
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+function connectionOut(row, config) {
+  if (!row) return null;
+  const connectedAt = row.connected_at || "";
+  const testingExpiry = row.mode_at_connect === "testing" && connectedAt ? new Date(Date.parse(connectedAt) + 7 * 24 * 60 * 60 * 1e3).toISOString() : "";
+  return {
+    connected: true,
+    channelId: row.channel_id,
+    channelTitle: row.channel_title || "",
+    channelHandle: row.channel_handle || "",
+    channels: parseChannels(row),
+    modeAtConnect: row.mode_at_connect || "testing",
+    connectedAt,
+    testingExpiresAtApprox: testingExpiry,
+    lastErrorCode: row.last_error_code || "",
+    needsReconnect: Boolean(row.last_error_code),
+    warning: config.mode === "testing" ? "Testing connection: Google expires it about 7 days after consent. If Go live says reconnect, tap Reconnect YouTube channel and allow again." : ""
+  };
+}
+async function youtubeStatus(request, env) {
+  const user = await requireYouTubeMember(request, env);
+  const [config, row] = await Promise.all([
+    readConfig(env),
+    connectionRow(env, user.id)
+  ]);
+  return ok({
+    configured: config.configured,
+    mode: config.mode,
+    scope: YOUTUBE_SCOPE,
+    connection: connectionOut(row, config),
+    testingWarning: config.mode === "testing" ? configOut(config).testingWarning : "",
+    message: !config.configured ? "Connect YouTube channel needs one last Owner setup step in BCW Admin. The stream-key destination still works." : row ? "Connected to " + (row.channel_title || "your YouTube channel") + "." : "Not connected yet. Tap Connect YouTube channel and choose the Google or Brand Account that owns the channel."
+  });
+}
+function googleError(data, fallback) {
+  const err = data && typeof data === "object" ? data.error : null;
+  if (typeof err === "string") return { code: err, message: data.error_description || fallback };
+  const firstErr = err && Array.isArray(err.errors) ? err.errors[0] : null;
+  return {
+    code: String(firstErr?.reason || err?.status || "google_error"),
+    message: String(err?.message || fallback)
+  };
+}
+async function googleJson(url, options = {}) {
+  let response;
+  try {
+    response = await fetch(url, options);
+  } catch {
+    throw new ApiError(
+      502,
+      "youtube_network_failed",
+      "YouTube could not be reached. Check the internet and try again."
+    );
+  }
+  const text = await response.text().catch(() => "");
+  let data = {};
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch {
+    data = {};
+  }
+  return { response, data };
+}
+function plainGoogleMessage(code, fallback) {
+  const known = {
+    invalid_grant: "Your YouTube connection has expired or was revoked. Tap Reconnect YouTube channel and allow again. In Google Testing this happens about every 7 days.",
+    access_denied: "Google permission was not allowed. If Google said access is blocked or only test users can continue, this Gmail is not in the Owner's Google test list yet. Ask the Owner to add this Gmail, tap Connect YouTube channel again and allow the YouTube permission, or use Add YouTube stream key instead.",
+    insufficientPermissions: "This YouTube channel is not allowed to go live through BCW yet. Check that live streaming is enabled for the channel in YouTube Studio.",
+    insufficientLivePermissions: "This YouTube channel is not allowed to go live yet. Enable live streaming for the channel in YouTube Studio, wait until YouTube says it is ready, then try again.",
+    livePermissionBlocked: "YouTube has blocked live streaming for this channel. Check the channel status in YouTube Studio.",
+    liveStreamingNotEnabled: "Live streaming is not enabled for this YouTube channel yet. Enable it in YouTube Studio and wait until YouTube says it is ready.",
+    quotaExceeded: "YouTube's daily API limit for BCW has been reached. Try again later, or use a stream-key destination.",
+    rateLimitExceeded: "YouTube asked BCW to slow down. Wait a little and try again.",
+    backendError: "YouTube had a temporary problem. Try again."
+  };
+  return known[code] || fallback;
+}
+async function validateAccessToken(env, config, accessToken) {
+  const token = cleanString(accessToken, 4e3);
+  if (!token) {
+    throw new ApiError(
+      401,
+      "youtube_reconnect_needed",
+      "Your YouTube connection needs a fresh Google permission. Tap Reconnect YouTube channel and allow again. In Google Testing this happens about every 7 days."
+    );
+  }
+  const { response, data } = await googleJson(TOKENINFO_URL, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ access_token: token }).toString()
+  });
+  const expiresIn = Number(data.expires_in || 0);
+  const scopes = String(data.scope || "").split(/\s+/);
+  const issuedTo = String(data.azp || data.aud || data.issued_to || data.audience || "");
+  if (!response.ok || !expiresIn || expiresIn <= 0) {
+    throw new ApiError(
+      401,
+      "youtube_reconnect_needed",
+      "Your YouTube connection has expired or was revoked. Tap Reconnect YouTube channel and allow again. In Google Testing this happens about every 7 days."
+    );
+  }
+  if (!scopes.includes(YOUTUBE_SCOPE)) {
+    throw new ApiError(
+      403,
+      "youtube_scope_missing",
+      "The YouTube permission BCW needs was not allowed. Tap Reconnect YouTube channel and allow the YouTube permission."
+    );
+  }
+  if (!config.androidClientId || issuedTo !== config.androidClientId) {
+    throw new ApiError(
+      403,
+      "youtube_client_mismatch",
+      "Google issued this permission to a different app client. The Owner must check the Android OAuth client ID in BCW Admin YouTube Connect settings."
+    );
+  }
+  return {
+    accessToken: token,
+    scope: scopes.join(" "),
+    expiresAt: new Date(Date.now() + Math.max(0, expiresIn - 60) * 1e3).toISOString()
+  };
+}
+async function storeAccessToken(env, userId, validated) {
+  await run(
+    env,
+    `UPDATE youtube_connections
+        SET access_token_encrypted = ?,
+            access_token_expires_at = ?,
+            scope = ?, updated_at = ?, last_error_code = ''
+      WHERE user_id = ?`,
+    await encryptSecret(
+      env,
+      validated.accessToken,
+      "youtube-access:" + userId
+    ),
+    validated.expiresAt,
+    validated.scope,
+    nowIso(),
+    userId
+  );
+}
+async function youtubeApi(accessToken, url, options = {}) {
+  const { response, data } = await googleJson(url, {
+    ...options,
+    headers: {
+      authorization: "Bearer " + accessToken,
+      "content-type": "application/json",
+      ...options.headers || {}
+    }
+  });
+  if (!response.ok) {
+    const err = googleError(data, "YouTube request failed.");
+    const status = response.status === 401 ? 401 : response.status === 403 ? 403 : 502;
+    throw new ApiError(
+      status,
+      "youtube_" + err.code,
+      plainGoogleMessage(
+        err.code,
+        "YouTube could not complete this. Check the channel in YouTube Studio, then try again."
+      )
+    );
+  }
+  return data;
+}
+async function fetchChannels(accessToken) {
+  const data = await youtubeApi(
+    accessToken,
+    YT_ALT + "/channels?part=id,snippet,status&mine=true"
+  );
+  const items = Array.isArray(data.items) ? data.items : [];
+  return items.map((item) => ({
+    channelId: String(item.id || ""),
+    title: String(item.snippet?.title || ""),
+    handle: String(item.snippet?.customUrl || ""),
+    longUploadsStatus: String(
+      item.status?.longUploadsStatus || ""
+    )
+  })).filter((c) => c.channelId);
+}
+async function accessTokenFor(env, userId, suppliedToken = "") {
+  const [config, row] = await Promise.all([
+    readConfig(env),
+    connectionRow(env, userId)
+  ]);
+  if (!config.configured) {
+    throw new ApiError(
+      503,
+      "youtube_not_configured",
+      "Connect YouTube channel needs one last Owner setup step in BCW Admin. The stream-key destination still works."
+    );
+  }
+  if (!row) {
+    throw new ApiError(
+      409,
+      "youtube_not_connected",
+      "Connect your YouTube channel first, then go live."
+    );
+  }
+  try {
+    if (suppliedToken) {
+      const validated = await validateAccessToken(
+        env,
+        config,
+        suppliedToken
+      );
+      const channels = await fetchChannels(validated.accessToken);
+      if (!channels.some((c) => c.channelId === row.channel_id)) {
+        throw new ApiError(
+          409,
+          "youtube_channel_choice_needed",
+          "That Google account does not own the connected channel. Tap Reconnect YouTube channel and choose the Google or Brand Account that owns it."
+        );
+      }
+      await storeAccessToken(env, userId, validated);
+      return { config, row, accessToken: validated.accessToken };
+    }
+    const expiresAt = Date.parse(row.access_token_expires_at || "");
+    if (!expiresAt || expiresAt <= Date.now()) {
+      throw new ApiError(
+        401,
+        "youtube_reconnect_needed",
+        "Your YouTube connection needs a fresh Google permission. Tap Reconnect YouTube channel and allow again. In Google Testing this happens about every 7 days."
+      );
+    }
+    const accessToken = await decryptSecret(
+      env,
+      row.access_token_encrypted,
+      "youtube-access:" + userId
+    );
+    if (!accessToken) {
+      throw new ApiError(
+        401,
+        "youtube_reconnect_needed",
+        "Your saved YouTube connection cannot be opened. Tap Reconnect YouTube channel and allow again."
+      );
+    }
+    if (row.last_error_code) {
+      await run(
+        env,
+        `UPDATE youtube_connections
+            SET last_error_code = '', updated_at = ?
+          WHERE user_id = ?`,
+        nowIso(),
+        userId
+      );
+    }
+    return { config, row, accessToken };
+  } catch (err) {
+    const code = err instanceof ApiError ? err.code : "youtube_error";
+    await run(
+      env,
+      `UPDATE youtube_connections
+          SET last_error_code = ?, updated_at = ?
+        WHERE user_id = ?`,
+      code,
+      nowIso(),
+      userId
+    ).catch(() => {
+    });
+    throw err;
+  }
+}
+async function youtubeConnect(request, env) {
+  const user = await requireYouTubeMember(request, env);
+  await rateLimit(env, `youtube-connect:${user.id}`, 10, 3600);
+  const body = await readBody(request, 2e4);
+  const suppliedToken = cleanString(
+    pick(body, "accessToken", "googleAccessToken"),
+    4e3
+  );
+  if (!suppliedToken) {
+    throw new ApiError(
+      400,
+      "youtube_token_missing",
+      "Google did not return permission. Tap Connect YouTube channel and try again."
+    );
+  }
+  const config = await readConfig(env);
+  if (!config.configured) {
+    throw new ApiError(
+      503,
+      "youtube_not_configured",
+      "Connect YouTube channel needs one last Owner setup step in BCW Admin. The stream-key destination still works."
+    );
+  }
+  const validated = await validateAccessToken(
+    env,
+    config,
+    suppliedToken
+  );
+  const channels = await fetchChannels(validated.accessToken);
+  if (!channels.length) {
+    throw new ApiError(
+      409,
+      "youtube_channel_missing",
+      "No YouTube channel was found for that Google account. Choose the Google or Brand Account that owns the channel, or create the channel in YouTube first."
+    );
+  }
+  const channel = channels[0];
+  const now = nowIso();
+  await run(
+    env,
+    `INSERT INTO youtube_connections
+       (user_id, channel_id, channel_title, channel_handle,
+        channels_json, access_token_encrypted,
+        access_token_expires_at, scope,
+        mode_at_connect, connected_at, updated_at, last_error_code)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')
+     ON CONFLICT(user_id) DO UPDATE SET
+       channel_id = excluded.channel_id,
+       channel_title = excluded.channel_title,
+       channel_handle = excluded.channel_handle,
+       channels_json = excluded.channels_json,
+       access_token_encrypted =
+         excluded.access_token_encrypted,
+       access_token_expires_at =
+         excluded.access_token_expires_at,
+       scope = excluded.scope,
+       mode_at_connect = excluded.mode_at_connect,
+       connected_at = excluded.connected_at,
+       updated_at = excluded.updated_at,
+       last_error_code = ''`,
+    user.id,
+    channel.channelId,
+    channel.title,
+    channel.handle,
+    JSON.stringify(channels),
+    await encryptSecret(
+      env,
+      validated.accessToken,
+      "youtube-access:" + user.id
+    ),
+    validated.expiresAt,
+    validated.scope,
+    config.mode,
+    now,
+    now
+  );
+  const row = await connectionRow(env, user.id);
+  return ok({
+    configured: true,
+    mode: config.mode,
+    connection: connectionOut(row, config),
+    channels,
+    message: "Connected to " + (channel.title || "your YouTube channel") + ". Title, description, privacy and category set in BCW will be used for the next live. " + (config.mode === "testing" ? "Testing connection: Google expires it about 7 days after consent, then reconnect." : "")
+  });
+}
+async function youtubeDisconnect(request, env) {
+  const user = await requireYouTubeMember(request, env);
+  await rateLimit(env, `youtube-disconnect:${user.id}`, 20, 3600);
+  const row = await connectionRow(env, user.id);
+  if (row) {
+    const accessToken = await decryptSecret(
+      env,
+      row.access_token_encrypted,
+      "youtube-access:" + user.id
+    );
+    if (accessToken) {
+      await googleJson(REVOKE_URL, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          token: accessToken
+        }).toString()
+      }).catch(() => null);
+    }
+    await run(
+      env,
+      `DELETE FROM youtube_connections WHERE user_id = ?`,
+      user.id
+    );
+  }
+  return ok({
+    disconnected: true,
+    message: "YouTube channel disconnected. BCW can no longer create a live on that channel until you connect again. Stream-key destinations were not changed."
+  });
+}
+var YOUTUBE_FALLBACK_CATEGORIES = [
+  ["24", "Entertainment"],
+  ["22", "People & Blogs"],
+  ["27", "Education"],
+  ["28", "Science & Technology"],
+  ["25", "News & Politics"],
+  ["17", "Sports"],
+  ["10", "Music"],
+  ["20", "Gaming"],
+  ["23", "Comedy"],
+  ["26", "Howto & Style"],
+  ["19", "Travel & Events"],
+  ["1", "Film & Animation"],
+  ["2", "Autos & Vehicles"],
+  ["15", "Pets & Animals"],
+  ["29", "Nonprofits & Activism"]
+].map(([id, title]) => ({ id, title }));
+var categoryCache = { at: 0, region: "", categories: null };
+async function youtubeCategories(request, env, url) {
+  const user = await requireYouTubeMember(request, env);
+  await rateLimit(env, `youtube-categories:${user.id}`, 60, 3600);
+  const region = cleanString(
+    url?.searchParams?.get("regionCode") || "PK",
+    2
+  ).toUpperCase() || "PK";
+  if (categoryCache.categories && categoryCache.region === region && Date.now() - categoryCache.at < 24 * 60 * 60 * 1e3) {
+    return ok({
+      categories: categoryCache.categories,
+      source: "youtube"
+    });
+  }
+  const row = await connectionRow(env, user.id);
+  if (!row) {
+    return ok({
+      categories: YOUTUBE_FALLBACK_CATEGORIES,
+      source: "fallback"
+    });
+  }
+  try {
+    const { accessToken } = await accessTokenFor(env, user.id);
+    const data = await youtubeApi(
+      accessToken,
+      YT_ALT + "/videoCategories?part=snippet&regionCode=" + encodeURIComponent(region)
+    );
+    const categories = (Array.isArray(data.items) ? data.items : []).filter((item) => item.snippet?.assignable).map((item) => ({
+      id: String(item.id || ""),
+      title: String(item.snippet?.title || "")
+    })).filter((c) => c.id && c.title);
+    if (categories.length) {
+      categoryCache = { at: Date.now(), region, categories };
+      return ok({ categories, source: "youtube" });
+    }
+  } catch {
+  }
+  return ok({
+    categories: YOUTUBE_FALLBACK_CATEGORIES,
+    source: "fallback"
+  });
+}
+function cleanPrivacy(value) {
+  const v = String(value || "public").trim().toLowerCase();
+  return ["public", "unlisted", "private"].includes(v) ? v : null;
+}
+function resolutionWords(height) {
+  const h = Math.round(Number(height) || 720);
+  if (h >= 2160) return "2160p";
+  if (h >= 1440) return "1440p";
+  if (h >= 1080) return "1080p";
+  if (h >= 720) return "720p";
+  if (h >= 480) return "480p";
+  if (h >= 360) return "360p";
+  if (h >= 240) return "240p";
+  return "144p";
+}
+async function deleteQuiet(accessToken, url) {
+  await googleJson(url, {
+    method: "DELETE",
+    headers: { authorization: "Bearer " + accessToken }
+  }).catch(() => null);
+}
+async function youtubePrepareBroadcast(request, env) {
+  const user = await requireYouTubeMember(request, env);
+  await rateLimit(env, `youtube-prepare:${user.id}`, 20, 3600);
+  const body = await readBody(request, 3e4);
+  const title = cleanString(pick(body, "title"), 100);
+  const description = String(pick(body, "description") ?? "").slice(0, 5e3);
+  const privacy = cleanPrivacy(pick(body, "privacy"));
+  const categoryId = cleanString(
+    pick(body, "categoryId", "category"),
+    20
+  );
+  const destinationId = cleanString(
+    pick(body, "destinationId"),
+    100
+  );
+  const selectedChannelId = cleanString(
+    pick(body, "channelId"),
+    100
+  );
+  if (!title) {
+    throw new ApiError(
+      400,
+      "youtube_title_required",
+      "Write a stream title for YouTube first."
+    );
+  }
+  if (!privacy) {
+    throw new ApiError(
+      400,
+      "youtube_privacy_invalid",
+      "Choose Public, Unlisted or Private for YouTube."
+    );
+  }
+  if (categoryId && !/^\d+$/.test(categoryId)) {
+    throw new ApiError(
+      400,
+      "youtube_category_invalid",
+      "Choose a YouTube category from the list."
+    );
+  }
+  const { row, accessToken } = await accessTokenFor(
+    env,
+    user.id,
+    cleanString(pick(body, "accessToken"), 4e3)
+  );
+  if (selectedChannelId && selectedChannelId !== row.channel_id) {
+    throw new ApiError(
+      409,
+      "youtube_channel_choice_needed",
+      "That channel is not the Google or Brand Account currently connected. Tap Reconnect YouTube channel and choose that account in Google's account chooser."
+    );
+  }
+  let broadcastId = "";
+  let streamId = "";
+  try {
+    const broadcast = await youtubeApi(
+      accessToken,
+      YT + "/liveBroadcasts?part=snippet,status,contentDetails",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          snippet: {
+            title,
+            description,
+            scheduledStartTime: (/* @__PURE__ */ new Date()).toISOString(),
+            ...categoryId ? { categoryId } : {}
+          },
+          status: { privacyStatus: privacy },
+          contentDetails: {
+            enableAutoStart: false,
+            enableAutoStop: false,
+            enableDvr: true,
+            recordFromStart: true,
+            monitorStream: {
+              enableMonitorStream: false,
+              broadcastStreamDelayMs: 0
+            }
+          }
+        })
+      }
+    );
+    broadcastId = String(broadcast.id || "");
+    if (!broadcastId) throw new Error("broadcast id missing");
+    const stream = await youtubeApi(
+      accessToken,
+      YT + "/liveStreams?part=snippet,cdn,contentDetails",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          snippet: { title, description },
+          cdn: {
+            ingestionType: "rtmp",
+            resolution: resolutionWords(body.height),
+            frameRate: Number(body.fps) >= 50 ? "60fps" : "30fps"
+          },
+          contentDetails: { isReusable: false }
+        })
+      }
+    );
+    streamId = String(stream.id || "");
+    const ingestion = stream.cdn?.ingestionInfo || {};
+    const ingestionAddress = String(
+      ingestion.rtmpsIngestionAddress || ingestion.ingestionAddress || ""
+    );
+    const streamName = String(ingestion.streamName || "");
+    if (!streamId || !ingestionAddress || !streamName) {
+      throw new ApiError(
+        502,
+        "youtube_ingestion_missing",
+        "YouTube did not give BCW a place to send this live. Try again, or use a stream-key destination."
+      );
+    }
+    await youtubeApi(
+      accessToken,
+      YT + "/liveBroadcasts/bind?id=" + encodeURIComponent(broadcastId) + "&streamId=" + encodeURIComponent(streamId) + "&part=id,snippet,contentDetails,status",
+      { method: "POST" }
+    );
+    const now = nowIso();
+    await run(
+      env,
+      `INSERT INTO youtube_broadcasts
+         (broadcast_id, stream_id, user_id, destination_id,
+          channel_id, status, title, privacy, category_id,
+          created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 'prepared', ?, ?, ?, ?, ?)
+       ON CONFLICT(broadcast_id) DO UPDATE SET
+         stream_id = excluded.stream_id,
+         status = 'prepared', updated_at = excluded.updated_at`,
+      broadcastId,
+      streamId,
+      user.id,
+      destinationId,
+      row.channel_id,
+      title,
+      privacy,
+      categoryId,
+      now,
+      now
+    );
+    return ok({
+      broadcastId,
+      streamId,
+      channelId: row.channel_id,
+      channelTitle: row.channel_title || "",
+      // Returned once to the authenticated phone for immediate
+      // RTMP publishing. Never stored in D1 or logged.
+      ingestionAddress,
+      streamName,
+      watchUrl: "https://www.youtube.com/watch?v=" + encodeURIComponent(broadcastId),
+      message: "YouTube live created for " + (row.channel_title || "your channel") + ". BCW is starting the stream now."
+    });
+  } catch (err) {
+    if (broadcastId) {
+      await deleteQuiet(
+        accessToken,
+        YT + "/liveBroadcasts?id=" + encodeURIComponent(broadcastId)
+      );
+    }
+    if (streamId) {
+      await deleteQuiet(
+        accessToken,
+        YT + "/liveStreams?id=" + encodeURIComponent(streamId)
+      );
+    }
+    throw err;
+  }
+}
+async function ownedBroadcast(env, userId, broadcastId) {
+  const row = await first(
+    env,
+    `SELECT * FROM youtube_broadcasts
+      WHERE broadcast_id = ? AND user_id = ?`,
+    broadcastId,
+    userId
+  );
+  if (!row) {
+    throw new ApiError(
+      404,
+      "youtube_broadcast_not_found",
+      "This YouTube live was not found for your account."
+    );
+  }
+  return row;
+}
+var sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+async function youtubeStartBroadcast(request, env) {
+  const user = await requireYouTubeMember(request, env);
+  await rateLimit(env, `youtube-start:${user.id}`, 60, 3600);
+  const body = await readBody(request, 1e4);
+  const broadcastId = cleanString(pick(body, "broadcastId"), 100);
+  if (!broadcastId) {
+    throw new ApiError(
+      400,
+      "youtube_broadcast_required",
+      "No YouTube live was given to start."
+    );
+  }
+  const row = await ownedBroadcast(env, user.id, broadcastId);
+  if (row.status === "live") {
+    return ok({
+      broadcastId,
+      status: "live",
+      message: "YouTube live is already live."
+    });
+  }
+  if (row.status === "complete") {
+    throw new ApiError(
+      409,
+      "youtube_broadcast_complete",
+      "This YouTube live has already ended. Go live again to create a new one."
+    );
+  }
+  const { accessToken } = await accessTokenFor(
+    env,
+    user.id,
+    cleanString(pick(body, "accessToken"), 4e3)
+  );
+  const streamData = await youtubeApi(
+    accessToken,
+    YT + "/liveStreams?part=id,status&id=" + encodeURIComponent(row.stream_id)
+  );
+  const streamStatus = String(
+    streamData.items?.[0]?.status?.streamStatus || ""
+  );
+  if (streamStatus !== "active") {
+    throw new ApiError(
+      409,
+      "youtube_stream_not_active",
+      "YouTube has not received the stream yet. BCW will keep trying for a short time.",
+      { retryable: true, streamStatus }
+    );
+  }
+  const transitioned = await youtubeApi(
+    accessToken,
+    YT + "/liveBroadcasts/transition?broadcastStatus=live&id=" + encodeURIComponent(broadcastId) + "&part=id,status",
+    { method: "POST" }
+  );
+  let life = String(
+    transitioned.status?.lifeCycleStatus || "liveStarting"
+  );
+  for (let i = 0; i < 5 && !["live", "complete", "revoked"].includes(life); i++) {
+    await sleep(1e3);
+    const data = await youtubeApi(
+      accessToken,
+      YT_ALT + "/liveBroadcasts?part=id,status&id=" + encodeURIComponent(broadcastId)
+    ).catch(() => null);
+    life = String(data?.items?.[0]?.status?.lifeCycleStatus || life);
+  }
+  const now = nowIso();
+  await run(
+    env,
+    `UPDATE youtube_broadcasts
+        SET status = ?, started_at = COALESCE(started_at, ?),
+            updated_at = ?
+      WHERE broadcast_id = ? AND user_id = ?`,
+    life === "live" ? "live" : "starting",
+    now,
+    now,
+    broadcastId,
+    user.id
+  );
+  return ok({
+    broadcastId,
+    status: life,
+    watchUrl: "https://www.youtube.com/watch?v=" + encodeURIComponent(broadcastId),
+    message: life === "live" ? "YouTube live is now live." : "YouTube is starting the live. It can take a few seconds."
+  });
+}
+async function youtubeStopBroadcast(request, env) {
+  const user = await requireYouTubeMember(request, env);
+  await rateLimit(env, `youtube-stop:${user.id}`, 60, 3600);
+  const body = await readBody(request, 1e4);
+  const broadcastId = cleanString(pick(body, "broadcastId"), 100);
+  if (!broadcastId) {
+    throw new ApiError(
+      400,
+      "youtube_broadcast_required",
+      "No YouTube live was given to stop."
+    );
+  }
+  const row = await ownedBroadcast(env, user.id, broadcastId);
+  if (row.status === "complete") {
+    return ok({
+      broadcastId,
+      status: "complete",
+      message: "YouTube live has already ended."
+    });
+  }
+  const { accessToken } = await accessTokenFor(
+    env,
+    user.id,
+    cleanString(pick(body, "accessToken"), 4e3)
+  );
+  try {
+    await youtubeApi(
+      accessToken,
+      YT + "/liveBroadcasts/transition?broadcastStatus=complete&id=" + encodeURIComponent(broadcastId) + "&part=id,status",
+      { method: "POST" }
+    );
+  } catch (err) {
+    if (row.status === "prepared" || row.status === "starting") {
+      const deleted = await googleJson(
+        YT + "/liveBroadcasts?id=" + encodeURIComponent(broadcastId),
+        {
+          method: "DELETE",
+          headers: { authorization: "Bearer " + accessToken }
+        }
+      ).catch(() => null);
+      if (!deleted || !deleted.response.ok) throw err;
+    } else {
+      throw err;
+    }
+  }
+  const now = nowIso();
+  await run(
+    env,
+    `UPDATE youtube_broadcasts
+        SET status = 'complete', ended_at = ?, updated_at = ?
+      WHERE broadcast_id = ? AND user_id = ?`,
+    now,
+    now,
+    broadcastId,
+    user.id
+  );
+  return ok({
+    broadcastId,
+    status: "complete",
+    message: "YouTube live ended. The same connection and destination settings are saved for the next stream."
+  });
+}
+
+// src/index.js
 init_cricket();
 
 // src/notifications.js
@@ -29227,9 +33557,9 @@ var TOOL_MAX_TOTAL_BYTES = 5 * 1024 * 1024;
 var CODE_MINUTES = 5;
 var SESSION_MINUTES = 120;
 var TEXT_EXT2 = new Set("java kt kts xml gradle properties pro json js mjs cjs ts tsx jsx html htm css scss py rb php go rs c h cpp hpp cs swift m mm sql md txt csv yml yaml toml ini cfg svg".split(" "));
-var tablesReady4 = false;
+var tablesReady6 = false;
 async function ensureDevToolTables(env) {
-  if (tablesReady4) return;
+  if (tablesReady6) return;
   await run(env, `CREATE TABLE IF NOT EXISTS dev_tool_sessions (
     id TEXT PRIMARY KEY,
     admin_id TEXT NOT NULL,
@@ -29261,7 +33591,7 @@ async function ensureDevToolTables(env) {
   )`);
   await run(env, "CREATE INDEX IF NOT EXISTS idx_dev_projects_admin ON dev_projects (admin_id, updated_at)");
   await run(env, "CREATE INDEX IF NOT EXISTS idx_dev_pfiles_project ON dev_project_files (project_id)");
-  tablesReady4 = true;
+  tablesReady6 = true;
 }
 function extOf2(name) {
   const dot = String(name || "").lastIndexOf(".");
@@ -29834,6 +34164,7 @@ async function devToolSubmit(request, env, id, ctx) {
 init_push();
 init_changelog();
 init_extracontrols();
+init_publicdownload();
 function corsHeaders(request, env) {
   const allowed = String(env.ALLOWED_ORIGINS || "*").split(",").map((s) => s.trim()).filter(Boolean);
   const origin = request.headers.get("origin") || "";
@@ -29841,7 +34172,8 @@ function corsHeaders(request, env) {
   return {
     "access-control-allow-origin": allowOrigin,
     "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
-    "access-control-allow-headers": "authorization, content-type, x-bcw-client",
+    "access-control-allow-headers": "authorization, content-type, x-bcw-client, x-bcw-file-name, x-bcw-caption, x-bcw-as-document, x-bcw-media-duration-ms, range",
+    "access-control-expose-headers": "content-range, accept-ranges, content-length",
     "access-control-max-age": "86400",
     vary: "origin"
   };
@@ -30162,13 +34494,13 @@ async function appBundle(env, request) {
 }
 async function appBundleFile(env, request) {
   const app = otaApp(request);
-  const b642 = await getSetting(
+  const b643 = await getSetting(
     env,
     app === "admin" ? "ota_bundle_admin_b64" : "ota_bundle_public_b64",
     null
   );
-  if (!b642) throw new ApiError(404, "bundle_not_published", "No update bundle is published yet.");
-  const bin = atob(b642);
+  if (!b643) throw new ApiError(404, "bundle_not_published", "No update bundle is published yet.");
+  const bin = atob(b643);
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   return new Response(bytes, {
@@ -30268,6 +34600,64 @@ async function appApkInfo(env, request) {
     stage: info.stage === "testers" ? "testers" : "all"
   });
 }
+async function publicApkDownload(env) {
+  const [snapshot, current] = await Promise.all([
+    getJsonSetting(env, PUBLIC_DOWNLOAD_KEY, null),
+    getJsonSetting(env, "apk_info_public", null)
+  ]);
+  const info = resolvePublicDownloadInfo(snapshot, current);
+  if (!info) {
+    throw new ApiError(
+      404,
+      "apk_not_published",
+      "No public APK is available for download yet."
+    );
+  }
+  return serveApkParts(env, info, "bcw-tools-pro.apk");
+}
+function serveApkParts(env, info, filename) {
+  const totalParts = Number(info.parts);
+  const ranges = [];
+  for (let a = 0; a < totalParts; a += 4) {
+    ranges.push([a, Math.min(totalParts, a + 4)]);
+  }
+  let rangeIndex = 0;
+  let reader = null;
+  const stream = new ReadableStream({
+    async pull(controller) {
+      for (; ; ) {
+        if (!reader) {
+          if (rangeIndex >= ranges.length) {
+            controller.close();
+            return;
+          }
+          const [from, to] = ranges[rangeIndex++];
+          const url = "https://bcw-apk-stream.bcw786.workers.dev/?base=" + encodeURIComponent(info.partsBase) + "&from=" + from + "&to=" + to;
+          const r = env.APK_STREAM ? await env.APK_STREAM.fetch(url) : await fetch(url);
+          if (!r.ok || !r.body) {
+            controller.error(new Error("apk stream failed"));
+            return;
+          }
+          reader = r.body.getReader();
+        }
+        const { done, value } = await reader.read();
+        if (done) {
+          reader = null;
+          continue;
+        }
+        controller.enqueue(value);
+        return;
+      }
+    }
+  });
+  const headers = {
+    "content-type": "application/vnd.android.package-archive",
+    "content-disposition": `attachment; filename="${filename}"`,
+    "cache-control": "no-store"
+  };
+  if (Number(info.size) > 0) headers["content-length"] = String(info.size);
+  return new Response(stream, { headers });
+}
 async function appApkFile(env, request) {
   const app = otaApp(request);
   const info = await getJsonSetting(
@@ -30276,48 +34666,13 @@ async function appApkFile(env, request) {
     null
   );
   if (info && info.partsBase && Number(info.parts) > 0) {
-    const totalParts = Number(info.parts);
-    const ranges = [];
-    for (let a = 0; a < totalParts; a += 4) {
-      ranges.push([a, Math.min(totalParts, a + 4)]);
-    }
-    let rangeIndex = 0;
-    let reader = null;
-    const stream = new ReadableStream({
-      async pull(controller) {
-        for (; ; ) {
-          if (!reader) {
-            if (rangeIndex >= ranges.length) {
-              controller.close();
-              return;
-            }
-            const [from, to] = ranges[rangeIndex++];
-            const url = "https://bcw-apk-stream.bcw786.workers.dev/?base=" + encodeURIComponent(info.partsBase) + "&from=" + from + "&to=" + to;
-            const r = env.APK_STREAM ? await env.APK_STREAM.fetch(url) : await fetch(url);
-            if (!r.ok || !r.body) {
-              controller.error(new Error("apk stream failed"));
-              return;
-            }
-            reader = r.body.getReader();
-          }
-          const { done, value } = await reader.read();
-          if (done) {
-            reader = null;
-            continue;
-          }
-          controller.enqueue(value);
-          return;
-        }
-      }
-    });
-    const headers = {
-      "content-type": "application/vnd.android.package-archive",
-      "content-disposition": `attachment; filename="${app === "admin" ? "bcw-admin.apk" : "bcw-tools-pro.apk"}"`
-    };
-    if (Number(info.size) > 0) headers["content-length"] = String(info.size);
-    return new Response(stream, { headers });
+    return serveApkParts(
+      env,
+      info,
+      app === "admin" ? "bcw-admin.apk" : "bcw-tools-pro.apk"
+    );
   }
-  let b642 = null;
+  let b643 = null;
   const chunks = Number(await getSetting(env, `apk_chunks_${app}`, 0)) || 0;
   if (chunks > 0) {
     const parts = [];
@@ -30330,18 +34685,18 @@ async function appApkFile(env, request) {
       );
       parts.push(part);
     }
-    b642 = parts.join("");
+    b643 = parts.join("");
   } else {
-    b642 = await getSetting(
+    b643 = await getSetting(
       env,
       app === "admin" ? "apk_b64_admin" : "apk_b64_public",
       null
     );
   }
-  if (!b642) throw new ApiError(404, "apk_not_published", "No APK update is published yet.");
+  if (!b643) throw new ApiError(404, "apk_not_published", "No APK update is published yet.");
   let bytes;
   try {
-    const bin = atob(String(b642).replace(/\s+/g, ""));
+    const bin = atob(String(b643).replace(/\s+/g, ""));
     bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   } catch {
@@ -30457,7 +34812,7 @@ var routes = [
   ["POST", /^\/api\/admin\/users\/([^/]+)\/block$/, (req, env, url, m) => adminBlock(req, env, decodeURIComponent(m[1]))],
   ["POST", /^\/api\/admin\/users\/([^/]+)\/unblock$/, (req, env, url, m) => adminUnblock(req, env, decodeURIComponent(m[1]))],
   ["POST", /^\/api\/admin\/users\/([^/]+)\/delete$/, (req, env, url, m) => adminDeleteUser(req, env, decodeURIComponent(m[1]))],
-  ["POST", /^\/api\/admin\/users\/([^/]+)\/mark-email-verified$/, (req, env, url, m) => adminMarkEmailVerified(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/admin\/users\/([^/]+)\/mark-email-verified$/, (req, env, url, m, ctx) => adminMarkEmailVerified(req, env, decodeURIComponent(m[1]), ctx)],
   ["POST", /^\/api\/admin\/users\/([^/]+)\/approval-block$/, (req, env, url, m) => adminSetApprovalBlock(req, env, decodeURIComponent(m[1]))],
   ["GET", /^\/api\/admin\/visits$/, (req, env, url) => adminVisits(req, env, url)],
   ["GET", /^\/api\/admin\/settings$/, adminGetSettings],
@@ -30477,6 +34832,13 @@ var routes = [
   ["GET", /^\/api\/admin\/email-settings$/, adminGetEmailSettings],
   ["POST", /^\/api\/admin\/email-settings$/, adminSaveEmailSettings],
   ["PUT", /^\/api\/admin\/email-settings$/, adminSaveEmailSettings],
+  // YouTube Connect setup (Owner only): Web client ID + encrypted
+  // client secret + Testing/Production mode. No tester list is
+  // managed here; Google test users remain Owner action in Google
+  // Cloud Console.
+  ["GET", /^\/api\/admin\/youtube-settings$/, adminGetYouTubeSettings],
+  ["POST", /^\/api\/admin\/youtube-settings$/, adminSaveYouTubeSettings],
+  ["PUT", /^\/api\/admin\/youtube-settings$/, adminSaveYouTubeSettings],
   ["POST", /^\/api\/admin\/app\/version$/, (req, env, url, m, ctx) => adminSetAppVersion(req, env, ctx)],
   ["GET", /^\/api\/admin\/update-stage$/, adminGetUpdateStage],
   ["POST", /^\/api\/admin\/update-stage$/, (req, env, url, m, ctx) => adminSetUpdateStage(req, env, ctx)],
@@ -30508,8 +34870,11 @@ var routes = [
   ["GET", /^\/api\/chat\/admin-thread\/messages\/([^/]+)\/attachment$/, (req, env, url, m) => adminThreadAttachDownload(req, env, decodeURIComponent(m[1]))],
   ["GET", /^\/api\/chat\/admin-thread\/messages\/([^/]+)\/audio$/, (req, env, url, m) => adminThreadVoiceAudio(req, env, decodeURIComponent(m[1]))],
   ["GET", /^\/api\/chat\/summary$/, chatSummary],
+  ["POST", /^\/api\/chat\/admin-thread\/messages\/([^/]+)\/receipt$/, (req, env, url, m) => adminThreadReceipt(req, env, decodeURIComponent(m[1]))],
   // Personal 1-to-1 messages (friend request mandatory).
   ["GET", /^\/api\/personal\/inbox$/, personalInbox],
+  ["GET", /^\/api\/personal\/inbox\/search$/, (req, env, url) => personalInboxSearch(req, env, url)],
+  ["GET", /^\/api\/personal\/members$/, (req, env, url) => personalMembers(req, env, url)],
   ["GET", /^\/api\/personal\/friends$/, personalFriends],
   ["GET", /^\/api\/personal\/search$/, (req, env, url) => personalSearch(req, env, url)],
   ["GET", /^\/api\/personal\/settings$/, personalSettings],
@@ -30598,6 +34963,10 @@ var routes = [
   ["POST", /^\/api\/admin\/chat\/feed\/send$/, (req, env, url, m, ctx) => adminChatBroadcast(req, env, ctx)],
   ["POST", /^\/api\/admin\/chat\/feed\/voice$/, (req, env, url, m, ctx) => adminChatBroadcastVoice(req, env, ctx)],
   ["POST", /^\/api\/admin\/chat\/feed\/attach$/, (req, env, url, m, ctx) => adminChatBroadcastAttach(req, env, ctx)],
+  ["GET", /^\/api\/admin\/chat\/feed\/([^/]+)\/info$/, (req, env, url, m) => adminBroadcastMessageInfo(req, env, decodeURIComponent(m[1]))],
+  ["GET", /^\/api\/admin\/chat\/broadcast\/([^/]+)\/info$/, (req, env, url, m) => adminBroadcastMessageInfo(req, env, decodeURIComponent(m[1]))],
+  ["GET", /^\/api\/admin\/personal\/storage$/, adminPersonalStorage],
+  ["POST", /^\/api\/admin\/personal\/clear-all$/, (req, env, url, m, ctx) => adminClearAllPersonal(req, env, ctx)],
   ["POST", /^\/api\/admin\/chat\/public\/clear-for-users$/, (req, env, url, m, ctx) => adminClearPublicChatForUsers(req, env, ctx)],
   ["POST", /^\/api\/admin\/chat\/threads-delete-all$/, (req, env, url, m, ctx) => adminDeleteAllThreads(req, env, ctx)],
   ["POST", /^\/api\/admin\/chat\/public\/send$/, (req, env, url, m, ctx) => adminPublicChatSend(req, env, ctx)],
@@ -30655,6 +35024,43 @@ var routes = [
   ["POST", /^\/api\/voice-room\/rtc\/subscribe$/, voiceRoomRtcSubscribe],
   ["POST", /^\/api\/voice-room\/rtc\/renegotiate$/, voiceRoomRtcRenegotiate],
   ["POST", /^\/api\/voice-room\/rtc\/tracks\/close$/, voiceRoomRtcCloseTracks],
+  // Live Studio guests (livestudio.js): one private guest
+  // session per programme, host invite/admit/mute/remove.
+  // Only approved BCW members can be invited; there is no
+  // external link and no join code. SDP proxy to the same
+  // SFU/TURN as the Voice Room. Feature key
+  // "live-studio-guests" (Hidden default, For testers Off)
+  // gates hosting; an invited member can always accept and
+  // use the simple guest screen.
+  ["POST", /^\/api\/live-studio\/guests\/host\/start$/, liveStudioHostStart],
+  ["POST", /^\/api\/live-studio\/guests\/host\/state$/, liveStudioHostState],
+  ["POST", /^\/api\/live-studio\/guests\/host\/admit$/, liveStudioHostAdmit],
+  ["POST", /^\/api\/live-studio\/guests\/host\/mute$/, liveStudioHostMute],
+  ["POST", /^\/api\/live-studio\/guests\/host\/remove$/, liveStudioHostRemove],
+  ["POST", /^\/api\/live-studio\/guests\/host\/invite$/, (req, env, url, m, ctx) => liveStudioHostInvite(req, env, ctx)],
+  ["POST", /^\/api\/live-studio\/guests\/host\/end$/, liveStudioHostEnd],
+  ["POST", /^\/api\/live-studio\/guests\/host\/usage-guard$/, liveStudioUsageGuard],
+  ["POST", /^\/api\/live-studio\/guests\/usage$/, liveStudioUsage],
+  ["GET", /^\/api\/live-studio\/guests\/invites\/mine$/, liveStudioMyInvites],
+  ["POST", /^\/api\/live-studio\/guests\/invites\/accept$/, liveStudioInviteAccept],
+  ["POST", /^\/api\/live-studio\/guests\/invites\/decline$/, liveStudioInviteDecline],
+  ["POST", /^\/api\/live-studio\/guests\/guest\/state$/, liveStudioGuestState],
+  ["POST", /^\/api\/live-studio\/guests\/guest\/leave$/, liveStudioGuestLeave],
+  ["POST", /^\/api\/live-studio\/guests\/rtc\/publish$/, liveStudioRtcPublish],
+  ["POST", /^\/api\/live-studio\/guests\/rtc\/subscribe$/, liveStudioRtcSubscribe],
+  ["POST", /^\/api\/live-studio\/guests\/rtc\/renegotiate$/, liveStudioRtcRenegotiate],
+  ["POST", /^\/api\/live-studio\/guests\/rtc\/tracks\/close$/, liveStudioRtcCloseTracks],
+  // Connect YouTube channel (youtube.js): same button/endpoints
+  // for Google Testing now and verified Production later, behind
+  // the live-studio feature control. Stream-key destinations do
+  // not use these routes and keep working as fallback.
+  ["GET", /^\/api\/live-studio\/youtube\/status$/, youtubeStatus],
+  ["POST", /^\/api\/live-studio\/youtube\/connect$/, youtubeConnect],
+  ["POST", /^\/api\/live-studio\/youtube\/disconnect$/, youtubeDisconnect],
+  ["GET", /^\/api\/live-studio\/youtube\/categories$/, (req, env, url) => youtubeCategories(req, env, url)],
+  ["POST", /^\/api\/live-studio\/youtube\/broadcasts\/prepare$/, youtubePrepareBroadcast],
+  ["POST", /^\/api\/live-studio\/youtube\/broadcasts\/start$/, youtubeStartBroadcast],
+  ["POST", /^\/api\/live-studio\/youtube\/broadcasts\/stop$/, youtubeStopBroadcast],
   ["GET", /^\/api\/admin\/voice-room$/, adminVoiceRoom],
   ["POST", /^\/api\/admin\/voice-room\/settings$/, adminVoiceRoomSettings],
   ["POST", /^\/api\/admin\/voice-room\/event$/, adminVoiceRoomEvent],
@@ -30707,6 +35113,7 @@ var routes = [
   ["GET", /^\/api\/app\/apk$/, (req, env) => appApkInfo(env, req)],
   ["GET", /^\/api\/app\/changelog$/, (req, env) => appChangelog(req, env)],
   ["GET", /^\/api\/app\/apk-file$/, (req, env) => appApkFile(env, req)],
+  ["GET", /^\/download\/bcw-tools-pro\.apk$/, (req, env) => publicApkDownload(env)],
   ["GET", /^\/api\/notes$/, (req, env) => notes(req, env, null)],
   ["POST", /^\/api\/notes$/, (req, env) => notes(req, env, null)],
   ["GET", /^\/api\/notes\/([^/]+)$/, (req, env, url, m) => notes(req, env, decodeURIComponent(m[1]))],
