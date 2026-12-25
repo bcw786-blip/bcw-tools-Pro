@@ -66,8 +66,10 @@ import java.util.regex.Pattern;
  * BCW Phone (owner order 2026-12-23): phone dialer, contacts and
  * SIM messages in one fully labelled tool. Recents opens first;
  * bottom tabs Recents, Contacts, Messages, Keypad stay fixed while
- * the middle list scrolls. Country is always spoken before the
- * number. Call recording is only where the phone permits it, with
+ * the middle list scrolls. Country is spoken before the
+ * number, except in the Recents and SIM Messages lists
+ * where it comes last (owner order 2026-12-25).
+ * Call recording is only where the phone permits it, with
  * a speaker + microphone fallback; never root or interception.
  */
 public final class BcwPhone {
@@ -361,13 +363,42 @@ public final class BcwPhone {
         return country.isEmpty() ? number.trim()
             : country + ", " + number.trim();
     }
-    /** Saved: name, country, number. Unsaved: country, number. */
+    /** Saved: name, country, number. Unsaved: country, number.
+     *  Incoming call, Contacts, Keypad and detail screens
+     *  keep this settled order. */
     public static String identity(Context ctx, String name, String number) {
         if (name != null && !name.trim().isEmpty()
                 && !name.trim().equals(number == null ? "" : number.trim())) {
             return name.trim() + ", " + countryNumber(ctx, number);
         }
         return countryNumber(ctx, number);
+    }
+    /**
+     * Recents / SIM Messages lists only (owner order
+     * 2026-12-25): name or number first, then the item
+     * detail, country at the very end -- fast swiping
+     * hears who it is before repeated "Pakistan" on every
+     * unsaved number. Applies saved and unsaved alike.
+     * detail may be "" (identity alone, country last).
+     */
+    static String identityCountryLast(Context ctx, String name,
+            String number, String detail) {
+        StringBuilder sb = new StringBuilder();
+        boolean saved = name != null && !name.trim().isEmpty()
+            && !name.trim().equals(
+                number == null ? "" : number.trim());
+        if (saved) sb.append(name.trim()).append(", ");
+        sb.append(number == null || number.trim().isEmpty()
+            ? "Unknown number" : number.trim());
+        if (detail != null && !detail.trim().isEmpty()) {
+            sb.append(detail.startsWith(".") || detail.startsWith(",")
+                ? detail : ". " + detail);
+        }
+        String country = countryOf(ctx, number);
+        if (!country.isEmpty()) {
+            sb.append(". ").append(country);
+        }
+        return sb.toString();
     }
     private static final java.util.Map<String, String> nameCache =
         Collections.synchronizedMap(
@@ -770,17 +801,22 @@ public final class BcwPhone {
         return video ? base + ", video" : base;
     }
     private static String callRowLabel(Context ctx, CallRow r, int count) {
-        StringBuilder sb = new StringBuilder();
-        sb.append(identity(ctx, r.name, r.number));
-        sb.append(". ").append(callTypeText(r.type, r.video));
-        if (count > 1) sb.append(", ").append(count).append(" calls");
-        sb.append(", ").append(dayLabel(r.date))
+        // Country last in Recents (owner order 2026-12-25):
+        // name/number, type, count, day, time, duration,
+        // SIM, then country at the very end.
+        StringBuilder detail = new StringBuilder();
+        detail.append(callTypeText(r.type, r.video));
+        if (count > 1) detail.append(", ").append(count)
+            .append(" calls");
+        detail.append(", ").append(dayLabel(r.date))
           .append(", ").append(timeOnly(r.date));
         if (r.duration > 0) {
-            sb.append(", duration ").append(durationText(r.duration));
+            detail.append(", duration ")
+                .append(durationText(r.duration));
         }
-        if (r.slot > 0) sb.append(", SIM ").append(r.slot);
-        return sb.toString();
+        if (r.slot > 0) detail.append(", SIM ").append(r.slot);
+        return identityCountryLast(ctx, r.name, r.number,
+            detail.toString());
     }
 
 
@@ -1741,6 +1777,7 @@ public final class BcwPhone {
     // are unchanged. A generation counter stops a stale
     // paint when the screen/list is replaced.
     private static int contactsPaintGeneration;
+    private static TextView contactsCountView;
     private static final int CONTACTS_CHUNK = 40;
     private static void paintContacts(final MainActivity act,
             final Ui.Screen screen, final LinearLayout box,
@@ -1753,11 +1790,12 @@ public final class BcwPhone {
                 selectedContacts.size() + " selected. "
                     + "Tick or untick contacts, then open More options "
                     + "for selected contacts.");
+            contactsCountView = line;
             box.addView(line, Ui.matchWrapParams(act, 10));
             screen.buttonIn(box, "Select all", 0, new Ui.Action() {
                 public void run() {
                     for (Contact c : visible) selectedContacts.add(c.id);
-                    act.replaceCurrent(
+                    act.replaceCurrentPreservingFocus(
                         contactsScreen(act, favouritesOnly, query));
                 }
             });
@@ -1823,6 +1861,7 @@ public final class BcwPhone {
             check.setSoundEffectsEnabled(true);
             check.setMinHeight(Ui.dp(act, 52));
             box.addView(check, Ui.matchWrapParams(act, 6));
+            Ui.setStableKey(check, "contact:" + c.id);
             check.setOnCheckedChangeListener(
                 new android.widget.CompoundButton
                     .OnCheckedChangeListener() {
@@ -1831,6 +1870,16 @@ public final class BcwPhone {
                             boolean checked) {
                         if (checked) selectedContacts.add(c.id);
                         else selectedContacts.remove(c.id);
+                        // Count in place, focus stays
+                        // (selection audit 2026-12-25).
+                        if (contactsCountView != null) {
+                            contactsCountView.setText(
+                                selectedContacts.size()
+                                    + " selected. Tick or untick "
+                                    + "contacts, then open More "
+                                    + "options for selected "
+                                    + "contacts.");
+                        }
                     }
                 });
         } else {
@@ -1844,12 +1893,13 @@ public final class BcwPhone {
                     });
                 }
             }));
+            Ui.setStableKey(b, "contact:" + c.id);
             b.setOnLongClickListener(new View.OnLongClickListener() {
                 public boolean onLongClick(View v) {
                     selectingContacts = true;
                     selectedContacts.clear();
                     selectedContacts.add(c.id);
-                    act.replaceCurrent(
+                    act.replaceCurrentPreservingFocus(
                         contactsScreen(act, favouritesOnly, query));
                     act.announceCurrent("Selecting contacts. "
                         + c.name + " selected.");
@@ -2913,11 +2963,20 @@ public final class BcwPhone {
             }
             visibleThreads.add(t);
         }
+        // Samsung Messages-style selection (owner order
+        // 2026-12-25): long-press enters selection on this
+        // same list; the top line is Select all, selected
+        // count, Delete, More options -- and the list
+        // follows immediately, never covered by a column
+        // of bulk buttons. Bulk actions and, when exactly
+        // one conversation is selected, its single options
+        // live in top-right More options. Toggling a
+        // conversation updates the count in place: no
+        // rebuild, TalkBack focus and list position stay.
+        final List<CheckBox> threadBoxes =
+            new ArrayList<CheckBox>();
+        final TextView[] selectedCountView = {null};
         if (selectingThreads) {
-            // Select all and Delete at the top, together
-            // (owner 2026-12-24), like standard messages apps.
-            screen.line(selectedThreads.size()
-                + " conversations selected.");
             LinearLayout selectRow = new LinearLayout(act);
             selectRow.setOrientation(LinearLayout.HORIZONTAL);
             Button selectAll = Ui.makeButton(act, "Select all", 0,
@@ -2926,11 +2985,29 @@ public final class BcwPhone {
                     for (SmsThread t : visibleThreads) {
                         selectedThreads.add(t.address);
                     }
-                    act.replaceCurrent(messagesScreen(act, query, folder));
+                    for (CheckBox box : threadBoxes) {
+                        if (!box.isChecked()) box.setChecked(true);
+                    }
+                    updateSelectedCount(selectedCountView[0]);
+                    act.announceCurrent(selectedThreads.size()
+                        + " conversations selected.");
                 }
             });
             selectAll.setText("Select all");
+            selectAll.setSingleLine(true);
             selectRow.addView(selectAll,
+                new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1.1f));
+            TextView countView = Ui.lineText(act,
+                selectedThreads.size() + " selected");
+            countView.setContentDescription(selectedThreads.size()
+                + " conversations selected");
+            countView.setFocusable(true);
+            countView.setImportantForAccessibility(
+                View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+            countView.setGravity(android.view.Gravity.CENTER);
+            selectedCountView[0] = countView;
+            selectRow.addView(countView,
                 new LinearLayout.LayoutParams(0,
                     LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
             Button deleteSelected = Ui.makeButton(act,
@@ -2954,27 +3031,14 @@ public final class BcwPhone {
                                 "Delete selected",
                                 new Ui.Action() {
                                 public void run() {
-                                    int deleted = 0;
-                                    for (String address
-                                            : new ArrayList<String>(
-                                                selectedThreads)) {
-                                        try {
-                                            deleted += act
-                                                .getContentResolver()
-                                                .delete(
-                                                    Telephony.Sms
-                                                        .CONTENT_URI,
-                                                    Telephony.Sms.ADDRESS
-                                                        + "=?",
-                                                    new String[]{address});
-                                        } catch (Exception ignored) {}
-                                    }
-                                    invalidateThreadsCache();
+                                    int deleted =
+                                        deleteSelectedThreads(act);
                                     selectingThreads = false;
                                     selectedThreads.clear();
                                     act.navBack();
                                     act.replaceCurrent(
-                                        messagesScreen(act, query));
+                                        messagesScreen(act, query,
+                                            folder));
                                     act.announceCurrent(deleted > 0
                                         ? "Selected conversations "
                                             + "deleted."
@@ -2989,185 +3053,61 @@ public final class BcwPhone {
                 }
             });
             deleteSelected.setText("Delete");
+            deleteSelected.setSingleLine(true);
             selectRow.addView(deleteSelected,
                 new LinearLayout.LayoutParams(0,
-                    LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 0.9f));
+            Button moreSelected = Ui.makeButton(act,
+                "More options", 0, new Ui.Action() {
+                public void run() {
+                    if (selectedThreads.isEmpty()) {
+                        screen.err("Select a conversation first.");
+                        return;
+                    }
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return selectionOptionsScreen(act,
+                                query, folder, visibleThreads);
+                        }
+                    });
+                }
+            });
+            moreSelected.setText("More options");
+            moreSelected.setSingleLine(true);
+            selectRow.addView(moreSelected,
+                new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1.2f));
             screen.add(selectRow, 8);
-            screen.button("Mark selected as read", new Ui.Action() {
+            // Back leaves selection first, clearly, and
+            // stays on the same conversation list.
+            screen.onBack = new Runnable() {
                 public void run() {
-                    for (String address : selectedThreads) {
-                        try {
-                            ContentValues values = new ContentValues();
-                            values.put(Telephony.Sms.READ, 1);
-                            act.getContentResolver().update(
-                                Telephony.Sms.Inbox.CONTENT_URI,
-                                values,
-                                Telephony.Sms.ADDRESS + "=?",
-                                new String[]{address});
-                        } catch (Exception ignored) {}
-                    }
-                    invalidateThreadsCache();
                     selectingThreads = false;
                     selectedThreads.clear();
-                    act.replaceCurrent(messagesScreen(act, query, folder));
+                    act.replaceCurrentPreservingFocus(
+                        messagesScreen(act, query, folder));
                     act.announceCurrent(
-                        "Selected conversations marked as read.");
+                        "Selection stopped. Messages.");
                 }
-            });
-            screen.button("Mark selected as unread",
-                new Ui.Action() {
+            };
+        }
+        // While selecting, the conversation list follows
+        // the top line immediately: no New message or
+        // folder buttons in between.
+        if (!selectingThreads) {
+            screen.button("New message", new Ui.Action() {
                 public void run() {
-                    int changed = 0;
-                    for (String address : selectedThreads) {
-                        try {
-                            ContentValues values =
-                                new ContentValues();
-                            values.put(Telephony.Sms.READ, 0);
-                            changed += act.getContentResolver()
-                                .update(
-                                    Telephony.Sms.Inbox.CONTENT_URI,
-                                    values,
-                                    Telephony.Sms.ADDRESS + "=?",
-                                    new String[]{address});
-                        } catch (Exception ignored) {}
-                    }
-                    invalidateThreadsCache();
-                    selectingThreads = false;
-                    selectedThreads.clear();
-                    act.replaceCurrent(
-                        messagesScreen(act, query, folder));
-                    act.announceCurrent(changed > 0
-                        ? "Selected conversations marked as unread."
-                        : "Unread could not be marked. Make BCW "
-                            + "Phone the default messages app "
-                            + "first.");
-                }
-            });
-            screen.button(folder == 1
-                    ? "Unarchive selected" : "Archive selected",
-                new Ui.Action() {
-                public void run() {
-                    Set<String> set =
-                        smsAddressSet(act, "sms_archived");
-                    if (folder == 1) {
-                        set.removeAll(selectedThreads);
-                    } else {
-                        set.addAll(selectedThreads);
-                    }
-                    putSmsAddressSet(act, "sms_archived", set);
-                    selectingThreads = false;
-                    selectedThreads.clear();
-                    act.replaceCurrent(
-                        messagesScreen(act, query, folder));
-                    act.announceCurrent(folder == 1
-                        ? "Selected conversations unarchived."
-                        : "Selected conversations archived.");
-                }
-            });
-            screen.button("Mute or unmute selected",
-                new Ui.Action() {
-                public void run() {
-                    Set<String> set =
-                        smsAddressSet(act, "sms_muted");
-                    for (String address : selectedThreads) {
-                        if (set.contains(address)) {
-                            set.remove(address);
-                        } else {
-                            set.add(address);
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return newMessageScreen(act);
                         }
-                    }
-                    putSmsAddressSet(act, "sms_muted", set);
-                    selectingThreads = false;
-                    selectedThreads.clear();
-                    act.replaceCurrent(
-                        messagesScreen(act, query, folder));
-                    act.announceCurrent("Mute changed for the "
-                        + "selected conversations. Muted "
-                        + "conversations give no notification.");
-                }
-            });
-            if (folder == 2) {
-                screen.button("Not spam, unblock selected",
-                    new Ui.Action() {
-                    public void run() {
-                        Set<String> set =
-                            smsAddressSet(act, "sms_spam");
-                        for (String address : selectedThreads) {
-                            set.remove(address);
-                            unblockNumber(act, address);
-                        }
-                        putSmsAddressSet(act, "sms_spam", set);
-                        selectingThreads = false;
-                        selectedThreads.clear();
-                        act.replaceCurrent(
-                            messagesScreen(act, query, folder));
-                        act.announceCurrent("Selected "
-                            + "conversations are no longer spam "
-                            + "and are unblocked.");
-                    }
-                });
-            } else {
-                screen.button("Block selected numbers",
-                    new Ui.Action() {
-                    public void run() {
-                        int blocked = 0;
-                        for (String address : selectedThreads) {
-                            if (blockNumber(act, address)) {
-                                blocked++;
-                            }
-                        }
-                        selectingThreads = false;
-                        selectedThreads.clear();
-                        act.replaceCurrent(
-                            messagesScreen(act, query, folder));
-                        act.announceCurrent(blocked > 0
-                            ? "Selected numbers blocked."
-                            : "Blocking works when BCW Phone is "
-                                + "the default phone or messages "
-                                + "app. Set it in More options, "
-                                + "Default apps.");
-                    }
-                });
-                screen.button("Report spam and block selected",
-                    new Ui.Action() {
-                    public void run() {
-                        Set<String> set =
-                            smsAddressSet(act, "sms_spam");
-                        for (String address : selectedThreads) {
-                            set.add(address);
-                            blockNumber(act, address);
-                        }
-                        putSmsAddressSet(act, "sms_spam", set);
-                        selectingThreads = false;
-                        selectedThreads.clear();
-                        act.replaceCurrent(
-                            messagesScreen(act, query, folder));
-                        act.announceCurrent("Selected "
-                            + "conversations moved to Spam and "
-                            + "blocked, and the numbers are "
-                            + "blocked on this phone.");
-                    }
-                });
-            }
-            screen.button("Stop selecting", new Ui.Action() {
-                public void run() {
-                    selectingThreads = false;
-                    selectedThreads.clear();
-                    act.replaceCurrent(
-                        messagesScreen(act, query, folder));
+                    });
                 }
             });
         }
-        screen.button("New message", new Ui.Action() {
-            public void run() {
-                act.navShow(new Ui.Factory() {
-                    public Ui.Screen create() {
-                        return newMessageScreen(act);
-                    }
-                });
-            }
-        });
-        if (folder != 0) {
+        if (selectingThreads) {
+            // folder buttons hidden while selecting
+        } else if (folder != 0) {
             screen.button("Back to messages", new Ui.Action() {
                 public void run() {
                     selectingThreads = false;
@@ -3224,14 +3164,25 @@ public final class BcwPhone {
             shown++;
             String preview = t.body.length() > 80
                 ? t.body.substring(0, 80) + "..." : t.body;
-            String label = identity(act, t.name, t.address)
-                + (mutedSet.contains(t.address) ? ", muted" : "")
-                + (t.unread > 0 ? ". " + t.unread + " unread" : "")
-                + ". " + dayLabel(t.date) + ", " + timeOnly(t.date)
+            // Country last in SIM Messages (owner order
+            // 2026-12-25): name/number, muted, unread, day,
+            // time, preview, then country at the very end.
+            String detail = (mutedSet.contains(t.address)
+                    ? "muted" : "")
+                + (t.unread > 0
+                    ? (mutedSet.contains(t.address) ? ", " : "")
+                        + t.unread + " unread" : "")
+                + ((mutedSet.contains(t.address) || t.unread > 0)
+                    ? ". " : "")
+                + dayLabel(t.date) + ", " + timeOnly(t.date)
                 + ". " + preview;
+            String label = identityCountryLast(act, t.name,
+                t.address, detail);
             if (selectingThreads) {
                 final CheckBox box = screen.check(label,
                     selectedThreads.contains(t.address));
+                Ui.setStableKey(box, "sms-thread:" + t.address);
+                threadBoxes.add(box);
                 box.setOnCheckedChangeListener(
                     new android.widget.CompoundButton
                         .OnCheckedChangeListener() {
@@ -3243,6 +3194,12 @@ public final class BcwPhone {
                             } else {
                                 selectedThreads.remove(t.address);
                             }
+                            // Count updates in place; the
+                            // checked state itself is spoken
+                            // by the screen reader, focus and
+                            // position never move.
+                            updateSelectedCount(
+                                selectedCountView[0]);
                         }
                     });
             } else {
@@ -3257,19 +3214,27 @@ public final class BcwPhone {
                         });
                     }
                 }));
+                Ui.setStableKey(threadButton,
+                    "sms-thread:" + t.address);
                 threadButton.setOnLongClickListener(
                     new View.OnLongClickListener() {
                     public boolean onLongClick(View v) {
                         selectingThreads = true;
                         selectedThreads.clear();
                         selectedThreads.add(t.address);
-                        act.replaceCurrent(
+                        // Same list, selection mode; focus
+                        // stays on this conversation, now
+                        // checked (stable key above).
+                        act.replaceCurrentPreservingFocus(
                             messagesScreen(act, query, folder));
                         act.announceCurrent(
                             "Selecting conversations. "
-                                + identity(act, t.name, t.address)
-                                + " selected. Select all and "
-                                + "Delete are at the top.");
+                                + identityCountryLast(act, t.name,
+                                    t.address, "")
+                                + " selected. Select all, "
+                                + "Delete and More options are "
+                                + "at the top. Back stops "
+                                + "selecting.");
                         return true;
                     }
                 });
@@ -3289,6 +3254,348 @@ public final class BcwPhone {
                 + "messages app in More options, Default apps.");
         }
         return screen;
+    }
+    private static void updateSelectedCount(TextView view) {
+        if (view == null) return;
+        view.setText(selectedThreads.size() + " selected");
+        view.setContentDescription(selectedThreads.size()
+            + " conversations selected");
+    }
+    private static int deleteSelectedThreads(MainActivity act) {
+        int deleted = 0;
+        for (String address
+                : new ArrayList<String>(selectedThreads)) {
+            try {
+                deleted += act.getContentResolver().delete(
+                    Telephony.Sms.CONTENT_URI,
+                    Telephony.Sms.ADDRESS + "=?",
+                    new String[]{address});
+            } catch (Exception ignored) {}
+        }
+        invalidateThreadsCache();
+        return deleted;
+    }
+    /** Leave selection after a More-options action: back to
+     *  the same list, selection cleared, result announced. */
+    private static void finishSelection(final MainActivity act,
+            final String query, final int folder, String message) {
+        selectingThreads = false;
+        selectedThreads.clear();
+        act.navBack();
+        act.replaceCurrent(messagesScreen(act, query, folder));
+        if (message != null && !message.isEmpty()) {
+            act.announceCurrent(message);
+        }
+    }
+    private static int markSelectedRead(MainActivity act,
+            boolean read) {
+        int changed = 0;
+        for (String address : selectedThreads) {
+            try {
+                ContentValues values = new ContentValues();
+                values.put(Telephony.Sms.READ, read ? 1 : 0);
+                changed += act.getContentResolver().update(
+                    Telephony.Sms.Inbox.CONTENT_URI, values,
+                    Telephony.Sms.ADDRESS + "=?",
+                    new String[]{address});
+            } catch (Exception ignored) {}
+        }
+        invalidateThreadsCache();
+        return changed;
+    }
+    /**
+     * Top-right More options in SIM selection mode (owner
+     * order 2026-12-25). Exactly one selected: that
+     * conversation's own options first. Bulk actions that
+     * genuinely apply to many follow. Nothing here covers
+     * the list, so selection can always continue by Back.
+     */
+    private static Ui.Screen selectionOptionsScreen(
+            final MainActivity act, final String query,
+            final int folder,
+            final List<SmsThread> visibleThreads) {
+        final Ui.Screen options = new Ui.Screen(act,
+            "More options");
+        options.line(selectedThreads.size()
+            + " conversations selected.");
+        SmsThread single = null;
+        if (selectedThreads.size() == 1) {
+            String only = selectedThreads.iterator().next();
+            for (SmsThread t : visibleThreads) {
+                if (only.equals(t.address)) single = t;
+            }
+            if (single == null) {
+                single = new SmsThread();
+                single.address = only;
+                single.name = contactNameFor(act, only);
+                single.body = "";
+            }
+        }
+        if (single != null) {
+            final SmsThread one = single;
+            options.subheadingStop(identityCountryLast(act,
+                one.name, one.address, ""));
+            options.button("Open conversation", new Ui.Action() {
+                public void run() {
+                    selectingThreads = false;
+                    selectedThreads.clear();
+                    act.replaceCurrent(
+                        threadScreen(act, one.address, ""));
+                }
+            });
+            options.button("Voice call", new Ui.Action() {
+                public void run() {
+                    callWithSimChoice(act, one.address, false);
+                }
+            });
+            options.button("Copy number", new Ui.Action() {
+                public void run() {
+                    copyText(act, one.address, "Number copied.");
+                }
+            });
+            final boolean muted = smsAddressSet(act, "sms_muted")
+                .contains(one.address);
+            options.button(muted ? "Unmute conversation"
+                    : "Mute conversation", new Ui.Action() {
+                public void run() {
+                    Set<String> set =
+                        smsAddressSet(act, "sms_muted");
+                    if (muted) set.remove(one.address);
+                    else set.add(one.address);
+                    putSmsAddressSet(act, "sms_muted", set);
+                    finishSelection(act, query, folder, muted
+                        ? "Conversation unmuted. Its messages "
+                            + "will notify again."
+                        : "Conversation muted. Muted "
+                            + "conversations give no notification.");
+                }
+            });
+            options.button(folder == 1
+                    ? "Unarchive conversation"
+                    : "Archive conversation", new Ui.Action() {
+                public void run() {
+                    Set<String> set =
+                        smsAddressSet(act, "sms_archived");
+                    if (folder == 1) set.remove(one.address);
+                    else set.add(one.address);
+                    putSmsAddressSet(act, "sms_archived", set);
+                    finishSelection(act, query, folder, folder == 1
+                        ? "Conversation unarchived."
+                        : "Conversation archived.");
+                }
+            });
+            final boolean blocked = isBlocked(act, one.address);
+            options.button(blocked ? "Unblock this number"
+                    : "Block this number", new Ui.Action() {
+                public void run() {
+                    boolean ok = blocked
+                        ? unblockNumber(act, one.address)
+                        : blockNumber(act, one.address);
+                    finishSelection(act, query, folder, ok
+                        ? (blocked ? "Number unblocked."
+                            : "Number blocked.")
+                        : "Blocking works when BCW Phone is the "
+                            + "default phone or messages app. "
+                            + "Set it in More options, Default "
+                            + "apps.");
+                }
+            });
+            if (folder != 2) {
+                options.button("Report spam and block",
+                    new Ui.Action() {
+                    public void run() {
+                        Set<String> set =
+                            smsAddressSet(act, "sms_spam");
+                        set.add(one.address);
+                        blockNumber(act, one.address);
+                        putSmsAddressSet(act, "sms_spam", set);
+                        finishSelection(act, query, folder,
+                            "Conversation moved to Spam and "
+                                + "blocked, and the number is "
+                                + "blocked on this phone.");
+                    }
+                });
+            }
+            options.button("Delete this conversation",
+                new Ui.Action() {
+                public void run() {
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return confirmScreen(act,
+                                "Delete conversation?",
+                                "All SIM messages with "
+                                    + identityCountryLast(act,
+                                        one.name, one.address, "")
+                                    + " will be deleted. This "
+                                    + "works when BCW Phone is "
+                                    + "the default messages app.",
+                                "Delete conversation",
+                                new Ui.Action() {
+                                public void run() {
+                                    int deleted =
+                                        deleteSelectedThreads(act);
+                                    selectingThreads = false;
+                                    selectedThreads.clear();
+                                    act.navBack();
+                                    act.navBack();
+                                    act.replaceCurrent(
+                                        messagesScreen(act, query,
+                                            folder));
+                                    act.announceCurrent(deleted > 0
+                                        ? "Conversation deleted."
+                                        : "Messages could not be "
+                                            + "deleted. Make BCW "
+                                            + "Phone the default "
+                                            + "messages app first.");
+                                }
+                            });
+                        }
+                    });
+                }
+            });
+            options.subheadingStop("Selected conversations");
+        }
+        options.button("Mark selected as read", new Ui.Action() {
+            public void run() {
+                markSelectedRead(act, true);
+                finishSelection(act, query, folder,
+                    "Selected conversations marked as read.");
+            }
+        });
+        options.button("Mark selected as unread", new Ui.Action() {
+            public void run() {
+                int changed = markSelectedRead(act, false);
+                finishSelection(act, query, folder, changed > 0
+                    ? "Selected conversations marked as unread."
+                    : "Unread could not be marked. Make BCW "
+                        + "Phone the default messages app first.");
+            }
+        });
+        options.button(folder == 1 ? "Unarchive selected"
+                : "Archive selected", new Ui.Action() {
+            public void run() {
+                Set<String> set =
+                    smsAddressSet(act, "sms_archived");
+                if (folder == 1) set.removeAll(selectedThreads);
+                else set.addAll(selectedThreads);
+                putSmsAddressSet(act, "sms_archived", set);
+                finishSelection(act, query, folder, folder == 1
+                    ? "Selected conversations unarchived."
+                    : "Selected conversations archived.");
+            }
+        });
+        options.button("Mute or unmute selected", new Ui.Action() {
+            public void run() {
+                Set<String> set = smsAddressSet(act, "sms_muted");
+                for (String address : selectedThreads) {
+                    if (set.contains(address)) set.remove(address);
+                    else set.add(address);
+                }
+                putSmsAddressSet(act, "sms_muted", set);
+                finishSelection(act, query, folder,
+                    "Mute changed for the selected "
+                        + "conversations. Muted conversations "
+                        + "give no notification.");
+            }
+        });
+        if (folder == 2) {
+            options.button("Not spam, unblock selected",
+                new Ui.Action() {
+                public void run() {
+                    Set<String> set =
+                        smsAddressSet(act, "sms_spam");
+                    for (String address : selectedThreads) {
+                        set.remove(address);
+                        unblockNumber(act, address);
+                    }
+                    putSmsAddressSet(act, "sms_spam", set);
+                    finishSelection(act, query, folder,
+                        "Selected conversations are no longer "
+                            + "spam and are unblocked.");
+                }
+            });
+        } else {
+            options.button("Block selected numbers",
+                new Ui.Action() {
+                public void run() {
+                    int blockedCount = 0;
+                    for (String address : selectedThreads) {
+                        if (blockNumber(act, address)) {
+                            blockedCount++;
+                        }
+                    }
+                    finishSelection(act, query, folder,
+                        blockedCount > 0
+                            ? "Selected numbers blocked."
+                            : "Blocking works when BCW Phone is "
+                                + "the default phone or messages "
+                                + "app. Set it in More options, "
+                                + "Default apps.");
+                }
+            });
+            options.button("Report spam and block selected",
+                new Ui.Action() {
+                public void run() {
+                    Set<String> set =
+                        smsAddressSet(act, "sms_spam");
+                    for (String address : selectedThreads) {
+                        set.add(address);
+                        blockNumber(act, address);
+                    }
+                    putSmsAddressSet(act, "sms_spam", set);
+                    finishSelection(act, query, folder,
+                        "Selected conversations moved to Spam "
+                            + "and blocked, and the numbers are "
+                            + "blocked on this phone.");
+                }
+            });
+        }
+        options.button("Delete selected conversations",
+            new Ui.Action() {
+            public void run() {
+                act.navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return confirmScreen(act,
+                            "Delete selected conversations?",
+                            selectedThreads.size()
+                                + " selected conversations and "
+                                + "all their SIM messages will "
+                                + "be deleted. This works when "
+                                + "BCW Phone is the default "
+                                + "messages app.",
+                            "Delete selected", new Ui.Action() {
+                            public void run() {
+                                int deleted =
+                                    deleteSelectedThreads(act);
+                                selectingThreads = false;
+                                selectedThreads.clear();
+                                act.navBack();
+                                act.navBack();
+                                act.replaceCurrent(messagesScreen(
+                                    act, query, folder));
+                                act.announceCurrent(deleted > 0
+                                    ? "Selected conversations "
+                                        + "deleted."
+                                    : "Messages could not be "
+                                        + "deleted. Make BCW "
+                                        + "Phone the default "
+                                        + "messages app first.");
+                            }
+                        });
+                    }
+                });
+            }
+        });
+        options.button("Stop selecting", new Ui.Action() {
+            public void run() {
+                finishSelection(act, query, folder,
+                    "Selection stopped. Messages.");
+            }
+        });
+        options.button("Back to selecting", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        return options;
     }
     private static Ui.Screen newMessageScreen(final MainActivity act) {
         final Ui.Screen screen = new Ui.Screen(act, "New message");

@@ -39,16 +39,28 @@ public class BcwCallActivity extends Activity {
     private boolean showingKeypad;
     private boolean showingAddCall;
     private boolean showingManage;
+    // Battery audit 2026-12-25: this tick used to run
+    // every second for the whole life of the screen --
+    // ringing, backgrounded after Back, no call time
+    // showing. It now runs only while a connected call
+    // time is on screen and the screen is resumed.
+    private boolean resumed;
     private final Runnable timerTick = new Runnable() {
         public void run() {
-            if (timerView != null && connectedAt > 0) {
-                long seconds =
-                    (System.currentTimeMillis() - connectedAt) / 1000;
-                timerView.setText(BcwPhone.clockText(seconds));
-            }
+            if (!resumed || timerView == null
+                    || connectedAt <= 0) return;
+            long seconds =
+                (System.currentTimeMillis() - connectedAt) / 1000;
+            timerView.setText(BcwPhone.clockText(seconds));
             handler.postDelayed(this, 1000);
         }
     };
+    private void armTimer() {
+        handler.removeCallbacks(timerTick);
+        if (resumed && timerView != null && connectedAt > 0) {
+            handler.post(timerTick);
+        }
+    }
 
     public static void refresh() {
         if (instance != null) {
@@ -67,7 +79,16 @@ public class BcwCallActivity extends Activity {
             | WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD);
         handleAction(getIntent());
         rebuild();
-        handler.post(timerTick);
+    }
+    @Override protected void onResume() {
+        super.onResume();
+        resumed = true;
+        armTimer();
+    }
+    @Override protected void onPause() {
+        resumed = false;
+        handler.removeCallbacks(timerTick);
+        super.onPause();
     }
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
@@ -255,7 +276,17 @@ public class BcwCallActivity extends Activity {
             LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         return b;
     }
-    /** Ringtone goes quiet while TalkBack speaks on this screen. */
+    /**
+     * Ringtone ducks while the screen reader actually
+     * speaks this stop (owner order 2026-12-25). The old
+     * fixed 2.5-second duck per focus, with a separate
+     * unduck timer each time, cut the first full ring,
+     * raised the ringtone mid-sentence on long labels,
+     * and fought the announcer's duck. Now the service
+     * decides: full ring for the first user gap, then
+     * actual accessibility audio drives the duck, with
+     * this label-length estimate only as fallback.
+     */
     private void duckOnAccessibilityFocus(View view) {
         view.setAccessibilityDelegate(new View.AccessibilityDelegate() {
             @Override public boolean performAccessibilityAction(View host,
@@ -266,16 +297,17 @@ public class BcwCallActivity extends Activity {
                         .AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS
                         && BcwCallService.instance != null
                         && !BcwCallService.instance.isQuickReplyOpen()) {
-                    BcwCallService.instance.duckRing(true);
-                    handler.postDelayed(new Runnable() {
-                        public void run() {
-                            if (BcwCallService.instance != null
-                                    && !BcwCallService.instance
-                                        .isQuickReplyOpen()) {
-                                BcwCallService.instance.duckRing(false);
-                            }
-                        }
-                    }, 2500);
+                    CharSequence label =
+                        host.getContentDescription();
+                    if (label == null
+                            && host instanceof TextView) {
+                        label = ((TextView) host).getText();
+                    }
+                    int length = label == null ? 12
+                        : label.length();
+                    long estimate = 600 + length * 55L;
+                    BcwCallService.instance.noteFocusSpeech(
+                        estimate);
                 }
                 return result;
             }
@@ -397,6 +429,7 @@ public class BcwCallActivity extends Activity {
         timerView = line(root, BcwPhone.clockText(
             Math.max(0, (System.currentTimeMillis() - connectedAt) / 1000)),
             18, false);
+        armTimer();
         // Call time speaks once when focus lands on it; the digits
         // keep changing silently, never announcing every second.
         timerView.setAccessibilityDelegate(

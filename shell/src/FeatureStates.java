@@ -70,6 +70,67 @@ public final class FeatureStates {
      *  default Off); defaultState below leaves it On. */
     public static final String FRIEND_REQUESTS =
         "friend-requests";
+    /** Find a member (owner order 2026-12-25): Owner-only
+     *  for now in the public app. This control starts Off /
+     *  Coming soon for ordinary members (hidden from them in
+     *  Personal messages until the owner turns it On); the
+     *  linked Owner account always has it. Turning it On
+     *  later also lets ordinary members send a friend
+     *  request from a searched member's profile. */
+    public static final String FIND_MEMBER =
+        "personal-find-member";
+    /** Message Owner exception (owner order 2026-12-25):
+     *  while ordinary-to-ordinary Personal messages stays
+     *  Off, a member may still personal-message the Owner
+     *  by text; that text exception is settled and open by
+     *  default, so it has no feature key (the server
+     *  enforces it). Voice notes and Attach/files to the
+     *  Owner are separate controls, Off by default, until
+     *  the owner turns each On. The Owner can always
+     *  message any approved member. None of these three
+     *  keys is a new-bundle key: the For-testers toggle
+     *  does not open them early either. */
+    public static final String MESSAGE_OWNER_VOICE =
+        "personal-voice-owner";
+    public static final String MESSAGE_OWNER_FILES =
+        "personal-attach-owner";
+    /** BCW Live Studio (owner order 2026-12-25): HIDDEN
+     *  for ordinary members by default (not Coming soon),
+     *  Owner + Admin-tagged members see and test it, and
+     *  For testers starts Off (not a new-bundle key, whose
+     *  tester default is On). Streaming runs on the phone
+     *  and costs battery, so nothing here polls or wakes
+     *  the app for it: this state is only read when a
+     *  screen paints, and the delivered server state is
+     *  the enforcement point. */
+    public static final String LIVE_STUDIO = "live-studio";
+    /** Live Studio guests (owner order 2026-12-25): its
+     *  OWN control, separate from Live Studio itself, so
+     *  guests can stay closed while the studio opens (or
+     *  the other way round). HIDDEN for ordinary members
+     *  by default (not Coming soon), Owner + Admin-tagged
+     *  members see and test it, For testers starts Off
+     *  (not a new-bundle key). Guest streaming also costs
+     *  phone battery: nothing polls or wakes the app for
+     *  it; this state is only read when a screen paints. */
+    public static final String LIVE_STUDIO_GUESTS =
+        "live-studio-guests";
+    /** Manual account approval (owner order 2026-12-25):
+     *  ON by default, like today: a new account waits after
+     *  email verification until the Owner, or an Admin with
+     *  the approveUsers Right, approves it. OFF means new
+     *  accounts are approved automatically after email
+     *  verification; accounts already waiting stay waiting
+     *  until approved, they are never approved by turning
+     *  this Off. This is an account rule, not a member
+     *  feature: there is no Coming soon label and no
+     *  For-testers choice, and the raw state is what counts
+     *  (manualApprovalOn below), never the Admin-tag/tester
+     *  testing access in isOn. Hidden, if ever set outside
+     *  this app, works like Off. The server enforces the
+     *  same key on registration and on the waiting list. */
+    public static final String MANUAL_ACCOUNT_APPROVAL =
+        "manual-account-approval";
     /** The old single control, kept only so a phone that has
      *  not fetched the new keys yet falls back to the state
      *  the owner last set for sending files. */
@@ -171,6 +232,17 @@ public final class FeatureStates {
             "App features"},
         {FRIEND_REQUESTS, "Friend requests / Friends section",
             "App features"},
+        {FIND_MEMBER, "Find a member in Personal messages",
+            "App features"},
+        {MESSAGE_OWNER_VOICE, "Voice messages to Owner",
+            "App features"},
+        {MESSAGE_OWNER_FILES, "Send files to Owner",
+            "App features"},
+        {LIVE_STUDIO, "BCW Live Studio", "App features"},
+        {LIVE_STUDIO_GUESTS, "BCW Live Studio guests",
+            "App features"},
+        {MANUAL_ACCOUNT_APPROVAL, "Manual account approval",
+            "App features"},
         {BETTER_READING, "Better reading in Document Reader",
             "App features"},
     };
@@ -180,7 +252,17 @@ public final class FeatureStates {
     }
 
     public static String defaultState(String key) {
+        // Manual approval is how accounts have always worked:
+        // On until the owner turns it Off in Feature control.
+        if (MANUAL_ACCOUNT_APPROVAL.equals(key)) return ON;
+        if (LIVE_STUDIO.equals(key)
+                || LIVE_STUDIO_GUESTS.equals(key)) {
+            return HIDDEN;
+        }
         return key.startsWith("community-")
+            || FIND_MEMBER.equals(key)
+            || MESSAGE_OWNER_VOICE.equals(key)
+            || MESSAGE_OWNER_FILES.equals(key)
             || "live-blind-cricket".equals(key)
             || "live-voice-room".equals(key)
             || "public-chat-voice".equals(key)
@@ -264,18 +346,33 @@ public final class FeatureStates {
     }
 
     public static boolean isOn(Context act, String key) {
-        return adminTagged(act) || ON.equals(state(act, key))
+        // The linked Owner account is never excluded from
+        // any feature, even a Hidden one (Live Studio).
+        return publicOwner(act) || adminTagged(act)
+            || ON.equals(state(act, key))
             || testerAccess(act, key);
     }
 
     public static boolean isHidden(Context act, String key) {
-        return !adminTagged(act) && !testerAccess(act, key)
+        return !publicOwner(act) && !adminTagged(act)
+            && !testerAccess(act, key)
             && HIDDEN.equals(state(act, key));
     }
 
     /** Raw state ignoring the Admin-tag testing access. */
     public static boolean rawIsOn(Context act, String key) {
         return ON.equals(state(act, key));
+    }
+
+    /** Manual account approval on? Raw state only: an
+     *  Admin-tagged member or tester must never turn manual
+     *  approval on or off by opening the app, and the Owner
+     *  is governed by the same choice he set. Off (or
+     *  Hidden) = new accounts approved automatically after
+     *  email verification; already-waiting accounts remain
+     *  waiting until approved. Default On. */
+    public static boolean manualApprovalOn(Context act) {
+        return rawIsOn(act, MANUAL_ACCOUNT_APPROVAL);
     }
 
     /** Spoken state words, for one-swipe labels. */
@@ -288,6 +385,23 @@ public final class FeatureStates {
     /** Plain notice shown when an off, coming-soon item is tapped. */
     public static String comingSoonNotice(String label) {
         return label + " is coming soon. It is not open yet.";
+    }
+
+    /** Linked Owner account in the PUBLIC app (server
+     *  confirms it in /api/me; saved by
+     *  PublicScreens.saveUser). Distinct from the Admin
+     *  app's bcw_admin_role. */
+    public static boolean publicOwner(Context act) {
+        return !ApiClient.isAdmin()
+            && ApiClient.prefBool(act, "bcw_is_owner");
+    }
+
+    /** Find a member visible? Owner always; ordinary
+     *  members only when the owner has turned the control
+     *  On (raw state: Admin-tag/tester testing access does
+     *  not open member search by itself). */
+    public static boolean findMemberVisible(Context act) {
+        return publicOwner(act) || rawIsOn(act, FIND_MEMBER);
     }
 
     /**

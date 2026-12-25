@@ -93,6 +93,41 @@ public final class ApiClient {
     public static String token(Context ctx) { return prefs(ctx).getString(tokenKey(), ""); }
     public static void setToken(Context ctx, String token) {
         String previous = token(ctx);
+        if (!previous.isEmpty() && (token == null
+                || token.isEmpty()
+                || !token.equals(previous))) {
+            // Session ending or changing account: cancel
+            // queued/active transfers and every saved
+            // offline send, stop the stream proxy and
+            // voice playback, and stop Live Studio. Done
+            // before the token is cleared so guest-session
+            // closing still carries the old session.
+            try {
+                Attachments.cancelAllTransfers();
+                if (ctx instanceof MainActivity) {
+                    MainActivity act = (MainActivity) ctx;
+                    for (JSONObject item : Attachments
+                            .pendingUploads(act)) {
+                        Attachments.cancelPending(act,
+                            s(item, "transferId"));
+                    }
+                }
+                Attachments.stopStream();
+                Attachments.stopInlineAudio();
+                VoiceNote.stopPlaying();
+                LiveStudioGuests guests =
+                    LiveStudioGuests.get();
+                if (guests.isSessionOpen()) {
+                    if (guests.isHostMode()) {
+                        guests.hostEnd();
+                    } else {
+                        guests.guestLeave();
+                    }
+                }
+                LiveStudioEngine.get(ctx).stopAll(null);
+                LiveStudioService.stop(ctx);
+            } catch (Throwable ignored) {}
+        }
         if (token == null || token.isEmpty()) clearCache(ctx);
         SharedPreferences.Editor e = prefs(ctx).edit();
         if (token == null || token.isEmpty()) e.remove(tokenKey());
@@ -211,6 +246,7 @@ public final class ApiClient {
     private static boolean memCacheable(String path) {
         return path.startsWith("/api/admin/")
             && !path.equals("/api/admin/setup-status")
+            && !path.equals("/api/admin/youtube-settings")
             && !path.contains("/chat/public")
             && !path.matches(".*/chat/threads/.+");
     }
@@ -466,6 +502,20 @@ public final class ApiClient {
     private static final java.util.Map<String, Long> lastFetch =
         new ConcurrentHashMap<String, Long>();
 
+    /**
+     * Foreground return / internet back (owner order
+     * 2026-12-25): the 15-second freshness window must not
+     * hold back the first refresh after the member comes
+     * back to the app, or Home/sections stay stale until
+     * Close all. Cached copies still paint first; only the
+     * "fetched seconds ago, skip network" shortcut is
+     * cleared, so the quiet refresh behind the cached
+     * screen really reaches the server once.
+     */
+    public static void invalidateFreshness() {
+        lastFetch.clear();
+    }
+
     public static void get(final MainActivity act, final String path,
                            boolean auth, final Callback cb) {
         final JSONObject hit = (diskCacheable(path)
@@ -486,9 +536,18 @@ public final class ApiClient {
                 }
             });
         }
+        // Presence/count screens are never held by the
+        // freshness window (owner order 2026-12-25: online
+        // members/count and Admin registered-user detail
+        // stayed old on reopen): online list, chat summary,
+        // own account, Admin dashboard counts/account always
+        // refresh behind the cached paint.
         if (hit != null
                 && !path.equals("/api/chat/summary")
-                && !path.equals("/api/me")) {
+                && !path.equals("/api/me")
+                && !path.equals("/api/users/online")
+                && !path.equals("/api/admin/stats")
+                && !path.equals("/api/admin/me")) {
             Long last = lastFetch.get(path);
             if (last != null && System.currentTimeMillis()
                     - last.longValue() < 15000L) {
@@ -805,6 +864,33 @@ public final class ApiClient {
                 }
             }
         }}, "bcw-api").start();
+    }
+    /** Authenticated POST whose completion does not depend on
+     *  one Activity instance. Used to end a connected YouTube
+     *  broadcast even if Android recreated the Activity while
+     *  Live Studio was running; callback is on the main thread. */
+    public static void postBackground(final Context ctx,
+            final String path, JSONObject body,
+            final Callback cb) {
+        final JSONObject payload =
+            body == null ? new JSONObject() : body;
+        final Context app = ctx.getApplicationContext();
+        new Thread(new Runnable() { public void run() {
+            final android.os.Handler main =
+                new android.os.Handler(
+                    android.os.Looper.getMainLooper());
+            try {
+                final JSONObject data = request(app, "POST",
+                    path, payload, true);
+                main.post(new Runnable() { public void run() {
+                    if (cb != null) cb.onOk(data);
+                }});
+            } catch (final ApiException e) {
+                main.post(new Runnable() { public void run() {
+                    if (cb != null) cb.onError(e);
+                }});
+            }
+        }}, "bcw-api-background").start();
     }
     /** Direct binary upload (voice note file, no base64 enlargement). */
     public static void postBytes(final MainActivity act, final String path,

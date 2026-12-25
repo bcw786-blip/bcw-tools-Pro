@@ -285,6 +285,11 @@ public final class Cricket {
         poll[0] = new Runnable() {
             public void run() {
                 if (stopped[0]) return;
+                // Battery: no timer/network while app is in
+                // background. MainActivity foreground return
+                // runs screen.onResume, which restarts polling
+                // and refreshes immediately.
+                if (!act.isForeground()) return;
                 if (act.isCurrent(screen)) refresh.run();
                 handler.postDelayed(poll[0], intervalMs);
             }

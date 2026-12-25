@@ -107,6 +107,21 @@ public class MainActivity extends Activity {
     private View restoreAppliedView;
     private static volatile boolean foreground;
     boolean isForeground() { return foreground && !isFinishing(); }
+    // Foreground-refresh state (owner order 2026-12-25).
+    // Proven cause of stale Home/sections in BOTH apps:
+    // screens register screen.onResume as their refresh
+    // hook (Home counts/online, chat, Admin dashboard and
+    // sections), but MainActivity.onResume never called
+    // it -- only Back (redisplayPopped) did. Returning
+    // from Recents/Home/notification therefore showed
+    // the old screen until Close all rebuilt it.
+    private boolean firstResumeDone;
+    private boolean networkWasLost;
+    private android.net.ConnectivityManager.NetworkCallback
+        networkCallback;
+    private final Runnable foregroundRefresh = new Runnable() {
+        public void run() { runForegroundRefresh(); }
+    };
     // The one activity in front, for silent-push spoken
     // announcements (friend presence): screen reader only,
     // never a shade notification.
@@ -236,6 +251,10 @@ public class MainActivity extends Activity {
             return;
         }
         handleInstallIntent(intent);
+        // Notification tap while already running: cached
+        // screen paints first, network refresh behind it
+        // must not be held by the freshness window.
+        ApiClient.invalidateFreshness();
         String section = sectionOf(intent);
         if (!section.isEmpty()) {
             pendingSection = section;
@@ -542,12 +561,131 @@ public class MainActivity extends Activity {
         // was just allowed, the blocking gate lets boot proceed.
         if (!ApiClient.isAdmin()) StorageGate.onActivityResume(this);
         ApiClient.flushOutbox(this);
+        // Saved offline sends (text/voice/file) retry on
+        // app start and every return to the front; the
+        // transfer engine itself does nothing while idle.
+        Attachments.flushPending(this);
+        if (webOpen && webView != null) {
+            try { webView.onResume(); } catch (Exception ignored) {}
+        }
+        registerNetworkCallback();
+        if (!firstResumeDone) {
+            // First resume: the screen was just built and
+            // is already fetching; refreshing again would
+            // only duplicate requests.
+            firstResumeDone = true;
+            return;
+        }
+        scheduleForegroundRefresh();
     }
     @Override
     protected void onPause() {
         foreground = false;
         if (foregroundActivity == this) foregroundActivity = null;
+        handler.removeCallbacks(foregroundRefresh);
+        unregisterNetworkCallback();
+        // Web tools must not keep timers/media/network
+        // running behind other apps (battery audit
+        // 2026-12-25); native screens keep their settled
+        // behaviour (chat/player manage themselves).
+        if (webView != null) {
+            try { webView.onPause(); } catch (Exception ignored) {}
+        }
         super.onPause();
+    }
+
+    /**
+     * One coalesced refresh on returning to the app
+     * (owner order 2026-12-25, both apps): cached screen
+     * stays exactly as it is -- no rebuild, no focus move
+     * -- and its own onResume hook fetches fresh data
+     * behind it, updating in place only when changed
+     * (ApiClient delivers a changed copy only). Screens
+     * without a hook are left untouched here, so a form
+     * being filled is never wiped; they fetch fresh when
+     * next opened, and the cleared freshness window
+     * stops that fetch being answered from cache alone.
+     * Contract for screen owners (Public/Admin): a
+     * screen showing server data MUST set screen.onResume
+     * to its quiet refresh; MainActivity now guarantees
+     * it runs on every foreground return, on Back, and
+     * when internet comes back while the app is open.
+     * No polling is added anywhere by this.
+     */
+    private void scheduleForegroundRefresh() {
+        handler.removeCallbacks(foregroundRefresh);
+        // Short settle so a notification section opening
+        // (400 ms) or a permission result lands first and
+        // the refresh runs on the screen actually showing.
+        handler.postDelayed(foregroundRefresh, 450);
+    }
+    private void runForegroundRefresh() {
+        if (!foreground || isFinishing() || updateGate) return;
+        ApiClient.invalidateFreshness();
+        ApiClient.flushOutbox(this);
+        // Internet back / foreground return: saved offline
+        // sends go now, in their original order.
+        Attachments.flushPending(this);
+        if (current != null && current.screen != null
+                && current.screen.onResume != null) {
+            try { current.screen.onResume.run(); }
+            catch (Exception ignored) {}
+        }
+    }
+    /**
+     * Internet back while the app is open: one refresh,
+     * no polling (owner order 2026-12-25). Registered
+     * only while resumed, so nothing watches the network
+     * in the background. The immediate onAvailable that
+     * registration itself delivers is ignored unless a
+     * loss was seen first in this resumed period.
+     */
+    private void registerNetworkCallback() {
+        if (networkCallback != null) return;
+        try {
+            final android.net.ConnectivityManager cm =
+                (android.net.ConnectivityManager) getSystemService(
+                    android.content.Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return;
+            networkCallback =
+                new android.net.ConnectivityManager.NetworkCallback() {
+                @Override public void onLost(
+                        android.net.Network network) {
+                    networkWasLost = true;
+                }
+                @Override public void onAvailable(
+                        android.net.Network network) {
+                    if (!networkWasLost) return;
+                    networkWasLost = false;
+                    handler.post(new Runnable() {
+                        public void run() {
+                            if (!foreground || isFinishing()) {
+                                return;
+                            }
+                            Presence.onAppForeground(
+                                MainActivity.this);
+                            scheduleForegroundRefresh();
+                        }
+                    });
+                }
+            };
+            cm.registerDefaultNetworkCallback(networkCallback);
+        } catch (Exception ignored) {
+            networkCallback = null;
+        }
+    }
+    private void unregisterNetworkCallback() {
+        if (networkCallback == null) return;
+        try {
+            android.net.ConnectivityManager cm =
+                (android.net.ConnectivityManager) getSystemService(
+                    android.content.Context.CONNECTIVITY_SERVICE);
+            if (cm != null) {
+                cm.unregisterNetworkCallback(networkCallback);
+            }
+        } catch (Exception ignored) {}
+        networkCallback = null;
+        networkWasLost = false;
     }
     /** Location ask answered: VPN + storage gates already passed
      *  before the ask, so go straight to the first screen.
@@ -1261,6 +1399,20 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onDestroy() {
+        handler.removeCallbacks(foregroundRefresh);
+        unregisterNetworkCallback();
+        if (webView != null) {
+            try {
+                webView.stopLoading();
+                webView.destroy();
+            } catch (Exception ignored) {}
+            webView = null;
+        }
+        super.onDestroy();
+    }
+
+    @Override
     public void onBackPressed() {
         if (webOpen) {
             if (webView != null && webView.canGoBack()) webView.goBack();
@@ -1485,6 +1637,12 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        // BCW Live Studio pickers / screen consent
+        // (request codes 24101-24105, no collision).
+        if (LiveStudio.onActivityResult(this, requestCode,
+                resultCode, data)) {
+            return;
+        }
         if (requestCode == 7711) {
             if (resultCode == RESULT_OK && data != null) {
                 android.net.Uri uri = data.getParcelableExtra(
@@ -1551,6 +1709,10 @@ public class MainActivity extends Activity {
     public void onRequestPermissionsResult(int requestCode, String[] permissions,
                                            int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (LiveStudio.onRequestPermissionsResult(this,
+                requestCode, permissions, grantResults)) {
+            return;
+        }
         if (requestCode == REQ_LOCATION) {
             boolean granted = checkSelfPermission(
                     "android.permission.ACCESS_FINE_LOCATION")

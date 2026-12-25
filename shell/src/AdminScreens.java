@@ -93,6 +93,9 @@ public final class AdminScreens {
             "Password help: see password help requests and give a one-time temporary password after confirming identity", "0"},
         {"personalReports",
             "Personal message reports: view and handle reports about personal 1-to-1 messages in the Reports hub (only Owner can give or take this right)", "0"},
+        {"personalClearAll",
+            "Clear all personal messages: see personal storage counts and clear every personal message and file for everyone. Friends and empty inbox names stay (off by default; only Owner can give or take this right)",
+            "0"},
         {"passwordHelpWhatsapp",
             "Password help WhatsApp: see the member WhatsApp number in password help and use Send on WhatsApp and Copy message (only Owner can give or take this right)", "0"},
     };
@@ -382,6 +385,35 @@ public final class AdminScreens {
         return screen;
     }
 
+    // ---------- manual account approval ----------
+    /** Waiting new users, their Approve button and their
+     *  notifications belong only to the Owner and to Admins
+     *  holding the approveUsers Right (owner order
+     *  2026-12-25). ApiClient.can is true for the Owner.
+     *  Without that Right the waiting list is hidden, even
+     *  for an Admin who can view other users. */
+    static boolean canApproveUsers(MainActivity act) {
+        return ApiClient.can(act, "approveUsers");
+    }
+    /** Raw waiting status only: statusOf() defaults a
+     *  missing status to "waiting" for display, and that
+     *  default must never hide an ordinary user. */
+    static boolean isWaitingUser(JSONObject user) {
+        String status = ApiClient.s(user, "status");
+        return "waiting".equals(status)
+            || "pending".equals(status);
+    }
+    /** One-swipe explanation shown wherever waiting users
+     *  are handled while Manual account approval is Off:
+     *  new accounts no longer wait, but accounts already
+     *  waiting are not approved by turning it Off. */
+    static String manualApprovalOffText() {
+        return "Manual account approval is Off. New accounts "
+            + "are approved automatically after email "
+            + "verification. Users already waiting stay "
+            + "waiting until they are approved here.";
+    }
+
     // ---------- dashboard ----------
     public static Ui.Screen dashboard(final MainActivity act) {
         // Keep the feature states cached on this phone
@@ -547,8 +579,12 @@ public final class AdminScreens {
         // Settings, signed-in identity is in More options).
         JSONObject cats = ApiClient.obj(stats, "categories");
         // Counts on screen = seen: seed the alert baseline from them.
+        // Waiting baseline only for Owner / approveUsers: an
+        // Admin without that Right never sees waiting users
+        // or their notifications.
         AdminNotify.seedBaseline(act,
-            cats.has("waiting") ? cats.optInt("waiting", 0)
+            !canApproveUsers(act) ? -1
+                : cats.has("waiting") ? cats.optInt("waiting", 0)
                 : stats.has("waitingUsers")
                     ? stats.optInt("waitingUsers", 0) : -1,
             stats.has("pendingProfileApprovals")
@@ -599,8 +635,18 @@ public final class AdminScreens {
                 }
             });
         }
-        if (ApiClient.can(act, "viewUsers")) {
+        // Waiting users: Owner / approveUsers only, with or
+        // without viewUsers. The other user lists stay under
+        // viewUsers as before. While Manual account approval
+        // is Off the waiting list remains for accounts that
+        // were already waiting, with the state explained.
+        if (ApiClient.can(act, "viewUsers")
+                || canApproveUsers(act)) {
             addSub(act, body, "Users");
+            if (canApproveUsers(act)
+                    && !FeatureStates.manualApprovalOn(act)) {
+                addLine(act, body, manualApprovalOffText());
+            }
             String[][] categories = {
                 {"waiting", "Waiting for approval users"},
                 {"registered", "Registered users"},
@@ -609,6 +655,12 @@ public final class AdminScreens {
                 {"today", "Registered today users"},
             };
             for (String[] cat : categories) {
+                if ("waiting".equals(cat[0])
+                        && !canApproveUsers(act)) continue;
+                if (!"waiting".equals(cat[0])
+                        && !ApiClient.can(act, "viewUsers")) {
+                    continue;
+                }
                 final String key = cat[0];
                 final String label = cat[1];
                 int count = cats.has(key) ? cats.optInt(key, 0)
@@ -749,6 +801,18 @@ public final class AdminScreens {
                     });
                 }
             });
+        }
+        if ("owner".equals(ApiClient.pref(act, "bcw_admin_role"))) {
+            addButton(act, body, "YouTube Connect settings",
+                new Ui.Action() {
+                    public void run() {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return youtubeSettings(act);
+                            }
+                        });
+                    }
+                });
         }
         addButton(act, body, "App update release. Send update to testers "
                 + "only, or make the update public for everyone", new Ui.Action() {
@@ -2982,7 +3046,26 @@ public final class AdminScreens {
     private static Ui.Screen userList(final MainActivity act, final String category,
                                      final String label,
                                      final String group, final String value) {
+        // Waiting users are hidden without the approveUsers
+        // Right, however this screen was reached (dashboard,
+        // notification tap, older saved screen).
+        if ("waiting".equals(category)
+                && !canApproveUsers(act)) {
+            Ui.Screen denied = new Ui.Screen(act, label);
+            denied.line("Waiting for approval users are shown "
+                + "only to the Owner and to Admins with the "
+                + "Approve new users right.");
+            denied.placeStatus();
+            denied.button("Back", new Ui.Action() {
+                public void run() { act.navBack(); }
+            });
+            return denied;
+        }
         final Ui.Screen screen = new Ui.Screen(act, label);
+        if ("waiting".equals(category)
+                && !FeatureStates.manualApprovalOn(act)) {
+            screen.line(manualApprovalOffText());
+        }
         final int[] page = {1};
         final int[] totalPages = {1};
         final int[] total = {0};
@@ -3031,13 +3114,22 @@ public final class AdminScreens {
                         JSONArray arr = ApiClient.arr(data, "users");
                         for (int idx = 0; idx < arr.length() && users.size() < 20; idx++) {
                             JSONObject u = arr.optJSONObject(idx);
-                            if (u != null) users.add(u);
+                            // Waiting users stay hidden in every
+                            // list without approveUsers (the
+                            // waiting list itself is guarded
+                            // above); the server hides them too.
+                            if (u != null && (canApproveUsers(act)
+                                    || !isWaitingUser(u))) {
+                                users.add(u);
+                            }
                         }
                         totalPages[0] = Math.max(1, data.optInt("totalPages", 1));
                         total[0] = data.optInt("total", users.size());
                         listBox.removeAllViews();
                         if (users.isEmpty()) {
-                            addLine(act, listBox, search[0].isEmpty()
+                            addLine(act, listBox, arr.length() > 0
+                                ? "No users to show on this page."
+                                : search[0].isEmpty()
                                 ? "No users in this category."
                                 : "No user matches that exact search.");
                         } else {
@@ -3166,6 +3258,11 @@ public final class AdminScreens {
                 for (int idx = 0; idx < arr.length(); idx++) {
                     JSONObject u = arr.optJSONObject(idx);
                     if (u == null) continue;
+                    // Same waiting-user hiding as the list.
+                    if (!canApproveUsers(act)
+                            && isWaitingUser(u)) {
+                        continue;
+                    }
                     if (out.length() > 0) out.append("\n\n---\n\n");
                     out.append(userToText(u));
                     n++;
@@ -3185,6 +3282,20 @@ public final class AdminScreens {
     /** visit != null when opened from Recent visits ("This visit" first). */
     public static Ui.Screen userDetail(final MainActivity act, final JSONObject user,
                                        JSONObject visit) {
+        // A waiting user's details are hidden without the
+        // approveUsers Right, however they were reached.
+        if (isWaitingUser(user)
+                && !canApproveUsers(act)) {
+            Ui.Screen denied = new Ui.Screen(act, "User");
+            denied.line("Waiting for approval users are shown "
+                + "only to the Owner and to Admins with the "
+                + "Approve new users right.");
+            denied.placeStatus();
+            denied.button("Back", new Ui.Action() {
+                public void run() { act.navBack(); }
+            });
+            return denied;
+        }
         String name = firstNonEmpty(ApiClient.s(user, "name"),
             ApiClient.s(user, "email"), "User");
         final Ui.Screen screen = new Ui.Screen(act, name);
@@ -3243,12 +3354,21 @@ public final class AdminScreens {
                             "/api/admin/users/" + ApiClient.enc(userId)
                                 + "/mark-email-verified",
                             "Email marked verified. " + name
-                                + " is now waiting for approval.");
+                                + (FeatureStates
+                                    .manualApprovalOn(act)
+                                    ? " is now waiting for approval."
+                                    : " is approved automatically, "
+                                        + "because Manual account "
+                                        + "approval is Off."));
                     }
                 });
         }
+        if (isWaitingUser(user)
+                && !FeatureStates.manualApprovalOn(act)) {
+            screen.line(manualApprovalOffText());
+        }
         if (!statusOf(user).equals("approved")
-                && ApiClient.can(act, "approveUsers")) {
+                && canApproveUsers(act)) {
             screen.button("Approve " + name, new Ui.Action() {
                 public void run() {
                     actOnUser(act, screen,
@@ -3791,6 +3911,34 @@ public final class AdminScreens {
 
     public static Ui.Screen chatHub(final MainActivity act) {
         final Ui.Screen screen = new Ui.Screen(act, "Chat");
+        // Chat -> More options (owner order 2026-12-25):
+        // Clear all personal messages lives here (and in
+        // Admin team messages More options). No personal
+        // Message button, compose or inbox in Admin: the
+        // Owner's personal chats live in the public app.
+        if (ApiClient.can(act, "personalClearAll")) {
+            Button moreBtn = Ui.barButton(act, "More options",
+                new Ui.Action() {
+                public void run() {
+                    ChatOptions.show(act, "More options",
+                        new String[]{
+                            "Clear all personal messages"},
+                        new Ui.Action[]{
+                            new Ui.Action() {
+                            public void run() {
+                                act.navShow(new Ui.Factory() {
+                                    public Ui.Screen create() {
+                                        return
+                                          clearPersonalScreen(act);
+                                    }
+                                });
+                            }},
+                        });
+                }
+            });
+            moreBtn.setContentDescription("More options");
+            screen.setHeaderRight(moreBtn);
+        }
         if (ApiClient.can(act, "chatReply")) {
         final Button threadsBtn = screen.button(
             "Admin team messages, member messages to the Admin team",
@@ -3842,6 +3990,195 @@ public final class AdminScreens {
         return screen;
     }
 
+
+    /** "2.3 MB" / "450 KB" / "12 bytes" for storage lines. */
+    private static String bytesText(long bytes) {
+        if (bytes >= 1024L * 1024L * 1024L) {
+            return String.format(java.util.Locale.ENGLISH,
+                "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0));
+        }
+        if (bytes >= 1024L * 1024L) {
+            return String.format(java.util.Locale.ENGLISH,
+                "%.1f MB", bytes / (1024.0 * 1024.0));
+        }
+        if (bytes >= 1024L) {
+            return Math.max(1, bytes / 1024L) + " KB";
+        }
+        return bytes + (bytes == 1 ? " byte" : " bytes");
+    }
+
+    private static String percentText(long used, long limit) {
+        if (limit <= 0) return "";
+        double pct = used * 100.0 / limit;
+        return String.format(java.util.Locale.ENGLISH,
+            "%.1f percent", pct);
+    }
+
+    /**
+     * Clear all personal messages (owner order 2026-12-25):
+     * storage counts first, clear warning, strong double
+     * confirmation. Right personalClearAll (default Off,
+     * Owner always, only Owner grants it); the server
+     * enforces the same right and requires confirm:true.
+     * Friends and empty inbox names stay; submitted
+     * reports stay. There is deliberately no Message
+     * button, compose box or personal inbox in Admin.
+     */
+    public static Ui.Screen clearPersonalScreen(
+            final MainActivity act) {
+        final Ui.Screen screen = new Ui.Screen(act,
+            "Clear all personal messages");
+        screen.hint("Personal message storage counts are "
+            + "below. Clearing deletes every personal "
+            + "message, voice note and file for everyone, "
+            + "from the server and from hosting. Friends "
+            + "and empty inbox names stay. Submitted "
+            + "reports stay.");
+        final android.widget.LinearLayout body =
+            new android.widget.LinearLayout(act);
+        body.setOrientation(
+            android.widget.LinearLayout.VERTICAL);
+        screen.add(body);
+        body.addView(Ui.loadingText(act));
+        screen.placeStatus();
+        final Button[] clearBtn = new Button[1];
+        clearBtn[0] = screen.button(
+            "Clear all personal messages", new Ui.Action() {
+            public void run() {
+                ChatOptions.confirmTwice(act,
+                    "Clear all personal messages?",
+                    "Every personal message, voice note and "
+                        + "file will be deleted for "
+                        + "everyone. Voice notes and files "
+                        + "that members have not downloaded "
+                        + "yet will be gone and cannot be "
+                        + "recovered. Friends and empty "
+                        + "inbox names will stay, and "
+                        + "submitted reports will stay. "
+                        + "This cannot be undone.",
+                    "Clear all personal messages",
+                    new Ui.Action() {
+                    public void run() {
+                        clearBtn[0].setEnabled(false);
+                        screen.info("Clearing, please wait.");
+                        ApiClient.post(act,
+                            "/api/admin/personal/clear-all",
+                            ApiClient.body("confirm", true),
+                            new ApiClient.Callback() {
+                            public void onOk(JSONObject data) {
+                                clearBtn[0].setEnabled(true);
+                                String msg = ApiClient.s(data,
+                                    "message");
+                                screen.ok(msg.isEmpty()
+                                    ? "All personal messages "
+                                        + "cleared."
+                                    : msg);
+                                act.replaceCurrent(
+                                    clearPersonalScreen(act));
+                                act.announceCurrent(
+                                    msg.isEmpty()
+                                        ? "All personal "
+                                            + "messages cleared."
+                                        : msg);
+                            }
+                            public void onError(
+                                    ApiClient.ApiException e) {
+                                clearBtn[0].setEnabled(true);
+                                if (!handle401(act, e)) {
+                                    screen.err(
+                                        e.getMessage());
+                                }
+                            }
+                        });
+                    }
+                });
+            }
+        });
+        ApiClient.get(act, "/api/admin/personal/storage", true,
+            new ApiClient.Callback() {
+            public void onOk(JSONObject data) {
+                if (!act.isCurrent(screen)) return;
+                body.removeAllViews();
+                JSONObject storage = ApiClient.obj(data,
+                    "storage");
+                JSONObject personal = ApiClient.obj(storage,
+                    "personal");
+                long bulkLimit = storage.optLong(
+                    "bulkLimitBytesApprox", 0);
+                long dbLimit = storage.optLong(
+                    "databaseLimitBytesApprox", 0);
+                long bulkUsed = personal.optLong(
+                    "bulkBytesApprox", 0);
+                body.addView(Ui.lineText(act,
+                    "Personal messages, total "
+                        + personal.optLong("messages", 0)
+                        + ", in total "
+                        + personal.optLong(
+                            "conversationsWithMessages", 0)
+                        + " conversations with messages"));
+                body.addView(Ui.lineText(act,
+                    "Voice notes, total "
+                        + personal.optLong("voiceNotes", 0)
+                        + ", " + bytesText(personal.optLong(
+                            "voiceBytes", 0))));
+                body.addView(Ui.lineText(act,
+                    "Files, total "
+                        + personal.optLong("files", 0)
+                        + ", " + bytesText(personal.optLong(
+                            "fileBytes", 0))));
+                body.addView(Ui.lineText(act,
+                    "Bulk storage used by personal messages, "
+                        + "about " + bytesText(bulkUsed)
+                        + (bulkLimit > 0
+                            ? " of about "
+                                + bytesText(bulkLimit)
+                                + ", " + percentText(
+                                    bulkUsed, bulkLimit)
+                            : "")
+                        + (ApiClient.b(storage,
+                                "bulkStorageConfigured")
+                            ? ""
+                            : ". Bulk storage is not "
+                                + "connected yet")));
+                body.addView(Ui.lineText(act,
+                    "Personal text still in the small "
+                        + "database, total "
+                        + personal.optLong(
+                            "textInDatabaseChars", 0)
+                        + " characters"
+                        + (dbLimit > 0
+                            ? ". Small database size is "
+                                + "about "
+                                + bytesText(dbLimit)
+                            : "")));
+                body.addView(Ui.lineText(act,
+                    "Kept after clearing: total "
+                        + personal.optLong(
+                            "acceptedFriendships", 0)
+                        + " friendships and total "
+                        + personal.optLong(
+                            "conversationsKept", 0)
+                        + " inbox names"));
+                body.addView(Ui.lineText(act,
+                    "Warning: voice notes and files that "
+                        + "members have not downloaded yet "
+                        + "will be gone and cannot be "
+                        + "recovered."));
+            }
+            public void onError(ApiClient.ApiException e) {
+                if (!act.isCurrent(screen)) return;
+                body.removeAllViews();
+                if (!handle401(act, e)) {
+                    screen.err("Storage counts could not "
+                        + "load. " + e.getMessage());
+                }
+            }
+        });
+        screen.button("Back", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        return screen;
+    }
 
     /** Reports hub: Personal / Public / Voice Room / All
      *  categories together (owner orders 2026-12-24).
@@ -4041,9 +4378,21 @@ public final class AdminScreens {
             block.setOrientation(
                 android.widget.LinearLayout.VERTICAL);
             screen.add(block);
+            String reportLabel =
+                "Reported voice message from " + targetName;
+            android.widget.TextView reportLine =
+                Ui.lineText(act, reportLabel);
+            block.addView(reportLine,
+                Ui.matchWrapParams(act, 10));
             VoiceNote.addMessageButtons(act, screen, block,
                 "reported voice message from " + targetName,
-                mediaPath, 0, null);
+                mediaPath,
+                r.optLong("audioDurationMs",
+                    r.optLong("durationMs", 0)),
+                r.optLong("audioSizeBytes",
+                    r.optLong("sizeBytes",
+                        r.optLong("reportedSizeBytes", 0))),
+                reportLine, reportLabel, null);
         } else if ("attach".equals(reportedKind)) {
             try {
                 JSONObject fake = new JSONObject();
@@ -4340,6 +4689,21 @@ public final class AdminScreens {
                             }
                         });
                     }
+                    if (ApiClient.can(act,
+                            "personalClearAll")) {
+                        labels.add(
+                            "Clear all personal messages");
+                        actions.add(new Ui.Action() {
+                            public void run() {
+                                act.navShow(new Ui.Factory() {
+                                    public Ui.Screen create() {
+                                        return
+                                          clearPersonalScreen(act);
+                                    }
+                                });
+                            }
+                        });
+                    }
                     if (labels.isEmpty()) {
                         screen.err("No options here for your "
                             + "rights. Ask the Owner.");
@@ -4364,7 +4728,9 @@ public final class AdminScreens {
             + "at the bottom sends to all users. Long press a "
             + "member's message and choose Reply to answer "
             + "only that member. More options at the top "
-            + "right holds Clear chats and Delete chats.");
+            + "right holds Clear chats, Delete chats and, "
+            + "with its right, Clear all personal "
+            + "messages.");
         final Button[] olderBtn = new Button[1];
         olderBtn[0] = screen.button("Load older messages",
             new Ui.Action() {
@@ -4388,10 +4754,25 @@ public final class AdminScreens {
                 if (!act.isCurrent(screen)) return;
                 appendFeed(act, screen, anchor,
                     ApiClient.arr(data, "messages"), false);
+                java.util.List<View> pendingItems =
+                    Attachments.renderPending(act, screen,
+                        anchor, null,
+                        new String[]{
+                            "/api/admin/chat/feed/send",
+                            "/api/admin/chat/feed/attach",
+                            "/api/admin/chat/feed/voice"},
+                        pendingAppender(new MessageAppender() {
+                            public void append(
+                                    JSONObject message) {
+                                appendFeed(act, screen, anchor,
+                                    single(message), false);
+                            }
+                        }));
                 state.hasOlder = ApiClient.b(data, "hasOlder");
                 olderBtn[0].setVisibility(state.hasOlder
                     ? View.VISIBLE : View.GONE);
-                if (state.seen.isEmpty()) {
+                if (state.seen.isEmpty()
+                        && pendingItems.isEmpty()) {
                     android.widget.TextView empty = Ui.lineText(act,
                         "No messages from members yet.");
                     state.emptyView = empty;
@@ -4451,6 +4832,7 @@ public final class AdminScreens {
         screen.onResume = new Runnable() {
             public void run() {
                 state.stopped = false;
+                Attachments.flushPending(act);
                 handler.removeCallbacks(poll[0]);
                 handler.postDelayed(poll[0],
                     PushClient.chatPollIntervalMs(act, 10000));
@@ -4530,44 +4912,12 @@ public final class AdminScreens {
                             public void run() {
                                 compose.setText("");
                                 compose.requestFocus();
-                                // Send stays free (box cleared).
-                                JSONObject body =
-                                    new JSONObject();
-                                try {
-                                    body.put("body", text);
-                                } catch (Exception ignored) {}
-                                ApiClient.post(act,
-                                    "/api/admin/chat/feed/send",
-                                    body,
-                                    new ApiClient.Callback() {
-                                    public void onOk(
-                                            JSONObject data) {
-                                        if (act.isCurrent(screen)
-                                                && act
-                                                    .isForeground()) {
-                                            SentSound.play(act);
-                                            screen.announce(
-                                                "Message sent to "
-                                                + "all users.");
-                                        }
-                                    }
-                                    public void onError(
-                                            ApiClient
-                                                .ApiException e) {
-                                        if (ApiClient.isPending(e)) {
-                                            screen.announce(
-                                                "No internet. Your "
-                                                + "official message "
-                                                + "is saved and will "
-                                                + "send to all users "
-                                                + "by itself when "
-                                                + "internet returns.");
-                                        } else if (!handle401(act, e)) {
-                                            screen.err(
-                                                e.getMessage());
-                                        }
-                                    }
-                                });
+                                // Box frees at once; the
+                                // official message appears in
+                                // this feed immediately and
+                                // sends in queue order.
+                                sendOptimisticOfficial(act,
+                                    screen, anchor, text);
                             }
                         });
                 }
@@ -4592,12 +4942,17 @@ public final class AdminScreens {
                             return text;
                         }
                     },
-                    new Attachments.SentListener() {
-                        public void onSent(JSONObject message) {
-                            screen.announce(
-                                "Attachment sent to all users.");
-                        }
-                    });
+                    sendingListener(act, screen, anchor,
+                        new MessageAppender() {
+                            public void append(
+                                    JSONObject message) {
+                                appendFeed(act, screen, anchor,
+                                    single(message), false);
+                                screen.announce(
+                                    "Attachment sent to "
+                                        + "all users.");
+                            }
+                        }));
                 composeRow.addView(attachBtn,
                     Ui.barParams(act, 0.55f));
             }
@@ -4615,6 +4970,11 @@ public final class AdminScreens {
                             + "all users. " + message);
                     }
                     public void onSent(JSONObject message) {
+                        if (message != null
+                                && message.length() > 0) {
+                            appendFeed(act, screen, anchor,
+                                single(message), false);
+                        }
                         screen.announce(
                             "Voice note sent to all users.");
                         refreshBtn[0].run();
@@ -4623,12 +4983,121 @@ public final class AdminScreens {
             voiceHolder[0] = voice;
             voice.setComposeRefresh(refreshBtn[0]);
             voice.bindComposeButton(sendBtn[0]);
+            voice.setOptimisticAnchor(anchor);
             refreshBtn[0].run();
         }
         screen.button("Back", new Ui.Action() {
             public void run() { act.navBack(); }
         });
         return screen;
+    }
+
+    /**
+     * Message info for an official (send-to-all) message:
+     * sent to how many, read by whom, not read yet, and
+     * played by for a voice note. Server: GET
+     * /api/admin/chat/feed/{messageId}/info (a copy id or
+     * the broadcast id; Send-to-all right only, no
+     * email/WhatsApp in the response). Local details paint
+     * first so the screen is never blank while loading.
+     */
+    public static Ui.Screen officialMessageInfo(
+            final MainActivity act, final JSONObject m) {
+        final Ui.Screen screen =
+            new Ui.Screen(act, "Message info");
+        final boolean voice = VoiceNote.isVoice(m);
+        String body = ApiClient.s(m, "body");
+        screen.line("Official message from BCW"
+            + (voice ? ", voice message, "
+                + VoiceNote.durationText(m.optLong(
+                    "audioDurationMs",
+                    m.optLong("durationMs", 0)))
+                : "")
+            + ", " + ApiClient.fmtDate(
+                ApiClient.s(m, "createdAt"))
+            + (body.trim().isEmpty() ? "" : ": " + body));
+        final android.widget.LinearLayout bodyBox =
+            new android.widget.LinearLayout(act);
+        bodyBox.setOrientation(
+            android.widget.LinearLayout.VERTICAL);
+        screen.add(bodyBox);
+        bodyBox.addView(Ui.loadingText(act));
+        screen.placeStatus();
+        String infoId = ApiClient.s(m, "broadcastId");
+        if (infoId.isEmpty()) infoId = ApiClient.s(m, "id");
+        ApiClient.get(act, "/api/admin/chat/feed/"
+                + ApiClient.enc(infoId) + "/info", true,
+            new ApiClient.Callback() {
+            public void onOk(JSONObject data) {
+                if (!act.isCurrent(screen)) return;
+                bodyBox.removeAllViews();
+                bodyBox.addView(Ui.lineText(act,
+                    "Sent by " + firstNonEmpty(
+                        ApiClient.s(data, "senderLabel"),
+                        "Admin team")
+                    + " to total "
+                    + ApiClient.i(data, "recipients")
+                    + " users"));
+                bodyBox.addView(Ui.lineText(act,
+                    "Read by total "
+                        + ApiClient.i(data, "readCount")
+                        + ", not read yet total "
+                        + ApiClient.i(data, "unreadCount")));
+                if (voice || ApiClient.b(data, "isVoice")) {
+                    bodyBox.addView(Ui.lineText(act,
+                        "Played by total "
+                            + ApiClient.i(data,
+                                "playedCount")));
+                    addInfoPeople(act, bodyBox, "Played by",
+                        ApiClient.arr(data, "playedBy"),
+                        "No one has played this voice note "
+                            + "yet.");
+                }
+                addInfoPeople(act, bodyBox, "Read by",
+                    ApiClient.arr(data, "readBy"),
+                    "No one has read this message yet.");
+                addInfoPeople(act, bodyBox, "Not read yet",
+                    ApiClient.arr(data, "unreadMembers"),
+                    "Everyone has read this message.");
+            }
+            public void onError(ApiClient.ApiException e) {
+                if (!act.isCurrent(screen)) return;
+                bodyBox.removeAllViews();
+                if (!handle401(act, e)) {
+                    screen.err(e.status == 0
+                        ? "Message info needs internet. "
+                            + "You are offline now."
+                        : e.getMessage());
+                }
+            }
+        });
+        screen.button("Back", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        return screen;
+    }
+
+    private static void addInfoPeople(MainActivity act,
+            android.widget.LinearLayout bodyBox, String title,
+            JSONArray people, String emptyText) {
+        android.widget.TextView heading = Ui.lineText(act,
+            title + ", total " + people.length());
+        heading.setTextSize(19);
+        bodyBox.addView(heading);
+        if (people.length() == 0) {
+            bodyBox.addView(Ui.lineText(act, emptyText));
+            return;
+        }
+        for (int i = 0; i < people.length(); i++) {
+            JSONObject person = people.optJSONObject(i);
+            if (person == null) continue;
+            String name = ApiClient.s(person, "name");
+            String at = ApiClient.fmtDate(
+                ApiClient.s(person, "at"));
+            bodyBox.addView(Ui.lineText(act,
+                (name.isEmpty() ? "Member" : name)
+                    + (at.isEmpty() ? "" : ", " + at)));
+        }
     }
 
     private static int appendFeed(final MainActivity act,
@@ -4649,6 +5118,25 @@ public final class AdminScreens {
                 state.firstSeq = seq;
             }
             if (seq > state.lastSeq) state.lastSeq = seq;
+            if (ApiClient.b(m, "broadcast")) {
+                // Replace my optimistic sending line for
+                // this official message, never double it.
+                for (int ci = screen.root.getChildCount() - 1;
+                        ci >= 0; ci--) {
+                    View child = screen.root.getChildAt(ci);
+                    if ("bcw_sending_official".equals(
+                            child.getTag())
+                            && child instanceof
+                                android.widget.TextView
+                            && ((android.widget.TextView) child)
+                                .getText().toString()
+                                .endsWith(ApiClient.s(m,
+                                    "body"))) {
+                        screen.remove(child);
+                        break;
+                    }
+                }
+            }
             final String memberName = firstNonEmpty(
                 ApiClient.s(m, "memberName"), "Member");
             final boolean fromAdmin =
@@ -4701,24 +5189,53 @@ public final class AdminScreens {
                             }
                         });
                     }
-                    labels.add("View conversation with "
-                        + memberName);
-                    actions.add(new Ui.Action() {
-                        public void run() {
-                            final JSONObject thread =
-                                new JSONObject();
-                            try {
-                                thread.put("userId",
-                                    ApiClient.s(m, "userId"));
-                                thread.put("name", memberName);
-                            } catch (Exception ignored) {}
-                            act.navShow(new Ui.Factory() {
-                                public Ui.Screen create() {
-                                    return chatThread(act, thread);
+                    // Official message (owner order
+                    // 2026-12-25): it went to all users, so
+                    // no single member's conversation is
+                    // attached to it. Message info instead.
+                    // Reply (member messages), Copy and
+                    // Delete stay exactly as they were.
+                    if (ApiClient.b(m, "broadcast")) {
+                        if (ApiClient.can(act,
+                                "chatBroadcast")) {
+                            labels.add("Message info");
+                            actions.add(new Ui.Action() {
+                                public void run() {
+                                    act.navShow(
+                                        new Ui.Factory() {
+                                        public Ui.Screen
+                                                create() {
+                                            return
+                                              officialMessageInfo(
+                                                act, m);
+                                        }
+                                    });
                                 }
                             });
                         }
-                    });
+                    } else {
+                        labels.add("View conversation with "
+                            + memberName);
+                        actions.add(new Ui.Action() {
+                            public void run() {
+                                final JSONObject thread =
+                                    new JSONObject();
+                                try {
+                                    thread.put("userId",
+                                        ApiClient.s(m,
+                                            "userId"));
+                                    thread.put("name",
+                                        memberName);
+                                } catch (Exception ignored) {}
+                                act.navShow(new Ui.Factory() {
+                                    public Ui.Screen create() {
+                                        return chatThread(act,
+                                            thread);
+                                    }
+                                });
+                            }
+                        });
+                    }
                     labels.add("Copy message");
                     actions.add(new Ui.Action() {
                         public void run() {
@@ -4800,7 +5317,10 @@ public final class AdminScreens {
                         + ApiClient.enc(ApiClient.s(m, "userId"))
                         + "/messages/" + ApiClient.enc(id)
                         + "/audio",
-                    voiceDurationMs, null);
+                    voiceDurationMs,
+                    m.optLong("audioSizeBytes",
+                        m.optLong("sizeBytes", 0)),
+                    line, label, null);
                 feedView = block;
             }
             feedHolder[0] = feedView;
@@ -4883,9 +5403,10 @@ public final class AdminScreens {
         if (original.isEmpty() && VoiceNote.isVoice(m)) {
             original = "Voice note";
         }
-        screen.line(memberName + ", "
-            + ApiClient.fmtDate(ApiClient.s(m, "createdAt"))
-            + ": " + original);
+        final android.widget.TextView originalLine =
+            screen.line(memberName + ", "
+                + ApiClient.fmtDate(ApiClient.s(m, "createdAt"))
+                + ": " + original);
         screen.placeStatus();
         final EditText compose = Ui.makeField(act,
             "Reply to " + memberName, Ui.INPUT_MULTILINE);
@@ -4939,18 +5460,36 @@ public final class AdminScreens {
                     compose.requestFocus();
                     return;
                 }
-                sendBtn[0].setEnabled(false);
+                compose.setText("");
+                compose.requestFocus();
+                final android.widget.TextView pendingLine =
+                    Ui.lineText(act,
+                        "You, sending reply: " + text);
+                pendingLine.setContentDescription(
+                    "Your reply, sending: " + text);
+                screen.insertAt(screen.root
+                    .indexOfChild(originalLine) + 1,
+                    pendingLine);
+                screen.announce("Sending reply.");
                 JSONObject body = new JSONObject();
                 try {
                     body.put("body", text);
                     body.put("replyToId", ApiClient.s(m, "id"));
                 } catch (Exception ignored) {}
-                ApiClient.post(act, "/api/admin/chat/threads/"
-                        + ApiClient.enc(userId) + "/reply", body,
-                        new ApiClient.Callback() {
+                JSONObject meta = new JSONObject();
+                try {
+                    meta.put("type", "text");
+                    meta.put("text", text);
+                    meta.put("place", "admin-thread");
+                    meta.put("userId", userId);
+                } catch (Exception ignored) {}
+                Attachments.enqueueJsonSend(act,
+                    "/api/admin/chat/threads/"
+                        + ApiClient.enc(userId) + "/reply",
+                    body, meta,
+                    new Attachments.TransferListener() {
                     public void onOk(JSONObject data) {
-                        sendBtn[0].setEnabled(true);
-                        compose.setText("");
+                        screen.remove(pendingLine);
                         if (act.isCurrent(screen)
                                 && act.isForeground()) {
                             SentSound.play(act);
@@ -4959,15 +5498,30 @@ public final class AdminScreens {
                             act.navBack();
                         }
                     }
-                    public void onError(ApiClient.ApiException e) {
-                        sendBtn[0].setEnabled(true);
-                        if (ApiClient.isPending(e)) {
-                            compose.setText("");
-                            screen.announce("No internet. Your "
-                                + "reply is saved and will send "
+                    public void onPending() {
+                        pendingLine.setText(
+                            "You, reply waiting to send: "
+                                + text + ". It will send "
                                 + "by itself when internet "
                                 + "returns.");
-                        } else if (!handle401(act, e)) {
+                        screen.announce("No internet. Your "
+                            + "reply is saved and will send "
+                            + "by itself when internet "
+                            + "returns.");
+                    }
+                    public void onCancelled() {
+                        pendingLine.setText(
+                            "You, reply sending cancelled: "
+                                + text);
+                        screen.announce(
+                            "Reply sending cancelled.");
+                    }
+                    public void onError(
+                            ApiClient.ApiException e) {
+                        pendingLine.setText(
+                            "You, reply not sent: " + text
+                                + ". " + e.getMessage());
+                        if (!handle401(act, e)) {
                             screen.err(e.getMessage());
                         }
                     }
@@ -5332,16 +5886,15 @@ public final class AdminScreens {
                             return text;
                         }
                     },
-                    new Attachments.SentListener() {
-                        public void onSent(JSONObject message) {
-                            if (message != null
-                                    && message.length() > 0) {
-                                appendThreadMessages(act, screen,
-                                    anchor, userName,
+                    sendingListener(act, screen, anchor,
+                        new MessageAppender() {
+                            public void append(
+                                    JSONObject message) {
+                                appendThreadMessages(act,
+                                    screen, anchor, userName,
                                     single(message), false);
                             }
-                        }
-                    });
+                        }));
                 composeRow.addView(attachBtn,
                     Ui.barParams(act, 0.55f));
             }
@@ -5370,6 +5923,7 @@ public final class AdminScreens {
         voiceHolder[0] = voice;
         voice.setComposeRefresh(refreshBtn[0]);
         voice.bindComposeButton(sendBtn[0]);
+        voice.setOptimisticAnchor(anchor);
         refreshBtn[0].run();
         // Block/unblock messaging the admin team: separate from the
         // public chat mute below and from the account block. The
@@ -5515,6 +6069,30 @@ public final class AdminScreens {
                     if (!act.isCurrent(screen)) return;
                     appendThreadMessages(act, screen, anchor, userName,
                         ApiClient.arr(data, "messages"), false);
+                    java.util.List<View> pendingItems =
+                        Attachments.renderPending(act, screen,
+                            anchor, null,
+                            new String[]{
+                                "/api/admin/chat/threads/"
+                                    + ApiClient.enc(userId)
+                                    + "/reply",
+                                "/api/admin/chat/threads/"
+                                    + ApiClient.enc(userId)
+                                    + "/attach",
+                                "/api/admin/chat/threads/"
+                                    + ApiClient.enc(userId)
+                                    + "/voice"},
+                            pendingAppender(
+                                new MessageAppender() {
+                                    public void append(
+                                            JSONObject message) {
+                                        appendThreadMessages(
+                                            act, screen, anchor,
+                                            userName,
+                                            single(message),
+                                            false);
+                                    }
+                                }));
                     state.hasOlder = ApiClient.b(data, "hasOlder");
                     olderBtn[0].setVisibility(
                         state.hasOlder ? View.VISIBLE : View.GONE);
@@ -5524,7 +6102,8 @@ public final class AdminScreens {
                         "adminThreadBlocked");
                     paintThreadBlock(threadBlockBtn[0],
                         threadBlocked[0], userName);
-                    if (state.seen.isEmpty()) {
+                    if (state.seen.isEmpty()
+                            && pendingItems.isEmpty()) {
                         android.widget.TextView empty = Ui.lineText(act,
                             "No messages from members yet.");
                         state.emptyView = empty;
@@ -5655,6 +6234,7 @@ public final class AdminScreens {
         screen.onResume = new Runnable() {
             public void run() {
                 state.stopped = false;
+                Attachments.flushPending(act);
                 PushClient.registerChatPush(pushHandler);
                 threadState.put(screen, state);
                 if (state.voice != null) state.voice.refresh();
@@ -5685,7 +6265,10 @@ public final class AdminScreens {
             new ArrayList<View>();
         final java.util.Map<Long, View> otherSeqViews =
             new java.util.TreeMap<Long, View>();
+        // Text, voice and file sends share the one FIFO
+        // transfer queue (Attachments).
     }
+
     private static final java.util.Map<Ui.Screen, ThreadState> threadState =
         new java.util.WeakHashMap<Ui.Screen, ThreadState>();
     private static JSONArray single(JSONObject msg) {
@@ -5788,6 +6371,20 @@ public final class AdminScreens {
                     new java.util.ArrayList<String>();
                 java.util.ArrayList<Ui.Action> optActions =
                     new java.util.ArrayList<Ui.Action>();
+                if (officialMsg && ApiClient.can(act,
+                        "chatBroadcast")) {
+                    optLabels.add("Message info");
+                    optActions.add(new Ui.Action() {
+                        public void run() {
+                            act.navShow(new Ui.Factory() {
+                                public Ui.Screen create() {
+                                    return officialMessageInfo(
+                                        act, m);
+                                }
+                            });
+                        }
+                    });
+                }
                 optLabels.add("Copy message");
                 optActions.add(new Ui.Action() {
                     public void run() {
@@ -5894,9 +6491,194 @@ public final class AdminScreens {
         VoiceNote.addMessageButtons(act, screen, block, label,
             "/api/admin/chat/threads/" + ApiClient.enc(userId)
                 + "/messages/" + ApiClient.enc(messageId) + "/audio",
-            voiceDurationMs, null);
+            voiceDurationMs,
+            m.optLong("audioSizeBytes",
+                m.optLong("sizeBytes", 0)),
+            line, text, null);
         viewHolder[0] = block;
         return block;
+    }
+
+    private interface MessageAppender {
+        void append(JSONObject message);
+    }
+
+    /** Attach/poll listener that renders the optimistic
+     *  item in list order (before the anchor, like every
+     *  other message) and removes exactly it when the
+     *  server copy lands or sending is cancelled. */
+    private static Attachments.SentListener sendingListener(
+            final MainActivity act, final Ui.Screen screen,
+            final View anchor,
+            final MessageAppender appender) {
+        final java.util.Map<String, View> sendingItems =
+            new java.util.HashMap<String, View>();
+        return new Attachments.SentListener() {
+            public boolean onSending(JSONObject optimistic,
+                    String transferId) {
+                android.widget.LinearLayout item =
+                    Attachments.addOptimisticItem(act, screen,
+                        optimistic, transferId);
+                sendingItems.put(transferId, item);
+                screen.insertAt(screen.root
+                    .indexOfChild(anchor), item);
+                ThreadState state = threadState.get(screen);
+                if (state != null
+                        && state.emptyView != null) {
+                    screen.remove(state.emptyView);
+                    state.emptyView = null;
+                }
+                act.scrollToBottom();
+                return true;
+            }
+            public void onSentItem(JSONObject message,
+                    String transferId) {
+                View item = sendingItems.remove(transferId);
+                if (item != null) screen.remove(item);
+                if (message != null
+                        && message.length() > 0) {
+                    appender.append(message);
+                }
+            }
+            public void onSendCancelled(
+                    JSONObject optimistic,
+                    String transferId) {
+                View item = sendingItems.remove(transferId);
+                if (item != null) screen.remove(item);
+            }
+            public void onSendError(JSONObject optimistic,
+                    String transferId, String message) {
+                View item = sendingItems.get(transferId);
+                if (item != null) {
+                    Attachments.markSendingError(item, message);
+                }
+            }
+        };
+    }
+
+    private static Attachments.PendingSent pendingAppender(
+            final MessageAppender appender) {
+        return new Attachments.PendingSent() {
+            public void onSent(JSONObject message) {
+                if (message != null
+                        && message.length() > 0) {
+                    appender.append(message);
+                }
+            }
+        };
+    }
+
+    /**
+     * Official message, optimistic + queued: it appears in
+     * the Admin feed at once (owner report 2026-12-25: it
+     * did not show promptly even after the sent sound),
+     * the writing box is already free, and official texts
+     * send in the order they were confirmed. When the
+     * server copy arrives by poll it replaces this line
+     * (appendFeed removes a matching sending line), so it
+     * never doubles. Offline it waits in the outbox.
+     */
+    private static void sendOptimisticOfficial(
+            final MainActivity act, final Ui.Screen screen,
+            final View anchor, final String text) {
+        final android.widget.TextView pending = Ui.lineText(act,
+            "Official message from BCW to all users, sending: "
+                + text);
+        pending.setContentDescription(
+            "Your official message to all users, sending: "
+                + text);
+        pending.setTag("bcw_sending_official");
+        screen.insertAt(screen.root.indexOfChild(anchor),
+            pending);
+        ThreadState state = threadState.get(screen);
+        if (state != null && state.emptyView != null) {
+            screen.remove(state.emptyView);
+            state.emptyView = null;
+        }
+        act.scrollToBottom();
+        screen.announce("Sending official message to all "
+            + "users.");
+        // Shared FIFO queue with voice and files: an
+        // official text sent after a voice note or file
+        // to all users can never overtake it. Offline it
+        // is saved on the phone and sends by itself.
+        JSONObject meta = new JSONObject();
+        try {
+            meta.put("type", "official");
+            meta.put("text", text);
+            meta.put("place", "admin-feed");
+        } catch (Exception ignored) {}
+        Attachments.enqueueJsonSend(act,
+            "/api/admin/chat/feed/send",
+            ApiClient.body("body", text), meta,
+            new Attachments.TransferListener() {
+            public void onOk(JSONObject data) {
+                JSONObject msg = ApiClient.obj(data,
+                    "message");
+                if (msg.length() > 0) {
+                    screen.remove(pending);
+                    appendFeed(act, screen, anchor,
+                        single(msg), false);
+                } else {
+                    // No copy in the response: keep the
+                    // line, now marked sent, until the
+                    // poll brings the server copy and
+                    // replaces it.
+                    pending.setText(
+                        "Official message from BCW "
+                            + "to all users: " + text);
+                    pending.setContentDescription(
+                        "Official message from BCW "
+                            + "to all users: " + text
+                            + ". Long press for "
+                            + "message options.");
+                }
+                if (act.isCurrent(screen)
+                        && act.isForeground()) {
+                    SentSound.play(act);
+                    screen.announce("Message sent to "
+                        + "all users.");
+                }
+            }
+            public void onPending() {
+                pending.setText(
+                    "Official message to all users, "
+                        + "waiting to send: " + text
+                        + ". It will send by itself when "
+                        + "internet returns.");
+                screen.announce("No internet. Your "
+                    + "official message is saved and "
+                    + "will send to all users by itself "
+                    + "when internet returns.");
+            }
+            public void onCancelled() {
+                pending.setText(
+                    "Official message sending cancelled: "
+                        + text);
+                screen.announce(
+                    "Official message sending cancelled.");
+            }
+            public void onError(ApiClient.ApiException e) {
+                pending.setText(
+                    "Official message not sent: " + text);
+                final Button[] retry = new Button[1];
+                retry[0] = Ui.makeButton(act,
+                    "Retry sending official message: "
+                        + text, 0, new Ui.Action() {
+                    public void run() {
+                        screen.remove(pending);
+                        screen.remove(retry[0]);
+                        sendOptimisticOfficial(act,
+                            screen, anchor, text);
+                    }
+                });
+                screen.insertAt(screen.root
+                    .indexOfChild(anchor), retry[0]);
+                if (!handle401(act, e)) {
+                    screen.err(e.getMessage());
+                }
+            }
+        });
     }
 
     private static void sendOptimisticReply(final MainActivity act,
@@ -5904,47 +6686,155 @@ public final class AdminScreens {
             final String userId, final String userName,
             final String text) {
         final android.widget.TextView pending = Ui.lineText(act,
-            "You: Sending message: " + text);
-        screen.insertAt(screen.root.indexOfChild(anchor), pending);
+            "You, sending: " + text);
+        pending.setContentDescription(
+            "Your message, sending: " + text);
+        screen.insertAt(screen.root.indexOfChild(anchor),
+            pending);
+        ThreadState state = threadState.get(screen);
+        if (state != null && state.emptyView != null) {
+            screen.remove(state.emptyView);
+            state.emptyView = null;
+        }
+        act.scrollToBottom();
         screen.announce("Sending message.");
-        ApiClient.post(act,
-            "/api/admin/chat/threads/" + ApiClient.enc(userId) + "/reply",
-            ApiClient.body("body", text), new ApiClient.Callback() {
-                public void onOk(JSONObject data) {
-                    screen.remove(pending);
-                    JSONObject msg = ApiClient.obj(data, "message");
-                    if (msg.length() > 0) appendThreadMessages(act,
-                        screen, anchor, userName, single(msg), false);
-                    if (act.isCurrent(screen)
-                            && act.isForeground()) {
-                        SentSound.play(act);
-                        screen.announce("Message sent.");
-                    }
+        JSONObject meta = new JSONObject();
+        try {
+            meta.put("type", "text");
+            meta.put("text", text);
+            meta.put("place", "admin-thread");
+            meta.put("userId", userId);
+        } catch (Exception ignored) {}
+        Attachments.enqueueJsonSend(act,
+            "/api/admin/chat/threads/"
+                + ApiClient.enc(userId) + "/reply",
+            ApiClient.body("body", text), meta,
+            new Attachments.TransferListener() {
+            public void onOk(JSONObject data) {
+                screen.remove(pending);
+                JSONObject msg = ApiClient.obj(data,
+                    "message");
+                if (msg.length() > 0) {
+                    appendThreadMessages(act, screen,
+                        anchor, userName, single(msg),
+                        false);
                 }
-                public void onError(ApiClient.ApiException e) {
-                    if (ApiClient.isPending(e)) {
-                        pending.setText("You: Waiting to send: "
-                            + text);
-                        screen.announce("No internet. Your "
-                            + "message is saved and will send "
-                            + "by itself when internet returns.");
-                        return;
-                    }
-                    pending.setText("You: Message not sent: " + text);
-                    final Button[] retry = new Button[1];
-                    retry[0] = Ui.makeButton(act,
-                        "Retry sending message: " + text, 0,
-                        new Ui.Action() { public void run() {
-                            screen.remove(pending);
-                            screen.remove(retry[0]);
-                            sendOptimisticReply(act, screen, anchor,
-                                userId, userName, text);
-                        }});
-                    screen.insertAt(screen.root.indexOfChild(anchor),
-                        retry[0]);
-                    if (!handle401(act, e)) screen.err(e.getMessage());
+                if (act.isCurrent(screen)
+                        && act.isForeground()) {
+                    SentSound.play(act);
+                    screen.announce("Message sent.");
                 }
-            });
+            }
+            public void onPending() {
+                pending.setText(
+                    "You, waiting to send: " + text
+                        + ". It will send by itself "
+                        + "when internet returns.");
+                screen.announce("No internet. Your "
+                    + "message is saved and will send "
+                    + "by itself when internet returns.");
+            }
+            public void onCancelled() {
+                pending.setText(
+                    "You, sending cancelled: " + text);
+                screen.announce(
+                    "Message sending cancelled.");
+            }
+            public void onError(ApiClient.ApiException e) {
+                pending.setText("You, not sent: " + text);
+                final Button[] retry = new Button[1];
+                retry[0] = Ui.makeButton(act,
+                    "Retry sending message: " + text, 0,
+                    new Ui.Action() { public void run() {
+                        screen.remove(pending);
+                        screen.remove(retry[0]);
+                        sendOptimisticReply(act, screen,
+                            anchor, userId, userName, text);
+                    }});
+                screen.insertAt(screen.root
+                    .indexOfChild(anchor), retry[0]);
+                if (!handle401(act, e)) {
+                    screen.err(e.getMessage());
+                }
+            }
+        });
+    }
+
+    /** Admin Public chat text: optimistic item in list
+     *  order, shared FIFO queue with voice and files. */
+    private static void sendOptimisticAdminPublic(
+            final MainActivity act, final Ui.Screen screen,
+            final View anchor, final String text) {
+        final android.widget.TextView pending = Ui.lineText(act,
+            "You, sending: " + text);
+        pending.setContentDescription(
+            "Your message, sending: " + text);
+        screen.insertAt(screen.root.indexOfChild(anchor),
+            pending);
+        ThreadState state = threadState.get(screen);
+        if (state != null && state.emptyView != null) {
+            screen.remove(state.emptyView);
+            state.emptyView = null;
+        }
+        act.scrollToBottom();
+        screen.announce("Sending message.");
+        JSONObject meta = new JSONObject();
+        try {
+            meta.put("type", "text");
+            meta.put("text", text);
+            meta.put("place", "admin-public");
+        } catch (Exception ignored) {}
+        Attachments.enqueueJsonSend(act,
+            "/api/admin/chat/public/send",
+            ApiClient.body("body", text), meta,
+            new Attachments.TransferListener() {
+            public void onOk(JSONObject data) {
+                screen.remove(pending);
+                JSONObject msg = ApiClient.obj(data,
+                    "message");
+                if (msg.length() > 0) {
+                    appendModeration(act, screen, anchor,
+                        single(msg), false);
+                }
+                if (act.isCurrent(screen)
+                        && act.isForeground()) {
+                    SentSound.play(act);
+                    screen.announce("Message sent.");
+                }
+            }
+            public void onPending() {
+                pending.setText(
+                    "You, waiting to send: " + text
+                        + ". It will send by itself "
+                        + "when internet returns.");
+                screen.announce("No internet. Your "
+                    + "message is saved and will send "
+                    + "by itself when internet returns.");
+            }
+            public void onCancelled() {
+                pending.setText(
+                    "You, sending cancelled: " + text);
+                screen.announce(
+                    "Message sending cancelled.");
+            }
+            public void onError(ApiClient.ApiException e) {
+                pending.setText("You, not sent: " + text);
+                final Button[] retry = new Button[1];
+                retry[0] = Ui.makeButton(act,
+                    "Retry sending message: " + text, 0,
+                    new Ui.Action() { public void run() {
+                        screen.remove(pending);
+                        screen.remove(retry[0]);
+                        sendOptimisticAdminPublic(act,
+                            screen, anchor, text);
+                    }});
+                screen.insertAt(screen.root
+                    .indexOfChild(anchor), retry[0]);
+                if (!handle401(act, e)) {
+                    screen.err(e.getMessage());
+                }
+            }
+        });
     }
     private static int appendThreadMessages(MainActivity act, Ui.Screen screen,
                                             View anchor, String userName,
@@ -6240,21 +7130,18 @@ public final class AdminScreens {
                                             act,
                                             "/api/admin/chat/"
                                                 + "public/poll",
-                                            new Attachments
-                                                .SentListener() {
-                                                public void onSent(
-                                                        JSONObject m) {
-                                                    if (m != null
-                                                            && m.length()
-                                                                > 0) {
+                                            sendingListener(act,
+                                                screen, anchor,
+                                                new MessageAppender() {
+                                                    public void append(
+                                                            JSONObject m) {
                                                         appendModeration(
                                                             act, screen,
                                                             anchor,
                                                             single(m),
                                                             false);
                                                     }
-                                                }
-                                            });
+                                                }));
                                     }
                                 });
                             }
@@ -6360,35 +7247,8 @@ public final class AdminScreens {
                 }
                 compose.setText("");
                 compose.requestFocus();
-                JSONObject body = new JSONObject();
-                try { body.put("body", text); }
-                catch (Exception ignored) {}
-                ApiClient.post(act, "/api/admin/chat/public/send",
-                        body, new ApiClient.Callback() {
-                    public void onOk(JSONObject data) {
-                        JSONObject m = ApiClient.obj(data, "message");
-                        if (m.length() > 0) {
-                            appendModeration(act, screen, anchor,
-                                single(m), false);
-                        }
-                        if (act.isCurrent(screen)
-                                && act.isForeground()) {
-                            SentSound.play(act);
-                            screen.announce("Message sent.");
-                        }
-                    }
-                    public void onError(ApiClient.ApiException e) {
-                        sendBtn[0].setEnabled(true);
-                        if (ApiClient.isPending(e)) {
-                            screen.announce("No internet. Your "
-                                + "message is saved and will "
-                                + "send by itself when internet "
-                                + "returns.");
-                        } else if (!handle401(act, e)) {
-                            screen.err(e.getMessage());
-                        }
-                    }
-                });
+                sendOptimisticAdminPublic(act, screen, anchor,
+                    text);
             }
         });
         {
@@ -6412,15 +7272,15 @@ public final class AdminScreens {
                             return text;
                         }
                     },
-                    new Attachments.SentListener() {
-                        public void onSent(JSONObject message) {
-                            if (message != null
-                                    && message.length() > 0) {
+                    sendingListener(act, screen, anchor,
+                        new MessageAppender() {
+                            public void append(
+                                    JSONObject message) {
                                 appendModeration(act, screen,
-                                    anchor, single(message), false);
+                                    anchor, single(message),
+                                    false);
                             }
-                        }
-                    });
+                        }));
                 composeRow.addView(attachBtn,
                     Ui.barParams(act, 0.55f));
             }
@@ -6448,6 +7308,7 @@ public final class AdminScreens {
         voiceHolder[0] = voice;
         voice.setComposeRefresh(refreshBtn[0]);
         voice.bindComposeButton(sendBtn[0]);
+        voice.setOptimisticAnchor(anchor);
         refreshBtn[0].run();
         screen.button("Back", new Ui.Action() {
             public void run() { act.navBack(); }
@@ -6462,10 +7323,27 @@ public final class AdminScreens {
                 if (!act.isCurrent(screen)) return;
                 appendModeration(act, screen, anchor,
                     ApiClient.arr(data, "messages"), false);
+                java.util.List<View> pendingItems =
+                    Attachments.renderPending(act, screen,
+                        anchor, null,
+                        new String[]{
+                            "/api/admin/chat/public/send",
+                            "/api/admin/chat/public/attach",
+                            "/api/admin/chat/public/voice",
+                            "/api/admin/chat/public/poll"},
+                        pendingAppender(new MessageAppender() {
+                            public void append(
+                                    JSONObject message) {
+                                appendModeration(act, screen,
+                                    anchor, single(message),
+                                    false);
+                            }
+                        }));
                 paintOnlineInChat(onlineView, data);
                 state.hasOlder = ApiClient.b(data, "hasOlder");
                 olderBtn[0].setVisibility(state.hasOlder ? View.VISIBLE : View.GONE);
-                if (state.seen.isEmpty()) {
+                if (state.seen.isEmpty()
+                        && pendingItems.isEmpty()) {
                     android.widget.TextView empty = Ui.lineText(act,
                         "No messages yet. Write the first message.");
                     state.emptyView = empty;
@@ -6556,6 +7434,7 @@ public final class AdminScreens {
                 // Fetch on resume always (push or no push); the
                 // repeating poll slows while push is active.
                 state.stopped = false;
+                Attachments.flushPending(act);
                 threadState.put(screen, state);
                 handler.removeCallbacks(poll[0]);
                 handler.postDelayed(poll[0],
@@ -6776,7 +7655,15 @@ public final class AdminScreens {
                             voiceDurationMs),
                     "/api/admin/chat/public/messages/"
                         + ApiClient.enc(messageId) + "/audio",
-                    voiceDurationMs, null);
+                    voiceDurationMs,
+                    m.optLong("audioSizeBytes",
+                        m.optLong("sizeBytes", 0)),
+                    line,
+                    name + presenceSuffix
+                        + (muted[0]
+                            ? ", muted in public chat" : "")
+                        + labelRest,
+                    null);
                 blockView = voiceBlock;
             } else if (Attachments.hasAttachment(m)) {
                 line.setClickable(true);
@@ -7094,6 +7981,184 @@ public final class AdminScreens {
                 + "go to your admin email."
             : "Email is not set up yet. Paste your Gmail App Password "
                 + "and tap Save.";
+    }
+
+
+    // ---------- YouTube Connect settings (Owner only) ----------
+    // Google Cloud project, consent screen and test users are
+    // Owner actions in Google Cloud Console. Android client-side
+    // access needs no Web client, client secret or billing. BCW
+    // Admin stores only the Android client ID (not a secret, kept
+    // here so the server can verify tokens were issued to BCW's
+    // Android client) and the Testing/Production mode. It does
+    // not manage Google's test user list.
+    public static Ui.Screen youtubeSettings(
+            final MainActivity act) {
+        final Ui.Screen screen = new Ui.Screen(act,
+            "YouTube Connect settings");
+        screen.line("Owner only. This sets up Connect YouTube "
+            + "channel in BCW Live Studio. The same button works "
+            + "in Google Testing now and verified Production "
+            + "later. No Web client, client secret or billing is "
+            + "needed: Google recognises the Android app by its "
+            + "package name and signing certificate. Paste the "
+            + "Android OAuth client ID here yourself so BCW can "
+            + "verify Google permission was issued to this app. "
+            + "It is not a secret, but keep it in this Owner "
+            + "screen and do not publish it unnecessarily.");
+        screen.line("Google Testing: only test users you add "
+            + "yourself in Google Cloud Console can connect. "
+            + "Their connection expires about 7 days after "
+            + "consent. The project allows 100 test users in its "
+            + "whole lifetime; removing one does not free a "
+            + "slot. BCW Admin cannot add or remove Google test "
+            + "users.");
+        final String packageName =
+            "com.blindcommunicationworld.bcwtoolspro";
+        final String sha1 =
+            "D3:D4:80:EE:5A:2A:B1:82:0E:3C:41:AF:C7:39:A4:03:"
+            + "C0:94:4D:55";
+        final String scope =
+            "https://www.googleapis.com/auth/youtube.force-ssl";
+        screen.line("Android OAuth client package name: "
+            + packageName);
+        screen.button("Copy Android package name",
+            new Ui.Action() {
+                public void run() {
+                    copy(act, screen, packageName,
+                        "Android package name copied.");
+                }
+            });
+        screen.line("Android OAuth client signing SHA-1 for the "
+            + "current BCW Tools Pro APK: " + sha1
+            + ". If a future Play Store signing certificate is "
+            + "different, add another Android OAuth client with "
+            + "that SHA-1 in the same Google project.");
+        screen.button("Copy signing SHA-1", new Ui.Action() {
+            public void run() {
+                copy(act, screen, sha1, "Signing SHA-1 copied.");
+            }
+        });
+        screen.line("Only YouTube scope to request: " + scope);
+        screen.button("Copy YouTube scope", new Ui.Action() {
+            public void run() {
+                copy(act, screen, scope, "YouTube scope copied.");
+            }
+        });
+        final String[] mode = {"testing"};
+        final Button[] modeBtn = new Button[1];
+        modeBtn[0] = screen.button(
+            "Google mode: Testing. Tap to change to Production",
+            new Ui.Action() {
+                public void run() {
+                    mode[0] = "testing".equals(mode[0])
+                        ? "production" : "testing";
+                    String label = "Google mode: "
+                        + ("testing".equals(mode[0])
+                            ? "Testing. Tap to change to Production"
+                            : "Production. Tap to change to Testing");
+                    modeBtn[0].setText(label);
+                    modeBtn[0].setContentDescription(label);
+                    screen.ok("production".equals(mode[0])
+                        ? "Production selected. Use it only after "
+                            + "the Google project is published "
+                            + "and verified. Tap Save."
+                        : "Testing selected. Only Google test "
+                            + "users can connect. Tap Save.");
+                }
+            });
+        final EditText clientIdInput = screen.field(
+            "Android OAuth client ID",
+            Ui.INPUT_TEXT,
+            "Copy it from Google Cloud Console, Clients, the "
+            + "Android client. It ends with "
+            + ".apps.googleusercontent.com. No client secret "
+            + "is needed.");
+        screen.placeStatus();
+        final Button[] saveBtn = new Button[1];
+        saveBtn[0] = screen.button("Save", new Ui.Action() {
+            public void run() {
+                saveBtn[0].setEnabled(false);
+                screen.info("Saving, please wait");
+                ApiClient.post(act,
+                    "/api/admin/youtube-settings",
+                    ApiClient.body(
+                        "mode", mode[0],
+                        "androidClientId", clientIdInput.getText()
+                            .toString().trim()),
+                    new ApiClient.Callback() {
+                        public void onOk(JSONObject data) {
+                            saveBtn[0].setEnabled(true);
+                            screen.ok(describeYouTube(data));
+                        }
+                        public void onError(
+                                ApiClient.ApiException e) {
+                            saveBtn[0].setEnabled(true);
+                            if (!handle401(act, e)) {
+                                screen.err(e.getMessage());
+                            }
+                        }
+                    });
+            }
+        });
+        screen.button("Open Google Cloud Console",
+            new Ui.Action() {
+                public void run() {
+                    try {
+                        act.startActivity(new Intent(
+                            Intent.ACTION_VIEW, Uri.parse(
+                                "https://console.cloud.google.com/")));
+                    } catch (Exception e) {
+                        screen.err("No browser was found to open "
+                            + "Google Cloud Console.");
+                    }
+                }
+            });
+        screen.button("Back", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        ApiClient.get(act, "/api/admin/youtube-settings", true,
+            new ApiClient.Callback() {
+                public void onOk(JSONObject data) {
+                    if (!act.isCurrent(screen)) return;
+                    JSONObject yt =
+                        ApiClient.obj(data, "youtube");
+                    mode[0] = "production".equals(
+                        ApiClient.s(yt, "mode"))
+                        ? "production" : "testing";
+                    String label = "Google mode: "
+                        + ("testing".equals(mode[0])
+                            ? "Testing. Tap to change to Production"
+                            : "Production. Tap to change to Testing");
+                    modeBtn[0].setText(label);
+                    modeBtn[0].setContentDescription(label);
+                    String clientId =
+                        ApiClient.s(yt, "androidClientId");
+                    if (!clientId.isEmpty()) {
+                        clientIdInput.setText(clientId);
+                    }
+                    screen.statusQuiet(describeYouTube(data));
+                }
+                public void onError(ApiClient.ApiException e) {
+                    if (!act.isCurrent(screen)) return;
+                    if (!handle401(act, e)) {
+                        screen.err(e.getMessage());
+                    }
+                }
+            });
+        return screen;
+    }
+
+    private static String describeYouTube(JSONObject data) {
+        String msg = ApiClient.s(data, "message");
+        JSONObject yt = ApiClient.obj(data, "youtube");
+        String warning = ApiClient.s(yt, "testingWarning");
+        if (!msg.isEmpty()) {
+            return msg + (warning.isEmpty() ? "" : " " + warning);
+        }
+        return ApiClient.b(yt, "configured")
+            ? "YouTube Connect is configured."
+            : "YouTube Connect is not configured yet.";
     }
 
     // ---------- announcements / settings ----------
@@ -7800,75 +8865,265 @@ public final class AdminScreens {
 
     // ---------- feature control ----------
     /**
-     * Every tool and app feature in one place, grouped. Each item is
-     * one swipe: name and state. Tapping opens the three states;
-     * choosing one saves at once. Off stays visible to users with a
-     * Coming soon label, hidden is removed from lists and search.
+     * Feature control, categorised (owner order 2026-12-25):
+     * the long list opens as seven categories plus Search all
+     * features. A category opens only its own items; each
+     * item is one swipe, name and state; tapping it opens
+     * On / Off-coming soon / Hidden and the separate
+     * For-testers choice, except binary controls where an
+     * irrelevant choice is suppressed (Manual account
+     * approval and Better reading are On/Off only, with no
+     * Hidden; Manual approval, Find a member and the two
+     * message-the-Owner controls have no For-testers choice
+     * because tester access does not open them). Search
+     * matches the feature name, its keywords, its category
+     * and its state. Back from an item returns to the same
+     * category (or the same search results) with focus back
+     * on that item (stable keys below). This is display
+     * only: no saved state, default or Right changes, the
+     * list paints instantly from the cached states and
+     * fresh states repaint quietly; nothing polls.
+     *
+     * Every FeatureStates.ITEMS key appears exactly once in
+     * FEATURE_MAP: {key, category, search keywords}. The
+     * same map is written in docs/GUIDEBOOK-UR.md.
      */
-    public static Ui.Screen featureControl(final MainActivity act) {
-        final Ui.Screen screen = new Ui.Screen(act, "Feature control");
-        screen.hint("Each item is one swipe, name and state. Double tap "
-            + "an item to change it. On is normal. Off shows Coming "
-            + "soon to users. Hidden removes it completely. Inside "
-            + "each item there is also a separate For testers On or "
-            + "Off choice, for when it is Off or Hidden for users.");
-        final android.widget.LinearLayout body =
-            new android.widget.LinearLayout(act);
-        body.setOrientation(android.widget.LinearLayout.VERTICAL);
-        screen.add(body);
-        // Paint the full list at once from the states already
-        // known on this phone; never sit on "Loading" waiting
-        // for the server (owner 2026-12-20: features did not
-        // show). Fresh states repaint only if they differ.
-        final String[] painted = {""};
-        final Ui.Action paint = new Ui.Action() {
-            public void run() {
-                StringBuilder sig = new StringBuilder();
-                for (String[] item : FeatureStates.ITEMS) {
-                    sig.append(FeatureStates.state(act, item[0]))
-                        .append(testerFeatureOn(act, item[0])
-                            ? "T;" : "t;");
-                }
-                if (sig.toString().equals(painted[0])) return;
-                painted[0] = sig.toString();
-                body.removeAllViews();
-                String group = "";
-                for (final String[] item : FeatureStates.ITEMS) {
-                    if (!item[2].equals(group)) {
-                        group = item[2];
-                        addSub(act, body, group);
-                    }
-                    final String current =
-                        FeatureStates.state(act, item[0]);
-                    addButton(act, body, item[1] + ". Status: "
-                            + FeatureStates.stateWords(current)
-                            + (FeatureStates.ON.equals(current) ? ""
-                                : ". For testers: "
-                                    + (testerFeatureOn(act, item[0])
-                                        ? "On" : "Off")),
-                        new Ui.Action() {
-                            public void run() {
-                                act.navShow(new Ui.Factory() {
-                                    public Ui.Screen create() {
-                                        return featureStatePick(act,
-                                            item[0], item[1], current);
-                                    }
-                                });
-                            }
-                        });
-                }
+    private static final String[] FEATURE_CATEGORIES = {
+        "Account and members",
+        "Chat and personal messages",
+        "Voice, Live Studio and cricket",
+        "Community and videos",
+        "Reading and accessibility",
+        "Tools",
+        "Phone, files and sharing",
+    };
+    private static final String[][] FEATURE_MAP = {
+        // Account and members
+        {FeatureStates.MANUAL_ACCOUNT_APPROVAL,
+            "Account and members",
+            "manual approval approve new user waiting "
+                + "registration account auto approve"},
+        {"online-members-list", "Account and members",
+            "online members list who is online presence"},
+        {FeatureStates.FRIEND_REQUESTS,
+            "Account and members",
+            "friend requests friends my friends"},
+        {FeatureStates.FIND_MEMBER,
+            "Account and members",
+            "find search member personal"},
+        {"tool:permission-centre", "Account and members",
+            "permission centre permissions access"},
+        {"tool:password-generator", "Account and members",
+            "password generator strong"},
+        // Chat and personal messages
+        {"public-chat", "Chat and personal messages",
+            "public chat group messages"},
+        {"public-chat-voice", "Chat and personal messages",
+            "voice messages public chat audio note"},
+        {FeatureStates.CHAT_FILES_PUBLIC, "Chat and personal messages",
+            "send files attach public chat"},
+        {FeatureStates.PUBLIC_CHAT_POLLS, "Chat and personal messages",
+            "polls vote public chat"},
+        {"message-admin-team", "Chat and personal messages",
+            "message admin team help support"},
+        {FeatureStates.CHAT_FILES_ADMINTEAM,
+            "Chat and personal messages",
+            "send files attach admin team"},
+        {FeatureStates.PERSONAL_MESSAGES,
+            "Chat and personal messages",
+            "personal private one to one messages inbox"},
+        {FeatureStates.CHAT_FILES_PERSONAL,
+            "Chat and personal messages",
+            "send files attach personal messages"},
+        {FeatureStates.CHAT_VOICE_PERSONAL,
+            "Chat and personal messages",
+            "voice messages personal audio note"},
+        {FeatureStates.MESSAGE_OWNER_VOICE,
+            "Chat and personal messages",
+            "voice messages owner audio"},
+        {FeatureStates.MESSAGE_OWNER_FILES,
+            "Chat and personal messages",
+            "send files attach owner"},
+        // Voice, Live Studio and cricket
+        {"live-voice-room", "Voice, Live Studio and cricket",
+            "live voice room seats talk"},
+        {FeatureStates.CHAT_FILES_VOICEROOM,
+            "Voice, Live Studio and cricket",
+            "send files attach voice room"},
+        {FeatureStates.LIVE_STUDIO,
+            "Voice, Live Studio and cricket",
+            "live studio stream broadcast scenes"},
+        {FeatureStates.LIVE_STUDIO_GUESTS,
+            "Voice, Live Studio and cricket",
+            "live studio guests invite"},
+        {"live-blind-cricket", "Voice, Live Studio and cricket",
+            "live blind cricket matches score balls"},
+        {"tool:voice-recorder", "Voice, Live Studio and cricket",
+            "voice recorder record audio"},
+        // Community and videos
+        {"community-whatsapp-groups", "Community and videos",
+            "whatsapp groups community join"},
+        {"community-youtube-channels", "Community and videos",
+            "youtube channels community"},
+        {"community-whatsapp-channels",
+            "Community and videos",
+            "whatsapp channels community follow"},
+        {"join-section", "Community and videos",
+            "join blind communication world section"},
+        {"latest-videos", "Community and videos",
+            "latest videos youtube home"},
+        // Reading and accessibility
+        {"tool:document-reader", "Reading and accessibility",
+            "document reader ocr pdf read"},
+        {"tool:cash-reader", "Reading and accessibility",
+            "cash reader money note currency"},
+        {"tool:reader", "Reading and accessibility",
+            "reader read text"},
+        {FeatureStates.BETTER_READING,
+            "Reading and accessibility",
+            "better reading urdu ocr document engine"},
+        {FeatureStates.HELP_CENTRE,
+            "Reading and accessibility",
+            "help centre guide how to use"},
+        // Tools
+        {"tool:notepad", "Tools", "notepad notes write"},
+        {"tool:calculator", "Tools", "calculator maths"},
+        {"tool:audio-editor", "Tools",
+            "audio editor cut join sound"},
+        {"tool:video-editor", "Tools",
+            "video editor cut join"},
+        {"tool:tasbih-counter", "Tools",
+            "tasbih counter zikr"},
+        {"tool:unit-currency-converter", "Tools",
+            "unit currency converter exchange"},
+        {"tool:zakat-percent-calculator", "Tools",
+            "zakat percent calculator"},
+        {"tool:age-calculator", "Tools", "age calculator"},
+        {"tool:stopwatch", "Tools", "stopwatch timer"},
+        {FeatureStates.MEDIA_PLAYER, "Tools",
+            "bcw player media play audio video song"},
+        // Phone, files and sharing
+        {FeatureStates.BCW_PHONE, "Phone, files and sharing",
+            "bcw phone call dial contacts sim"},
+        {"tool:file-manager", "Phone, files and sharing",
+            "file manager files folders storage"},
+        {FeatureStates.PACKAGE_INSTALLER,
+            "Phone, files and sharing",
+            "package installer apk install app"},
+        {FeatureStates.SHARE_OPEN_WITH,
+            "Phone, files and sharing",
+            "share open with bcw other apps"},
+};
+
+    private static String featureCategoryOf(String key) {
+        for (String[] row : FEATURE_MAP) {
+            if (row[0].equals(key)) return row[1];
+        }
+        // A future key not yet mapped must still show, never
+        // vanish: it lands in Tools until it is mapped above.
+        return "Tools";
+    }
+    private static String featureKeywordsOf(String key) {
+        for (String[] row : FEATURE_MAP) {
+            if (row[0].equals(key)) return row[2];
+        }
+        return "";
+    }
+    /** Binary On/Off controls: Hidden would mean the same
+     *  as Off, so it is not offered. */
+    private static boolean featureBinary(String key) {
+        return FeatureStates.MANUAL_ACCOUNT_APPROVAL.equals(key)
+            || FeatureStates.BETTER_READING.equals(key);
+    }
+    /** For-testers choice only where tester access can
+     *  actually open the feature. */
+    private static boolean featureTesterRelevant(String key) {
+        return !FeatureStates.MANUAL_ACCOUNT_APPROVAL.equals(key)
+            && !FeatureStates.FIND_MEMBER.equals(key)
+            && !FeatureStates.MESSAGE_OWNER_VOICE.equals(key)
+            && !FeatureStates.MESSAGE_OWNER_FILES.equals(key);
+    }
+    /** Spoken state for one item, plain words per control. */
+    private static String featureStateWords(String key,
+                                            String state) {
+        if (FeatureStates.MANUAL_ACCOUNT_APPROVAL.equals(key)) {
+            if (FeatureStates.ON.equals(state)) {
+                return "On, new accounts wait for approval";
             }
-        };
-        paint.run();
-        screen.placeStatus();
-        screen.button("Back", new Ui.Action() {
-            public void run() { act.navBack(); }
-        });
+            return (FeatureStates.HIDDEN.equals(state)
+                    ? "Hidden, works like Off. " : "Off. ")
+                + "New accounts are approved automatically "
+                + "after email verification. Users already "
+                + "waiting stay waiting until approved";
+        }
+        if (FeatureStates.BETTER_READING.equals(key)) {
+            if (FeatureStates.ON.equals(state)) return "On";
+            return (FeatureStates.HIDDEN.equals(state)
+                    ? "Hidden, works like Off" : "Off")
+                + ", standard reading engine";
+        }
+        return FeatureStates.stateWords(state);
+    }
+    /** One swipe: name, category in search results, state,
+     *  and the For-testers choice while it matters. */
+    private static String featureItemLabel(MainActivity act,
+            String[] item, boolean withCategory) {
+        String current = FeatureStates.state(act, item[0]);
+        String label = item[1]
+            + (withCategory
+                ? ". " + featureCategoryOf(item[0]) : "")
+            + ". Status: "
+            + featureStateWords(item[0], current);
+        if (!FeatureStates.ON.equals(current)
+                && featureTesterRelevant(item[0])) {
+            label += ". For testers: "
+                + (testerFeatureOn(act, item[0]) ? "On" : "Off");
+        }
+        return label;
+    }
+    private static void addFeatureItemButton(
+            final MainActivity act,
+            android.widget.LinearLayout body,
+            final String[] item, boolean withCategory) {
+        Button btn = addButton(act, body,
+            featureItemLabel(act, item, withCategory),
+            new Ui.Action() {
+                public void run() {
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return featureStatePick(act, item[0],
+                                item[1],
+                                FeatureStates.state(act, item[0]));
+                        }
+                    });
+                }
+            });
+        // Back from the item lands focus here again, even
+        // after the list repainted with the new state.
+        Ui.setStableKey(btn, "feature:" + item[0]);
+    }
+    /** Signature of everything the lists paint from. */
+    private static String featureSignature(MainActivity act) {
+        StringBuilder sig = new StringBuilder();
+        for (String[] item : FeatureStates.ITEMS) {
+            sig.append(item[0]).append('=')
+                .append(FeatureStates.state(act, item[0]))
+                .append(testerFeatureOn(act, item[0])
+                    ? "T;" : "t;");
+        }
+        return sig.toString();
+    }
+    /** Quiet one-time fresh fetch; paint only on change.
+     *  No polling: opening the screen is the only trigger. */
+    private static void refreshFeatureStates(
+            final MainActivity act, final Ui.Screen screen,
+            final Ui.Action paint) {
         ApiClient.get(act, "/api/admin/settings", true,
             new ApiClient.Callback() {
                 public void onOk(JSONObject data) {
                     if (!act.isCurrent(screen)) return;
-                    JSONObject states = ApiClient.obj(data, "featureStates");
+                    JSONObject states = ApiClient.obj(data,
+                        "featureStates");
                     JSONObject testerAccess = ApiClient.obj(data,
                         "featureTesterAccess");
                     for (String[] item : FeatureStates.ITEMS) {
@@ -7880,12 +9135,12 @@ public final class AdminScreens {
                                 testerAccess.optBoolean(item[0],
                                     false));
                         }
-                    }
-                    for (String[] item : FeatureStates.ITEMS) {
-                        String state = ApiClient.s(states, item[0]);
+                        String state = ApiClient.s(states,
+                            item[0]);
                         if (FeatureStates.ON.equals(state)
                                 || FeatureStates.OFF.equals(state)
-                                || FeatureStates.HIDDEN.equals(state)) {
+                                || FeatureStates.HIDDEN
+                                    .equals(state)) {
                             ApiClient.putPref(act, "bcw_feature_"
                                 + item[0].replace(':', '_')
                                     .replace('-', '_'), state);
@@ -7894,13 +9149,210 @@ public final class AdminScreens {
                     paint.run();
                 }
                 public void onError(ApiClient.ApiException e) {
-                    if (act.isCurrent(screen) && !handle401(act, e)) {
-                        screen.err("Fresh feature states could not "
-                            + "load. Showing the last known states. "
-                            + e.getMessage());
+                    if (act.isCurrent(screen)
+                            && !handle401(act, e)) {
+                        screen.err("Fresh feature states could "
+                            + "not load. Showing the last known "
+                            + "states. " + e.getMessage());
                     }
                 }
             });
+    }
+    /** Search match: name, keywords, category or state.
+     *  Every typed word must match somewhere. */
+    private static boolean featureMatches(MainActivity act,
+            String[] item, String query) {
+        String hay = (item[1] + " " + item[0] + " "
+            + featureKeywordsOf(item[0]) + " "
+            + featureCategoryOf(item[0]) + " "
+            + featureStateWords(item[0],
+                FeatureStates.state(act, item[0]))
+            + (featureTesterRelevant(item[0])
+                && !FeatureStates.ON.equals(
+                    FeatureStates.state(act, item[0]))
+                ? " for testers "
+                    + (testerFeatureOn(act, item[0])
+                        ? "on" : "off")
+                : ""))
+            .toLowerCase(java.util.Locale.US);
+        for (String word : query.toLowerCase(
+                java.util.Locale.US).split("\\s+")) {
+            if (!word.isEmpty() && !hay.contains(word)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public static Ui.Screen featureControl(final MainActivity act) {
+        final Ui.Screen screen = new Ui.Screen(act,
+            "Feature control");
+        screen.hint("Choose a category, or search all "
+            + "features by name, keyword, category or state. "
+            + "Each item is one swipe, name and state. Double "
+            + "tap an item to change it. On is normal. Off "
+            + "shows Coming soon to users. Hidden removes it "
+            + "completely. Manual account approval and Better "
+            + "reading are On or Off only.");
+        final String[] query = {""};
+        final android.widget.LinearLayout body =
+            new android.widget.LinearLayout(act);
+        body.setOrientation(android.widget.LinearLayout.VERTICAL);
+        final String[] painted = {null};
+        final Ui.Action paint = new Ui.Action() {
+            public void run() {
+                String sig = query[0] + "\n"
+                    + featureSignature(act);
+                if (sig.equals(painted[0])) return;
+                painted[0] = sig;
+                body.removeAllViews();
+                if (!query[0].trim().isEmpty()) {
+                    int found = 0;
+                    for (String[] item : FeatureStates.ITEMS) {
+                        if (!featureMatches(act, item,
+                                query[0].trim())) continue;
+                        found++;
+                        addFeatureItemButton(act, body, item,
+                            true);
+                    }
+                    if (found == 0) {
+                        addLine(act, body, "No feature matches "
+                            + "that search. Clear the search to "
+                            + "see the categories again.");
+                    } else {
+                        addLine(act, body, found
+                            + (found == 1 ? " feature found."
+                                : " features found."));
+                    }
+                    return;
+                }
+                for (final String category
+                        : FEATURE_CATEGORIES) {
+                    int total = 0, off = 0, hidden = 0;
+                    for (String[] item : FeatureStates.ITEMS) {
+                        if (!category.equals(
+                                featureCategoryOf(item[0]))) {
+                            continue;
+                        }
+                        total++;
+                        String state = FeatureStates.state(act,
+                            item[0]);
+                        if (FeatureStates.OFF.equals(state)) {
+                            off++;
+                        } else if (FeatureStates.HIDDEN
+                                .equals(state)) {
+                            hidden++;
+                        }
+                    }
+                    if (total == 0) continue;
+                    String label = category + ", " + total
+                        + (total == 1 ? " feature" : " features")
+                        + (off > 0 ? ", " + off + " off" : "")
+                        + (hidden > 0
+                            ? ", " + hidden + " hidden" : "");
+                    Button btn = addButton(act, body, label,
+                        new Ui.Action() {
+                            public void run() {
+                                act.navShow(new Ui.Factory() {
+                                    public Ui.Screen create() {
+                                        return featureCategory(
+                                            act, category);
+                                    }
+                                });
+                            }
+                        });
+                    Ui.setStableKey(btn,
+                        "feature-category:" + category);
+                }
+            }
+        };
+        final EditText[] searchRef = new EditText[1];
+        searchRef[0] = screen.searchRow("Search all features",
+            "Type a feature name, a keyword, a category, or "
+                + "a state like on, off or hidden.",
+            new Ui.Action() {
+                public void run() {
+                    query[0] = searchRef[0].getText()
+                        .toString();
+                    painted[0] = null;
+                    paint.run();
+                }
+            },
+            new Ui.Action() {
+                public void run() {
+                    query[0] = "";
+                    painted[0] = null;
+                    paint.run();
+                }
+            });
+        // Results follow the typing at once; the search
+        // field is outside the repainted body, so focus
+        // stays in the field while results change below.
+        searchRef[0].addTextChangedListener(
+            new android.text.TextWatcher() {
+                public void beforeTextChanged(CharSequence s,
+                        int start, int count, int after) {}
+                public void onTextChanged(CharSequence s,
+                        int start, int before, int count) {}
+                public void afterTextChanged(
+                        android.text.Editable s) {
+                    query[0] = s == null ? "" : s.toString();
+                    paint.run();
+                }
+            });
+        screen.add(body);
+        // Paint at once from the states already known on
+        // this phone; never sit on "Loading" (owner
+        // 2026-12-20). Fresh states repaint only on change.
+        paint.run();
+        screen.placeStatus();
+        screen.button("Back", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        screen.onResume = new Runnable() {
+            public void run() { paint.run(); }
+        };
+        refreshFeatureStates(act, screen, paint);
+        return screen;
+    }
+
+    /** One category: only its own items, nothing else. */
+    private static Ui.Screen featureCategory(
+            final MainActivity act, final String category) {
+        final Ui.Screen screen = new Ui.Screen(act, category);
+        screen.hint("Each item is one swipe, name and state. "
+            + "Double tap an item to change it.");
+        final android.widget.LinearLayout body =
+            new android.widget.LinearLayout(act);
+        body.setOrientation(android.widget.LinearLayout.VERTICAL);
+        screen.add(body);
+        final String[] painted = {null};
+        final Ui.Action paint = new Ui.Action() {
+            public void run() {
+                String sig = featureSignature(act);
+                if (sig.equals(painted[0])) return;
+                painted[0] = sig;
+                body.removeAllViews();
+                for (String[] item : FeatureStates.ITEMS) {
+                    if (!category.equals(
+                            featureCategoryOf(item[0]))) {
+                        continue;
+                    }
+                    addFeatureItemButton(act, body, item, false);
+                }
+            }
+        };
+        paint.run();
+        screen.placeStatus();
+        screen.button("Back", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        // Back from an item: repaint with the saved state,
+        // focus returns to that item by its stable key.
+        screen.onResume = new Runnable() {
+            public void run() { paint.run(); }
+        };
+        refreshFeatureStates(act, screen, paint);
         return screen;
     }
 
@@ -7936,96 +9388,163 @@ public final class AdminScreens {
     }
 
     private static Ui.Screen featureStatePick(final MainActivity act,
-            final String key, final String label, String current) {
+            final String key, final String label,
+            String passedCurrent) {
+        // Freshest known state, not the one the list painted
+        // with: a background refresh may have moved it.
+        final String current = FeatureStates.state(act, key);
         final Ui.Screen screen = new Ui.Screen(act, label);
+        boolean manual = FeatureStates.MANUAL_ACCOUNT_APPROVAL
+            .equals(key);
         screen.hint(label + " is now "
-            + FeatureStates.stateWords(current) + ". Choose a state. "
-            + "It saves at once.");
-        final String[][] states = {
-            {FeatureStates.ON, label + ": On, users can use it"},
-            {FeatureStates.OFF,
-                label + ": Off, Coming soon. Users see it but cannot use it yet"},
-            {FeatureStates.HIDDEN,
-                label + ": Hidden. Users do not see it at all"},
-        };
+            + featureStateWords(key, current)
+            + ". Choose a state. It saves at once."
+            + (manual
+                ? " On means a new account waits for approval "
+                    + "by the Owner or an Admin with the "
+                    + "Approve new users right. Off means new "
+                    + "accounts are approved automatically "
+                    + "after email verification. Users already "
+                    + "waiting stay waiting until approved; "
+                    + "turning this Off does not approve them."
+                : ""));
+        final String[][] states = manual
+            ? new String[][]{
+                {FeatureStates.ON, label
+                    + ": On, new accounts wait for approval"},
+                {FeatureStates.OFF, label
+                    + ": Off, new accounts are approved "
+                    + "automatically after email "
+                    + "verification. Users already waiting "
+                    + "stay waiting until approved"},
+            }
+            : featureBinary(key)
+            ? new String[][]{
+                {FeatureStates.ON,
+                    label + ": On, users can use it"},
+                {FeatureStates.OFF, label
+                    + ": Off, standard reading engine"},
+            }
+            : new String[][]{
+                {FeatureStates.ON,
+                    label + ": On, users can use it"},
+                {FeatureStates.OFF, label
+                    + ": Off, Coming soon. Users see it but "
+                    + "cannot use it yet"},
+                {FeatureStates.HIDDEN, label
+                    + ": Hidden. Users do not see it at all"},
+            };
         for (final String[] st : states) {
-            screen.button(st[1] + (st[0].equals(current) ? ", selected" : ""),
+            screen.button(st[1]
+                    + (st[0].equals(current) ? ", selected" : ""),
                 new Ui.Action() {
                     public void run() {
-                        JSONObject featureStates = new JSONObject();
+                        JSONObject featureStates =
+                            new JSONObject();
                         try { featureStates.put(key, st[0]); }
                         catch (Exception ignored) {}
-                        ApiClient.call(act, "PUT", "/api/admin/settings",
-                            ApiClient.body("featureStates", featureStates),
+                        ApiClient.call(act, "PUT",
+                            "/api/admin/settings",
+                            ApiClient.body("featureStates",
+                                featureStates),
                             true, new ApiClient.Callback() {
-                                public void onOk(JSONObject data) {
-                                    act.replaceCurrent(featureControl(act));
-                                    act.announceCurrent(label + " is now "
-                                        + FeatureStates.stateWords(st[0])
-                                        + ".");
+                                public void onOk(
+                                        JSONObject data) {
+                                    // Cache the saved state
+                                    // so the category or
+                                    // search list behind
+                                    // repaints correctly,
+                                    // then Back to it with
+                                    // focus on this item.
+                                    ApiClient.putPref(act,
+                                        "bcw_feature_"
+                                            + key.replace(':', '_')
+                                                .replace('-', '_'),
+                                        st[0]);
+                                    act.navBack();
+                                    act.announceCurrent(label
+                                        + " is now "
+                                        + featureStateWords(key,
+                                            st[0]) + ".");
                                 }
                                 public void onError(
                                         ApiClient.ApiException e) {
                                     if (!handle401(act, e)) {
-                                        screen.err(e.getMessage());
+                                        screen.err(
+                                            e.getMessage());
                                     }
                                 }
                             });
                     }
                 });
         }
-        // Separate tester toggle, below the main three states:
-        // it only matters while the feature is Off-coming soon
-        // or Hidden for users.
-        final boolean testerOn = testerFeatureOn(act, key);
-        if (FeatureStates.ON.equals(current)) {
-            screen.button("For testers: not needed while " + label
-                    + " is On for everyone",
-                new Ui.Action() {
-                    public void run() {
-                        screen.announce(label + " is On for "
-                            + "everyone, so testers can already "
-                            + "use it. The For testers choice "
-                            + "matters only when it is Off, Coming "
-                            + "soon, or Hidden for users.");
-                    }
-                });
-        } else {
-            screen.button("For testers: " + (testerOn ? "On" : "Off")
-                    + ". Tap to turn " + (testerOn ? "off" : "on")
-                    + " for testers",
-                new Ui.Action() {
-                    public void run() {
-                        JSONObject access = new JSONObject();
-                        try { access.put(key, !testerOn); }
-                        catch (Exception ignored) {}
-                        ApiClient.call(act, "PUT",
-                            "/api/admin/settings",
-                            ApiClient.body("featureTesterAccess",
-                                access),
-                            true, new ApiClient.Callback() {
-                                public void onOk(JSONObject data) {
-                                    ApiClient.putPrefBool(act,
-                                        "bcw_admin_tester_feature_"
-                                            + key.replace(':', '_')
-                                                .replace('-', '_'),
-                                        !testerOn);
-                                    act.replaceCurrent(
-                                        featureControl(act));
-                                    act.announceCurrent(label
-                                        + " for testers is now "
-                                        + (!testerOn ? "On" : "Off")
-                                        + ".");
-                                }
-                                public void onError(
-                                        ApiClient.ApiException e) {
-                                    if (!handle401(act, e)) {
-                                        screen.err(e.getMessage());
+        // Separate tester toggle, below the main states: it
+        // only matters while the feature is Off or Hidden,
+        // and only where tester access can open it at all.
+        if (featureTesterRelevant(key)) {
+            final boolean testerOn = testerFeatureOn(act, key);
+            if (FeatureStates.ON.equals(current)) {
+                screen.button("For testers: not needed while "
+                        + label + " is On for everyone",
+                    new Ui.Action() {
+                        public void run() {
+                            screen.announce(label + " is On "
+                                + "for everyone, so testers can "
+                                + "already use it. The For "
+                                + "testers choice matters only "
+                                + "when it is Off, Coming soon, "
+                                + "or Hidden for users.");
+                        }
+                    });
+            } else {
+                screen.button("For testers: "
+                        + (testerOn ? "On" : "Off")
+                        + ". Tap to turn "
+                        + (testerOn ? "off" : "on")
+                        + " for testers",
+                    new Ui.Action() {
+                        public void run() {
+                            JSONObject access = new JSONObject();
+                            try {
+                                access.put(key, !testerOn);
+                            } catch (Exception ignored) {}
+                            ApiClient.call(act, "PUT",
+                                "/api/admin/settings",
+                                ApiClient.body(
+                                    "featureTesterAccess",
+                                    access),
+                                true, new ApiClient.Callback() {
+                                    public void onOk(
+                                            JSONObject data) {
+                                        ApiClient.putPrefBool(
+                                            act,
+                                            "bcw_admin_tester_"
+                                                + "feature_"
+                                                + key.replace(':',
+                                                        '_')
+                                                    .replace('-',
+                                                        '_'),
+                                            !testerOn);
+                                        act.navBack();
+                                        act.announceCurrent(label
+                                            + " for testers is "
+                                            + "now "
+                                            + (!testerOn
+                                                ? "On" : "Off")
+                                            + ".");
                                     }
-                                }
-                            });
-                    }
-                });
+                                    public void onError(
+                                            ApiClient
+                                                .ApiException e) {
+                                        if (!handle401(act, e)) {
+                                            screen.err(
+                                                e.getMessage());
+                                        }
+                                    }
+                                });
+                        }
+                    });
+            }
         }
         screen.placeStatus();
         screen.button("Back", new Ui.Action() {

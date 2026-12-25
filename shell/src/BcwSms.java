@@ -14,6 +14,7 @@ import android.os.Build;
 import android.os.IBinder;
 import android.provider.Telephony;
 import android.telephony.SmsMessage;
+import android.util.Log;
 
 /**
  * BCW Phone SIM message receiving (default messages app) and
@@ -109,7 +110,8 @@ public class BcwSms extends BroadcastReceiver {
     }
 
     private PendingIntent actionIntent(Context ctx, String action,
-            String address, long rowId, int notifId) {
+            String address, long rowId, int notifId,
+            String body, long date) {
         Intent intent = new Intent(ctx, ActionReceiver.class);
         intent.setAction(ACTION_SMS);
         intent.setData(Uri.parse("bcw://sms/" + action + "/"
@@ -118,14 +120,45 @@ public class BcwSms extends BroadcastReceiver {
         intent.putExtra("address", address);
         intent.putExtra("rowId", rowId);
         intent.putExtra("notifId", notifId);
+        // Body/date ride along so Delete/Mark as read can
+        // still find the exact message when the inbox row
+        // id is unknown (insert returned no id, or the
+        // message was stored by another app). Owner fault
+        // 2026-12-25: shade Delete did nothing at all in
+        // exactly that case -- it only ever tried rowId.
+        intent.putExtra("body", body == null ? "" : body);
+        intent.putExtra("date", date);
         int flags = PendingIntent.FLAG_UPDATE_CURRENT;
         if ("reply".equals(action)) {
             flags |= PendingIntent.FLAG_MUTABLE;
         } else {
             flags |= PendingIntent.FLAG_IMMUTABLE;
         }
+        // Stable, positive, per-action request code. The
+        // old notifId*10 + hashCode()%10 could go negative
+        // and collide between actions of nearby messages.
+        int slot = "reply".equals(action) ? 1
+            : "read".equals(action) ? 2 : 3;
         return PendingIntent.getBroadcast(ctx,
-            notifId * 10 + action.hashCode() % 10, intent, flags);
+            notifId * 10 + slot, intent, flags);
+    }
+
+    /** Notification action with its meaning declared, so
+     *  screen readers present Reply / Mark as read / Delete
+     *  as the real actions they are (single tap, or double
+     *  tap with a screen reader, both fire the same
+     *  PendingIntent). */
+    private Notification.Action semanticAction(int icon,
+            String label, PendingIntent intent,
+            RemoteInput remoteInput, int semantic) {
+        Notification.Action.Builder b =
+            new Notification.Action.Builder(icon, label, intent);
+        if (remoteInput != null) b.addRemoteInput(remoteInput);
+        if (Build.VERSION.SDK_INT >= 28) {
+            try { b.setSemanticAction(semantic); }
+            catch (Exception ignored) {}
+        }
+        return b.build();
     }
 
     /**
@@ -163,15 +196,27 @@ public class BcwSms extends BroadcastReceiver {
             .setGroup(GROUP_SMS)
             .setContentIntent(pending)
             .setAutoCancel(true)
-            .addAction(new Notification.Action.Builder(
+            .setWhen(date)
+            .setShowWhen(true)
+            .addAction(semanticAction(
                     android.R.drawable.ic_menu_send, "Reply",
-                    actionIntent(ctx, "reply", address, rowId, id))
-                .addRemoteInput(replyInput).build())
-            .addAction(android.R.drawable.ic_menu_view,
-                "Mark as read",
-                actionIntent(ctx, "read", address, rowId, id))
-            .addAction(android.R.drawable.ic_menu_delete, "Delete",
-                actionIntent(ctx, "delete", address, rowId, id));
+                    actionIntent(ctx, "reply", address, rowId, id,
+                        body, date),
+                    replyInput,
+                    Notification.Action.SEMANTIC_ACTION_REPLY))
+            .addAction(semanticAction(
+                    android.R.drawable.ic_menu_view, "Mark as read",
+                    actionIntent(ctx, "read", address, rowId, id,
+                        body, date),
+                    null,
+                    Notification.Action
+                        .SEMANTIC_ACTION_MARK_AS_READ))
+            .addAction(semanticAction(
+                    android.R.drawable.ic_menu_delete, "Delete",
+                    actionIntent(ctx, "delete", address, rowId, id,
+                        body, date),
+                    null,
+                    Notification.Action.SEMANTIC_ACTION_DELETE));
         NotificationManager nm = (NotificationManager)
             ctx.getSystemService(Context.NOTIFICATION_SERVICE);
         nm.notify(id, builder.build());
@@ -203,13 +248,42 @@ public class BcwSms extends BroadcastReceiver {
 
     /** Reply / Mark as read / Delete from a SIM notification. */
     public static class ActionReceiver extends BroadcastReceiver {
-        @Override public void onReceive(Context ctx, Intent intent) {
+        @Override public void onReceive(final Context ctx,
+                final Intent intent) {
             if (intent == null) return;
+            // Work off the main thread with goAsync: content
+            // provider writes on a slow phone must not run
+            // past the broadcast window and get dropped
+            // half-done (owner fault 2026-12-25: expanded
+            // Delete activated with a screen reader and
+            // nothing happened, no message, no error).
+            final PendingResult pending = goAsync();
+            final Context app = ctx.getApplicationContext();
+            new Thread(new Runnable() {
+                public void run() {
+                    try {
+                        perform(app, intent);
+                    } catch (Exception e) {
+                        // Safe logging only: action and error
+                        // kind, never the number or message.
+                        Log.w("BCW-SMS", "shade action failed: "
+                            + e.getClass().getSimpleName());
+                    } finally {
+                        if (pending != null) pending.finish();
+                    }
+                }
+            }, "bcw-sms-action").start();
+        }
+        private void perform(Context ctx, Intent intent) {
             String act = intent.getStringExtra("act");
             String address = intent.getStringExtra("address");
+            String body = intent.getStringExtra("body");
             long rowId = intent.getLongExtra("rowId", -1);
+            long date = intent.getLongExtra("date", 0);
             int id = intent.getIntExtra("notifId", 0);
             if (address == null) address = "";
+            if (body == null) body = "";
+            boolean done = false;
             try {
                 if ("reply".equals(act)) {
                     android.os.Bundle results =
@@ -218,21 +292,33 @@ public class BcwSms extends BroadcastReceiver {
                         : results.getCharSequence("reply_text");
                     if (text != null
                             && !text.toString().trim().isEmpty()) {
-                        BcwPhone.sendSms(ctx, address,
+                        done = BcwPhone.sendSms(ctx, address,
                             text.toString().trim(), 0);
+                        if (!done) {
+                            // One retry: a transient radio/SIM
+                            // refusal must not eat the reply.
+                            try { Thread.sleep(600); }
+                            catch (Exception ignored) {}
+                            done = BcwPhone.sendSms(ctx, address,
+                                text.toString().trim(), 0);
+                        }
                     }
-                    markRead(ctx, address, rowId);
+                    if (done) markRead(ctx, address, body, rowId,
+                        date);
                 } else if ("read".equals(act)) {
-                    markRead(ctx, address, rowId);
+                    done = markRead(ctx, address, body, rowId,
+                        date) > 0;
                 } else if ("delete".equals(act)) {
-                    if (rowId > 0) {
-                        ctx.getContentResolver().delete(
-                            Uri.withAppendedPath(
-                                Telephony.Sms.CONTENT_URI,
-                                String.valueOf(rowId)), null, null);
-                    }
+                    done = deleteMessage(ctx, address, body,
+                        rowId, date) > 0;
                 }
-            } catch (Exception ignored) {}
+            } catch (Exception e) {
+                Log.w("BCW-SMS", "shade " + act + " failed: "
+                    + e.getClass().getSimpleName());
+            }
+            Log.i("BCW-SMS", "shade " + act + " "
+                + (done ? "done" : "not done"));
+            if (done) BcwPhone.invalidateThreadsCache();
             synchronized (SHOWN) {
                 java.util.List<Integer> ids = SHOWN.get(address);
                 if (ids != null) {
@@ -251,21 +337,105 @@ public class BcwSms extends BroadcastReceiver {
                     if (!any) nm.cancel(SUMMARY_ID);
                 }
             } catch (Exception ignored) {}
+            if (!done && act != null) {
+                // Never fail silently again: the member is
+                // told plainly, with the working route.
+                String what = "reply".equals(act)
+                    ? "Your reply was not sent. Open BCW Phone "
+                        + "Messages and send it there. Check "
+                        + "balance and signal."
+                    : "delete".equals(act)
+                    ? "That SIM message could not be deleted. "
+                        + "Deleting works when BCW Phone is "
+                        + "the default messages app. Open BCW "
+                        + "Phone Messages to delete it there."
+                    : "That SIM message could not be marked "
+                        + "as read. Open BCW Phone Messages "
+                        + "and open the conversation.";
+                BcwCallService.notifyPlain(ctx,
+                    "BCW Phone messages", what);
+            }
         }
-        private void markRead(Context ctx, String address,
-                              long rowId) {
+        /** Exact row first; then the same address+body+date;
+         *  then the newest identical message from that
+         *  address. Returns rows changed. */
+        private long findRowId(Context ctx, String address,
+                String body, long date) {
+            android.database.Cursor c = null;
+            try {
+                String where = Telephony.Sms.ADDRESS + "=? AND "
+                    + Telephony.Sms.BODY + "=?";
+                String[] args = date > 0
+                    ? new String[]{address, body,
+                        String.valueOf(date - 120000L),
+                        String.valueOf(date + 120000L)}
+                    : new String[]{address, body};
+                if (date > 0) {
+                    where += " AND " + Telephony.Sms.DATE
+                        + " BETWEEN ? AND ?";
+                }
+                c = ctx.getContentResolver().query(
+                    Telephony.Sms.CONTENT_URI,
+                    new String[]{Telephony.Sms._ID},
+                    where, args,
+                    Telephony.Sms.DATE + " DESC");
+                if (c != null && c.moveToFirst()) {
+                    return c.getLong(0);
+                }
+            } catch (Exception ignored) {
+            } finally { if (c != null) c.close(); }
+            return -1;
+        }
+        private int deleteMessage(Context ctx, String address,
+                String body, long rowId, long date) {
+            int deleted = 0;
+            if (rowId > 0) {
+                deleted = ctx.getContentResolver().delete(
+                    Uri.withAppendedPath(
+                        Telephony.Sms.CONTENT_URI,
+                        String.valueOf(rowId)), null, null);
+            }
+            if (deleted == 0) {
+                long found = findRowId(ctx, address, body, date);
+                if (found > 0) {
+                    deleted = ctx.getContentResolver().delete(
+                        Uri.withAppendedPath(
+                            Telephony.Sms.CONTENT_URI,
+                            String.valueOf(found)), null, null);
+                }
+            }
+            return deleted;
+        }
+        private int markRead(Context ctx, String address,
+                String body, long rowId, long date) {
             ContentValues values = new ContentValues();
             values.put(Telephony.Sms.READ, 1);
+            int changed = 0;
             if (rowId > 0) {
-                ctx.getContentResolver().update(
+                changed = ctx.getContentResolver().update(
                     Uri.withAppendedPath(Telephony.Sms.CONTENT_URI,
                         String.valueOf(rowId)), values, null, null);
-            } else {
-                ctx.getContentResolver().update(
+            }
+            if (changed == 0) {
+                long found = findRowId(ctx, address, body, date);
+                if (found > 0) {
+                    changed = ctx.getContentResolver().update(
+                        Uri.withAppendedPath(
+                            Telephony.Sms.CONTENT_URI,
+                            String.valueOf(found)),
+                        values, null, null);
+                }
+            }
+            if (changed == 0) {
+                // Last resort, as before: every unread
+                // message from this address.
+                changed = ctx.getContentResolver().update(
                     Telephony.Sms.Inbox.CONTENT_URI, values,
-                    Telephony.Sms.ADDRESS + "=?",
+                    Telephony.Sms.ADDRESS + "=? AND "
+                        + Telephony.Sms.READ + "=0",
                     new String[]{address});
             }
+            return changed;
         }
     }
 
