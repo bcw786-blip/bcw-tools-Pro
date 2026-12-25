@@ -10,9 +10,13 @@ Usage:  python3 shell/build-apk.py [public|admin|both]
 Env:    ANDROID_SDK (default ~/workspace/android-toolchain/sdk)
         JAVA_HOME   (default ~/workspace/android-toolchain/jdk)
         BCW_KEYSTORE (default ~/workspace/android-toolchain/debug.keystore)
-Output: ~/workspace/your_files/bcw-tools-pro.apk / bcw-admin.apk
+        BCW_OUT_DIR  (default ~/workspace/your_files; set it for
+                      inspection builds so a test build never
+                      overwrites the public APK)
+        BCW_BUILD_WORK (default .../hidden_files/build-work)
+Output: $BCW_OUT_DIR/bcw-tools-pro.apk / bcw-admin.apk
 """
-import base64, hashlib, os, shutil, subprocess, sys, urllib.request, zipfile
+import base64, hashlib, os, shutil, struct, subprocess, sys, urllib.request, zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent          # github-app/
@@ -24,7 +28,8 @@ KEYSTORE = Path(os.environ.get("BCW_KEYSTORE", HOME / "workspace/android-toolcha
 BT = SDK / "build-tools/35.0.0"
 R8_JAR = SDK / "cmdline-tools/latest/lib/r8.jar"
 ANDROID_JAR = SDK / "platforms/android-35/android.jar"
-OUT_DIR = HOME / "workspace/your_files"
+OUT_DIR = Path(os.environ.get(
+    "BCW_OUT_DIR", HOME / "workspace/your_files"))
 # Per-app versions (owner rule 2026-12-17): Admin gets an update
 # ONLY when Admin itself changed, and the public app only when it
 # changed. Bump ONLY the app that changed, build only that app
@@ -33,8 +38,8 @@ OUT_DIR = HOME / "workspace/your_files"
 # see no update prompt at all. Version names may drift apart;
 # that is fine and expected.
 VERSIONS = {
-    "public": (74, "2.11.8"),
-    "admin": (74, "2.10.13"),
+    "public": (75, "2.12.0"),
+    "admin": (75, "2.11.0"),
 }
 
 APPS = {
@@ -130,6 +135,36 @@ def assemble_assets(kind, dest):
 VENDOR = SHELL / "vendor"
 TESS_JAR = VENDOR / "tesseract" / "classes.jar"
 ORT_JAR = VENDOR / "onnxruntime" / "classes.jar"
+# ONNX Runtime (MIT) for Kraken OCR + Cash Reader. This was
+# onnxruntime-mobile 1.18.0, whose arm64 libraries have 4 KB
+# ELF LOAD alignment: on a 16 KB-page Android 15/16 device
+# they cannot be mapped (Android 16 falls back to page-size
+# compat mode with a warning dialog; Play also requires
+# 16 KB support for targetSdk 35+). The -mobile artifact
+# ended at 1.18.0, so this is the full onnxruntime-android
+# 1.21.1: the first release whose arm64 libraries are both
+# 16 KB-aligned (1.20.0's JNI library is still 4 KB), it
+# still ships armeabi-v7a, and its minSdk is 24, matching
+# ours. Cost: the full runtime is much larger than -mobile
+# (arm64+v7a .so about 31 MB raw / 12 MB compressed in the
+# APK, against about 6.5 MB / 2.8 MB before). Pinned by
+# version AND SHA-256, verified on every build like WebRTC;
+# a stale 1.18.0 vendor copy is replaced, not shipped.
+ORT_VERSION = "1.21.1"
+ORT_AAR_SHA256 = (
+    "30e594a4b9246fe3ca25768570e90f71e6d33ceb7b7dd72f92dcd7c267611d3f")
+ORT_FILES = {
+    "classes.jar":
+        "17e9e4867d2f71260fc1fba17f6e6e448dc56a8a8f737977c102058f6043f5c6",
+    "jni/arm64-v8a/libonnxruntime.so":
+        "11ef853b751532dc827bd7799f557f9495e2ee7523b9b355753fc0344576bd5e",
+    "jni/arm64-v8a/libonnxruntime4j_jni.so":
+        "f657216254a2f88fcbd89c5e73a2f7ae5a8145d092f8700951aedba8e4a60ef2",
+    "jni/armeabi-v7a/libonnxruntime.so":
+        "2e55ddb9df17bba226a2b3eb4ccd7029010c7631cee93a69a00f928c0e955972",
+    "jni/armeabi-v7a/libonnxruntime4j_jni.so":
+        "8b53e40fc127190b18e69a524371cd4ce9b52e059354d8fe8f228a345bb8355d",
+}
 # Archive libraries inside File Manager only (owner
 # 2026-12-22): Commons Compress (Apache-2.0, 7z/tar/gz/bz2/xz),
 # XZ for Java (public domain), junrar (UnRAR licence, RAR
@@ -184,7 +219,7 @@ WEBRTC_JAR = VENDOR / "webrtc" / "classes.jar"
 # the library ships in BOTH apps but with no baked-in config and
 # auto-init off; PushClient fetches the public config from the
 # backend after login and only then initialises Firebase and
-# registers for an FID. This is the exact 54-artifact dependency
+# registers for an FID. This is the exact 58-artifact dependency
 # graph the research prototype built and dex-checked (full POM
 # graph minus the datatransport runtime/backend telemetry chain
 # and two unused Kotlin runtimes; resources only from the three
@@ -226,6 +261,18 @@ FIREBASE_ARTIFACTS = (
      "e8e3a012e50209f80ce2d988ad3b31927d20fee155d0b6538859bc0d903673d2", False),
     ("com.google.android.gms-play-services-cloud-messaging-17.4.0.aar", "https://dl.google.com/dl/android/maven2/com/google/android/gms/play-services-cloud-messaging/17.4.0/play-services-cloud-messaging-17.4.0.aar",
      "c525314ab50fb6bb915da1dab99ea71b45fdb2aeb5ea6b857e7b9562ebbb8c85", False),
+    # Google AuthorizationClient for Connect YouTube channel
+    # (owner order 2026-12-25): play-services-auth 21.5.0 plus
+    # its auth-base/auth-api-phone/fido companions. Existing
+    # base/basement/tasks are newer than this graph requires.
+    ("com.google.android.gms-play-services-auth-21.5.0.aar", "https://dl.google.com/dl/android/maven2/com/google/android/gms/play-services-auth/21.5.0/play-services-auth-21.5.0.aar",
+     "56eb2981e841f7cc9c19bd29b9708906ecadf3876c2267079c9b024dc1049ad0", False),
+    ("com.google.android.gms-play-services-auth-base-18.0.10.aar", "https://dl.google.com/dl/android/maven2/com/google/android/gms/play-services-auth-base/18.0.10/play-services-auth-base-18.0.10.aar",
+     "d8bff2c98d239633fb550229e527779425bfb51ff04b96ac0f12d3acba0b1f42", False),
+    ("com.google.android.gms-play-services-auth-api-phone-18.0.2.aar", "https://dl.google.com/dl/android/maven2/com/google/android/gms/play-services-auth-api-phone/18.0.2/play-services-auth-api-phone-18.0.2.aar",
+     "bfdf380e7400a9d950cba4dedc152b1bce614a87353009e851087428927cc240", False),
+    ("com.google.android.gms-play-services-fido-20.0.1.aar", "https://dl.google.com/dl/android/maven2/com/google/android/gms/play-services-fido/20.0.1/play-services-fido-20.0.1.aar",
+     "b3526f0caedaa96c526cc4c9ba94b229dad5afe31f32f46f6cd668a03624fd42", False),
     ("com.google.android.gms-play-services-stats-17.0.2.aar", "https://dl.google.com/dl/android/maven2/com/google/android/gms/play-services-stats/17.0.2/play-services-stats-17.0.2.aar",
      "dd4314a53f49a378ec146103d36232b96c75454d29526336ccbdf132941764d3", False),
     ("androidx.core-core-1.9.0.aar", "https://dl.google.com/dl/android/maven2/androidx/core/core/1.9.0/core-1.9.0.aar",
@@ -454,11 +501,11 @@ def ensure_webrtc():
     ensure_webrtc()  # verify the extracted files too
 
 def ensure_firebase():
-    """Download (once) and SHA-256-verify all 54 pinned Firebase
+    """Download (once) and SHA-256-verify all 58 pinned Firebase/Auth
     Messaging artifacts. Verification runs on every build, so a
     changed or corrupted binary fails instead of shipping; a
     missing/corrupt file is re-downloaded once and re-verified."""
-    assert len(FIREBASE_ARTIFACTS) == 54
+    assert len(FIREBASE_ARTIFACTS) == 58
     FIREBASE_DIR.mkdir(parents=True, exist_ok=True)
     for filename, url, want, _res in FIREBASE_ARTIFACTS:
         dest = FIREBASE_DIR / filename
@@ -517,12 +564,43 @@ def prepare_firebase(work):
     return dict(jars=jars, res_dirs=res_dirs, rules=rules,
                 datastore_sos=datastore_sos)
 
+def ensure_onnxruntime():
+    """Download (once) and SHA-256-verify the pinned ONNX
+    Runtime files. Unlike a plain existence check, a stale
+    copy from an older version (the 4 KB-aligned 1.18.0
+    -mobile build) fails the hash check and is replaced."""
+    root = VENDOR / "onnxruntime"
+    if all((root / name).is_file()
+           and _sha256(root / name) == want
+           for name, want in ORT_FILES.items()):
+        return
+    print("Downloading ONNX Runtime vendor files (one time)...")
+    aar = VENDOR / f"onnxruntime-android-{ORT_VERSION}.aar"
+    aar.parent.mkdir(parents=True, exist_ok=True)
+    urllib.request.urlretrieve(
+        "https://repo1.maven.org/maven2/com/microsoft/onnxruntime/"
+        f"onnxruntime-android/{ORT_VERSION}/"
+        f"onnxruntime-android-{ORT_VERSION}.aar", aar)
+    got = _sha256(aar)
+    if got != ORT_AAR_SHA256:
+        aar.unlink()
+        raise SystemExit(
+            "ONNX Runtime AAR checksum mismatch:\n"
+            f"  expected {ORT_AAR_SHA256}\n  got      {got}")
+    with zipfile.ZipFile(aar) as z:
+        for name in ORT_FILES:
+            dest = root / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(z.read(name))
+    aar.unlink()
+    ensure_onnxruntime()  # verify the extracted files too
+
 def ensure_vendor():
     """OCR engine (Tesseract4Android AAR, free/open source) and Urdu+
     English tessdata_fast models. Binary files are not kept in Git;
-    download them once into shell/vendor/ when missing."""
-    if TESS_JAR.is_file() and (VENDOR / "tessdata" / "urd.traineddata").is_file() \
-            and ORT_JAR.is_file():
+    download them once into shell/vendor/ when missing. ONNX
+    Runtime is ensure_onnxruntime() above, pinned and verified."""
+    if TESS_JAR.is_file() and (VENDOR / "tessdata" / "urd.traineddata").is_file():
         return
     print("Downloading OCR vendor files (one time)...")
     aar = VENDOR / "tesseract.aar"
@@ -546,23 +624,6 @@ def ensure_vendor():
             "https://github.com/tesseract-ocr/tessdata_fast/raw/main/"
             + lang + ".traineddata",
             VENDOR / "tessdata" / (lang + ".traineddata"))
-    # ONNX Runtime mobile 1.18.0 (MIT) for better Urdu reading;
-    # binary files are not kept in Git either.
-    if not ORT_JAR.is_file():
-        aar = VENDOR / "onnxruntime-mobile.aar"
-        urllib.request.urlretrieve(
-            "https://repo1.maven.org/maven2/com/microsoft/onnxruntime/"
-            "onnxruntime-mobile/1.18.0/onnxruntime-mobile-1.18.0.aar", aar)
-        with zipfile.ZipFile(aar) as z:
-            for name in z.namelist():
-                if name == "classes.jar" or (
-                        name.startswith("jni/arm64-v8a/")
-                        or name.startswith("jni/armeabi-v7a/")) \
-                        and name.endswith(".so"):
-                    dest = VENDOR / "onnxruntime" / name
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    dest.write_bytes(z.read(name))
-
 def ensure_sounds():
     raw = SHELL / "res" / "raw"
     needed = {
@@ -603,11 +664,72 @@ def ensure_brand_assets():
         if not target.is_file() or target.read_bytes() != data:
             target.write_bytes(data)
 
+def check_native_libs(apk):
+    """PERMANENT 16 KB / ABI check (Android 16 audit,
+    2026-12-25): every arm64-v8a library in the packaged APK
+    must have ELF PT_LOAD alignment of at least 16 KB, or it
+    cannot be mapped on a 16 KB-page device, and both ABIs
+    must carry the same library set, or a 32-bit or 64-bit
+    phone silently loses a feature (or crashes loading it).
+    The APK is one universal file for both ABIs on purpose:
+    one permanent download link and one self-update file,
+    no split selection for members to get wrong."""
+    with zipfile.ZipFile(apk) as z:
+        libs = {}
+        for name in z.namelist():
+            parts = name.split("/")
+            if len(parts) == 3 and parts[0] == "lib" \
+                    and parts[2].endswith(".so"):
+                libs.setdefault(parts[1], {})[parts[2]] = z.read(name)
+    abis = ("arm64-v8a", "armeabi-v7a")
+    for abi in abis:
+        if abi not in libs or not libs[abi]:
+            raise SystemExit(
+                f"NATIVE LIB CHECK FAILED: no lib/{abi}/ "
+                "libraries in APK. Do not ship this build.")
+    if set(libs[abis[0]]) != set(libs[abis[1]]):
+        raise SystemExit(
+            "NATIVE LIB CHECK FAILED: ABI library sets differ: "
+            f"arm64-only {sorted(set(libs[abis[0]]) - set(libs[abis[1]]))}, "
+            f"v7a-only {sorted(set(libs[abis[1]]) - set(libs[abis[0]]))}. "
+            "Do not ship this build.")
+    for name, data in sorted(libs["arm64-v8a"].items()):
+        # ELF64 header: e_phoff at 32, e_phentsize at 54,
+        # e_phnum at 56; each program header is p_type,
+        # p_flags, then six u64 fields ending in p_align.
+        if data[:4] != b"\x7fELF" or data[4] != 2:
+            raise SystemExit(
+                f"NATIVE LIB CHECK FAILED: lib/arm64-v8a/{name} "
+                "is not an ELF64 library. Do not ship.")
+        phoff = struct.unpack_from("<Q", data, 32)[0]
+        phentsize, phnum = struct.unpack_from("<HH", data, 54)
+        aligns = []
+        for i in range(phnum):
+            p_type = struct.unpack_from(
+                "<I", data, phoff + i * phentsize)[0]
+            if p_type == 1:  # PT_LOAD
+                aligns.append(struct.unpack_from(
+                    "<Q", data, phoff + i * phentsize + 48)[0])
+        if not aligns or min(aligns) < 16384:
+            raise SystemExit(
+                "16 KB CHECK FAILED: lib/arm64-v8a/" + name
+                + " PT_LOAD alignment "
+                + ",".join(hex(a) for a in aligns)
+                + " is below 16 KB; it will not load on a "
+                "16 KB-page Android 15/16 device. "
+                "Do not ship this build.")
+    print("Native lib check ok:", len(libs["arm64-v8a"]),
+          "libraries in each of arm64-v8a + armeabi-v7a, "
+          "every arm64 PT_LOAD aligned to at least 16 KB")
+
 def build(kind):
     ensure_brand_assets()
     ensure_raw_sounds()
     ensure_sounds()
     ensure_vendor()
+    # Both apps compile the shared sources against the ONNX
+    # jar (only the public APK ships its native libraries).
+    ensure_onnxruntime()
     ensure_webrtc()
     ensure_firebase()
     # BCW Admin is light (owner decision 2026-12-22 night):
@@ -661,6 +783,18 @@ def build(kind):
     # library packages whose resources are linked in; library
     # code looks its R fields up by those exact package names.
     gen_dir = work / "gen"
+    # minSdk 24 / targetSdk 35 (Android 16 audit, 2026-12-25):
+    # there is no maxSdk, so this installs and runs on
+    # Android 16 (API 36) phones; targetSdk is a behaviour
+    # switch, not an install ceiling. Do NOT bump it to 36
+    # as a drive-by: targeting 36 turns on predictive back,
+    # under which onBackPressed() is no longer called, and
+    # MainActivity + BcwCallActivity still handle Back there
+    # (edge-to-edge opt-out also ends, and the android-36
+    # platform jar is not in the toolchain yet). That move
+    # needs its own back-handling migration and phone test.
+    # Play submission will need target 36; sideload/self-
+    # update distribution does not.
     run([BT / "aapt2", "link", "-o", unsigned, "-I", ANDROID_JAR,
          "--manifest", manifest, "-A", assets,
          "--java", gen_dir,
@@ -745,6 +879,7 @@ def build(kind):
 -keep class ai.onnxruntime.** {{ *; }}
 -keep class {pkg}.VoiceRoomService {{ *; }}
 -keep class {pkg}.VoiceRecordService {{ *; }}
+-keep class {pkg}.LiveStudioService {{ *; }}
 -keep class {pkg}.BcwPhoneActivity {{ *; }}
 -keep class {pkg}.BcwCallActivity {{ *; }}
 -keep class {pkg}.BcwCallService {{ *; }}
@@ -755,6 +890,8 @@ def build(kind):
 -keep class com.google.firebase.iid.FirebaseInstanceIdReceiver {{ *; }}
 -keep class com.google.firebase.components.ComponentDiscoveryService {{ *; }}
 -keep class com.google.android.gms.common.api.GoogleApiActivity {{ *; }}
+-keep class com.google.android.gms.auth.api.signin.internal.SignInHubActivity {{ *; }}
+-keep class com.google.android.gms.auth.api.signin.RevocationBoundService {{ *; }}
 -keep class org.webrtc.** {{ *; }}
 -keep class org.jni_zero.** {{ *; }}
 {vlc_keep}
@@ -802,6 +939,8 @@ def build(kind):
                      b"Lcom/google/firebase/installations/FirebaseInstallationsKtxRegistrar;",
                      b"Lcom/google/firebase/FirebaseCommonKtxRegistrar;",
                      b"Lcom/google/android/gms/common/api/GoogleApiActivity;",
+                     b"Lcom/google/android/gms/auth/api/signin/internal/SignInHubActivity;",
+                     b"Lcom/google/android/gms/auth/api/signin/RevocationBoundService;",
                      b"Lkotlinx/coroutines/android/AndroidDispatcherFactory;",
                      b"Lkotlinx/coroutines/android/AndroidExceptionPreHandler;",
                      b"onRegistered",
@@ -891,12 +1030,32 @@ def build(kind):
                 + " missing. Do not ship this build.")
     print("APK content check ok: dex, coroutines services, "
           "DataStore native libraries present")
+    check_native_libs(final)
+    # Native libraries ship compressed with
+    # extractNativeLibs="true" in both manifests: one
+    # universal arm64+v7a APK stays far smaller to download
+    # and self-update than stored libraries would, and the
+    # installer extracts the phone's own ABI. That makes ZIP
+    # alignment of the .so entries moot today, but align any
+    # uncompressed library to 16 KB anyway (-P 16, not the
+    # old 4 KB -p) so packaging can never silently regress
+    # if that ever changes. ELF alignment is checked above
+    # either way; extractNativeLibs does not fix that.
     aligned = work / "aligned.apk"
-    run([BT / "zipalign", "-f", "-p", "4", final, aligned])
+    run([BT / "zipalign", "-f", "-P", "16", "4", final, aligned])
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     out = OUT_DIR / cfg["out"]
+    # Signing schemes pinned, not left to apksigner defaults:
+    # minSdk 24 needs no v1/JAR signing; v2 (API 24+) and v3
+    # (API 28+) cover every supported phone, Android 16
+    # included, with the same key as every earlier release
+    # so members update in place.
     run([BT / "apksigner", "sign", "--ks", KEYSTORE,
          "--ks-pass", "pass:android", "--key-pass", "pass:android",
+         "--min-sdk-version", "24",
+         "--v1-signing-enabled", "false",
+         "--v2-signing-enabled", "true",
+         "--v3-signing-enabled", "true",
          "--out", out, aligned])
     run([BT / "apksigner", "verify", "--verbose", out])
     print("BUILT", out, out.stat().st_size, "bytes")

@@ -43,6 +43,15 @@ and a team admin's change also alerts the Owner.
 Account and approvals: new registrations; profile change requests;
 community group and channel submissions.
 
+Manual account approval is a Feature control key
+(`manual-account-approval`, default On), not an extra control:
+Off approves a new account immediately after Gmail verification,
+accounts already waiting stay waiting, Hidden never auto-approves,
+and only the Owner can change it. While it is On, only the Owner
+or an admin holding the Approve users right (default Off) sees
+the waiting count, list and detail or receives the waiting push
+alert.
+
 Chat: Public chat posting by members; links in Public chat; voice
 notes to Admin team; member voice notes per day (0 = no daily count
 limit); member voice note size per day in MB (0 = no daily size

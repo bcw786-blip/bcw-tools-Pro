@@ -164,18 +164,40 @@ async function call(method, path, { as, body } = {}) {
   return { status: res.status, data };
 }
 
-// Ordinary member: Personal messages Coming soon, but
-// Friend requests / My friends open now.
+// Ordinary member: Personal section/inbox opens now (Owner
+// text exception, 2026-12-25) but ordinary-to-ordinary
+// Personal messages stays Coming soon; Friend requests /
+// My friends open. Find a member is Off for ordinary.
 let r = await call("GET", "/api/personal/inbox", { as: "u3" });
+assert.equal(r.status, 200);
+assert.equal(r.data.conversations.length, 0);
+assert.equal(r.data.personalMessagesAllowed, false);
+assert.equal(r.data.findMemberAllowed, false);
+r = await call("GET", "/api/personal/members", { as: "u3" });
 assert.equal(r.status, 403);
-assert.match(r.data.message || r.data.error?.message || "",
-  /coming soon/i);
+r = await call("GET", "/api/personal/search?q=Bilal", { as: "u3" });
+assert.equal(r.status, 403);
 r = await call("GET", "/api/personal/friends", { as: "u3" });
 assert.equal(r.status, 200);
 assert.equal(r.data.counts.friends, 0);
-// Tester CAN friend-request an ordinary member now.
+// Friend request while target offline: refused (online
+// profile only while Find a member is Off).
+await ensurePresenceColumns(env);
+sqlite.prepare(`UPDATE users SET presence_state='offline',
+  last_seen_at=? WHERE id='u3'`)
+  .run(new Date(Date.now() - 3600000).toISOString());
 r = await call("POST", "/api/personal/friends/u3/request",
-  { as: "u1", body: {} });
+  { as: "u1", body: { source: "online" } });
+assert.equal(r.status, 403);
+r = await call("POST", "/api/personal/friends/u3/request",
+  { as: "u1", body: { source: "find-member" } });
+assert.equal(r.status, 403);
+// Tester CAN friend-request an ordinary member who is online.
+sqlite.prepare(`UPDATE users SET presence_state='online',
+  presence_visibility='everyone', last_seen_at=? WHERE id='u3'`)
+  .run(new Date().toISOString());
+r = await call("POST", "/api/personal/friends/u3/request",
+  { as: "u1", body: { source: "online" } });
 assert.equal(r.status, 201);
 assert.equal(r.data.relationship.friendFeatureAllowedOther,
   true);
@@ -236,9 +258,12 @@ assert.equal(pres.changed, false);
 r = await call("POST", "/api/personal/conversations/u2/messages",
   { as: "u1", body: { body: "salam" } });
 assert.equal(r.status, 403);
-// Friend request, then accept.
+// Friend request (target online), then accept.
+sqlite.prepare(`UPDATE users SET presence_state='online',
+  presence_visibility='everyone', last_seen_at=? WHERE id='u2'`)
+  .run(new Date().toISOString());
 r = await call("POST", "/api/personal/friends/u2/request",
-  { as: "u1", body: {} });
+  { as: "u1", body: { source: "online" } });
 assert.equal(r.status, 201);
 assert.equal(r.data.relationship.state, "sent");
 r = await call("GET", "/api/personal/friends", { as: "u2" });

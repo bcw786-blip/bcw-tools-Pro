@@ -42,7 +42,7 @@ CREATE TABLE users (id TEXT PRIMARY KEY, name TEXT, email TEXT,
   os TEXT DEFAULT '', os_version TEXT DEFAULT '',
   app_version TEXT DEFAULT '', language TEXT DEFAULT '',
   search_text TEXT DEFAULT '', last_country TEXT DEFAULT '',
-  user_city TEXT DEFAULT '');
+  user_city TEXT DEFAULT '', approved_at TEXT);
 CREATE TABLE admins (id TEXT PRIMARY KEY, email TEXT UNIQUE,
   password_hash TEXT, recovery_key_hash TEXT, role TEXT,
   status TEXT DEFAULT 'active', must_change_password INTEGER DEFAULT 0,

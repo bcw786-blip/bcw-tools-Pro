@@ -29,7 +29,7 @@
 import {
   ApiError, ok, readBody, cleanString, pick, nowIso, pakistanDate,
 } from "./util.js";
-import { all, first, run, rateLimit, logSecurityEvent, getUserById, assertFeatureOn, getFeatureStates } from "./db.js";
+import { all, first, run, rateLimit, logSecurityEvent, getUserById, assertFeatureOn, getFeatureStates, ownerUserId } from "./db.js";
 import { requireApprovedUser } from "./auth.js";
 import { requirePermission, ensureAdminsTable, alertOwnerOfAdminAction, effectivePermissions, hasPermission } from "./admin.js";
 import { resolveCountry, countryFields } from "./country.js";
@@ -48,6 +48,7 @@ import {
   assertAttachmentsAllowed, assertPollsAllowed, assertAttachSize,
   assertAndCountAttachDaily, validateAttachment, cleanContact,
   storeAttachment, attachmentDownload, attachmentOut,
+  attachDurationFromRequest,
   attachmentSummary, deleteAttachmentObject,
   ensureAttachColumns, cleanupOldAttachments,
 } from "./attachments.js";
@@ -298,6 +299,19 @@ export async function ensureChatTables(env) {
       }
     }
   }
+  // Official-message receipts (owner order 2026-12-25):
+  // seen/played for a member's own Admin-team thread copy,
+  // so official Message info can show read/played states.
+  await run(env, `CREATE TABLE IF NOT EXISTS admin_thread_receipts (
+    message_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    seen_at TEXT,
+    played_at TEXT,
+    PRIMARY KEY (message_id, user_id)
+  )`);
+  await run(env, `CREATE INDEX IF NOT EXISTS
+    idx_admin_thread_broadcast
+    ON admin_thread_messages (broadcast_id, seq)`);
   // One report per member per public message (duplicate reports
   // return the already-reported answer instead of stacking rows).
   await run(env, `CREATE UNIQUE INDEX IF NOT EXISTS
@@ -491,6 +505,7 @@ const PUBLIC_SELECT = `SELECT m.seq, m.id, m.user_id, m.body, m.created_at,
     m.audio_base64, m.audio_key, m.audio_mime, m.audio_duration_ms,
     m.reply_to_id, m.reply_to_name, m.reply_to_body,
     m.attach_kind, m.attach_name, m.attach_mime, m.attach_size,
+    m.attach_duration_ms,
     m.attach_key, m.contact_name, m.contact_phone, m.poll_id,
     m.admin_label, m.hidden_from_users,
     (m.attach_base64 IS NOT NULL AND m.attach_base64 != '')
@@ -732,7 +747,8 @@ async function readAttachCols(request, env, id, privileged,
     }
     return { caption, cols: {
       attach_kind: "contact", attach_name: "", attach_mime: "",
-      attach_size: null, attach_key: null, attach_base64: null,
+      attach_size: null, attach_duration_ms: null,
+      attach_key: null, attach_base64: null,
       contact_name: contact.name, contact_phone: contact.phone,
     } };
   }
@@ -761,17 +777,19 @@ async function readAttachCols(request, env, id, privileged,
   return { caption, cols: {
     attach_kind: valid.kind, attach_name: valid.name,
     attach_mime: valid.mime, attach_size: bytes.length,
+    attach_duration_ms: attachDurationFromRequest(request),
     attach_key: stored.key, attach_base64: stored.base64,
     contact_name: "", contact_phone: "",
   } };
 }
 
 const ATTACH_INSERT_COLS = "attach_kind, attach_name, attach_mime,"
-  + " attach_size, attach_key, attach_base64, contact_name,"
-  + " contact_phone";
+  + " attach_size, attach_duration_ms, attach_key, attach_base64,"
+  + " contact_name, contact_phone";
 function attachInsertValues(cols) {
   return [cols.attach_kind, cols.attach_name, cols.attach_mime,
-    cols.attach_size, cols.attach_key, cols.attach_base64,
+    cols.attach_size, cols.attach_duration_ms ?? null,
+    cols.attach_key, cols.attach_base64,
     cols.contact_name, cols.contact_phone];
 }
 
@@ -796,7 +814,7 @@ export async function adminThreadAttachSend(request, env, ctx) {
     `INSERT INTO admin_thread_messages
        (id, user_id, sender_type, sender_name, body, created_at,
         read_by_user_at, ${ATTACH_INSERT_COLS})
-     VALUES (?, ?, 'user', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     VALUES (?, ?, 'user', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      RETURNING seq`,
     id, user.id, user.name, caption, now, now,
     ...attachInsertValues(cols));
@@ -818,6 +836,7 @@ export async function adminThreadAttachDownload(request, env,
   await ensureChatTables(env);
   const row = await first(env,
     `SELECT attach_kind, attach_name, attach_mime, attach_size,
+       attach_duration_ms,
        attach_key, attach_base64, contact_name, contact_phone
      FROM admin_thread_messages
      WHERE id = ? AND user_id = ?
@@ -827,7 +846,7 @@ export async function adminThreadAttachDownload(request, env,
     throw new ApiError(404, "attachment_not_found",
       "This file was not found.");
   }
-  return attachmentDownload(env, row);
+  return attachmentDownload(env, row, request);
 }
 
 /** Attach reply from BCW Admin into a member's thread. */
@@ -850,7 +869,7 @@ export async function adminChatAttachReply(request, env, userId,
        (id, user_id, sender_type, sender_admin_id, sender_name,
         body, created_at, read_by_admin_at, ${ATTACH_INSERT_COLS})
      VALUES (?, ?, 'admin', ?, 'Admin team', ?, ?, ?,
-             ?, ?, ?, ?, ?, ?, ?, ?)
+             ?, ?, ?, ?, ?, ?, ?, ?, ?)
      RETURNING seq`,
     id, userId, admin.id, caption, now, now,
     ...attachInsertValues(cols));
@@ -874,6 +893,7 @@ export async function adminChatAttachDownload(request, env,
   await ensureChatTables(env);
   const row = await first(env,
     `SELECT attach_kind, attach_name, attach_mime, attach_size,
+       attach_duration_ms,
        attach_key, attach_base64, contact_name, contact_phone
      FROM admin_thread_messages
      WHERE id = ? AND user_id = ?
@@ -883,7 +903,7 @@ export async function adminChatAttachDownload(request, env,
     throw new ApiError(404, "attachment_not_found",
       "This file was not found.");
   }
-  return attachmentDownload(env, row);
+  return attachmentDownload(env, row, request);
 }
 
 /** Public chat Search (More options > Search): a word, sentence
@@ -954,7 +974,8 @@ export async function publicChatAttachSend(request, env, ctx) {
     }
     cols = {
       attach_kind: "contact", attach_name: "", attach_mime: "",
-      attach_size: null, attach_key: null, attach_base64: null,
+      attach_size: null, attach_duration_ms: null,
+      attach_key: null, attach_base64: null,
       contact_name: contact.name, contact_phone: contact.phone,
     };
   } else {
@@ -981,6 +1002,7 @@ export async function publicChatAttachSend(request, env, ctx) {
     cols = {
       attach_kind: valid.kind, attach_name: valid.name,
       attach_mime: valid.mime, attach_size: bytes.length,
+      attach_duration_ms: attachDurationFromRequest(request),
       attach_key: stored.key, attach_base64: stored.base64,
       contact_name: "", contact_phone: "",
     };
@@ -988,11 +1010,12 @@ export async function publicChatAttachSend(request, env, ctx) {
   const inserted = await first(env,
     `INSERT INTO chat_messages
        (id, user_id, body, created_at, attach_kind, attach_name,
-        attach_mime, attach_size, attach_key, attach_base64,
-        contact_name, contact_phone)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING seq`,
+        attach_mime, attach_size, attach_duration_ms, attach_key,
+        attach_base64, contact_name, contact_phone)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING seq`,
     id, user.id, caption, now, cols.attach_kind, cols.attach_name,
-    cols.attach_mime, cols.attach_size, cols.attach_key,
+    cols.attach_mime, cols.attach_size,
+    cols.attach_duration_ms ?? null, cols.attach_key,
     cols.attach_base64, cols.contact_name, cols.contact_phone);
   const summary = attachmentSummary(cols);
   await schedulePush(ctx, notifyPublicChat(env,
@@ -1087,6 +1110,7 @@ export async function adminPublicChatAttachDownload(request, env,
   await ensureChatTables(env);
   const row = await first(env,
     `SELECT attach_kind, attach_name, attach_mime, attach_size,
+       attach_duration_ms,
        attach_key, attach_base64, contact_name, contact_phone
      FROM chat_messages
      WHERE id = ? AND deleted_at IS NULL
@@ -1096,7 +1120,7 @@ export async function adminPublicChatAttachDownload(request, env,
     throw new ApiError(404, "attachment_not_found",
       "This file was not found.");
   }
-  return attachmentDownload(env, row);
+  return attachmentDownload(env, row, request);
 }
 
 /** Download one public-chat attachment (approved members). */
@@ -1105,6 +1129,7 @@ export async function publicChatAttachDownload(request, env, messageId) {
   await ensureChatTables(env);
   const row = await first(env,
     `SELECT attach_kind, attach_name, attach_mime, attach_size,
+       attach_duration_ms,
        attach_key, attach_base64, contact_name, contact_phone
      FROM chat_messages
      WHERE id = ? AND deleted_at IS NULL
@@ -1114,7 +1139,7 @@ export async function publicChatAttachDownload(request, env, messageId) {
     throw new ApiError(404, "attachment_not_found",
       "This file was not found.");
   }
-  return attachmentDownload(env, row);
+  return attachmentDownload(env, row, request);
 }
 
 // ---------- Report a public message to the admin team ----------
@@ -1157,6 +1182,7 @@ export async function publicChatReport(request, env, messageId, ctx) {
   const target = await first(env,
     `SELECT m.id, m.user_id, m.body, m.created_at, u.name AS name,
        m.attach_kind, m.attach_name, m.attach_mime, m.attach_size,
+    m.attach_duration_ms,
        m.attach_key, m.contact_name, m.contact_phone, m.poll_id,
        (m.attach_base64 IS NOT NULL AND m.attach_base64 != '')
          AS attach_has_bytes
@@ -1286,6 +1312,7 @@ const THREAD_COLS = "seq, id, user_id, sender_type, sender_admin_id, "
   + "reply_to_id, reply_to_name, reply_to_body, broadcast_id, "
   + "report_body, report_message_at, "
   + "attach_kind, attach_name, attach_mime, attach_size, "
+  + "attach_duration_ms, "
   + "attach_key, contact_name, contact_phone, "
   + "(attach_base64 IS NOT NULL AND attach_base64 != '') "
   + "AS attach_has_bytes, "
@@ -1323,6 +1350,7 @@ function threadOut(row) {
     // quoted original separately for any client that wants it.
     kind: row.kind || "",
     broadcast: Boolean(row.broadcast_id),
+    broadcastId: row.broadcast_id || "",
     isReport: row.kind === "report",
     reportMessageId: row.report_message_id || "",
     reportAuthorId: row.report_author_id || "",
@@ -1646,6 +1674,129 @@ export async function publicChatMessageInfo(request, env, messageId) {
   });
 }
 
+/** Member receipt for their own Admin-team thread copy
+ *  (official voice played / message seen on focus). Only the
+ *  copy in my own thread; never another member's. */
+export async function adminThreadReceipt(request, env, messageId) {
+  const { user } = await requireApprovedUser(request, env);
+  await ensureChatTables(env);
+  const body = await readBody(request, 2048);
+  const kind = cleanString(pick(body, "kind"), 20);
+  if (kind !== "seen" && kind !== "played") {
+    throw new ApiError(400, "receipt_kind_invalid",
+      "Receipt kind must be seen or played.");
+  }
+  const msg = await first(env,
+    `SELECT id, audio_base64, audio_key
+       FROM admin_thread_messages
+      WHERE id = ? AND user_id = ?`, messageId, user.id);
+  if (!msg) throw new ApiError(404, "message_not_found",
+    "Message not found.");
+  const isVoice = Boolean(msg.audio_base64 || msg.audio_key);
+  if (kind === "played" && !isVoice) {
+    throw new ApiError(400, "not_voice",
+      "Only a voice note can be marked played.");
+  }
+  const now = nowIso();
+  await run(env,
+    `INSERT INTO admin_thread_receipts
+       (message_id, user_id, seen_at, played_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(message_id, user_id) DO UPDATE SET
+       seen_at = COALESCE(admin_thread_receipts.seen_at,
+         excluded.seen_at),
+       played_at = COALESCE(admin_thread_receipts.played_at,
+         excluded.played_at)`,
+    messageId, user.id, now, kind === "played" ? now : null);
+  if (kind === "seen") {
+    await run(env,
+      `UPDATE admin_thread_messages SET read_by_user_at = ?
+        WHERE id = ? AND user_id = ?
+          AND read_by_user_at IS NULL`,
+      now, messageId, user.id);
+  }
+  return ok({ recorded: true, kind });
+}
+
+/** Official (broadcast) message info for BCW Admin long
+ *  press. Accepts a broadcastId OR any copy's message id.
+ *  Only a Send-to-all (chatBroadcast) right holder / Owner:
+ *  read states name members, so a chatReply-only admin does
+ *  not get them. No email/WhatsApp in the response. */
+export async function adminBroadcastMessageInfo(request, env, idOrBroadcastId) {
+  const admin = await requireChatAdmin(request, env, "broadcast");
+  let broadcastId = idOrBroadcastId;
+  let rep = await first(env,
+    `SELECT ${THREAD_COLS} FROM admin_thread_messages
+      WHERE broadcast_id = ? ORDER BY seq ASC LIMIT 1`,
+    broadcastId);
+  if (!rep) {
+    const copy = await first(env,
+      `SELECT broadcast_id FROM admin_thread_messages
+        WHERE id = ?`, idOrBroadcastId);
+    if (copy?.broadcast_id) {
+      broadcastId = copy.broadcast_id;
+      rep = await first(env,
+        `SELECT ${THREAD_COLS} FROM admin_thread_messages
+          WHERE broadcast_id = ? ORDER BY seq ASC LIMIT 1`,
+        broadcastId);
+    }
+  }
+  if (!rep) {
+    throw new ApiError(404, "official_message_not_found",
+      "That official message is no longer available.");
+  }
+  const rows = await all(env,
+    `SELECT m.user_id, m.read_by_user_at, u.name AS name,
+       r.seen_at, r.played_at
+     FROM admin_thread_messages m
+     JOIN users u ON u.id = m.user_id
+     LEFT JOIN admin_thread_receipts r
+       ON r.message_id = m.id AND r.user_id = m.user_id
+     WHERE m.broadcast_id = ?
+     ORDER BY u.name COLLATE NOCASE ASC LIMIT 1000`,
+    broadcastId);
+  const totals = await first(env,
+    `SELECT COUNT(*) AS recipients,
+       SUM(CASE WHEN read_by_user_at IS NOT NULL
+         THEN 1 ELSE 0 END) AS read_count
+     FROM admin_thread_messages WHERE broadcast_id = ?`,
+    broadcastId);
+  const isVoice = Boolean(rep.has_audio);
+  const readBy = rows.filter((r) => r.read_by_user_at)
+    .map((r) => ({ name: r.name || "Member",
+      at: r.read_by_user_at }))
+    .sort((a, b) => String(a.at).localeCompare(String(b.at)));
+  const unreadMembers = rows.filter((r) => !r.read_by_user_at)
+    .map((r) => ({ name: r.name || "Member" }));
+  const playedBy = rows.filter((r) => r.played_at)
+    .map((r) => ({ name: r.name || "Member", at: r.played_at }))
+    .sort((a, b) => String(a.at).localeCompare(String(b.at)));
+  const playedTotals = await first(env,
+    `SELECT COUNT(*) AS n FROM admin_thread_receipts r
+      JOIN admin_thread_messages m ON m.id = r.message_id
+      WHERE m.broadcast_id = ? AND r.played_at IS NOT NULL`,
+    broadcastId);
+  const recipients = Number(totals?.recipients || 0);
+  const readCount = Number(totals?.read_count || 0);
+  return ok({
+    broadcastId,
+    message: threadOut(rep),
+    isVoice,
+    createdAt: rep.created_at,
+    senderLabel: rep.sender_admin_role === "owner"
+      ? "Owner" : "Admin team",
+    recipients,
+    readCount,
+    unreadCount: Math.max(0, recipients - readCount),
+    playedCount: Number(playedTotals?.n || 0),
+    readBy,
+    unreadMembers,
+    ...(isVoice ? { playedBy } : {}),
+    listsCappedAt: 1000,
+  });
+}
+
 export async function chatSummary(request, env) {
   const { user } = await requireApprovedUser(request, env);
   await ensureChatTables(env);
@@ -1672,6 +1823,18 @@ export async function chatSummary(request, env) {
             AND (pair_low = ? OR pair_high = ?)`,
         user.id, user.id, user.id);
       personalUnread = Number(pu?.n || 0);
+    } else {
+      // Owner exception (2026-12-25): an ordinary member's
+      // unread Owner messages still count on Home.
+      const ownerId = await ownerUserId(env);
+      if (ownerId && String(ownerId) !== String(user.id)) {
+        const pu = await first(env,
+          `SELECT COUNT(*) AS n FROM personal_messages
+            WHERE sender_id = ? AND read_at IS NULL
+              AND (pair_low = ? OR pair_high = ?)`,
+          ownerId, user.id, user.id);
+        personalUnread = Number(pu?.n || 0);
+      }
     }
     if (await featureAllowedForUser(env, "friend-requests", user.id)) {
       const pp = await first(env,
@@ -1682,7 +1845,27 @@ export async function chatSummary(request, env) {
       personalPending = Number(pp?.n || 0);
     }
   } catch { /* personal tables not created yet */ }
+  // Live Studio guest invitation on Home (owner decision
+  // 2026-12-25): an invited ordinary member must find the
+  // simple guest screen even while Live Studio is Hidden.
+  // Piggybacks this existing Home summary request; no polling.
+  let guestInvites = 0, guestInviteHost = "";
+  try {
+    const rows = await all(env,
+      `SELECT s.host_name, s.last_seen_at
+         FROM live_studio_invites i
+         JOIN live_studio_sessions s ON s.id = i.session_id
+        WHERE i.member_user_id = ? AND i.status = 'invited'
+          AND s.status = 'open' AND s.expires_at > ?
+        ORDER BY i.created_at DESC LIMIT 20`,
+      user.id, new Date().toISOString());
+    const live = rows.filter((r) =>
+      Date.now() - Date.parse(r.last_seen_at || "") <= 15 * 60_000);
+    guestInvites = live.length;
+    guestInviteHost = live[0]?.host_name || "";
+  } catch { /* guest tables not created yet */ }
   return ok({
+    guestInvites, guestInviteHost,
     personalUnread, personalPendingRequests: personalPending,
     unreadAdminReplies: row?.n || 0,
     membersOnline,
@@ -1899,43 +2082,90 @@ export async function adminChatReply(request, env, userId, ctx) {
 }
 
 
+/** Insert one official copy per approved member.
+ *  Sender exclusion (verified 2026-12-25): the sender's own
+ *  linked public account still gets its copy (so the official
+ *  message is in their Message Admin team thread), but that
+ *  copy starts read and NO push is sent to the sender, so
+ *  their own bell does not ring for their own message.
+ *  Returns { sent, notified, representative } where
+ *  representative is the feed row (lowest seq) for the
+ *  immediate local display in BCW Admin. */
+async function insertBroadcastCopies(env, admin, broadcastId,
+    now, bodyText, extra = {}) {
+  const users = await all(env,
+    "SELECT id FROM users WHERE status = 'approved' ORDER BY id");
+  const extraCols = Object.keys(extra);
+  const sent = [];
+  let representative = null;
+  for (const u of users) {
+    const id = crypto.randomUUID();
+    const ownCopy = admin.linked_user_id
+      && String(u.id) === String(admin.linked_user_id);
+    const inserted = await first(env,
+      `INSERT INTO admin_thread_messages
+         (id, user_id, sender_type, sender_admin_id, sender_name,
+          body, created_at, read_by_admin_at, read_by_user_at,
+          broadcast_id${extraCols.length
+            ? ", " + extraCols.join(", ") : ""})
+       VALUES (?, ?, 'admin', ?, 'Admin team', ?, ?, ?, ?, ?
+         ${extraCols.map(() => ", ?").join("")})
+       RETURNING seq`,
+      id, u.id, admin.id, bodyText, now, now,
+      ownCopy ? now : null, broadcastId,
+      ...extraCols.map((c) => extra[c]));
+    const entry = { userId: u.id, messageId: id,
+      seq: inserted?.seq || 0, ownCopy: Boolean(ownCopy) };
+    sent.push(entry);
+    if (!representative) representative = entry;
+  }
+  return { sent,
+    notified: sent.filter((r) => !r.ownCopy),
+    representative };
+}
+
+function broadcastMessageOut(admin, broadcastId, now, bodyText,
+    representative, extra = {}) {
+  return threadOut({
+    seq: representative?.seq || 0,
+    id: representative?.messageId || "",
+    user_id: representative?.userId || "",
+    sender_type: "admin", sender_admin_role: admin.role,
+    body: bodyText, created_at: now,
+    broadcast_id: broadcastId, ...extra,
+  });
+}
+
 /** Direct send from the Admin team feed (owner order
  *  2026-12-24): the writing box at the bottom sends to ALL
  *  approved users, one copy in each member's private Message
  *  Admin team thread. Long-press Reply still goes only to
  *  that member (adminChatReply). Server validates the
- *  chatReply right; recipients are chosen here, never by
- *  the client. */
+ *  chatBroadcast right (default Off, only Owner grants it);
+ *  recipients are chosen here, never by the client. */
 export async function adminChatBroadcast(request, env, ctx) {
   const admin = await requireChatAdmin(request, env, "broadcast");
   const body = await readBody(request, 8192);
   await rateLimit(env, `chat-admin-broadcast:${admin.id}`, 10, 3600);
   const text = cleanBody(body);
-  const users = await all(env,
-    "SELECT id FROM users WHERE status = 'approved'");
   const broadcastId = crypto.randomUUID();
   const now = nowIso();
-  const sent = [];
-  for (const u of users) {
-    const id = crypto.randomUUID();
-    await run(env,
-      `INSERT INTO admin_thread_messages
-         (id, user_id, sender_type, sender_admin_id, sender_name,
-          body, created_at, read_by_admin_at, broadcast_id)
-       VALUES (?, ?, 'admin', ?, 'Admin team', ?, ?, ?, ?)`,
-      id, u.id, admin.id, text, now, now, broadcastId);
-    sent.push({ userId: u.id, messageId: id });
-  }
+  const { sent, notified, representative } =
+    await insertBroadcastCopies(
+      env, admin, broadcastId, now, text);
   const logPromise = logSecurityEvent(env, "chat_admin_broadcast",
     `to ${sent.length} approved users by ${admin.email}: `
     + text.slice(0, 200), "", null);
   if (ctx?.waitUntil) ctx.waitUntil(logPromise); else await logPromise;
-  await schedulePush(ctx, Promise.all(sent.map((r) =>
+  await schedulePush(ctx, Promise.all(notified.map((r) =>
     notifyAdminReplyToUser(env, {
       userId: r.userId, adminRole: admin.role, text,
       official: true, messageId: r.messageId,
     }).catch(() => {}))));
-  return ok({ sent: true, recipients: sent.length }, 201);
+  return ok({ sent: true, recipients: sent.length,
+    notified: notified.length, broadcastId,
+    message: broadcastMessageOut(
+      admin, broadcastId, now, text, representative) }, 201);
 }
 
 
@@ -1946,34 +2176,29 @@ export async function adminChatBroadcastVoice(request, env, ctx) {
   const admin = await requireChatAdmin(request, env, "broadcast");
   await rateLimit(env, `chat-admin-broadcast:${admin.id}`, 10, 3600);
   const voice = await readVoiceUpload(request, true);
-  const users = await all(env,
-    "SELECT id FROM users WHERE status = 'approved'");
   const broadcastId = crypto.randomUUID();
   const now = nowIso();
   const stored = await storeVoiceAudio(env, broadcastId, voice);
-  const sent = [];
-  for (const u of users) {
-    const id = crypto.randomUUID();
-    await run(env,
-      `INSERT INTO admin_thread_messages
-         (id, user_id, sender_type, sender_admin_id, sender_name,
-          body, created_at, read_by_admin_at, broadcast_id,
-          audio_base64, audio_key, audio_mime,
-          audio_duration_ms, audio_size_bytes)
-       VALUES (?, ?, 'admin', ?, 'Admin team', ?, ?, ?, ?,
-               ?, ?, ?, ?, ?)`,
-      id, u.id, admin.id, voice.caption, now, now, broadcastId,
-      stored.base64, stored.key, voice.mime, voice.durationMs,
-      voice.sizeBytes);
-    sent.push({ userId: u.id, messageId: id });
-  }
-  await schedulePush(ctx, Promise.all(sent.map((r) =>
+  const extra = {
+    audio_base64: stored.base64, audio_key: stored.key,
+    audio_mime: voice.mime,
+    audio_duration_ms: voice.durationMs,
+    audio_size_bytes: voice.sizeBytes,
+  };
+  const { sent, notified, representative } =
+    await insertBroadcastCopies(
+      env, admin, broadcastId, now, voice.caption, extra);
+  await schedulePush(ctx, Promise.all(notified.map((r) =>
     notifyAdminReplyToUser(env, {
       userId: r.userId, adminRole: admin.role, voice: true,
       official: true,
       messageId: r.messageId,
     }).catch(() => {}))));
-  return ok({ sent: true, recipients: sent.length }, 201);
+  return ok({ sent: true, recipients: sent.length,
+    notified: notified.length, broadcastId,
+    message: broadcastMessageOut(admin, broadcastId, now,
+      voice.caption, representative,
+      { ...extra, has_audio: 1 }) }, 201);
 }
 
 /** Broadcast attachment to all approved users. File stored
@@ -1986,31 +2211,22 @@ export async function adminChatBroadcastAttach(request, env, ctx) {
   const broadcastId = crypto.randomUUID();
   const { caption, cols } = await readAttachCols(request, env,
     broadcastId, true, null);
-  const users = await all(env,
-    "SELECT id FROM users WHERE status = 'approved'");
   const now = nowIso();
-  const sent = [];
-  for (const u of users) {
-    const id = crypto.randomUUID();
-    await run(env,
-      `INSERT INTO admin_thread_messages
-         (id, user_id, sender_type, sender_admin_id, sender_name,
-          body, created_at, read_by_admin_at, broadcast_id,
-          ${ATTACH_INSERT_COLS})
-       VALUES (?, ?, 'admin', ?, 'Admin team', ?, ?, ?, ?,
-               ?, ?, ?, ?, ?, ?, ?, ?)`,
-      id, u.id, admin.id, caption, now, now, broadcastId,
-      ...attachInsertValues(cols));
-    sent.push({ userId: u.id, messageId: id });
-  }
+  const { sent, notified, representative } =
+    await insertBroadcastCopies(
+      env, admin, broadcastId, now, caption, cols);
   const summary = attachmentSummary(cols);
-  await schedulePush(ctx, Promise.all(sent.map((r) =>
+  await schedulePush(ctx, Promise.all(notified.map((r) =>
     notifyAdminReplyToUser(env, {
       userId: r.userId, adminRole: admin.role, official: true,
       text: summary || "Attachment", messageId: r.messageId,
     }).catch(() => {}))));
   return ok({ sent: true, recipients: sent.length,
-    message: { body: caption } }, 201);
+    notified: notified.length, broadcastId,
+    message: broadcastMessageOut(admin, broadcastId, now,
+      caption, representative,
+      { ...cols,
+        attach_has_bytes: Boolean(cols.attach_base64) }) }, 201);
 }
 
 /** Admin view of public chat (same messages, plus author mute state). */
@@ -2107,7 +2323,8 @@ export async function adminPublicChatAttachSend(request, env, ctx) {
     }
     cols = {
       attach_kind: "contact", attach_name: "", attach_mime: "",
-      attach_size: null, attach_key: null, attach_base64: null,
+      attach_size: null, attach_duration_ms: null,
+      attach_key: null, attach_base64: null,
       contact_name: contact.name, contact_phone: contact.phone,
     };
   } else {
@@ -2133,6 +2350,7 @@ export async function adminPublicChatAttachSend(request, env, ctx) {
     cols = {
       attach_kind: valid.kind, attach_name: valid.name,
       attach_mime: valid.mime, attach_size: bytes.length,
+      attach_duration_ms: attachDurationFromRequest(request),
       attach_key: stored.key, attach_base64: stored.base64,
       contact_name: "", contact_phone: "",
     };
@@ -2140,11 +2358,13 @@ export async function adminPublicChatAttachSend(request, env, ctx) {
   const inserted = await first(env,
     `INSERT INTO chat_messages
        (id, user_id, body, created_at, attach_kind, attach_name,
-        attach_mime, attach_size, attach_key, attach_base64,
-        contact_name, contact_phone, admin_label)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING seq`,
+        attach_mime, attach_size, attach_duration_ms, attach_key,
+        attach_base64, contact_name, contact_phone, admin_label)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     RETURNING seq`,
     id, user.id, caption, now, cols.attach_kind, cols.attach_name,
-    cols.attach_mime, cols.attach_size, cols.attach_key,
+    cols.attach_mime, cols.attach_size,
+    cols.attach_duration_ms ?? null, cols.attach_key,
     cols.attach_base64, cols.contact_name, cols.contact_phone,
     adminLabelOf(admin));
   const summary = attachmentSummary(cols);
@@ -2586,7 +2806,16 @@ export async function adminChatFeed(request, env, url) {
       u.last_seen_at AS member_last_seen_at,
       u.presence_visibility AS member_presence_visibility,
       u.presence_state AS member_presence_state,
-      u.last_country AS member_country, u.whatsapp AS member_whatsapp
+      u.last_country AS member_country, u.whatsapp AS member_whatsapp,
+      (SELECT COUNT(*) FROM admin_thread_messages b
+        WHERE b.broadcast_id = m.broadcast_id
+          AND COALESCE(m.broadcast_id,'') != '')
+        AS broadcast_recipients,
+      (SELECT COUNT(*) FROM admin_thread_messages b
+        WHERE b.broadcast_id = m.broadcast_id
+          AND COALESCE(m.broadcast_id,'') != ''
+          AND b.read_by_user_at IS NOT NULL)
+        AS broadcast_read
     FROM admin_thread_messages m
     JOIN users u ON u.id = m.user_id
     WHERE (COALESCE(m.broadcast_id,'') = ''
@@ -2617,21 +2846,35 @@ export async function adminChatFeed(request, env, url) {
     hasOlder = Boolean(older);
   }
   return ok({
-    messages: rows.map((r) => ({
-      ...threadOut(r),
-      userId: r.user_id,
-      memberName: r.member_name,
-      unread: r.sender_type === "user" && !r.read_by_admin_at,
-      presence: presenceOut({
-        last_seen_at: r.member_last_seen_at,
-        presence_visibility: r.member_presence_visibility,
-        presence_state: r.member_presence_state,
-      }, "admin"),
-      ...countryFields(resolveCountry({
-        connectionCode: r.member_country,
-        whatsapp: r.member_whatsapp,
-      })),
-    })),
+    messages: rows.map((r) => {
+      const official = Boolean(r.broadcast_id);
+      return {
+        ...threadOut(r),
+        // An official message belongs to all members, never
+        // to the representative row's member (owner fault
+        // 2026-12-25: "View conversation with <one member>"
+        // on an official message). No single userId/name.
+        userId: official ? "" : r.user_id,
+        memberName: official ? "All approved members"
+          : r.member_name,
+        ...(official ? {
+          recipients: Number(r.broadcast_recipients || 0),
+          readCount: Number(r.broadcast_read || 0),
+        } : {}),
+        unread: r.sender_type === "user" && !r.read_by_admin_at,
+        presence: official
+          ? { online: false, lastSeenAt: null, visible: false }
+          : presenceOut({
+            last_seen_at: r.member_last_seen_at,
+            presence_visibility: r.member_presence_visibility,
+            presence_state: r.member_presence_state,
+          }, "admin"),
+        ...(official ? {} : countryFields(resolveCountry({
+          connectionCode: r.member_country,
+          whatsapp: r.member_whatsapp,
+        }))),
+      };
+    }),
     hasOlder,
   });
 }
@@ -3652,6 +3895,8 @@ export async function adminReportMedia(request, env, type, id) {
       "The reported message is no longer available. "
       + "Its written snapshot stays in the report.");
   }
-  if (orig.attach_kind) return attachmentDownload(env, orig);
+  if (orig.attach_kind) {
+    return attachmentDownload(env, orig, request);
+  }
   return audioOut(env, orig);
 }

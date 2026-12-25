@@ -21,6 +21,7 @@ import {
   getCommunityModes, normalizeCommunityMode, COMMUNITY_MODES,
   getFeatureStates, setFeatureStates, FEATURE_KEYS, FEATURE_STATES,
   getFeatureTesterAccess, setFeatureTesterAccess,
+  manualAccountApprovalOn, MANUAL_ACCOUNT_APPROVAL_KEY,
   ADMIN_USER_ID, ADMIN_SESSION_DAYS, userSearchFields,
 } from "./db.js";
 import { buildSearchText } from "./util.js";
@@ -37,6 +38,9 @@ import {
   notifyOwnerSecurity,
 } from "./push.js";
 import { featureOpeningNote, FEATURE_NOTE_NAMES } from "./changelog.js";
+import {
+  PUBLIC_DOWNLOAD_KEY, publicDownloadSnapshot,
+} from "./publicdownload.js";
 import {
   EXTRA_CONTROL_DEFS, EXTRA_CONTROL_KEYS, getExtraControls,
   setExtraControls, extraControlDefinitions, cleanExtraControlValue,
@@ -120,6 +124,13 @@ export const PERMISSION_KEYS = [
   // Reports hub. Default OFF for every admin; otherwise Owner
   // only. Only the Owner may give or take it.
   "personalReports",
+  // Clear all personal messages (owner order 2026-12-25):
+  // holder may see personal storage counts and clear every
+  // personal message/file from the server for everyone
+  // (friends and empty inbox names stay; submitted reports
+  // stay). Default OFF for every admin, Owner always, and
+  // only the Owner may give or take it.
+  "personalClearAll",
 ];
 export const DEFAULT_PERMISSIONS = Object.freeze(
   // Owner order 2026-12-21: a new team admin starts with NO
@@ -286,7 +297,8 @@ export function sanitizePermissions(input, actor, current) {
     // if the non-owner manager personally holds one.
     for (const k of ["unblockUsers", "deleteUsers", "emailChange",
       "submitDevelopment", "memberSurvey", "chatDeleteAll",
-      "pollDelete", "chatBroadcast", "personalReports"]) {
+      "pollDelete", "chatBroadcast", "personalReports",
+      "personalClearAll"]) {
       out[k] = current
         ? Boolean(effectivePermissions(current)[k]) : false;
     }
@@ -1036,10 +1048,16 @@ export async function adminLinkIdentity(request, env, id) {
        identity_confirmed_by = ?, show_admin_tag = 1 WHERE id = ?`,
     member.id, now, owner.email, target.id);
   let approvedNow = false;
-  if (member.status === "pending") {
+  // Owner-only linking of a Gmail-verified, unblocked member
+  // (both checked above) approves a waiting account (legacy
+  // rows may still say 'pending'): the Owner has personally
+  // confirmed this admin.
+  if (member.status === "waiting" || member.status === "pending") {
     await run(env,
-      "UPDATE users SET status = 'approved', updated_at = ? WHERE id = ?",
-      now, member.id);
+      `UPDATE users SET status = 'approved',
+         approved_at = COALESCE(approved_at, ?), updated_at = ?
+       WHERE id = ?`,
+      now, now, member.id);
     approvedNow = true;
   }
   await logSecurityEvent(env, "admin_identity_linked",
@@ -1114,7 +1132,8 @@ const ACTIVITY_TYPES = [
   "admin_permissions_changed",
   "admin_role_changed", "admin_password_reset_by_owner",
   "admin_identity_linked", "admin_tag_shown", "admin_tag_hidden",
-  "admin_identity_unlinked", "user_approve", "user_block",
+  "admin_identity_unlinked", "user_approve", "user_auto_approved",
+  "user_block",
   "user_unblock", "email_marked_verified",
   "approval_requests_blocked", "approval_requests_unblocked",
   "profile_approval_approved", "profile_approval_rejected",
@@ -1184,6 +1203,7 @@ const ACTIVITY_LABELS = {
   admin_tag_hidden: "Admin tag hidden",
   admin_identity_unlinked: "Admin identity link removed",
   user_approve: "Member approved",
+  user_auto_approved: "Member approved automatically after Gmail verification",
   user_block: "Member blocked",
   user_unblock: "Member unblocked",
   email_marked_verified: "Email marked verified",
@@ -1358,8 +1378,26 @@ export async function adminStats(request, env) {
   ]);
   const byStatus = Object.fromEntries(counts.map((r) => [r.status, r.n]));
   const total = Object.values(byStatus).reduce((a, b) => a + b, 0);
-  const waiting = byStatus.waiting || 0;
-  const registeredToday = registeredTodayRow?.n || 0;
+  // Waiting accounts exist only for the Owner and admins
+  // holding the Approve users right (default Off): without
+  // that right there is no waiting count, and the totals
+  // below exclude waiting accounts so their number cannot
+  // be worked out by subtraction either.
+  const canApproveUsers = hasPermission(me, "approveUsers");
+  // Legacy rows may still carry status 'pending' for waiting.
+  const waitingAll = (byStatus.waiting || 0) + (byStatus.pending || 0);
+  const waiting = canApproveUsers ? waitingAll : 0;
+  const visibleTotal = canApproveUsers ? total : total - waitingAll;
+  let registeredToday = registeredTodayRow?.n || 0;
+  if (!canApproveUsers) {
+    const waitingToday = await first(env,
+      `SELECT COUNT(*) AS n FROM users
+        WHERE status IN ('waiting', 'pending')
+          AND date(created_at, '+5 hours') = ?`, today)
+      .catch(() => null);
+    registeredToday = Math.max(0,
+      registeredToday - (waitingToday?.n || 0));
+  }
   // Approvals hub total: profile approvals + community submissions.
   // Waiting new users are NOT in the hub; they stay in their own
   // Users / Waiting for approval section (categories.waiting).
@@ -1426,8 +1464,13 @@ export async function adminStats(request, env) {
   const pendingNameChanges = profileCounts.withNameChange;
   return ok({
     membersOnline,
-    totalUsers: total,
-    registeredUsers: total,
+    // So BCW Admin can show/hide the Waiting section and say
+    // whether new accounts approve themselves; the server
+    // enforces both regardless of what the client shows.
+    canApproveUsers,
+    manualAccountApproval: await manualAccountApprovalOn(env),
+    totalUsers: visibleTotal,
+    registeredUsers: visibleTotal,
     waitingUsers: waiting,
     pendingUsers: waiting,
     approvedUsers: byStatus.approved || 0,
@@ -1436,7 +1479,7 @@ export async function adminStats(request, env) {
     registeredToday,
     today: registeredToday,
     categories: {
-      registered: total, waiting, pending: waiting,
+      registered: visibleTotal, waiting, pending: waiting,
       approved: byStatus.approved || 0, blocked: byStatus.blocked || 0,
       unverified: byStatus.unverified || 0, today: registeredToday,
     },
@@ -1556,6 +1599,14 @@ export async function adminUserDetail(request, env, userId) {
   await ensurePresenceColumns(env);
   const user = await getUserById(env, userId);
   if (!user) throw new ApiError(404, "user_not_found", "User not found.");
+  // A waiting account's detail (and its Approve action in
+  // the client) is only for the Owner / Approve users right.
+  if ((user.status === "waiting" || user.status === "pending")
+      && !hasPermission(admin, "approveUsers")) {
+    throw new ApiError(403, "permission_denied",
+      "You do not have permission for waiting accounts. "
+      + "Ask the owner to turn on Approve users in Admin team, Rights.");
+  }
   const [full] = await enrichUsers(env, [user], admin);
   // Blocked history for this member (owner order 2026-12-21):
   // latest block/unblock events, newest first. The Blocked
@@ -1629,7 +1680,8 @@ export function memberCategoryValue(user, group, admin = null,
         : unknown("Country not known yet");
     }
     case "status": {
-      const v = cleanCatText(user.status).toLowerCase() || "waiting";
+      const raw = cleanCatText(user.status).toLowerCase();
+      const v = raw === "pending" ? "waiting" : raw || "waiting";
       const labels = { approved: "Approved",
         waiting: "Waiting for approval", blocked: "Blocked",
         unverified: "Email not verified" };
@@ -1766,16 +1818,21 @@ async function requireMemberSurvey(request, env) {
   }
   return admin;
 }
-async function memberCategoryRows(env) {
+async function memberCategoryRows(env, admin = null) {
   await ensureUsersGenderColumn(env);
   await ensureUsersApprovalBlockedColumn(env);
   await ensureUsersProfileColumns(env);
   await ensurePresenceColumns(env);
-  return all(env, "SELECT * FROM users ORDER BY created_at DESC");
+  // Without the Approve users right, waiting accounts are
+  // not in the survey at all: no status count, no list.
+  const hideWaiting = admin && !hasPermission(admin, "approveUsers");
+  return all(env, `SELECT * FROM users
+    ${hideWaiting ? "WHERE status NOT IN ('waiting', 'pending')" : ""}
+    ORDER BY created_at DESC`);
 }
 export async function adminMemberCategories(request, env) {
   const admin = await requireMemberSurvey(request, env);
-  const users = await memberCategoryRows(env);
+  const users = await memberCategoryRows(env, admin);
   return ok({
     totalMembers: users.length,
     registeredMembers: users.length,
@@ -1802,6 +1859,17 @@ export async function adminUsers(request, env, url) {
     throw new ApiError(400, "category_invalid",
       "Category must be registered, waiting, approved, blocked, unverified or today.");
   }
+  // The waiting list is only for the Owner and admins with
+  // the Approve users right (default Off). Without it there
+  // is no waiting list, and waiting accounts are excluded
+  // from every other list and search below as well.
+  const canApproveUsers = hasPermission(admin, "approveUsers");
+  if ((category === "waiting" || category === "pending")
+      && !canApproveUsers) {
+    throw new ApiError(403, "permission_denied",
+      "You do not have permission for waiting accounts. "
+      + "Ask the owner to turn on Approve users in Admin team, Rights.");
+  }
   const search = normalizeSearch(url.searchParams.get("search") || "");
   const page = Math.max(1, Number.parseInt(url.searchParams.get("page") || "1", 10) || 1);
   const pageSize = 20;
@@ -1821,7 +1889,7 @@ export async function adminUsers(request, env, url) {
     }
     const value = url.searchParams.get("value") || "";
     const nowMs = Date.now();
-    let matched = (await memberCategoryRows(env)).filter((u) =>
+    let matched = (await memberCategoryRows(env, admin)).filter((u) =>
       memberCategoryValue(u, group, admin, nowMs).value === value);
     if (search) {
       matched = matched.filter((u) => exactSubstringMatch(
@@ -1842,8 +1910,13 @@ export async function adminUsers(request, env, url) {
 
   const where = [];
   const params = [];
+  if (!canApproveUsers) {
+    where.push("status NOT IN ('waiting', 'pending')");
+  }
   if (category === "today") {
     where.push("date(created_at, '+5 hours') = ?"); params.push(pakistanDate());
+  } else if (CATEGORIES[category] === "waiting") {
+    where.push("status IN ('waiting', 'pending')");
   } else if (CATEGORIES[category]) {
     where.push("status = ?"); params.push(CATEGORIES[category]);
   }
@@ -1940,11 +2013,28 @@ async function setUserStatus(request, env, userId, action, ctx) {
   }
   const now = nowIso();
   if (action === "approve") {
-    // Admin approval also marks the email verified (manual override).
+    // Only a waiting (Gmail-verified) account can be approved.
+    // Approving must never bypass a block, Gmail verification
+    // or an already-approved state: unblock first (the account
+    // returns to waiting), and an unverified account needs its
+    // Gmail code or the separate Mark email verified right.
+    if (user.status !== "waiting" && user.status !== "pending") {
+      throw new ApiError(409, "not_waiting",
+        user.status === "blocked"
+          ? "This account is blocked. Unblock it first; it will "
+            + "return to waiting, then it can be approved."
+          : user.status === "unverified"
+            ? "This account's Gmail is not verified yet, so it "
+              + "cannot be approved. The member must enter the "
+              + "Gmail code, or an admin with the Mark email "
+              + "verified right must mark it verified first."
+            : "This account is already approved.");
+    }
     await run(env,
       `UPDATE users SET status = 'approved', approved_at = ?,
-         email_verified_at = COALESCE(email_verified_at, ?), updated_at = ? WHERE id = ?`,
-      now, now, now, userId);
+                  updated_at = ? WHERE id = ?
+           AND status IN ('waiting', 'pending')`,
+      now, now, userId);
   } else if (action === "block") {
     if (user.status !== "blocked") {
       await run(env,
@@ -1964,10 +2054,11 @@ async function setUserStatus(request, env, userId, action, ctx) {
     buildSearchText(userSearchFields(fresh)), userId);
   await logSecurityEvent(env, `user_${action}`,
     `${user.email} by ${actor.email}`, clientIp(request), userId);
-  if (action !== "approve") {
-    await alertOwnerOfAdminAction(env, actor,
-      `${action === "block" ? "blocked" : "unblocked"} member ${user.name || user.email}`);
-  }
+  // The Owner hears about a team admin's approve/block/
+  // unblock at once, not only in the activity log.
+  await alertOwnerOfAdminAction(env, actor,
+    `${action === "approve" ? "approved"
+      : action === "block" ? "blocked" : "unblocked"} member ${user.name || user.email}`);
   if (action === "approve") {
     await schedulePush(ctx, notifyUserApproval(env, {
       userId,
@@ -1993,10 +2084,14 @@ export function adminUnblock(request, env, userId, ctx) { return setUserStatus(r
 /**
  * Manual email verification override: for a user whose code email never
  * arrived. Owner always; team admin only if the owner turned on their
- * "Mark email verified" right (default OFF). Moves the user to waiting
- * for approval; approval itself is still a separate step.
+ * "Mark email verified" right (default OFF). This is the manual
+ * equivalent of Gmail verification, so it follows the Manual
+ * account approval control exactly like the code path: On moves
+ * an unverified user to waiting (and alerts the Owner / Approve
+ * users right holders), Off approves them at once. An account
+ * already waiting stays waiting; approved stays approved.
  */
-export async function adminMarkEmailVerified(request, env, userId) {
+export async function adminMarkEmailVerified(request, env, userId, ctx) {
   const actor = await requirePermission(request, env, "markEmailVerified");
   const user = await getUserById(env, userId);
   if (!user) throw new ApiError(404, "user_not_found", "User not found.");
@@ -2005,21 +2100,42 @@ export async function adminMarkEmailVerified(request, env, userId) {
       "This user is blocked. Unblock them first, then mark the email verified.");
   }
   const now = nowIso();
-  const nextStatus = user.status === "approved" ? "approved" : "waiting";
+  const manual = await manualAccountApprovalOn(env);
+  const nextStatus = user.status === "unverified"
+    ? (manual ? "waiting" : "approved")
+    : user.status;
   await run(env,
     `UPDATE users SET status = ?,
-       email_verified_at = COALESCE(email_verified_at, ?), updated_at = ?
+       email_verified_at = COALESCE(email_verified_at, ?),
+       approved_at = CASE WHEN ? = 'approved'
+         THEN COALESCE(approved_at, ?) ELSE approved_at END,
+       updated_at = ?
      WHERE id = ?`,
-    nextStatus, now, now, userId);
+    nextStatus, now, nextStatus, now, now, userId);
   await run(env, "DELETE FROM email_verifications WHERE user_id = ?", userId);
   const fresh = await getUserById(env, userId);
   await run(env, "UPDATE users SET search_text = ? WHERE id = ?",
     buildSearchText(userSearchFields(fresh)), userId);
   await logSecurityEvent(env, "email_marked_verified",
     `${user.email} by ${actor.email}`, clientIp(request), userId);
+  if (nextStatus === "waiting" && user.status === "unverified") {
+    try {
+      const push = await import("./push.js");
+      await push.schedulePush(ctx, push.notifyAdminApproval(env, {
+        permissionKey: "approveUsers",
+        title: "New member waiting for approval",
+        message: `${fresh.name} is waiting for approval.`,
+        target: "waiting-users",
+      }));
+    } catch { /* push must never break the override */ }
+  }
   return ok({ user: maskUserContact(publicUser(fresh), actor), status: fresh.status,
+    manualAccountApproval: manual,
     message: nextStatus === "approved"
-      ? "Email marked verified. This user is already approved."
+      ? (user.status === "approved"
+          ? "Email marked verified. This user is already approved."
+          : "Email marked verified. Manual account approval is "
+            + "off, so this user is approved now.")
       : "Email marked verified. This user is now waiting for approval." });
 }
 
@@ -2080,6 +2196,12 @@ export async function adminVisits(request, env, url) {
   const search = normalizeSearch(url.searchParams.get("search") || "");
   const conditions = [];
   const params = [];
+  // Waiting accounts (and a "waiting" search matching them)
+  // are only for the Owner / Approve users right holders.
+  if (!perms.approveUsers) {
+    conditions.push(
+      "(u.id IS NULL OR u.status NOT IN ('waiting', 'pending'))");
+  }
   if (date) { conditions.push("v.visit_date_pk = ?"); params.push(date); }
   if (search) {
     // Without viewEmail the email column is left out of the search
@@ -2252,6 +2374,26 @@ export async function adminSetSettings(request, env, ctx) {
         .some((k) => body[k] !== undefined)
       && !hasPermission(actor, "manageFeatureControl")) {
     deny("feature control");
+  }
+  // Manual account approval is Owner-only to change, like the
+  // VPN allowance: turning it Off auto-approves every new
+  // Gmail-verified account, so no delegated Feature control
+  // right may move it. Checked here, before any write.
+  const featureInputEarly = body.featureStates !== undefined
+    ? body.featureStates : body.feature_states;
+  if (featureInputEarly && typeof featureInputEarly === "object"
+      && !Array.isArray(featureInputEarly)
+      && featureInputEarly[MANUAL_ACCOUNT_APPROVAL_KEY] !== undefined
+      && actor.role !== "owner") {
+    const wanted = String(
+      featureInputEarly[MANUAL_ACCOUNT_APPROVAL_KEY])
+      .trim().toLowerCase();
+    const current = (await getFeatureStates(env))[
+      MANUAL_ACCOUNT_APPROVAL_KEY];
+    if (wanted !== current) {
+      throw new ApiError(403, "owner_only",
+        "Only the owner can change Manual account approval.");
+    }
   }
   let extraChanged = {};
   if (body.extraControls !== undefined) {
@@ -2645,6 +2787,16 @@ export async function adminSetUpdateStage(request, env, ctx) {
   info.stage = stage;
   if (stage === "all") info.mandatory = true;
   await setSetting(env, `apk_info_${app}`, JSON.stringify(info));
+  // Permanent public download link: only an owner-made-public
+  // Tools Pro build becomes the public snapshot. Staging testers
+  // (or any Admin build) never touches it, so the shareable link
+  // keeps serving the previous public APK (publicdownload.js).
+  if (stage === "all" && app === "public") {
+    const snapshot = publicDownloadSnapshot(info);
+    if (snapshot) {
+      await setSetting(env, PUBLIC_DOWNLOAD_KEY, JSON.stringify(snapshot));
+    }
+  }
   await logSecurityEvent(env, "update_stage_" + stage, app, clientIp(request));
   let push = null;
   if (stage === "testers" && app === "public") {

@@ -54,6 +54,7 @@ import {
   assertAttachmentsAllowed, assertAttachSize,
   assertAndCountAttachDaily, validateAttachment, cleanContact,
   storeAttachment, attachmentDownload, attachmentOut,
+  attachDurationFromRequest, byteRangeResponse,
   readAttachmentBytes,
   attachmentSummary, deleteAttachmentObject,
   ensureAttachColumns, cleanupOldAttachments,
@@ -892,6 +893,70 @@ function rtcStatus(env, room) {
   };
 }
 
+// ---------- Shared RTC provider seam (Live Studio guests) ----------
+// livestudio.js guest sessions reuse THIS provider (same
+// Cloudflare account, same SFU app + TURN key, same shared
+// first-1000-GB/month free egress) instead of duplicating the
+// SDP proxy. Only these narrow helpers are exported: secret
+// values never leave this module, and callers get configured /
+// setup-needed status plus names of missing secrets only.
+
+export function rtcSfuConfigured(env) {
+  return sfuConfigured(env);
+}
+export function rtcTurnConfigured(env) {
+  return turnConfigured(env);
+}
+export function rtcMissingSecretNames(env) {
+  return missingSecretNames(env);
+}
+export function rtcAssertSfuConfigured(env) {
+  assertSfuConfigured(env);
+}
+/** The one media provider object (createSession / publish /
+ *  subscribe / renegotiate / closeTracks / iceServers). */
+export function rtcProvider() {
+  return PROVIDERS.cloudflare;
+}
+export function rtcStatusOut(env) {
+  return rtcStatus(env, { provider: "cloudflare" });
+}
+
+/**
+ * Shared monthly egress estimate across BOTH consumers of the
+ * one Cloudflare allowance: the Live Voice Room
+ * (voice_room_usage_daily) and Live Studio guest sessions
+ * (live_studio_usage_daily, written by livestudio.js; absent
+ * until the first guest session, counted as zero). Estimate
+ * only -- Cloudflare billing stays authoritative.
+ */
+export async function sharedRtcUsageMonth(env) {
+  await ensureVoiceRoomTables(env);
+  const monthPrefix = pakistanDate().slice(0, 7);
+  const voice = await first(env,
+    `SELECT COALESCE(SUM(egress_bytes_estimate), 0) AS bytes
+       FROM voice_room_usage_daily WHERE date_pk LIKE ?`,
+    `${monthPrefix}-%`);
+  let guestBytes = 0;
+  try {
+    const guest = await first(env,
+      `SELECT COALESCE(SUM(egress_bytes_estimate), 0) AS bytes
+         FROM live_studio_usage_daily WHERE date_pk LIKE ?`,
+      `${monthPrefix}-%`);
+    guestBytes = Number(guest?.bytes) || 0;
+  } catch { guestBytes = 0; }
+  const voiceBytes = Number(voice?.bytes) || 0;
+  const monthBytes = voiceBytes + guestBytes;
+  return {
+    monthPk: monthPrefix,
+    voiceRoomBytesEstimate: Math.round(voiceBytes),
+    liveStudioGuestBytesEstimate: Math.round(guestBytes),
+    monthBytesEstimate: Math.round(monthBytes),
+    monthGb: Math.round((monthBytes / 1e9) * 1000) / 1000,
+    freeLimitGb: FREE_EGRESS_LIMIT_GB,
+  };
+}
+
 // ---------- Room state (the polling contract) ----------
 
 async function buildState(env, room, actor) {
@@ -1519,7 +1584,8 @@ function roomMessageOut(row, meId) {
 }
 
 const ROOM_CHAT_SELECT = `SELECT seq, id, user_id, name, body, created_at,
-    attach_kind, attach_name, attach_mime, attach_size, attach_key,
+    attach_kind, attach_name, attach_mime, attach_size,
+    attach_duration_ms, attach_key,
     contact_name, contact_phone, poll_id,
     (attach_base64 IS NOT NULL AND attach_base64 != '')
       AS attach_has_bytes
@@ -1644,7 +1710,8 @@ export async function voiceRoomChatAttachSend(request, env) {
     }
     cols = {
       attach_kind: "contact", attach_name: "", attach_mime: "",
-      attach_size: null, attach_key: null, attach_base64: null,
+      attach_size: null, attach_duration_ms: null,
+      attach_key: null, attach_base64: null,
       contact_name: contact.name, contact_phone: contact.phone,
     };
   } else {
@@ -1672,6 +1739,7 @@ export async function voiceRoomChatAttachSend(request, env) {
     cols = {
       attach_kind: valid.kind, attach_name: valid.name,
       attach_mime: valid.mime, attach_size: bytes.length,
+      attach_duration_ms: attachDurationFromRequest(request),
       attach_key: stored.key, attach_base64: stored.base64,
       contact_name: "", contact_phone: "",
     };
@@ -1679,12 +1747,13 @@ export async function voiceRoomChatAttachSend(request, env) {
   await run(env,
     `INSERT INTO voice_room_messages
        (id, room_id, user_id, name, body, created_at, attach_kind,
-        attach_name, attach_mime, attach_size, attach_key,
-        attach_base64, contact_name, contact_phone)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        attach_name, attach_mime, attach_size, attach_duration_ms,
+        attach_key, attach_base64, contact_name, contact_phone)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     id, VOICE_ROOM_ID, actor.id, actor.name, caption, nowIso(),
     cols.attach_kind, cols.attach_name, cols.attach_mime,
-    cols.attach_size, cols.attach_key, cols.attach_base64,
+    cols.attach_size, cols.attach_duration_ms ?? null,
+    cols.attach_key, cols.attach_base64,
     cols.contact_name, cols.contact_phone);
   await addUsage(env, room, { messages: 1 });
   await touchPresence(env, room, actor);
@@ -1704,6 +1773,7 @@ export async function voiceRoomChatAttachDownload(request, env,
   await assertNotRoomBanned(env, actor);
   const row = await first(env,
     `SELECT attach_kind, attach_name, attach_mime, attach_size,
+       attach_duration_ms,
        attach_key, attach_base64, contact_name, contact_phone
      FROM voice_room_messages
      WHERE id = ? AND room_id = ? AND deleted_at IS NULL
@@ -1713,7 +1783,7 @@ export async function voiceRoomChatAttachDownload(request, env,
     throw new ApiError(404, "attachment_not_found",
       "This file was not found.");
   }
-  return attachmentDownload(env, row);
+  return attachmentDownload(env, row, request);
 }
 
 /** Play one room-chat audio attachment in place (2026-12-22
@@ -1723,6 +1793,7 @@ export async function voiceRoomChatAudio(request, env, messageId) {
   await assertNotRoomBanned(env, actor);
   const row = await first(env,
     `SELECT attach_kind, attach_name, attach_mime, attach_size,
+       attach_duration_ms,
        attach_key, attach_base64, contact_name, contact_phone
      FROM voice_room_messages
      WHERE id = ? AND room_id = ? AND deleted_at IS NULL
@@ -1737,10 +1808,10 @@ export async function voiceRoomChatAudio(request, env, messageId) {
     throw new ApiError(404, "voice_not_found",
       "This audio was not found.");
   }
-  return new Response(bytes, { headers: {
+  return byteRangeResponse(request, bytes, {
     "content-type": row.attach_mime || "audio/mpeg",
     "cache-control": "private, max-age=86400",
-  } });
+  });
 }
 
 /** Delete my own room message (admins use the admin endpoint). */
@@ -1922,6 +1993,16 @@ async function requireOwnSfuSession(env, actor, body) {
       + "آواز کا رابطہ پرانا ہو گیا ہے۔ دوبارہ جوڑیں۔");
   }
   return { sessionId, presence };
+}
+
+/** Shared SDP validation for guest sessions (livestudio.js). */
+export function cleanRtcSdp(body, expectedType) {
+  return cleanSdp(body, expectedType);
+}
+
+/** Shared provider-track shape for guest sessions. */
+export function rtcProviderTracksOut(data) {
+  return providerTracksOut(data);
 }
 
 function providerTracksOut(data) {

@@ -1,4 +1,7 @@
-// User auth: register -> email code -> waiting for approval -> approved.
+// User auth: register -> email code -> waiting for approval ->
+// approved. With the Manual account approval feature control Off,
+// the Gmail-verified account is approved immediately instead;
+// accounts already waiting stay waiting (no bulk approval).
 // Also login, forgot/reset password, /api/me (waiting-state poll) and visits.
 import {
   ApiError, ok, readBody, normalizeEmail, isValidEmail, normalizeWhatsapp, correctWhatsapp,
@@ -11,6 +14,7 @@ import {
   deleteSession, deleteUserSessions, rateLimit, logSecurityEvent,
   userSearchFields, refreshSearchText, getJsonSetting, getSetting, getBoolSetting,
   ensureUsersGenderColumn, normalizeGender, ADMIN_USER_ID,
+  manualAccountApprovalOn,
 } from "./db.js";
 // Brevo mail is ONLY for verification codes and password-reset codes
 // (plus the admin test email). No email is sent to the owner for new
@@ -341,38 +345,75 @@ export async function verify(request, env, ctx) {
     throw new ApiError(403, "blocked", "This account is blocked. یہ اکاؤنٹ بلاک ہے۔", { status: "blocked" });
   }
   if (user.email_verified_at && user.status !== "unverified") {
+    // Already verified: the status stands exactly as it is.
+    // In particular an account already waiting stays waiting
+    // even when Manual account approval was later turned Off;
+    // turning it Off never bulk-approves the waiting list.
     return ok({ user: publicUser(user), status: user.status,
+      manualAccountApproval: await manualAccountApprovalOn(env),
       message: "Your email is already verified. "
         + "آپ کے ای میل کی تصدیق پہلے سے ہو چکی ہے۔" });
   }
   await verifyCode(env, "email_verifications", user, pick(body, "code"));
   const now = nowIso();
+  const manual = await manualAccountApprovalOn(env);
+  // Only a newly Gmail-verified (unverified) account moves:
+  // waiting while Manual account approval is On, approved at
+  // once while it is Off. An account already waiting or
+  // approved keeps that status, so re-verifying can neither
+  // demote an approved member nor sneak a waiting account
+  // past the waiting list. Blocked accounts never reach here
+  // (403 above), and registration's duplicate email/WhatsApp
+  // and device checks already ran before the code was issued:
+  // auto-approval bypasses none of them, and it touches no
+  // profile, community or Gmail-change request.
+  const nextStatus = user.status === "unverified"
+    ? (manual ? "waiting" : "approved")
+    : user.status;
   await run(env,
-    "UPDATE users SET status = 'waiting', email_verified_at = ?, updated_at = ? WHERE id = ?",
-    now, now, user.id);
+    `UPDATE users SET status = ?, email_verified_at = ?,
+       approved_at = CASE WHEN ? = 'approved'
+         THEN COALESCE(approved_at, ?) ELSE approved_at END,
+       updated_at = ? WHERE id = ?`,
+    nextStatus, now, nextStatus, now, now, user.id);
   const fresh = await getUserById(env, user.id);
   await run(env, "UPDATE users SET search_text = ? WHERE id = ?",
     buildSearchText(userSearchFields(fresh)), user.id);
+  if (nextStatus === "approved" && user.status === "unverified") {
+    await logSecurityEvent(env, "user_auto_approved",
+      `${fresh.email} approved automatically after Gmail `
+        + "verification (manual account approval off)",
+      clientIp(request), user.id).catch(() => {});
+  }
   // No owner notification email here (owner declined it, 2026-12-17):
   // new waiting users are seen in BCW Admin, not by Brevo mail.
-  // Push alert to admins who can approve (no-op until FCM is set up).
-  try {
-    const push = await import("./push.js");
-    await push.schedulePush(ctx, push.notifyAdminApproval(env, {
-      permissionKey: "approveUsers",
-      title: "New member waiting for approval",
-      message: `${fresh.name} is waiting for approval.`,
-      target: "waiting-users",
-    }));
-  } catch { /* push must never break verification */ }
+  // Push alert only for a newly waiting account, and only to
+  // the Owner and admins holding the Approve users right
+  // (push.js routes by that right; no-op until FCM is set up).
+  // An auto-approved account sends no waiting alert to anyone.
+  if (nextStatus === "waiting" && user.status === "unverified") {
+    try {
+      const push = await import("./push.js");
+      await push.schedulePush(ctx, push.notifyAdminApproval(env, {
+        permissionKey: "approveUsers",
+        title: "New member waiting for approval",
+        message: `${fresh.name} is waiting for approval.`,
+        target: "waiting-users",
+      }));
+    } catch { /* push must never break verification */ }
+  }
   const sessionToken = token || (await createSession(env, user.id, "user", request));
   return ok({
     token: sessionToken,
     user: publicUser(fresh),
     status: fresh.status,
-    message: "Email verified. Your account is waiting for admin "
-      + "approval. ای میل کی تصدیق ہو گئی۔ اکاؤنٹ ایڈمن کی "
-      + "منظوری کا انتظار کر رہا ہے۔",
+    manualAccountApproval: manual,
+    message: fresh.status === "approved"
+      ? "Email verified. Your account is approved. "
+        + "ای میل کی تصدیق ہو گئی۔ آپ کا اکاؤنٹ منظور ہو گیا ہے۔"
+      : "Email verified. Your account is waiting for admin "
+        + "approval. ای میل کی تصدیق ہو گئی۔ اکاؤنٹ ایڈمن کی "
+        + "منظوری کا انتظار کر رہا ہے۔",
   });
 }
 

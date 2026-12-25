@@ -73,6 +73,9 @@ const now = new Date().toISOString();
 const later = new Date(Date.now() + 86400000).toISOString();
 const surveyRights = JSON.stringify({
   viewUsers: true, memberSurvey: true, manageAdmins: true,
+  // approveUsers so the waiting member is in this admin's
+  // survey (without it waiting accounts are hidden entirely).
+  approveUsers: true,
   // deliberately NOT viewPhone / viewEmail
 });
 const viewOnly = JSON.stringify({ viewUsers: true, manageAdmins: true });

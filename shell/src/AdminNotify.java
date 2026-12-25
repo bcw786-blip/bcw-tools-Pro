@@ -42,8 +42,13 @@ import org.json.JSONObject;
  * refuses to run - and only the app-open dashboard counts remain
  * as safety. Before push setup it is the fallback and runs as
  * before. Categories respect
- * the admin's rights: waiting users need viewUsers or approveUsers,
- * profile approvals need profileApprovals, WhatsApp/YouTube submissions
+ * the admin's rights: waiting users need the approveUsers
+ * Right (the Owner always has it) and Manual account
+ * approval On in Feature control; with approval Off new
+ * accounts are approved automatically, so there is no new
+ * waiting user to alert about, while accounts already
+ * waiting stay in the waiting list. Profile approvals need
+ * profileApprovals, WhatsApp/YouTube submissions
  * need communityModeration, chat needs chatReply or reportsModeration; the owner
  * has every right (ApiClient.can).
  */
@@ -196,8 +201,10 @@ public class AdminNotify extends JobService {
         // more before its cancellation lands.
         if (PushClient.isPushActive(ctx)) return;
         if (!ApiClient.isAdmin() || ApiClient.token(ctx).isEmpty()) return;
-        boolean wantWaiting = ApiClient.can(ctx, "viewUsers")
-            || ApiClient.can(ctx, "approveUsers");
+        // Waiting-user alerts: Owner / approveUsers only,
+        // and only while Manual account approval is On.
+        boolean wantWaiting = ApiClient.can(ctx, "approveUsers")
+            && FeatureStates.manualApprovalOn(ctx);
         boolean wantProfile = ApiClient.can(ctx, "profileApprovals");
         boolean wantCommunity = ApiClient.can(ctx, "communityModeration");
         boolean wantChat = ApiClient.can(ctx, "chatReply")

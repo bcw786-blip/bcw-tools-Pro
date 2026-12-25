@@ -1,17 +1,28 @@
-// Personal 1-to-1 messages (owner order 2026-12-24).
+// Personal 1-to-1 messages (owner orders 2026-12-24/25).
 //
-// Friend request is MANDATORY: only accepted friends can message
-// each other. Two separate feature controls (owner order
-// 2026-12-24 night): "friend-requests" (friend requests, My
-// friends, search, block/settings) is ON for ordinary members
-// from the start, so people can make friends now;
-// "personal-messages" (the 1-to-1 chats themselves) starts
-// Off/Coming soon for ordinary members, open for Owner/Admin-
-// tagged members and owner-made Testers (For-testers toggle).
-// BOTH sides must have the relevant feature access, so a tester
-// can never message (or friend-request) an ordinary member into
-// a Coming soon screen. Accepted friends get no Message button
-// and no chat access until Personal messages is On for them.
+// Ordinary member-to-member: friend request is MANDATORY and
+// "personal-messages" starts Off/Coming soon for ordinary
+// members (open for Owner/Admin-tagged members and owner-made
+// Testers), BOTH sides needing access, so a tester can never
+// message an ordinary member into a Coming soon screen.
+// "friend-requests" is ON for ordinary members so people can
+// make friends now, but Find a member is its own control
+// ("personal-find-member", default Off): ordinary members
+// friend-request only from an online member's profile until
+// the Owner turns Find a member On. The Owner always keeps
+// Find a member (complete approved list + search, paged).
+//
+// Owner exception (2026-12-25): the Personal section shows to
+// everyone. Every approved member may TEXT the Owner
+// personally by default, and the Owner may message any
+// approved member with no friend request and no Personal
+// messages On needed. Voice notes TO the Owner and files TO
+// the Owner are separate controls ("personal-voice-owner" /
+// "personal-attach-owner", both default Off, enforced
+// literally: state On or the Owner himself sending; Admin
+// team/testers do not pass by themselves). The Owner's own
+// text/voice/Attach sending stays available. This exception
+// is the linked Owner account only, never the Admin team.
 //
 // Privacy: email/WhatsApp are never in any response here; member
 // search is by name only. A member may refuse friend requests
@@ -34,19 +45,25 @@ import {
 import {
   all, first, run, rateLimit, logSecurityEvent, getUserById,
   assertFeatureOn, featureAllowedForUser, adminTaggedRole,
-  getFeatureStates,
+  getFeatureStates, ownerUserId, featureStateOnly,
 } from "./db.js";
+import {
+  requirePermission, alertOwnerOfAdminAction,
+} from "./admin.js";
 import { requireApprovedUser } from "./auth.js";
-import { presenceOut, ensurePresenceColumns } from "./presence.js";
+import { presenceOut, ensurePresenceColumns, isOnline } from "./presence.js";
 import {
   notifyPersonalMessage, notifyDeletedPersonal, notifyFriendEvent,
-  notifyMessageReport, schedulePush,
+  notifyMessageReport, notifyDeletedAllPersonal, schedulePush,
 } from "./push.js";
 import {
   assertAttachmentsAllowed, assertAttachSize,
   assertAndCountAttachDaily, validateAttachment, cleanContact,
   storeAttachment, attachmentDownload, attachmentOut,
+  attachDurationFromRequest, ensureAttachColumns,
   attachmentSummary, deleteAttachmentObject, ATTACH_FEATURE_KEYS,
+  bulkStorageConfigured, storeTextArchive, readTextArchive,
+  deleteObjectKeys,
 } from "./attachments.js";
 import {
   cleanBody, cleanVoice, readVoiceUpload, storeVoiceAudio,
@@ -56,6 +73,15 @@ import {
 
 export const PERSONAL_FEATURE = "personal-messages";
 export const FRIEND_FEATURE = "friend-requests";
+export const FIND_MEMBER_FEATURE = "personal-find-member";
+export const VOICE_OWNER_FEATURE = "personal-voice-owner";
+export const ATTACH_OWNER_FEATURE = "personal-attach-owner";
+// Bodies longer than this archive to bulk object storage
+// when it is bound (the row keeps a short preview); shorter
+// bodies stay in the database, where one row is cheaper than
+// an object fetch. Captions/text are capped at 1000 chars.
+export const BODY_ARCHIVE_MIN_CHARS = 200;
+const BODY_PREVIEW_CHARS = 120;
 const PAGE = 50;
 const UNAVAILABLE = "This member is not receiving personal "
   + "messages from you. یہ ممبر آپ سے ذاتی پیغامات وصول نہیں "
@@ -94,11 +120,18 @@ export async function ensurePersonalTables(env) {
     attach_kind TEXT NOT NULL DEFAULT '',
     attach_name TEXT NOT NULL DEFAULT '',
     attach_mime TEXT NOT NULL DEFAULT '',
-    attach_size INTEGER, attach_key TEXT, attach_base64 TEXT,
+    attach_size INTEGER, attach_duration_ms INTEGER,
+    attach_key TEXT, attach_base64 TEXT,
     contact_name TEXT NOT NULL DEFAULT '',
     contact_phone TEXT NOT NULL DEFAULT '')`);
   await run(env, `CREATE INDEX IF NOT EXISTS idx_personal_pair_seq
     ON personal_messages (pair_low, pair_high, seq)`);
+  // Conversation names survive Owner clear-all (empty inbox
+  // stays, messages go) and an opened-but-empty chat.
+  await run(env, `CREATE TABLE IF NOT EXISTS personal_conversations (
+    pair_low TEXT NOT NULL, pair_high TEXT NOT NULL,
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    PRIMARY KEY (pair_low, pair_high))`);
   await run(env, `CREATE TABLE IF NOT EXISTS personal_hides (
     user_id TEXT NOT NULL, message_id TEXT NOT NULL,
     PRIMARY KEY (user_id, message_id))`);
@@ -108,7 +141,47 @@ export async function ensurePersonalTables(env) {
     hidden INTEGER NOT NULL DEFAULT 0,
     muted INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (user_id, other_id))`);
+  // Body archive columns (additive): body_key/body_bytes for
+  // a body stored in bulk object storage, body_preview the
+  // short database copy for inbox labels and quick search.
+  await ensureAttachColumns(env, "personal_messages");
+  const msgCols = await all(env,
+    "PRAGMA table_info(personal_messages)");
+  for (const [name, def] of Object.entries({
+    body_key: "TEXT",
+    body_bytes: "INTEGER",
+    body_preview: "TEXT NOT NULL DEFAULT ''",
+  })) {
+    if (msgCols.length && !msgCols.some((c) => c.name === name)) {
+      try {
+        await run(env,
+          `ALTER TABLE personal_messages ADD COLUMN ${name} ${def}`);
+      } catch (err) {
+        if (!/duplicate column/i.test(String(err?.message || err))) {
+          throw err;
+        }
+      }
+    }
+  }
+  // Backfill conversation names for chats that already exist
+  // (once per isolate; INSERT OR IGNORE keeps it cheap).
+  await run(env, `INSERT OR IGNORE INTO personal_conversations
+      (pair_low, pair_high, created_at, updated_at)
+    SELECT pair_low, pair_high, MIN(created_at), MAX(created_at)
+      FROM personal_messages GROUP BY pair_low, pair_high`);
   tablesReady = true;
+}
+
+async function touchConversation(env, a, b) {
+  const [low, high] = pair(a, b);
+  const now = nowIso();
+  await run(env,
+    `INSERT INTO personal_conversations
+       (pair_low, pair_high, created_at, updated_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(pair_low, pair_high) DO UPDATE SET
+       updated_at = excluded.updated_at`,
+    low, high, now, now);
 }
 
 function pair(a, b) {
@@ -133,19 +206,44 @@ async function blockState(env, a, b) {
   };
 }
 
-/** Relationship of me -> other, for profile buttons and lists. */
-export async function relationshipFor(env, meId, otherId) {
+/** Is this pair the Owner exception (one side is the linked
+ *  Owner account, the other is a different approved member)? */
+export function isOwnerPair(meId, otherId, ownerId) {
+  return Boolean(ownerId)
+    && String(meId) !== String(otherId)
+    && (String(meId) === String(ownerId)
+      || String(otherId) === String(ownerId));
+}
+
+/** Relationship of me -> other, for profile buttons and lists.
+ *  opts.ownerId / opts.states let list callers fetch once. */
+export async function relationshipFor(env, meId, otherId, opts = {}) {
   await ensurePersonalTables(env);
-  if (String(meId) === String(otherId)) return { state: "self" };
+  const ownerId = opts.ownerId !== undefined
+    ? opts.ownerId : await ownerUserId(env);
+  const meIsOwner = Boolean(ownerId)
+    && String(meId) === String(ownerId);
+  const otherIsOwner = Boolean(ownerId)
+    && String(otherId) === String(ownerId);
+  if (String(meId) === String(otherId)) {
+    return { state: "self", isOwner: meIsOwner,
+      otherIsOwner, ownerPair: false, canMessage: false,
+      canVoice: false, canAttach: false };
+  }
   const [row, blocks, meAllowed, otherAllowed,
-    friendMeAllowed, friendOtherAllowed] = await Promise.all([
-    friendRow(env, meId, otherId),
-    blockState(env, meId, otherId),
-    featureAllowedForUser(env, PERSONAL_FEATURE, meId),
-    featureAllowedForUser(env, PERSONAL_FEATURE, otherId),
-    featureAllowedForUser(env, FRIEND_FEATURE, meId),
-    featureAllowedForUser(env, FRIEND_FEATURE, otherId),
-  ]);
+    friendMeAllowed, friendOtherAllowed,
+    findState, voiceOwnerState, attachOwnerState] =
+    await Promise.all([
+      friendRow(env, meId, otherId),
+      blockState(env, meId, otherId),
+      featureAllowedForUser(env, PERSONAL_FEATURE, meId),
+      featureAllowedForUser(env, PERSONAL_FEATURE, otherId),
+      featureAllowedForUser(env, FRIEND_FEATURE, meId),
+      featureAllowedForUser(env, FRIEND_FEATURE, otherId),
+      featureStateOnly(env, FIND_MEMBER_FEATURE),
+      featureStateOnly(env, VOICE_OWNER_FEATURE),
+      featureStateOnly(env, ATTACH_OWNER_FEATURE),
+    ]);
   let state = "none";
   if (blocks.blockedByMe) state = "blocked_by_me";
   else if (blocks.blockedMe) state = "unavailable";
@@ -153,27 +251,54 @@ export async function relationshipFor(env, meId, otherId) {
   else if (row?.status === "pending") {
     state = row.requester_id === meId ? "sent" : "received";
   }
+  const ownerPair = isOwnerPair(meId, otherId, ownerId);
+  const blocked = blocks.blockedByMe || blocks.blockedMe;
+  const friendChat = state === "friends" && meAllowed && otherAllowed;
+  // Text: friend chat, or the Owner exception (open to every
+  // approved member by default). A block still stops both.
+  const canMessage = !blocked && (friendChat || ownerPair);
   return {
     state,
+    isOwner: meIsOwner,
+    otherIsOwner,
+    ownerPair,
     // featureAllowed* keeps its old meaning: Personal messages.
     featureAllowedMe: meAllowed,
     featureAllowedOther: otherAllowed,
     friendFeatureAllowedMe: friendMeAllowed,
     friendFeatureAllowedOther: friendOtherAllowed,
-    canMessage: state === "friends" && meAllowed && otherAllowed,
+    findMemberAllowed: meIsOwner || findState === "on",
+    canMessage,
+    // Voice/Attach buttons: Owner sending always; a member to
+    // the Owner only when that separate control is On; friend
+    // chat keeps its own voice/file controls (checked again
+    // on send, this is the button hint).
+    canVoice: canMessage && (meIsOwner
+      || (ownerPair && voiceOwnerState === "on")
+      || (!ownerPair && friendChat)),
+    canAttach: canMessage && (meIsOwner
+      || (ownerPair && attachOwnerState === "on")
+      || (!ownerPair && friendChat)),
+    voiceToOwnerAllowed: voiceOwnerState === "on",
+    attachToOwnerAllowed: attachOwnerState === "on",
   };
 }
 
-async function requirePersonal(request, env) {
+async function approvedPersonalUser(request, env) {
   const { user } = await requireApprovedUser(request, env);
   await ensurePersonalTables(env);
-  await assertFeatureOn(env, PERSONAL_FEATURE,
-    "Personal messages", user.id);
   return user;
 }
-/** Friend-request side only: requests, My friends, search,
- *  block/unblock and friend settings. Separate control, On
- *  for ordinary members while Personal messages is Off. */
+/** Personal section access: every approved member (the Owner
+ *  text exception means the section/inbox is for everyone);
+ *  ordinary-to-ordinary chats are still gated per pair. */
+async function requirePersonal(request, env) {
+  return approvedPersonalUser(request, env);
+}
+/** Friend-request side only: requests, My friends, block/
+ *  unblock and friend settings. Separate control, On for
+ *  ordinary members while Personal messages is Off. Find a
+ *  member search is NOT part of this any more (own control). */
 async function requireFriends(request, env) {
   const { user } = await requireApprovedUser(request, env);
   await ensurePersonalTables(env);
@@ -207,6 +332,16 @@ async function requireOtherFriendAccess(env, otherId) {
   }
 }
 
+/** May I open/read this conversation? Owner pair always;
+ *  otherwise Personal messages must be allowed for me (the
+ *  settled rule: my access decides my reading; sending also
+ *  needs the other side, see requireCanSend). */
+async function assertCanOpenConversation(env, user, target, ownerId) {
+  if (isOwnerPair(user.id, target.id, ownerId)) return;
+  await assertFeatureOn(env, PERSONAL_FEATURE,
+    "Personal messages", user.id);
+}
+
 const MEMBER_SELECT = `u.id AS user_id, u.name AS name,
   u.last_seen_at AS last_seen_at,
   u.presence_visibility AS presence_visibility,
@@ -216,9 +351,11 @@ const MEMBER_JOIN = `LEFT JOIN admins a ON a.linked_user_id = u.id
   AND a.status = 'active' AND a.show_admin_tag = 1
   AND a.identity_confirmed_at IS NOT NULL
   AND u.email_verified_at IS NOT NULL`;
-function memberOut(r) {
+function memberOut(r, ownerId = null) {
   return {
     userId: r.user_id, name: r.name,
+    isOwner: Boolean(ownerId)
+      && String(r.user_id) === String(ownerId),
     adminTag: Boolean(r.admin_tag),
     adminTagLabel: r.admin_tag
       ? (r.admin_role === "owner" ? "Owner" : "Admin") : "",
@@ -243,6 +380,48 @@ export async function personalSendRequest(request, env, otherId, ctx) {
       "You cannot send a friend request to yourself.");
   }
   await requireOtherFriendAccess(env, target.id);
+  // Route restriction (owner order 2026-12-25): while Find a
+  // member is Off, an ordinary member may friend-request only
+  // from an online member's profile. The client sends
+  // source:"online" | "find-member"; the server cannot see
+  // which screen was used, so it enforces what it can prove:
+  // a find-member request is refused while the control is
+  // Off, and an online-route request (including an older app
+  // that sends no source) needs the member online and visible
+  // right now. The Owner is never restricted.
+  const reqBody = await readBody(request, 4096).catch(() => ({}));
+  const source = cleanString(pick(reqBody, "source"), 30)
+    .toLowerCase();
+  if (source && !["online", "find-member"].includes(source)) {
+    throw new ApiError(400, "friend_request_source_invalid",
+      "Friend request source must be online or find-member.");
+  }
+  const ownerId = await ownerUserId(env);
+  const meIsOwner = Boolean(ownerId)
+    && String(user.id) === String(ownerId);
+  if (!meIsOwner
+      && (await featureStateOnly(env, FIND_MEMBER_FEATURE)) !== "on") {
+    if (source === "find-member") {
+      throw new ApiError(403, "find_member_coming_soon",
+        "Find a member is coming soon. You can send a friend "
+        + "request from the profile of a member who is online. "
+        + "ممبران تلاش کرنا جلد آ رہا ہے۔ آن لائن ممبر کی "
+        + "پروفائل سے دوست درخواست بھیج سکتے ہیں۔");
+    }
+    await ensurePresenceColumns(env);
+    const fresh = await getUserById(env, target.id);
+    const visibleOnline = fresh
+      && (fresh.presence_visibility || "everyone") === "everyone"
+      && isOnline(fresh.last_seen_at, Date.now(),
+        fresh.presence_state);
+    if (!visibleOnline) {
+      throw new ApiError(403, "friend_request_online_only",
+        "You can send a friend request only from the profile "
+        + "of a member who is online right now. "
+        + "دوست درخواست صرف اس ممبر کی پروفائل سے بھیج سکتے "
+        + "ہیں جو اس وقت آن لائن ہو۔");
+    }
+  }
   await rateLimit(env, `personal-friend-req:${user.id}`, 20, 86400);
   const blocks = await blockState(env, user.id, target.id);
   if (blocks.blockedByMe) {
@@ -384,17 +563,22 @@ export async function personalFriends(request, env) {
   // Message access per friend: Personal messages must be
   // allowed for BOTH sides, so an accepted friend gets no
   // Message button while it is still Coming soon for either.
+  const ownerId = await ownerUserId(env);
   const states = await getFeatureStates(env);
   const personalOnForAll = states[PERSONAL_FEATURE] === "on";
   const meCanMessage = personalOnForAll
     || await featureAllowedForUser(env, PERSONAL_FEATURE, user.id);
   const friends = [], sent = [], received = [];
   for (const r of rows) {
-    const item = { ...memberOut(r), since: r.updated_at,
+    const item = { ...memberOut(r, ownerId), since: r.updated_at,
       requestedAt: r.created_at,
-      canMessage: r.status === "accepted" && meCanMessage
-        && (personalOnForAll || await featureAllowedForUser(
-          env, PERSONAL_FEATURE, r.user_id)) };
+      // Accepted friend + Personal messages both sides, or
+      // the Owner pair (text always open).
+      canMessage: r.status === "accepted"
+        && (isOwnerPair(user.id, r.user_id, ownerId)
+          || (meCanMessage && (personalOnForAll
+            || await featureAllowedForUser(
+              env, PERSONAL_FEATURE, r.user_id)))) };
     if (r.status === "accepted") friends.push(item);
     else if (r.requester_id === user.id) sent.push(item);
     else received.push(item);
@@ -405,9 +589,74 @@ export async function personalFriends(request, env) {
       received: received.length } });
 }
 
-/** Search members by name only (never email/WhatsApp). */
+/** Find a member gate: the Owner always; anyone else only
+ *  while the Find a member control is On (Admin team and
+ *  testers do not pass by themselves). */
+async function requireFindMember(request, env) {
+  const { user } = await requireApprovedUser(request, env);
+  await ensurePersonalTables(env);
+  const ownerId = await ownerUserId(env);
+  const meIsOwner = Boolean(ownerId)
+    && String(user.id) === String(ownerId);
+  if (!meIsOwner
+      && (await featureStateOnly(env, FIND_MEMBER_FEATURE)) !== "on") {
+    throw new ApiError(403, "find_member_coming_soon",
+      "Find a member is coming soon. It is not open yet. "
+      + "ممبران تلاش کرنا جلد آ رہا ہے، ابھی کھلا نہیں ہے۔");
+  }
+  return { user, ownerId, meIsOwner };
+}
+
+function pageParams(url, defLimit = 50, maxLimit = 100) {
+  const rawLimit = Number(url?.searchParams?.get("limit") || 0);
+  const limit = Number.isFinite(rawLimit) && rawLimit > 0
+    ? Math.min(maxLimit, Math.floor(rawLimit)) : defLimit;
+  const rawOffset = Number(url?.searchParams?.get("offset") || 0);
+  const offset = Number.isFinite(rawOffset) && rawOffset > 0
+    ? Math.floor(rawOffset) : 0;
+  return { limit, offset };
+}
+
+/** Find a member: complete approved-member list in name
+ *  order, paged, with optional name search (never Gmail/
+ *  WhatsApp). Empty q = the whole list page by page, so the
+ *  Owner can browse everyone, not only search a blank box. */
+export async function personalMembers(request, env, url) {
+  const { user, ownerId } = await requireFindMember(request, env);
+  await ensurePresenceColumns(env);
+  const q = cleanString(url?.searchParams?.get("q") || "", 60);
+  const { limit, offset } = pageParams(url);
+  await rateLimit(env, `personal-members:${user.id}`, 60, 60);
+  const like = q
+    ? `%${q.replace(/[%_\\]/g, "\\$&")}%` : null;
+  const where = `u.status = 'approved' AND u.id != ?
+    ${like ? "AND u.name LIKE ? ESCAPE '\\'" : ""}`;
+  const params = like ? [user.id, like] : [user.id];
+  const totalRow = await first(env,
+    `SELECT COUNT(*) AS n FROM users u WHERE ${where}`, ...params);
+  const total = Number(totalRow?.n || 0);
+  const rows = await all(env,
+    `SELECT ${MEMBER_SELECT} FROM users u ${MEMBER_JOIN}
+      WHERE ${where}
+      ORDER BY u.name COLLATE NOCASE ASC, u.id ASC
+      LIMIT ? OFFSET ?`,
+    ...params, limit, offset);
+  const members = [];
+  for (const r of rows) {
+    members.push({ ...memberOut(r, ownerId),
+      relationship: await relationshipFor(
+        env, user.id, r.user_id, { ownerId }) });
+  }
+  return ok({ members, total, limit, offset,
+    hasMore: offset + rows.length < total,
+    nextOffset: offset + rows.length < total
+      ? offset + rows.length : null });
+}
+
+/** Search members by name only (never email/WhatsApp).
+ *  Kept for older clients; same Find a member gate. */
 export async function personalSearch(request, env, url) {
-  const user = await requireFriends(request, env);
+  const { user, ownerId } = await requireFindMember(request, env);
   await ensurePresenceColumns(env);
   const q = cleanString(url?.searchParams?.get("q") || "", 60);
   if (q.length < 2) {
@@ -423,8 +672,9 @@ export async function personalSearch(request, env, url) {
     user.id, `%${q.replace(/[%_\\]/g, "\\$&")}%`);
   const members = [];
   for (const r of rows) {
-    members.push({ ...memberOut(r),
-      relationship: await relationshipFor(env, user.id, r.user_id) });
+    members.push({ ...memberOut(r, ownerId),
+      relationship: await relationshipFor(
+        env, user.id, r.user_id, { ownerId }) });
   }
   return ok({ members });
 }
@@ -496,24 +746,64 @@ export async function personalSettings(request, env) {
 
 // ---------- Conversations ----------
 
+/** Body text available without an object fetch (full body
+ *  when it lives in the database, else the stored preview). */
+function bodyText(r) {
+  return r.body || r.body_preview || "";
+}
+
+/** Fill full bodies for a page of rows: fetch archived bodies
+ *  from bulk storage in parallel, and opportunistically
+ *  archive older long database bodies now that bulk storage
+ *  is bound (gradual migration, no big job, never blocks or
+ *  fails the read: on any failure the database copy stays). */
+async function hydrateBodies(env, rows) {
+  await Promise.all((rows || []).map(async (r) => {
+    if (r.body_key && !r.body) {
+      const text = await readTextArchive(env, r.body_key);
+      if (text !== null) r.body = text;
+      else r.bodyUnavailable = true;
+    } else if (!r.body_key && r.body
+        && r.body.length > BODY_ARCHIVE_MIN_CHARS
+        && bulkStorageConfigured(env)) {
+      const archived = await storeTextArchive(
+        env, `personal-text/${r.id}.txt`, r.body);
+      if (archived) {
+        try {
+          await run(env,
+            `UPDATE personal_messages
+               SET body = '', body_key = ?, body_bytes = ?,
+                   body_preview = ?
+             WHERE id = ? AND COALESCE(body_key, '') = ''`,
+            archived.key, archived.bytes,
+            r.body.slice(0, BODY_PREVIEW_CHARS), r.id);
+          r.body_key = archived.key;
+          r.body_preview = r.body.slice(0, BODY_PREVIEW_CHARS);
+        } catch { /* database copy remains the truth */ }
+      }
+    }
+  }));
+  return rows;
+}
+
 function messageSummary(r) {
+  const text = bodyText(r);
   if (r.attach_kind) {
-    return attachmentSummary(r)
-      + (r.body ? `, ${r.body}` : "");
+    return attachmentSummary(r) + (text ? `, ${text}` : "");
   }
   if (r.audio_duration_ms) {
     const secs = Math.round(r.audio_duration_ms / 1000);
     return `Voice note, ${secs} seconds`
-      + (r.body ? `, ${r.body}` : "");
+      + (text ? `, ${text}` : "");
   }
-  return r.body || "";
+  return text;
 }
 function messageOut(r, meId, otherName) {
   const mine = r.sender_id === meId;
   return {
     id: r.id, seq: r.seq, senderId: r.sender_id, mine,
     name: mine ? "You" : otherName,
-    body: r.body || "", createdAt: r.created_at,
+    body: bodyText(r), createdAt: r.created_at,
     readAt: r.read_at || "",
     replyToId: r.reply_to_id || "",
     replySnapshot: r.reply_snapshot || "",
@@ -527,11 +817,13 @@ function messageOut(r, meId, otherName) {
     attachment: attachmentOut(r),
   };
 }
-const MSG_COLS = `seq, id, sender_id, body, created_at, read_at,
+const MSG_COLS = `seq, id, sender_id, body, body_key, body_preview,
+  created_at, read_at,
   reply_to_id, reply_snapshot, audio_key, audio_mime,
   audio_duration_ms, audio_size_bytes,
   (audio_base64 IS NOT NULL AND audio_base64 != '') AS audio_has_bytes,
-  attach_kind, attach_name, attach_mime, attach_size, attach_key,
+  attach_kind, attach_name, attach_mime, attach_size,
+  attach_duration_ms, attach_key,
   (attach_base64 IS NOT NULL AND attach_base64 != '') AS attach_has_bytes,
   contact_name, contact_phone`;
 
@@ -542,49 +834,91 @@ async function chatState(env, meId, otherId) {
     || { cleared_before_seq: 0, hidden: 0, muted: 0 };
 }
 
-/** Inbox: newest conversation first, unread counted per chat. */
+/** One inbox row -> conversation shape (shared by inbox and
+ *  inbox search). r carries member columns + latest message
+ *  columns (seq may be null for an empty conversation). */
+async function conversationOut(env, user, r, ownerId, extra = {}) {
+  const [low, high] = pair(user.id, r.user_id);
+  const unreadRow = await first(env,
+    `SELECT COUNT(*) AS n FROM personal_messages
+      WHERE pair_low = ? AND pair_high = ?
+        AND sender_id = ? AND read_at IS NULL AND seq > ?
+        AND id NOT IN (SELECT message_id FROM personal_hides
+          WHERE user_id = ?)`,
+    low, high, r.user_id, r.cleared_seq || 0, user.id);
+  const hasMessage = r.seq !== null && r.seq !== undefined;
+  return {
+    ...memberOut(r, ownerId),
+    lastMessage: hasMessage
+      ? (r.sender_id === user.id ? "You: " : "")
+        + messageSummary(r)
+      : "",
+    lastMessageAt: hasMessage ? r.created_at
+      : (r.conversation_updated_at || ""),
+    unread: Number(unreadRow?.n || 0),
+    muted: Boolean(r.muted),
+    relationship: await relationshipFor(
+      env, user.id, r.user_id, { ownerId }),
+    ...extra,
+  };
+}
+
+const INBOX_SELECT = `
+  SELECT c.pair_low, c.pair_high,
+    c.updated_at AS conversation_updated_at,
+    m.seq, m.id, m.sender_id, m.body, m.body_preview,
+    m.created_at, m.audio_duration_ms, m.attach_kind,
+    m.attach_name, m.attach_mime, m.attach_size,
+    m.attach_duration_ms, m.attach_key,
+    m.contact_name, m.contact_phone,
+    (m.attach_base64 IS NOT NULL AND m.attach_base64 != '')
+      AS attach_has_bytes,
+    ${MEMBER_SELECT},
+    COALESCE(s.cleared_before_seq, 0) AS cleared_seq,
+    COALESCE(s.hidden, 0) AS hidden,
+    COALESCE(s.muted, 0) AS muted
+  FROM personal_conversations c
+  JOIN users u ON u.id = CASE WHEN c.pair_low = ?
+    THEN c.pair_high ELSE c.pair_low END
+  ${MEMBER_JOIN}
+  LEFT JOIN personal_messages m
+    ON m.pair_low = c.pair_low AND m.pair_high = c.pair_high
+   AND m.seq = (SELECT MAX(m2.seq) FROM personal_messages m2
+     WHERE m2.pair_low = c.pair_low
+       AND m2.pair_high = c.pair_high)
+  LEFT JOIN personal_chat_state s
+    ON s.user_id = ? AND s.other_id = u.id
+  WHERE (c.pair_low = ? OR c.pair_high = ?)
+    AND u.status = 'approved'`;
+// Bind INBOX_SELECT with [userId, userId, userId, userId].
+
+/** Inbox: newest conversation first, unread counted per
+ *  chat. Empty conversations stay listed (after Owner
+ *  clear-all the names remain). A member without Personal
+ *  messages access sees only the Owner conversation. */
 export async function personalInbox(request, env) {
   const user = await requirePersonal(request, env);
   await ensurePresenceColumns(env);
+  const ownerId = await ownerUserId(env);
+  const personalAllowed = await featureAllowedForUser(
+    env, PERSONAL_FEATURE, user.id);
   const rows = await all(env,
-    `SELECT m.*, ${MEMBER_SELECT},
-       COALESCE(s.cleared_before_seq, 0) AS cleared_seq,
-       COALESCE(s.muted, 0) AS muted
-     FROM personal_messages m
-     JOIN users u ON u.id = CASE WHEN m.pair_low = ?
-       THEN m.pair_high ELSE m.pair_low END
-     ${MEMBER_JOIN}
-     LEFT JOIN personal_chat_state s
-       ON s.user_id = ? AND s.other_id = u.id
-     WHERE (m.pair_low = ? OR m.pair_high = ?)
-       AND u.status = 'approved'
-       AND m.seq = (SELECT MAX(m2.seq) FROM personal_messages m2
-         WHERE m2.pair_low = m.pair_low
-           AND m2.pair_high = m.pair_high)
-     ORDER BY m.seq DESC LIMIT 200`,
+    `${INBOX_SELECT}
+     ORDER BY COALESCE(m.seq, 0) DESC,
+       c.updated_at DESC LIMIT 200`,
     user.id, user.id, user.id, user.id);
   const conversations = [];
   let unreadTotal = 0;
   for (const r of rows) {
-    if (r.seq <= (r.cleared_seq || 0)) continue;
-    const [low, high] = pair(user.id, r.user_id);
-    const unreadRow = await first(env,
-      `SELECT COUNT(*) AS n FROM personal_messages
-        WHERE pair_low = ? AND pair_high = ?
-          AND sender_id = ? AND read_at IS NULL AND seq > ?
-          AND id NOT IN (SELECT message_id FROM personal_hides
-            WHERE user_id = ?)`,
-      low, high, r.user_id, r.cleared_seq || 0, user.id);
-    const unread = Number(unreadRow?.n || 0);
-    unreadTotal += unread;
-    conversations.push({
-      ...memberOut(r),
-      lastMessage: (r.sender_id === user.id ? "You: " : "")
-        + messageSummary(r),
-      lastMessageAt: r.created_at,
-      unread, muted: Boolean(r.muted),
-      relationship: await relationshipFor(env, user.id, r.user_id),
-    });
+    if (!personalAllowed
+        && !isOwnerPair(user.id, r.user_id, ownerId)) continue;
+    const hasMessage = r.seq !== null && r.seq !== undefined;
+    if (r.hidden && !hasMessage) continue;
+    if (hasMessage && r.seq <= (r.cleared_seq || 0)) continue;
+    if (!hasMessage && (r.cleared_seq || 0) > 0) continue;
+    const conv = await conversationOut(env, user, r, ownerId);
+    unreadTotal += conv.unread;
+    conversations.push(conv);
   }
   const pending = await first(env,
     `SELECT COUNT(*) AS n FROM personal_friends
@@ -592,13 +926,104 @@ export async function personalInbox(request, env) {
         AND (pair_low = ? OR pair_high = ?)`,
     user.id, user.id, user.id);
   return ok({ conversations, unreadTotal,
-    pendingReceived: Number(pending?.n || 0) });
+    pendingReceived: Number(pending?.n || 0),
+    ownerUserId: ownerId || "",
+    personalMessagesAllowed: personalAllowed,
+    findMemberAllowed: Boolean(ownerId)
+      && String(user.id) === String(ownerId)
+      || (await featureStateOnly(env, FIND_MEMBER_FEATURE)) === "on" });
+}
+
+/** Search chats: only my existing personal conversations,
+ *  by member name, message text (including archived bodies,
+ *  fetched for my conversations only, bounded) or file/
+ *  contact name. Latest matching message is the context. */
+export async function personalInboxSearch(request, env, url) {
+  const user = await requirePersonal(request, env);
+  await ensurePresenceColumns(env);
+  const q = cleanString(url?.searchParams?.get("q") || "", 200)
+    .trim();
+  if (!q) {
+    throw new ApiError(400, "search_too_short",
+      "Write something to search your personal chats.");
+  }
+  await rateLimit(env, `personal-inbox-search:${user.id}`, 30, 60);
+  const ownerId = await ownerUserId(env);
+  const personalAllowed = await featureAllowedForUser(
+    env, PERSONAL_FEATURE, user.id);
+  const like = `%${q.replace(/[%_\\]/g, "\\$&")}%`;
+  const rows = await all(env,
+    `${INBOX_SELECT}
+     ORDER BY COALESCE(m.seq, 0) DESC,
+       c.updated_at DESC LIMIT 200`,
+    user.id, user.id, user.id, user.id);
+  const visible = rows.filter((r) =>
+    (personalAllowed || isOwnerPair(user.id, r.user_id, ownerId))
+    && !(r.seq !== null && r.seq !== undefined
+      && r.seq <= (r.cleared_seq || 0)));
+  const results = [];
+  const needle = q.toLowerCase();
+  for (const r of visible) {
+    if (results.length >= 50) break;
+    let matched = null;
+    if (String(r.name || "").toLowerCase().includes(needle)) {
+      matched = { byName: true };
+    } else {
+      const [low, high] = pair(user.id, r.user_id);
+      const hit = await first(env,
+        `SELECT ${MSG_COLS} FROM personal_messages
+          WHERE pair_low = ? AND pair_high = ? AND seq > ?
+            AND id NOT IN (SELECT message_id FROM personal_hides
+              WHERE user_id = ?)
+            AND (body LIKE ? ESCAPE '\\'
+              OR body_preview LIKE ? ESCAPE '\\'
+              OR attach_name LIKE ? ESCAPE '\\'
+              OR contact_name LIKE ? ESCAPE '\\')
+          ORDER BY seq DESC LIMIT 1`,
+        low, high, r.cleared_seq || 0, user.id,
+        like, like, like, like);
+      if (hit) {
+        await hydrateBodies(env, [hit]);
+        matched = { message: messageOut(hit, user.id, r.name) };
+      } else if (bulkStorageConfigured(env)) {
+        // Archived bodies are not in the database text: check
+        // this conversation's archived messages (bounded).
+        const archived = await all(env,
+          `SELECT ${MSG_COLS} FROM personal_messages
+            WHERE pair_low = ? AND pair_high = ? AND seq > ?
+              AND body_key IS NOT NULL AND body_key != ''
+              AND id NOT IN (SELECT message_id FROM personal_hides
+                WHERE user_id = ?)
+            ORDER BY seq DESC LIMIT 100`,
+          low, high, r.cleared_seq || 0, user.id);
+        await hydrateBodies(env, archived);
+        const found = archived.find((m) =>
+          String(m.body || "").toLowerCase().includes(needle));
+        if (found) {
+          matched = { message: messageOut(found, user.id, r.name) };
+        }
+      }
+    }
+    if (matched) {
+      results.push(await conversationOut(env, user, r, ownerId, {
+        matchedByName: Boolean(matched.byName),
+        matchedMessage: matched.message || null,
+      }));
+    }
+  }
+  return ok({ query: q, conversations: results });
 }
 
 export async function personalMessages(request, env, otherId, url) {
   const user = await requirePersonal(request, env);
   const target = await targetUser(env, otherId);
-  const rel = await relationshipFor(env, user.id, target.id);
+  const ownerId = await ownerUserId(env);
+  await assertCanOpenConversation(env, user, target, ownerId);
+  const rel = await relationshipFor(
+    env, user.id, target.id, { ownerId });
+  // Opening a chat I may message in keeps its name in the
+  // inbox even while it is still empty.
+  if (rel.canMessage) await touchConversation(env, user.id, target.id);
   const [low, high] = pair(user.id, target.id);
   const state = await chatState(env, user.id, target.id);
   const before = Number(url?.searchParams?.get("before") || 0);
@@ -617,6 +1042,7 @@ export async function personalMessages(request, env, otherId, url) {
   const hasMore = rows.length > PAGE;
   const page = after > 0 ? rows.slice(0, PAGE)
     : rows.slice(0, PAGE).reverse();
+  await hydrateBodies(env, page);
   const firstUnread = page.find(
     (r) => r.sender_id === target.id && !r.read_at);
   const unreadRow = await first(env,
@@ -635,7 +1061,7 @@ export async function personalMessages(request, env, otherId, url) {
     `SELECT ${MEMBER_SELECT} FROM users u ${MEMBER_JOIN}
       WHERE u.id = ?`, target.id);
   return ok({
-    member: memberOut(memberRow),
+    member: memberOut(memberRow, ownerId),
     relationship: rel,
     muted: Boolean(state.muted),
     messages: page.map((r) => messageOut(r, user.id, target.name)),
@@ -648,6 +1074,8 @@ export async function personalMessages(request, env, otherId, url) {
 export async function personalSeen(request, env, otherId) {
   const user = await requirePersonal(request, env);
   const target = await targetUser(env, otherId);
+  await assertCanOpenConversation(
+    env, user, target, await ownerUserId(env));
   const [low, high] = pair(user.id, target.id);
   await run(env,
     `UPDATE personal_messages SET read_at = ?
@@ -657,35 +1085,51 @@ export async function personalSeen(request, env, otherId) {
   return ok({ seen: true });
 }
 
+/** Sending gate. Returns the relationship (ownerPair etc).
+ *  Owner pair: no friend request, no Personal messages On
+ *  needed (text exception; voice/Attach to Owner have their
+ *  own controls, checked by those senders). Ordinary pair:
+ *  accepted friends + Personal messages allowed both sides.
+ *  A block stops every pair, Owner pair included. */
 async function requireCanSend(env, user, target) {
-  await requireOtherAccess(env, target.id);
-  const rel = await relationshipFor(env, user.id, target.id);
+  const ownerId = await ownerUserId(env);
+  const rel = await relationshipFor(
+    env, user.id, target.id, { ownerId });
   if (rel.state === "blocked_by_me") {
     throw new ApiError(403, "personal_blocked_by_me",
-      "You have blocked this member. Unblock them and become "
-      + "friends again before messaging.");
+      "You have blocked this member. Unblock them before "
+      + "messaging. آپ نے اس ممبر کو بلاک کیا ہوا ہے۔");
   }
+  if (rel.state === "unavailable") {
+    throw new ApiError(403, "personal_unavailable", UNAVAILABLE);
+  }
+  if (rel.ownerPair) return rel;
+  await assertFeatureOn(env, PERSONAL_FEATURE,
+    "Personal messages", user.id);
+  await requireOtherAccess(env, target.id);
   if (rel.state !== "friends") {
     throw new ApiError(403, "personal_not_friends",
-      rel.state === "unavailable" ? UNAVAILABLE
-        : "Only accepted friends can send personal messages. "
-          + "Send a friend request from their profile and wait "
-          + "for them to accept. صرف قبول شدہ دوست ذاتی پیغام "
-          + "بھیج سکتے ہیں۔");
+      "Only accepted friends can send personal messages. "
+      + "Send a friend request from their profile and wait "
+      + "for them to accept. صرف قبول شدہ دوست ذاتی پیغام "
+      + "بھیج سکتے ہیں۔");
   }
+  return rel;
 }
 
 async function replySnapshot(env, user, target, replyToId) {
   if (!replyToId) return "";
   const [low, high] = pair(user.id, target.id);
   const row = await first(env,
-    `SELECT sender_id, body, audio_duration_ms, attach_kind,
+    `SELECT sender_id, body, body_key, body_preview,
+       audio_duration_ms, attach_kind,
        attach_name, attach_mime, attach_size, attach_key,
        contact_name, contact_phone
      FROM personal_messages
      WHERE id = ? AND pair_low = ? AND pair_high = ?`,
     replyToId, low, high);
   if (!row) return "";
+  await hydrateBodies(env, [row]);
   const who = row.sender_id === user.id ? "You" : target.name;
   return `${who}: ${messageSummary(row)}`.slice(0, 300);
 }
@@ -694,30 +1138,52 @@ async function insertMessage(env, user, target, fields) {
   const [low, high] = pair(user.id, target.id);
   const id = fields.id || crypto.randomUUID();
   const now = nowIso();
+  const fullBody = fields.body || "";
+  // Large text archives to bulk object storage when bound;
+  // the row keeps preview + metadata. Put failure falls back
+  // to the database body, so a message is never lost to
+  // storage trouble.
+  let storedBody = fullBody, bodyKey = null, bodyBytes = null;
+  if (fullBody.length > BODY_ARCHIVE_MIN_CHARS
+      && bulkStorageConfigured(env)) {
+    const archived = await storeTextArchive(
+      env, `personal-text/${id}.txt`, fullBody);
+    if (archived) {
+      storedBody = "";
+      bodyKey = archived.key;
+      bodyBytes = archived.bytes;
+    }
+  }
   const inserted = await first(env,
     `INSERT INTO personal_messages
-       (id, pair_low, pair_high, sender_id, body, created_at,
+       (id, pair_low, pair_high, sender_id, body, body_key,
+        body_bytes, body_preview, created_at,
         reply_to_id, reply_snapshot,
         audio_base64, audio_key, audio_mime, audio_duration_ms,
         audio_size_bytes, attach_kind, attach_name, attach_mime,
-        attach_size, attach_key, attach_base64, contact_name,
-        contact_phone)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        attach_size, attach_duration_ms, attach_key, attach_base64,
+        contact_name, contact_phone)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+             ?, ?, ?, ?, ?, ?, ?, ?)
      RETURNING seq`,
-    id, low, high, user.id, fields.body || "", now,
+    id, low, high, user.id, storedBody, bodyKey, bodyBytes,
+    fullBody.slice(0, BODY_PREVIEW_CHARS), now,
     fields.replyToId || "", fields.replySnapshot || "",
     fields.audioBase64 || null, fields.audioKey || null,
     fields.audioMime || "", fields.audioDurationMs || null,
     fields.audioSizeBytes || null,
     fields.attachKind || "", fields.attachName || "",
     fields.attachMime || "", fields.attachSize || null,
+    fields.attachDurationMs || null,
     fields.attachKey || null, fields.attachBase64 || null,
     fields.contactName || "", fields.contactPhone || "");
+  await touchConversation(env, user.id, target.id);
   // A new message brings a deleted-for-me conversation back.
   await run(env,
     `UPDATE personal_chat_state SET hidden = 0
-      WHERE other_id = ? AND user_id IN (?, ?)`,
-    target.id, user.id, target.id);
+      WHERE (user_id = ? AND other_id = ?)
+         OR (user_id = ? AND other_id = ?)`,
+    user.id, target.id, target.id, user.id);
   return { id, seq: inserted?.seq || 0, createdAt: now };
 }
 
@@ -752,13 +1218,26 @@ export async function personalSendText(request, env, otherId, ctx) {
 export async function personalSendVoice(request, env, otherId, ctx) {
   const user = await requirePersonal(request, env);
   const target = await targetUser(env, otherId);
-  await requireCanSend(env, user, target);
-  await assertFeatureOn(env, "chat-voice-personal",
-    "Voice messages in Personal messages", user.id);
+  const rel = await requireCanSend(env, user, target);
+  if (rel.ownerPair && !rel.isOwner) {
+    // Voice TO the Owner: its own control, default Off,
+    // enforced literally (Admin team/testers do not pass).
+    if ((await featureStateOnly(env, VOICE_OWNER_FEATURE)) !== "on") {
+      throw new ApiError(403, "voice_to_owner_coming_soon",
+        "Voice messages to the Owner are coming soon. You "
+        + "can write a text message to the Owner now. "
+        + "Owner کو وائس پیغام جلد آ رہا ہے، ابھی لکھ کر "
+        + "پیغام بھیج سکتے ہیں۔");
+    }
+  } else if (!rel.isOwner) {
+    await assertFeatureOn(env, "chat-voice-personal",
+      "Voice messages in Personal messages", user.id);
+  }
   await rateLimit(env, `personal-voice:${user.id}`, 15, 60);
   const privileged = Boolean(await adminTaggedRole(env, user.id));
   const voice = await readVoiceUpload(request, privileged);
   if (!privileged) {
+    await ensureChatTables(env);
     await assertVoiceDailyLimit(env, user.id, voice.sizeBytes);
   }
   const id = crypto.randomUUID();
@@ -782,10 +1261,23 @@ export async function personalSendVoice(request, env, otherId, ctx) {
 export async function personalSendAttach(request, env, otherId, ctx) {
   const user = await requirePersonal(request, env);
   const target = await targetUser(env, otherId);
-  await requireCanSend(env, user, target);
+  const rel = await requireCanSend(env, user, target);
   const privileged = Boolean(await adminTaggedRole(env, user.id));
-  await assertAttachmentsAllowed(env, user.id, false,
-    ATTACH_FEATURE_KEYS.personal);
+  if (rel.ownerPair && !rel.isOwner) {
+    // Files TO the Owner: separate control, default Off,
+    // enforced literally. Turning voice-to-Owner On never
+    // turns this On.
+    if ((await featureStateOnly(env, ATTACH_OWNER_FEATURE)) !== "on") {
+      throw new ApiError(403, "attach_to_owner_coming_soon",
+        "Sending files to the Owner is coming soon. You can "
+        + "write a text message to the Owner now. "
+        + "Owner کو فائل بھیجنا جلد آ رہا ہے، ابھی لکھ کر "
+        + "پیغام بھیج سکتے ہیں۔");
+    }
+  } else if (!rel.isOwner) {
+    await assertAttachmentsAllowed(env, user.id, false,
+      ATTACH_FEATURE_KEYS.personal);
+  }
   await rateLimit(env, `personal-attach:${user.id}`, 15, 60);
   const id = crypto.randomUUID();
   const type = (request.headers.get("content-type") || "").toLowerCase();
@@ -823,6 +1315,7 @@ export async function personalSendAttach(request, env, otherId, ctx) {
     const stored = await storeAttachment(env, id, bytes, valid.mime);
     cols = { attachKind: valid.kind, attachName: valid.name,
       attachMime: valid.mime, attachSize: bytes.length,
+      attachDurationMs: attachDurationFromRequest(request),
       attachKey: stored.key, attachBase64: stored.base64 };
   }
   const { seq, createdAt } = await insertMessage(env, user, target, {
@@ -832,6 +1325,7 @@ export async function personalSendAttach(request, env, otherId, ctx) {
     attach_kind: cols.attachKind, attach_name: cols.attachName || "",
     attach_mime: cols.attachMime || "",
     attach_size: cols.attachSize || null,
+    attach_duration_ms: cols.attachDurationMs || null,
     attach_key: cols.attachKey || null,
     attach_has_bytes: Boolean(cols.attachBase64),
     contact_name: cols.contactName || "",
@@ -859,10 +1353,19 @@ async function ownConversationMessage(env, user, messageId) {
 function otherOf(row, meId) {
   return row.pair_low === meId ? row.pair_high : row.pair_low;
 }
+/** Message-level access follows conversation access: Owner
+ *  pair always, otherwise Personal messages allowed for me. */
+async function assertMessageAccess(env, user, row) {
+  const otherId = otherOf(row, user.id);
+  if (isOwnerPair(user.id, otherId, await ownerUserId(env))) return;
+  await assertFeatureOn(env, PERSONAL_FEATURE,
+    "Personal messages", user.id);
+}
 
 export async function personalVoiceAudio(request, env, messageId) {
   const user = await requirePersonal(request, env);
   const row = await ownConversationMessage(env, user, messageId);
+  await assertMessageAccess(env, user, row);
   const base64 = await voiceAudioBase64(env, row);
   if (!base64) {
     throw new ApiError(410, "voice_expired",
@@ -875,16 +1378,18 @@ export async function personalVoiceAudio(request, env, messageId) {
 export async function personalAttachDownload(request, env, messageId) {
   const user = await requirePersonal(request, env);
   const row = await ownConversationMessage(env, user, messageId);
+  await assertMessageAccess(env, user, row);
   if (!row.attach_kind || row.attach_kind === "contact") {
     throw new ApiError(404, "attachment_not_found",
       "That file is no longer available.");
   }
-  return attachmentDownload(env, row);
+  return attachmentDownload(env, row, request);
 }
 
 export async function personalDeleteForMe(request, env, messageId) {
   const user = await requirePersonal(request, env);
-  await ownConversationMessage(env, user, messageId);
+  const row = await ownConversationMessage(env, user, messageId);
+  await assertMessageAccess(env, user, row);
   await run(env,
     `INSERT OR IGNORE INTO personal_hides (user_id, message_id)
      VALUES (?, ?)`, user.id, messageId);
@@ -895,6 +1400,7 @@ export async function personalDeleteForMe(request, env, messageId) {
 export async function personalDeleteForEveryone(request, env, messageId, ctx) {
   const user = await requirePersonal(request, env);
   const row = await ownConversationMessage(env, user, messageId);
+  await assertMessageAccess(env, user, row);
   if (row.sender_id !== user.id) {
     throw new ApiError(403, "delete_not_own",
       "You can delete for everyone only your own sent message. "
@@ -906,6 +1412,7 @@ export async function personalDeleteForEveryone(request, env, messageId, ctx) {
     "DELETE FROM personal_hides WHERE message_id = ?", messageId);
   await deleteVoiceObjects(env, [row.audio_key]);
   await deleteAttachmentObject(env, row);
+  await deleteObjectKeys(env, [row.body_key]);
   await schedulePush(ctx, notifyDeletedPersonal(env, {
     recipientId: otherId, messageId, conversationId: user.id,
   }));
@@ -916,6 +1423,8 @@ export async function personalDeleteForEveryone(request, env, messageId, ctx) {
 export async function personalClearForMe(request, env, otherId) {
   const user = await requirePersonal(request, env);
   const target = await targetUser(env, otherId);
+  await assertCanOpenConversation(
+    env, user, target, await ownerUserId(env));
   const [low, high] = pair(user.id, target.id);
   const max = await first(env,
     `SELECT COALESCE(MAX(seq), 0) AS seq FROM personal_messages
@@ -940,6 +1449,8 @@ export async function personalClearForMe(request, env, otherId) {
 export async function personalMute(request, env, otherId) {
   const user = await requirePersonal(request, env);
   const target = await targetUser(env, otherId);
+  await assertCanOpenConversation(
+    env, user, target, await ownerUserId(env));
   const body = await readBody(request, 4096);
   const muted = pick(body, "muted") ? 1 : 0;
   await run(env,
@@ -958,6 +1469,7 @@ export async function personalMute(request, env, otherId) {
 export async function personalReport(request, env, messageId, ctx) {
   const user = await requirePersonal(request, env);
   const row = await ownConversationMessage(env, user, messageId);
+  await assertMessageAccess(env, user, row);
   if (row.sender_id === user.id) {
     throw new ApiError(400, "report_own_message",
       "You cannot report your own message. Long press it and "
@@ -997,6 +1509,7 @@ export async function personalReport(request, env, messageId, ctx) {
   if (voice && !privileged) {
     await assertVoiceDailyLimit(env, user.id, voice.sizeBytes);
   }
+  await hydrateBodies(env, [row]);
   const snapshot = messageSummary(row);
   const reportText = "Personal message report. Reported message by "
     + author.name + ": \"" + snapshot + "\" Reason: "
@@ -1045,10 +1558,12 @@ export async function personalReport(request, env, messageId, ctx) {
 export async function deletePersonalDataForUser(env, userId) {
   await ensurePersonalTables(env);
   const rows = await all(env,
-    `SELECT id, audio_key, attach_key FROM personal_messages
+    `SELECT id, audio_key, attach_key, body_key
+       FROM personal_messages
       WHERE pair_low = ? OR pair_high = ?`, userId, userId);
   await deleteVoiceObjects(env, rows.map((r) => r.audio_key));
   for (const r of rows) await deleteAttachmentObject(env, r);
+  await deleteObjectKeys(env, rows.map((r) => r.body_key));
   await run(env,
     `DELETE FROM personal_messages
       WHERE pair_low = ? OR pair_high = ?`, userId, userId);
@@ -1065,4 +1580,170 @@ export async function deletePersonalDataForUser(env, userId) {
       WHERE user_id = ? OR other_id = ?`, userId, userId);
   await run(env,
     "DELETE FROM personal_hides WHERE user_id = ?", userId);
+  await run(env,
+    `DELETE FROM personal_conversations
+      WHERE pair_low = ? OR pair_high = ?`, userId, userId);
+}
+
+// ---------- Storage usage + Owner clear-all ----------
+// Owner order 2026-12-25: BCW Admin -> Chat -> More options
+// -> Clear all personal messages, with storage usage/counts
+// and strong confirmation. Separate right personalClearAll,
+// default Off, only Owner gives/takes it. Friends remain,
+// empty inbox conversation names remain, submitted reports
+// (admin_thread_messages snapshots) are NOT touched, and
+// personal notifications are removed from shades.
+
+async function tableStats(env, sql) {
+  try {
+    const row = await first(env, sql);
+    return row || {};
+  } catch { return {}; } // table not created yet
+}
+
+export async function personalStorageStats(env) {
+  await ensurePersonalTables(env);
+  const p = await tableStats(env,
+    `SELECT COUNT(*) AS messages,
+       COUNT(DISTINCT pair_low || ':' || pair_high) AS conversations,
+       COALESCE(SUM(LENGTH(body)), 0) AS text_db_chars,
+       COALESCE(SUM(LENGTH(body_preview)), 0) AS preview_chars,
+       SUM(CASE WHEN body_key IS NOT NULL AND body_key != ''
+         THEN 1 ELSE 0 END) AS text_archived,
+       COALESCE(SUM(body_bytes), 0) AS text_archived_bytes,
+       SUM(CASE WHEN audio_duration_ms IS NOT NULL
+         THEN 1 ELSE 0 END) AS voice_notes,
+       COALESCE(SUM(audio_size_bytes), 0) AS voice_bytes,
+       SUM(CASE WHEN audio_key IS NOT NULL AND audio_key != ''
+         THEN 1 ELSE 0 END) AS voice_in_bulk,
+       SUM(CASE WHEN audio_base64 IS NOT NULL AND audio_base64 != ''
+         THEN 1 ELSE 0 END) AS voice_in_db,
+       SUM(CASE WHEN attach_kind != '' AND attach_kind != 'contact'
+         THEN 1 ELSE 0 END) AS files,
+       COALESCE(SUM(attach_size), 0) AS file_bytes,
+       SUM(CASE WHEN attach_key IS NOT NULL AND attach_key != ''
+         THEN 1 ELSE 0 END) AS files_in_bulk,
+       SUM(CASE WHEN attach_base64 IS NOT NULL AND attach_base64 != ''
+         THEN 1 ELSE 0 END) AS files_in_db
+     FROM personal_messages`);
+  const conv = await tableStats(env,
+    "SELECT COUNT(*) AS n FROM personal_conversations");
+  const friends = await tableStats(env,
+    `SELECT COUNT(*) AS n FROM personal_friends
+      WHERE status = 'accepted'`);
+  const thread = await tableStats(env,
+    `SELECT COUNT(*) AS messages,
+       COALESCE(SUM(LENGTH(body)), 0) AS text_db_chars,
+       COALESCE(SUM(audio_size_bytes), 0) AS voice_bytes,
+       COALESCE(SUM(attach_size), 0) AS file_bytes
+     FROM admin_thread_messages`);
+  const pub = await tableStats(env,
+    `SELECT COUNT(*) AS messages,
+       COALESCE(SUM(LENGTH(body)), 0) AS text_db_chars,
+       COALESCE(SUM(audio_size_bytes), 0) AS voice_bytes,
+       COALESCE(SUM(attach_size), 0) AS file_bytes
+     FROM chat_messages`);
+  const num = (v) => Number(v || 0);
+  const bulkBytes = num(p.text_archived_bytes)
+    + num(p.voice_bytes) + num(p.file_bytes);
+  return {
+    bulkStorageConfigured: bulkStorageConfigured(env),
+    // Owner-stated plan sizes (approximate): small database
+    // about 500 MB, bulk object storage 10 GB. Counts below
+    // are measured; percentages are against those sizes.
+    databaseLimitBytesApprox: 500 * 1024 * 1024,
+    bulkLimitBytesApprox: 10 * 1024 * 1024 * 1024,
+    personal: {
+      messages: num(p.messages),
+      conversationsWithMessages: num(p.conversations),
+      conversationsKept: num(conv.n),
+      acceptedFriendships: num(friends.n),
+      textInDatabaseChars: num(p.text_db_chars),
+      textPreviewChars: num(p.preview_chars),
+      textArchivedMessages: num(p.text_archived),
+      textArchivedBytes: num(p.text_archived_bytes),
+      voiceNotes: num(p.voice_notes),
+      voiceBytes: num(p.voice_bytes),
+      voiceInBulkStorage: num(p.voice_in_bulk),
+      voiceInDatabase: num(p.voice_in_db),
+      files: num(p.files),
+      fileBytes: num(p.file_bytes),
+      filesInBulkStorage: num(p.files_in_bulk),
+      filesInDatabase: num(p.files_in_db),
+      bulkBytesApprox: bulkBytes,
+    },
+    adminTeamThread: {
+      messages: num(thread.messages),
+      textInDatabaseChars: num(thread.text_db_chars),
+      voiceBytes: num(thread.voice_bytes),
+      fileBytes: num(thread.file_bytes),
+    },
+    publicChat: {
+      messages: num(pub.messages),
+      textInDatabaseChars: num(pub.text_db_chars),
+      voiceBytes: num(pub.voice_bytes),
+      fileBytes: num(pub.file_bytes),
+    },
+  };
+}
+
+/** GET storage counts for the clear-all screen. */
+export async function adminPersonalStorage(request, env) {
+  await requirePermission(request, env, "personalClearAll");
+  return ok({ storage: await personalStorageStats(env) });
+}
+
+/** Clear ALL personal messages/files for everyone.
+ *  Body must carry { confirm: true } (the app asks first,
+ *  with the undownloaded-files warning). */
+export async function adminClearAllPersonal(request, env, ctx) {
+  const admin = await requirePermission(
+    request, env, "personalClearAll");
+  await ensurePersonalTables(env);
+  const body = await readBody(request, 4096).catch(() => ({}));
+  if (pick(body, "confirm") !== true) {
+    throw new ApiError(400, "clear_all_confirm_required",
+      "Confirmation is required before clearing all personal "
+      + "messages. Voice notes and files that members have "
+      + "not downloaded yet will be gone and cannot be "
+      + "recovered.");
+  }
+  const before = await personalStorageStats(env);
+  const rows = await all(env,
+    `SELECT audio_key, attach_key, body_key
+       FROM personal_messages
+      WHERE (audio_key IS NOT NULL AND audio_key != '')
+         OR (attach_key IS NOT NULL AND attach_key != '')
+         OR (body_key IS NOT NULL AND body_key != '')`);
+  await deleteObjectKeys(env, [
+    ...rows.map((r) => r.audio_key),
+    ...rows.map((r) => r.attach_key),
+    ...rows.map((r) => r.body_key),
+  ]);
+  await run(env, "DELETE FROM personal_messages");
+  await run(env, "DELETE FROM personal_hides");
+  // Kept on purpose: personal_friends, personal_conversations
+  // (empty inbox names), personal_chat_state (mute/cleared
+  // marks), blocks/settings, and every submitted report in
+  // admin_thread_messages.
+  await logSecurityEvent(env, "personal_messages_cleared_all",
+    `${before.personal.messages} personal messages cleared `
+    + `by ${admin.email}`, "", null);
+  await alertOwnerOfAdminAction(env, admin,
+    `cleared all personal messages `
+    + `(${before.personal.messages} messages deleted, `
+    + `friends and empty inboxes kept)`);
+  await schedulePush(ctx, notifyDeletedAllPersonal(env));
+  return ok({
+    cleared: true,
+    deletedMessages: before.personal.messages,
+    conversationsKept: before.personal.conversationsKept,
+    acceptedFriendshipsKept: before.personal.acceptedFriendships,
+    reportsKept: true,
+    storageBefore: before,
+    storageAfter: await personalStorageStats(env),
+    message: "All personal messages and files cleared for "
+      + "everyone. Friends and empty inbox names remain. "
+      + "Submitted reports were not deleted.",
+  });
 }

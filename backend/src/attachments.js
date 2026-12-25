@@ -46,12 +46,44 @@ export const ATTACH_FEATURE_KEYS = {
   adminteam: "chat-files-adminteam",
   polls: "public-chat-polls",
   personal: "chat-files-personal",
+  // Files TO the Owner personally (owner order 2026-12-25):
+  // separate control, default Off; enforced literally in
+  // personal.js (state On, or the Owner himself sending).
+  personalOwner: "personal-attach-owner",
 };
 export const ATTACH_MAX_BYTES = 10 * 1024 * 1024; // member, one file
 export const ATTACH_ADMIN_MAX_BYTES = 25 * 1024 * 1024;
 export const ATTACH_DAILY_MAX_COUNT = 20;
 export const ATTACH_DAILY_MAX_BYTES = 50 * 1024 * 1024;
 export const ATTACH_RETENTION_DAYS = 90;
+// Media duration the sender's phone measured for an audio/video
+// attachment (X-BCW-Media-Duration-Ms header on upload, stored
+// as attach_duration_ms, returned as attachment.durationMs).
+// It is display metadata only (length shown before download /
+// streaming), never trusted for limits: an absent, unreadable
+// or absurd value is stored as NULL and reported as 0, and the
+// upload itself is never refused because of it.
+export const ATTACH_DURATION_MAX_MS = 24 * 60 * 60 * 1000;
+
+/** Clean one media-duration value (header text or number).
+ *  Returns whole milliseconds, or null when absent/invalid. */
+export function cleanAttachDurationMs(value) {
+  if (value === null || value === undefined || value === "") {
+    return null;
+  }
+  const n = Math.round(Number(value));
+  if (!Number.isFinite(n) || n <= 0
+      || n > ATTACH_DURATION_MAX_MS) return null;
+  return n;
+}
+
+/** Duration from an upload request's header, or null. */
+export function attachDurationFromRequest(request) {
+  try {
+    return cleanAttachDurationMs(
+      request?.headers?.get("x-bcw-media-duration-ms"));
+  } catch { return null; }
+}
 
 // extension -> { kind, mime }. The stored mime is ours, never the
 // client's word alone.
@@ -335,30 +367,97 @@ function bytesToB64(bytes) {
 }
 
 export async function storeAttachment(env, id, bytes, mime) {
-  if (env.BCW_FILES) {
-    const key = `attachments/${id}`;
-    try {
-      await env.BCW_FILES.put(key, bytes,
-        { httpMetadata: { contentType: mime } });
-      return { key, base64: null };
-    } catch { /* fall through to the database */ }
-  }
+  const key = await storeObjectBytes(
+    env, `attachments/${id}`, bytes, mime);
+  if (key) return { key, base64: null };
   return { key: null, base64: bytesToB64(bytes) };
 }
 
 export async function readAttachmentBytes(env, row) {
   if (row.attach_base64) return b64ToBytes(row.attach_base64);
-  if (row.attach_key && env.BCW_FILES) {
-    const obj = await env.BCW_FILES.get(row.attach_key);
-    if (obj) return new Uint8Array(await obj.arrayBuffer());
+  if (row.attach_key) {
+    const bytes = await readObjectBytes(env, row.attach_key);
+    if (bytes) return bytes;
   }
   return null;
 }
 
 export async function deleteAttachmentObject(env, row) {
-  if (row?.attach_key && env.BCW_FILES) {
-    try { await env.BCW_FILES.delete(row.attach_key); } catch {}
+  await deleteObjectKeys(env, [row?.attach_key]);
+}
+
+// ---- bulk object storage (R2 when bound) ----
+// The BCW_FILES binding is the 10 GB object store (owner
+// order 2026-12-25): large bytes and archived message text
+// live there, the small database keeps records/indexes only.
+// Nothing here ever returns a public bucket link: every read
+// goes back through an authenticated BCW endpoint. Until the
+// bucket is enabled/bound, callers fall back to the existing
+// database storage, so nothing breaks meanwhile.
+export function bulkStorageConfigured(env) {
+  return Boolean(env?.BCW_FILES
+    && typeof env.BCW_FILES.put === "function"
+    && typeof env.BCW_FILES.get === "function");
+}
+
+/** Store bytes under key in bulk storage. Returns the key, or
+ *  null when bulk storage is not bound or the put failed
+ *  (caller then keeps the bytes in the database). */
+export async function storeObjectBytes(env, key, bytes, mime) {
+  if (!bulkStorageConfigured(env)) return null;
+  try {
+    await env.BCW_FILES.put(key, bytes,
+      { httpMetadata: { contentType: mime || "application/octet-stream" } });
+    return key;
+  } catch { return null; }
+}
+
+export async function readObjectBytes(env, key) {
+  if (!key || !bulkStorageConfigured(env)) return null;
+  try {
+    const obj = await env.BCW_FILES.get(key);
+    if (!obj) return null;
+    return new Uint8Array(await obj.arrayBuffer());
+  } catch { return null; }
+}
+
+/** Delete many objects; best-effort, never throws. R2 accepts
+ *  an array of keys; older/mocked bindings may not, so fall
+ *  back to one-by-one. */
+export async function deleteObjectKeys(env, keys) {
+  const list = [...new Set((keys || []).filter(Boolean))];
+  if (!list.length || !env?.BCW_FILES) return 0;
+  let deleted = 0;
+  for (let i = 0; i < list.length; i += 500) {
+    const chunk = list.slice(i, i + 500);
+    try {
+      await env.BCW_FILES.delete(chunk);
+      deleted += chunk.length;
+    } catch {
+      for (const key of chunk) {
+        try { await env.BCW_FILES.delete(key); deleted++; }
+        catch { /* already gone */ }
+      }
+    }
   }
+  return deleted;
+}
+
+/** Archive one message body as UTF-8 text in bulk storage.
+ *  Returns { key, bytes } or null (keep the body in the
+ *  database instead). The database row keeps a short preview
+ *  plus metadata/search state; the full body is fetched back
+ *  through the server when the conversation/search opens. */
+export async function storeTextArchive(env, key, text) {
+  const bytes = new TextEncoder().encode(String(text || ""));
+  const stored = await storeObjectBytes(
+    env, key, bytes, "text/plain; charset=utf-8");
+  return stored ? { key: stored, bytes: bytes.length } : null;
+}
+
+export async function readTextArchive(env, key) {
+  const bytes = await readObjectBytes(env, key);
+  return bytes ? new TextDecoder().decode(bytes) : null;
 }
 
 /** Additive attachment columns for a chat table. */
@@ -370,6 +469,7 @@ export async function ensureAttachColumns(env, table) {
     attach_name: "TEXT NOT NULL DEFAULT ''",
     attach_mime: "TEXT NOT NULL DEFAULT ''",
     attach_size: "INTEGER",
+    attach_duration_ms: "INTEGER",
     attach_key: "TEXT",
     attach_base64: "TEXT",
     contact_name: "TEXT NOT NULL DEFAULT ''",
@@ -410,6 +510,9 @@ export function attachmentOut(row) {
     name: row.attach_name || "",
     mime: row.attach_mime || "",
     sizeBytes: Number(row.attach_size || 0),
+    // Sender-measured audio/video length (0 = not known, e.g.
+    // files sent before this column existed or by old builds).
+    durationMs: Number(row.attach_duration_ms || 0),
     expired: !(row.attach_key || row.attach_base64
       || row.attach_has_bytes),
   };
@@ -445,8 +548,150 @@ export function cleanContact(body) {
   return { name, phone };
 }
 
-/** Download response with safe headers. */
-export async function attachmentDownload(env, row) {
+/**
+ * Parse one HTTP Range header against a known size.
+ * Returns { start, end } (inclusive) for a single satisfiable
+ * range, "unsatisfiable" for a well-formed range outside the
+ * file (answer 416), or null when the header is absent/invalid/
+ * multi-range and must be ignored (serve the whole file, 200).
+ * Multi-range is deliberately not served: no BCW client needs
+ * it, and ignoring it is always safe.
+ */
+export function parseByteRange(header, size) {
+  const total = Number(size);
+  if (!header || !Number.isFinite(total) || total < 0) return null;
+  const m = String(header).trim().match(/^bytes=(\d*)-(\d*)$/i);
+  if (!m || (m[1] === "" && m[2] === "")) return null;
+  if (total === 0) return "unsatisfiable";
+  if (m[1] === "") {
+    // Suffix range: last N bytes. "-0" is invalid: ignore.
+    const suffix = Number(m[2]);
+    if (!Number.isSafeInteger(suffix) || suffix <= 0) return null;
+    return { start: Math.max(0, total - suffix), end: total - 1 };
+  }
+  const start = Number(m[1]);
+  if (!Number.isSafeInteger(start)) return null;
+  if (start >= total) return "unsatisfiable";
+  if (m[2] === "") return { start, end: total - 1 };
+  const end = Number(m[2]);
+  if (!Number.isSafeInteger(end) || end < start) return null;
+  return { start, end: Math.min(end, total - 1) };
+}
+
+/**
+ * Whole-file or single-range (206) response for bytes already
+ * in memory. `request` may be null (plain download). An
+ * If-Range header we cannot validate (we issue no ETag) makes
+ * us ignore Range and serve the whole file, per RFC 7233.
+ */
+export function byteRangeResponse(request, bytes, headers = {}) {
+  const total = bytes.length;
+  const base = {
+    ...headers,
+    "accept-ranges": "bytes",
+    "x-content-type-options": "nosniff",
+  };
+  const rangeHeader = request?.headers?.get("range");
+  const ifRange = request?.headers?.get("if-range");
+  const range = rangeHeader && !ifRange
+    ? parseByteRange(rangeHeader, total) : null;
+  if (range === "unsatisfiable") {
+    return new Response(null, {
+      status: 416,
+      headers: {
+        ...base,
+        "content-range": `bytes */${total}`,
+        "content-length": "0",
+      },
+    });
+  }
+  if (!range) {
+    return new Response(bytes, {
+      headers: { ...base, "content-length": String(total) },
+    });
+  }
+  const slice = bytes.subarray(range.start, range.end + 1);
+  return new Response(slice, {
+    status: 206,
+    headers: {
+      ...base,
+      "content-range":
+        `bytes ${range.start}-${range.end}/${total}`,
+      "content-length": String(slice.length),
+    },
+  });
+}
+
+/** Read only [start, end] from bulk storage when possible, so
+ *  a streaming seek does not load the whole file. Returns null
+ *  when ranged read is unavailable or returns the wrong length
+ *  (caller then reads the whole file and slices). */
+async function readAttachmentRange(env, row, start, end) {
+  if (!row.attach_key || row.attach_base64
+      || !bulkStorageConfigured(env)) return null;
+  try {
+    const obj = await env.BCW_FILES.get(row.attach_key, {
+      range: { offset: start, length: end - start + 1 },
+    });
+    if (!obj) return null;
+    const bytes = new Uint8Array(await obj.arrayBuffer());
+    return bytes.length === end - start + 1 ? bytes : null;
+  } catch { return null; }
+}
+
+/**
+ * Download response with safe headers. With the originating
+ * `request`, a single Range is honoured (206 + Content-Range,
+ * 416 when outside the file) so audio/video attachments can
+ * stream and seek before the whole file arrives; without a
+ * Range (or an invalid/multi-range one) the whole file is
+ * served exactly as before. Callers still enforce who may
+ * download before calling this: Range never widens access.
+ */
+export async function attachmentDownload(env, row, request = null) {
+  const name = cleanFileName(row.attach_name) || "file";
+  const headers = {
+    "content-type": row.attach_mime || "application/octet-stream",
+    "content-disposition":
+      `attachment; filename*=UTF-8''${encodeURIComponent(name)}`,
+    "cache-control": "private, no-store",
+  };
+  const knownSize = Number(row.attach_size || 0);
+  const rangeHeader = request?.headers?.get("range");
+  const ifRange = request?.headers?.get("if-range");
+  if (rangeHeader && !ifRange && knownSize > 0) {
+    const range = parseByteRange(rangeHeader, knownSize);
+    if (range === "unsatisfiable") {
+      return new Response(null, {
+        status: 416,
+        headers: {
+          ...headers,
+          "accept-ranges": "bytes",
+          "x-content-type-options": "nosniff",
+          "content-range": `bytes */${knownSize}`,
+          "content-length": "0",
+        },
+      });
+    }
+    if (range) {
+      const slice = await readAttachmentRange(
+        env, row, range.start, range.end);
+      if (slice) {
+        return new Response(slice, {
+          status: 206,
+          headers: {
+            ...headers,
+            "accept-ranges": "bytes",
+            "x-content-type-options": "nosniff",
+            "content-range":
+              `bytes ${range.start}-${range.end}/${knownSize}`,
+            "content-length": String(slice.length),
+          },
+        });
+      }
+      // Fall through: whole read + slice below.
+    }
+  }
   const bytes = await readAttachmentBytes(env, row);
   if (!bytes) {
     throw new ApiError(410, "attachment_expired",
@@ -454,17 +699,7 @@ export async function attachmentDownload(env, row) {
       + `${ATTACH_RETENTION_DAYS} days. Please ask the sender `
       + "to send it again. یہ فائل اب موجود نہیں ہے۔");
   }
-  const name = cleanFileName(row.attach_name) || "file";
-  return new Response(bytes, {
-    headers: {
-      "content-type": row.attach_mime || "application/octet-stream",
-      "content-length": String(bytes.length),
-      "content-disposition":
-        `attachment; filename*=UTF-8''${encodeURIComponent(name)}`,
-      "x-content-type-options": "nosniff",
-      "cache-control": "private, no-store",
-    },
-  });
+  return byteRangeResponse(request, bytes, headers);
 }
 
 /** Remove attachment bytes older than the retention window from

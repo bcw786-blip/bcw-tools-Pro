@@ -49,6 +49,14 @@
             android:name=".VoiceRecordService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
+        <!-- Same sources as the public app: declare the Live
+             Studio service so it can never crash on a missing
+             manifest entry. No Live Studio entry is offered
+             in BCW Admin; it is public-app only. -->
+        <service
+            android:name=".LiveStudioService"
+            android:exported="false"
+            android:foregroundServiceType="camera|microphone|mediaProjection" />
         <receiver
             android:name=".AdminNotify$BootReceiver"
             android:exported="true">
@@ -102,6 +110,19 @@
             android:name="com.google.android.gms.common.api.GoogleApiActivity"
             android:theme="@android:style/Theme.Translucent.NoTitleBar"
             android:exported="false" />
+        <!-- Google AuthorizationClient (Connect YouTube channel):
+             account chooser / consent resolution activity and the
+             revocation service declared by play-services-auth. -->
+        <activity
+            android:name="com.google.android.gms.auth.api.signin.internal.SignInHubActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <service
+            android:name="com.google.android.gms.auth.api.signin.RevocationBoundService"
+            android:exported="true"
+            android:permission="com.google.android.gms.auth.api.signin.permission.REVOCATION_NOTIFICATION"
+            android:visibleToInstantApps="true" />
         <meta-data
             android:name="com.google.android.gms.version"
             android:value="@integer/google_play_services_version" />
@@ -142,9 +163,22 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <!-- Camera is asked only if Live Studio is ever opened
+         here; nothing requests it in normal Admin use. -->
+    <uses-permission android:name="android.permission.CAMERA" />
     <!-- Admin alerts job reschedule after reboot (AdminNotify). -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- Voice auto-download in background (2026-12-22): ask only
          where the phone blocks background running. -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
+    <!-- No hardware is required to install (same rule as the
+         public app): Android would otherwise imply microphone
+         and camera as required from the permissions above. -->
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <uses-feature android:name="android.hardware.faketouch" android:required="false" />
 </manifest>

@@ -968,6 +968,14 @@
             android:name=".VoiceRecordService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
+        <!-- BCW Live Studio (owner order 2026-12-25): runs
+             ONLY while live or recording, never idle. Hidden
+             for ordinary members by Feature control; Owner
+             and Admin-tagged members test it first. -->
+        <service
+            android:name=".LiveStudioService"
+            android:exported="false"
+            android:foregroundServiceType="camera|microphone|mediaProjection" />
         <receiver
             android:name=".AdminNotify$BootReceiver"
             android:exported="true">
@@ -1021,6 +1029,19 @@
             android:name="com.google.android.gms.common.api.GoogleApiActivity"
             android:theme="@android:style/Theme.Translucent.NoTitleBar"
             android:exported="false" />
+        <!-- Google AuthorizationClient (Connect YouTube channel):
+             account chooser / consent resolution activity and the
+             revocation service declared by play-services-auth. -->
+        <activity
+            android:name="com.google.android.gms.auth.api.signin.internal.SignInHubActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <service
+            android:name="com.google.android.gms.auth.api.signin.RevocationBoundService"
+            android:exported="true"
+            android:permission="com.google.android.gms.auth.api.signin.permission.REVOCATION_NOTIFICATION"
+            android:visibleToInstantApps="true" />
         <meta-data
             android:name="com.google.android.gms.version"
             android:value="@integer/google_play_services_version" />
@@ -1063,6 +1084,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
@@ -1132,10 +1154,22 @@
     <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
 
+    <!-- No hardware is required to install: every tool that
+         needs a piece of hardware asks at use time and the rest
+         of the app keeps working without it. The location,
+         wifi and faketouch entries matter because Android
+         otherwise implies them as required from the location /
+         wifi permissions (and by default), which filters the
+         app out on devices without them. -->
     <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <uses-feature android:name="android.hardware.location" android:required="false" />
     <uses-feature android:name="android.hardware.location.gps" android:required="false" />
+    <uses-feature android:name="android.hardware.location.network" android:required="false" />
+    <uses-feature android:name="android.hardware.wifi" android:required="false" />
     <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
     <uses-feature android:name="android.hardware.nfc" android:required="false" />
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
+    <uses-feature android:name="android.hardware.faketouch" android:required="false" />
 </manifest>

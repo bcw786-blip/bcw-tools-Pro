@@ -629,6 +629,52 @@ export const FEATURE_KEYS = [
   // Off / Coming soon. Deliberately NOT in the new bundle
   // below, whose keys default Off.
   "friend-requests",
+  // Manual account approval (owner order 2026-12-25): On
+  // (the default, today's behaviour) means a Gmail-verified
+  // new account waits until the Owner, or an admin holding
+  // the Approve users right, approves it. Off approves a new
+  // account by itself immediately after Gmail verification;
+  // accounts already waiting stay waiting (no bulk approval).
+  // Only an explicit Off auto-approves: Hidden, a damaged
+  // value, the For-testers toggle and Admin-tagged/tester
+  // status never do (manualAccountApprovalOn below reads the
+  // saved state only). Only the Owner can change this key
+  // (enforced in admin.js), never a delegated admin.
+  "manual-account-approval",
+  // Owner exception + Find a member (owner order 2026-12-25):
+  // texting the Owner personally is open to every approved
+  // member by default (no feature key: it is the settled
+  // exception, enforced in personal.js), while voice notes to
+  // the Owner, files to the Owner and Find a member each have
+  // their own control, default Off for ordinary members. The
+  // Owner always keeps Find a member and his own sending
+  // facilities; these three are deliberately NOT in the new
+  // bundle below, so the For-testers toggle does not open
+  // them early either (personal.js checks the state itself).
+  "personal-find-member", "personal-voice-owner",
+  "personal-attach-owner",
+  // BCW Live Studio (owner order 2026-12-25): new section,
+  // HIDDEN for ordinary members (not Coming soon) until the
+  // Owner turns it On; Owner/Admin-tagged members can see
+  // and test it, For-testers defaults Off. Deliberately NOT
+  // in the new bundle below (whose tester default is On).
+  // Streaming runs on the phone, so this delivered state is
+  // the server enforcement point; there is no stream action
+  // on the server to gate (battery: no server polling).
+  "live-studio",
+  // Live Studio guests (owner order 2026-12-25): its OWN
+  // control, separate from Live Studio itself, so guests can
+  // stay closed while the studio opens (or the other way
+  // round). HIDDEN for ordinary members by default,
+  // Owner/Admin-tagged members test first, For-testers
+  // default Off (deliberately NOT in the new bundle below).
+  // Unlike the studio itself, guest sessions DO have server
+  // actions (livestudio.js signalling/permissions/state), and
+  // every one of them enforces this key on the server: while
+  // it is Hidden/Off, only Owner/Admin-tagged members (and
+  // testers when the owner turns For testers On) can host or
+  // join a guest session.
+  "live-studio-guests",
   "community-youtube-channels", "community-whatsapp-channels",
   "join-section", "latest-videos",
   // No separate "name-change" feature (owner order
@@ -677,10 +723,13 @@ export const LEGACY_SPLIT_FEATURE_KEY = "chat-attachments";
 
 export const FEATURE_DEFAULTS = Object.fromEntries(
   FEATURE_KEYS.map((k) => [k,
+    (k === "live-studio" || k === "live-studio-guests")
+      ? "hidden" : (
     k.startsWith("community-") || k === "live-voice-room" || k === "live-blind-cricket" || k === "tool:cash-reader" || k === "public-chat-voice" || k === "chat-attachments" || k === "online-members-list"
+      || k === "personal-find-member" || k === "personal-voice-owner" || k === "personal-attach-owner"
       || SPLIT_FEATURE_KEYS.includes(k)
       || NEW_BUNDLE_FEATURE_KEYS.includes(k)
-      ? "off" : "on"]));
+      ? "off" : "on")]));
 
 export function normalizeFeatureState(value, fallback = "on") {
   const v = String(value ?? "").trim().toLowerCase();
@@ -890,6 +939,49 @@ export async function linkedAdminRoleForUser(env, userId) {
     if (!row) return null;
     return row.role === "owner" ? "owner" : "admin";
   } catch { return null; }
+}
+
+/** Public-app user id of the linked Owner account, or null.
+ *  Owner rights belong to this linked account (not to the
+ *  Gmail text): a verified Gmail change keeps the same user
+ *  id, so the rights follow. Tag visibility does not matter;
+ *  the Owner is never excluded. */
+export async function ownerUserId(env) {
+  try {
+    const row = await first(env,
+      `SELECT a.linked_user_id AS user_id FROM admins a
+        JOIN users u ON u.id = a.linked_user_id
+        WHERE a.role = 'owner' AND a.status = 'active'
+          AND a.identity_confirmed_at IS NOT NULL
+          AND u.email_verified_at IS NOT NULL
+          AND u.status = 'approved'
+        ORDER BY a.created_at ASC LIMIT 1`);
+    return row?.user_id || null;
+  } catch { return null; }
+}
+
+/** Saved state of one feature only ("on"/"off"/"hidden"),
+ *  with NO tagged/tester allowance. Used where the owner
+ *  order is literal (Find a member, voice/file to Owner):
+ *  while the control is Off, only the Owner passes, never
+ *  the Admin team or testers by themselves. */
+export async function featureStateOnly(env, key) {
+  const saved = await getJsonSetting(env, "feature_states", {});
+  return saved && saved[key] !== undefined
+    ? normalizeFeatureState(saved[key], FEATURE_DEFAULTS[key])
+    : FEATURE_DEFAULTS[key];
+}
+
+export const MANUAL_ACCOUNT_APPROVAL_KEY =
+  "manual-account-approval";
+
+/** Manual account approval On (the default)? Only an
+ *  explicitly saved Off turns it off, so Hidden or a damaged
+ *  setting can never auto-approve accounts. No tagged/tester
+ *  allowance: this is an account gate, not a member feature. */
+export async function manualAccountApprovalOn(env) {
+  return (await featureStateOnly(
+    env, MANUAL_ACCOUNT_APPROVAL_KEY)) !== "off";
 }
 
 /** Owner-made tester + this feature's For-testers toggle On. */

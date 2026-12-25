@@ -1090,6 +1090,18 @@ export async function notifyPersonalMessage(env,
     createdAt: nowIso(), app: "public",
   }, opts);
 }
+/** Owner clear-all personal messages: every personal shade
+ *  entry goes (clearAll payload, no message text). */
+export async function notifyDeletedAllPersonal(env, opts = {}) {
+  const rows = deletionCapable(
+    await allApprovedUserTokenRows(env), "public");
+  return sendPushToTokens(env, rows,
+    deletionPayload("personal", {
+      clearAll: true, group: "personal",
+      target: "personal",
+    }), { ...DELETION_OPTS, ...opts });
+}
+
 /** Friend request sent / accepted (preference honoured). */
 export async function notifyFriendEvent(env,
     { sender, recipientId, accepted = false }, opts = {}) {

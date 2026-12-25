@@ -19,6 +19,8 @@ import * as profile from "./profile.js";
 import * as personal from "./personal.js";
 import * as community from "./community.js";
 import * as voiceroom from "./voiceroom.js";
+import * as livestudio from "./livestudio.js";
+import * as youtube from "./youtube.js";
 import * as cricket from "./cricket.js";
 import * as notifications from "./notifications.js";
 import * as passwordhelp from "./passwordhelp.js";
@@ -30,6 +32,9 @@ import { changelogFor, changesSince } from "./changelog.js";
 import {
   getExtraControls, publicExtraControls,
 } from "./extracontrols.js";
+import {
+  PUBLIC_DOWNLOAD_KEY, resolvePublicDownloadInfo,
+} from "./publicdownload.js";
 
 // ---------- CORS ----------
 // Bearer-token API (no cookies), so a permissive default is safe for the
@@ -41,7 +46,8 @@ function corsHeaders(request, env) {
   return {
     "access-control-allow-origin": allowOrigin,
     "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
-    "access-control-allow-headers": "authorization, content-type, x-bcw-client",
+    "access-control-allow-headers": "authorization, content-type, x-bcw-client, x-bcw-file-name, x-bcw-caption, x-bcw-as-document, x-bcw-media-duration-ms, range",
+    "access-control-expose-headers": "content-range, accept-ranges, content-length",
     "access-control-max-age": "86400",
     vary: "origin",
   };
@@ -474,6 +480,65 @@ async function appApkInfo(env, request) {
   });
 }
 
+// Permanent public download link: serves ONLY the snapshot of the
+// latest owner-made-public Tools Pro APK (see publicdownload.js).
+// A staged Owner/Admin/Tester build can never be served here, and
+// ?app=admin is ignored: this link is the public app only.
+async function publicApkDownload(env) {
+  const [snapshot, current] = await Promise.all([
+    getJsonSetting(env, PUBLIC_DOWNLOAD_KEY, null),
+    getJsonSetting(env, "apk_info_public", null),
+  ]);
+  const info = resolvePublicDownloadInfo(snapshot, current);
+  if (!info) {
+    throw new ApiError(404, "apk_not_published",
+      "No public APK is available for download yet.");
+  }
+  return serveApkParts(env, info, "bcw-tools-pro.apk");
+}
+
+function serveApkParts(env, info, filename) {
+  const totalParts = Number(info.parts);
+  const ranges = [];
+  for (let a = 0; a < totalParts; a += 4) {
+    ranges.push([a, Math.min(totalParts, a + 4)]);
+  }
+  let rangeIndex = 0;
+  let reader = null;
+  const stream = new ReadableStream({
+    async pull(controller) {
+      for (;;) {
+        if (!reader) {
+          if (rangeIndex >= ranges.length) {
+            controller.close(); return;
+          }
+          const [from, to] = ranges[rangeIndex++];
+          const url = "https://bcw-apk-stream.bcw786.workers.dev/?base="
+            + encodeURIComponent(info.partsBase)
+            + "&from=" + from + "&to=" + to;
+          const r = env.APK_STREAM
+            ? await env.APK_STREAM.fetch(url) : await fetch(url);
+          if (!r.ok || !r.body) {
+            controller.error(new Error("apk stream failed")); return;
+          }
+          reader = r.body.getReader();
+        }
+        const { done, value } = await reader.read();
+        if (done) { reader = null; continue; }
+        controller.enqueue(value);
+        return;
+      }
+    },
+  });
+  const headers = {
+    "content-type": "application/vnd.android.package-archive",
+    "content-disposition": `attachment; filename="${filename}"`,
+    "cache-control": "no-store",
+  };
+  if (Number(info.size) > 0) headers["content-length"] = String(info.size);
+  return new Response(stream, { headers });
+}
+
 async function appApkFile(env, request) {
   const app = otaApp(request);
   // Large public APKs may be hosted as base64 text parts in the
@@ -482,48 +547,8 @@ async function appApkFile(env, request) {
   const info = await getJsonSetting(env,
     app === "admin" ? "apk_info_admin" : "apk_info_public", null);
   if (info && info.partsBase && Number(info.parts) > 0) {
-    // A 60+ MB APK decoded in one Worker run hits the free CPU
-    // limit (error 1102), so the decoding is split across two
-    // runs of the helper Worker (service binding APK_STREAM) and
-    // this Worker only passes the bytes through.
-    const totalParts = Number(info.parts);
-    const ranges = [];
-    for (let a = 0; a < totalParts; a += 4) {
-      ranges.push([a, Math.min(totalParts, a + 4)]);
-    }
-    let rangeIndex = 0;
-    let reader = null;
-    const stream = new ReadableStream({
-      async pull(controller) {
-        for (;;) {
-          if (!reader) {
-            if (rangeIndex >= ranges.length) {
-              controller.close(); return;
-            }
-            const [from, to] = ranges[rangeIndex++];
-            const url = "https://bcw-apk-stream.bcw786.workers.dev/?base="
-              + encodeURIComponent(info.partsBase)
-              + "&from=" + from + "&to=" + to;
-            const r = env.APK_STREAM
-              ? await env.APK_STREAM.fetch(url) : await fetch(url);
-            if (!r.ok || !r.body) {
-              controller.error(new Error("apk stream failed")); return;
-            }
-            reader = r.body.getReader();
-          }
-          const { done, value } = await reader.read();
-          if (done) { reader = null; continue; }
-          controller.enqueue(value);
-          return;
-        }
-      },
-    });
-    const headers = {
-      "content-type": "application/vnd.android.package-archive",
-      "content-disposition": `attachment; filename="${app === "admin" ? "bcw-admin.apk" : "bcw-tools-pro.apk"}"`,
-    };
-    if (Number(info.size) > 0) headers["content-length"] = String(info.size);
-    return new Response(stream, { headers });
+    return serveApkParts(env, info,
+      app === "admin" ? "bcw-admin.apk" : "bcw-tools-pro.apk");
   }
   // Large APKs (OCR libraries) are stored in chunks:
   // apk_b64_<app>_0 .. _N with apk_chunks_<app> = N. Older small
@@ -669,7 +694,7 @@ const routes = [
   ["POST", /^\/api\/admin\/users\/([^/]+)\/block$/, (req, env, url, m) => admin.adminBlock(req, env, decodeURIComponent(m[1]))],
   ["POST", /^\/api\/admin\/users\/([^/]+)\/unblock$/, (req, env, url, m) => admin.adminUnblock(req, env, decodeURIComponent(m[1]))],
   ["POST", /^\/api\/admin\/users\/([^/]+)\/delete$/, (req, env, url, m) => accounts.adminDeleteUser(req, env, decodeURIComponent(m[1]))],
-  ["POST", /^\/api\/admin\/users\/([^/]+)\/mark-email-verified$/, (req, env, url, m) => admin.adminMarkEmailVerified(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/admin\/users\/([^/]+)\/mark-email-verified$/, (req, env, url, m, ctx) => admin.adminMarkEmailVerified(req, env, decodeURIComponent(m[1]), ctx)],
   ["POST", /^\/api\/admin\/users\/([^/]+)\/approval-block$/, (req, env, url, m) => admin.adminSetApprovalBlock(req, env, decodeURIComponent(m[1]))],
   ["GET", /^\/api\/admin\/visits$/, (req, env, url) => admin.adminVisits(req, env, url)],
   ["GET", /^\/api\/admin\/settings$/, admin.adminGetSettings],
@@ -683,6 +708,13 @@ const routes = [
   ["GET", /^\/api\/admin\/email-settings$/, admin.adminGetEmailSettings],
   ["POST", /^\/api\/admin\/email-settings$/, admin.adminSaveEmailSettings],
   ["PUT", /^\/api\/admin\/email-settings$/, admin.adminSaveEmailSettings],
+  // YouTube Connect setup (Owner only): Web client ID + encrypted
+  // client secret + Testing/Production mode. No tester list is
+  // managed here; Google test users remain Owner action in Google
+  // Cloud Console.
+  ["GET", /^\/api\/admin\/youtube-settings$/, youtube.adminGetYouTubeSettings],
+  ["POST", /^\/api\/admin\/youtube-settings$/, youtube.adminSaveYouTubeSettings],
+  ["PUT", /^\/api\/admin\/youtube-settings$/, youtube.adminSaveYouTubeSettings],
   ["POST", /^\/api\/admin\/app\/version$/, (req, env, url, m, ctx) => admin.adminSetAppVersion(req, env, ctx)],
   ["GET", /^\/api\/admin\/update-stage$/, admin.adminGetUpdateStage],
   ["POST", /^\/api\/admin\/update-stage$/, (req, env, url, m, ctx) => admin.adminSetUpdateStage(req, env, ctx)],
@@ -715,8 +747,11 @@ const routes = [
   ["GET", /^\/api\/chat\/admin-thread\/messages\/([^/]+)\/attachment$/, (req, env, url, m) => chat.adminThreadAttachDownload(req, env, decodeURIComponent(m[1]))],
   ["GET", /^\/api\/chat\/admin-thread\/messages\/([^/]+)\/audio$/, (req, env, url, m) => chat.adminThreadVoiceAudio(req, env, decodeURIComponent(m[1]))],
   ["GET", /^\/api\/chat\/summary$/, chat.chatSummary],
+  ["POST", /^\/api\/chat\/admin-thread\/messages\/([^/]+)\/receipt$/, (req, env, url, m) => chat.adminThreadReceipt(req, env, decodeURIComponent(m[1]))],
   // Personal 1-to-1 messages (friend request mandatory).
   ["GET", /^\/api\/personal\/inbox$/, personal.personalInbox],
+  ["GET", /^\/api\/personal\/inbox\/search$/, (req, env, url) => personal.personalInboxSearch(req, env, url)],
+  ["GET", /^\/api\/personal\/members$/, (req, env, url) => personal.personalMembers(req, env, url)],
   ["GET", /^\/api\/personal\/friends$/, personal.personalFriends],
   ["GET", /^\/api\/personal\/search$/, (req, env, url) => personal.personalSearch(req, env, url)],
   ["GET", /^\/api\/personal\/settings$/, personal.personalSettings],
@@ -807,6 +842,10 @@ const routes = [
   ["POST", /^\/api\/admin\/chat\/feed\/send$/, (req, env, url, m, ctx) => chat.adminChatBroadcast(req, env, ctx)],
   ["POST", /^\/api\/admin\/chat\/feed\/voice$/, (req, env, url, m, ctx) => chat.adminChatBroadcastVoice(req, env, ctx)],
   ["POST", /^\/api\/admin\/chat\/feed\/attach$/, (req, env, url, m, ctx) => chat.adminChatBroadcastAttach(req, env, ctx)],
+  ["GET", /^\/api\/admin\/chat\/feed\/([^/]+)\/info$/, (req, env, url, m) => chat.adminBroadcastMessageInfo(req, env, decodeURIComponent(m[1]))],
+  ["GET", /^\/api\/admin\/chat\/broadcast\/([^/]+)\/info$/, (req, env, url, m) => chat.adminBroadcastMessageInfo(req, env, decodeURIComponent(m[1]))],
+  ["GET", /^\/api\/admin\/personal\/storage$/, personal.adminPersonalStorage],
+  ["POST", /^\/api\/admin\/personal\/clear-all$/, (req, env, url, m, ctx) => personal.adminClearAllPersonal(req, env, ctx)],
   ["POST", /^\/api\/admin\/chat\/public\/clear-for-users$/, (req, env, url, m, ctx) => chat.adminClearPublicChatForUsers(req, env, ctx)],
   ["POST", /^\/api\/admin\/chat\/threads-delete-all$/, (req, env, url, m, ctx) => chat.adminDeleteAllThreads(req, env, ctx)],
   ["POST", /^\/api\/admin\/chat\/public\/send$/, (req, env, url, m, ctx) => chat.adminPublicChatSend(req, env, ctx)],
@@ -866,6 +905,44 @@ const routes = [
   ["POST", /^\/api\/voice-room\/rtc\/subscribe$/, voiceroom.voiceRoomRtcSubscribe],
   ["POST", /^\/api\/voice-room\/rtc\/renegotiate$/, voiceroom.voiceRoomRtcRenegotiate],
   ["POST", /^\/api\/voice-room\/rtc\/tracks\/close$/, voiceroom.voiceRoomRtcCloseTracks],
+
+  // Live Studio guests (livestudio.js): one private guest
+  // session per programme, host invite/admit/mute/remove.
+  // Only approved BCW members can be invited; there is no
+  // external link and no join code. SDP proxy to the same
+  // SFU/TURN as the Voice Room. Feature key
+  // "live-studio-guests" (Hidden default, For testers Off)
+  // gates hosting; an invited member can always accept and
+  // use the simple guest screen.
+  ["POST", /^\/api\/live-studio\/guests\/host\/start$/, livestudio.liveStudioHostStart],
+  ["POST", /^\/api\/live-studio\/guests\/host\/state$/, livestudio.liveStudioHostState],
+  ["POST", /^\/api\/live-studio\/guests\/host\/admit$/, livestudio.liveStudioHostAdmit],
+  ["POST", /^\/api\/live-studio\/guests\/host\/mute$/, livestudio.liveStudioHostMute],
+  ["POST", /^\/api\/live-studio\/guests\/host\/remove$/, livestudio.liveStudioHostRemove],
+  ["POST", /^\/api\/live-studio\/guests\/host\/invite$/, (req, env, url, m, ctx) => livestudio.liveStudioHostInvite(req, env, ctx)],
+  ["POST", /^\/api\/live-studio\/guests\/host\/end$/, livestudio.liveStudioHostEnd],
+  ["POST", /^\/api\/live-studio\/guests\/host\/usage-guard$/, livestudio.liveStudioUsageGuard],
+  ["POST", /^\/api\/live-studio\/guests\/usage$/, livestudio.liveStudioUsage],
+  ["GET", /^\/api\/live-studio\/guests\/invites\/mine$/, livestudio.liveStudioMyInvites],
+  ["POST", /^\/api\/live-studio\/guests\/invites\/accept$/, livestudio.liveStudioInviteAccept],
+  ["POST", /^\/api\/live-studio\/guests\/invites\/decline$/, livestudio.liveStudioInviteDecline],
+  ["POST", /^\/api\/live-studio\/guests\/guest\/state$/, livestudio.liveStudioGuestState],
+  ["POST", /^\/api\/live-studio\/guests\/guest\/leave$/, livestudio.liveStudioGuestLeave],
+  ["POST", /^\/api\/live-studio\/guests\/rtc\/publish$/, livestudio.liveStudioRtcPublish],
+  ["POST", /^\/api\/live-studio\/guests\/rtc\/subscribe$/, livestudio.liveStudioRtcSubscribe],
+  ["POST", /^\/api\/live-studio\/guests\/rtc\/renegotiate$/, livestudio.liveStudioRtcRenegotiate],
+  ["POST", /^\/api\/live-studio\/guests\/rtc\/tracks\/close$/, livestudio.liveStudioRtcCloseTracks],
+  // Connect YouTube channel (youtube.js): same button/endpoints
+  // for Google Testing now and verified Production later, behind
+  // the live-studio feature control. Stream-key destinations do
+  // not use these routes and keep working as fallback.
+  ["GET", /^\/api\/live-studio\/youtube\/status$/, youtube.youtubeStatus],
+  ["POST", /^\/api\/live-studio\/youtube\/connect$/, youtube.youtubeConnect],
+  ["POST", /^\/api\/live-studio\/youtube\/disconnect$/, youtube.youtubeDisconnect],
+  ["GET", /^\/api\/live-studio\/youtube\/categories$/, (req, env, url) => youtube.youtubeCategories(req, env, url)],
+  ["POST", /^\/api\/live-studio\/youtube\/broadcasts\/prepare$/, youtube.youtubePrepareBroadcast],
+  ["POST", /^\/api\/live-studio\/youtube\/broadcasts\/start$/, youtube.youtubeStartBroadcast],
+  ["POST", /^\/api\/live-studio\/youtube\/broadcasts\/stop$/, youtube.youtubeStopBroadcast],
   ["GET", /^\/api\/admin\/voice-room$/, voiceroom.adminVoiceRoom],
   ["POST", /^\/api\/admin\/voice-room\/settings$/, voiceroom.adminVoiceRoomSettings],
   ["POST", /^\/api\/admin\/voice-room\/event$/, voiceroom.adminVoiceRoomEvent],
@@ -920,6 +997,7 @@ const routes = [
   ["GET", /^\/api\/app\/apk$/, (req, env) => appApkInfo(env, req)],
   ["GET", /^\/api\/app\/changelog$/, (req, env) => appChangelog(req, env)],
   ["GET", /^\/api\/app\/apk-file$/, (req, env) => appApkFile(env, req)],
+  ["GET", /^\/download\/bcw-tools-pro\.apk$/, (req, env) => publicApkDownload(env)],
 
   ["GET", /^\/api\/notes$/, (req, env) => notes(req, env, null)],
   ["POST", /^\/api\/notes$/, (req, env) => notes(req, env, null)],
