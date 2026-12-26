@@ -40,7 +40,7 @@ OUT_DIR = Path(os.environ.get(
 # that is fine and expected.
 VERSIONS = {
     "public": (76, "2.12.1"),
-    "admin": (75, "2.11.0"),
+    "admin": (76, "2.11.1"),
 }
 
 APPS = {
