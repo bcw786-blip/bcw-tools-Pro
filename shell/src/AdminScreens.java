@@ -802,18 +802,6 @@ public final class AdminScreens {
                 }
             });
         }
-        if ("owner".equals(ApiClient.pref(act, "bcw_admin_role"))) {
-            addButton(act, body, "YouTube Connect settings",
-                new Ui.Action() {
-                    public void run() {
-                        act.navShow(new Ui.Factory() {
-                            public Ui.Screen create() {
-                                return youtubeSettings(act);
-                            }
-                        });
-                    }
-                });
-        }
         addButton(act, body, "App update release. Send update to testers "
                 + "only, or make the update public for everyone", new Ui.Action() {
             public void run() {
@@ -7984,7 +7972,9 @@ public final class AdminScreens {
     }
 
 
-    // ---------- YouTube Connect settings (Owner only) ----------
+    // ---------- YouTube client maintenance (Owner only,
+    // hidden/advanced: reached only from BCW Live Studio in
+    // Feature control; no separate Admin dashboard entry) ----------
     // Google Cloud project, consent screen and test users are
     // Owner actions in Google Cloud Console. Android client-side
     // access needs no Web client, client secret or billing. BCW
@@ -7995,24 +7985,67 @@ public final class AdminScreens {
     public static Ui.Screen youtubeSettings(
             final MainActivity act) {
         final Ui.Screen screen = new Ui.Screen(act,
-            "YouTube Connect settings");
-        screen.line("Owner only. This sets up Connect YouTube "
-            + "channel in BCW Live Studio. The same button works "
-            + "in Google Testing now and verified Production "
-            + "later. No Web client, client secret or billing is "
-            + "needed: Google recognises the Android app by its "
-            + "package name and signing certificate. Paste the "
-            + "Android OAuth client ID here yourself so BCW can "
-            + "verify Google permission was issued to this app. "
-            + "It is not a secret, but keep it in this Owner "
-            + "screen and do not publish it unnecessarily.");
-        screen.line("Google Testing: only test users you add "
+            "Advanced setup details");
+        // Plain status first (owner 2026-12-26: the old
+        // separate settings screen was confusing). The
+        // Testing/Production choice now lives with BCW Live
+        // Studio in Feature control; this hidden screen is
+        // only technical client maintenance, closed below.
+        // Endpoints and Owner-only backend checks unchanged.
+        final android.widget.TextView statusLine = screen.line(
+            "Status: checking the saved YouTube Connect "
+            + "settings. Please wait a moment.");
+        screen.line("Owner only. This is for Connect YouTube "
+            + "channel in BCW Live Studio.");
+        screen.placeStatus();
+        final android.widget.LinearLayout advancedBox =
+            new android.widget.LinearLayout(act);
+        advancedBox.setOrientation(
+            android.widget.LinearLayout.VERTICAL);
+        advancedBox.setVisibility(View.GONE);
+        final boolean[] advancedOpen = {false};
+        final Button[] advancedBtn = new Button[1];
+        advancedBtn[0] = screen.button(
+            "Advanced setup details, closed. Tap to open only "
+            + "if setup must be changed or checked",
+            new Ui.Action() {
+                public void run() {
+                    advancedOpen[0] = !advancedOpen[0];
+                    advancedBox.setVisibility(advancedOpen[0]
+                        ? View.VISIBLE : View.GONE);
+                    String label = advancedOpen[0]
+                        ? "Advanced setup details, open. "
+                            + "Tap to close"
+                        : "Advanced setup details, closed. "
+                            + "Tap to open only if setup must "
+                            + "be changed or checked";
+                    advancedBtn[0].setText(label);
+                    advancedBtn[0].setContentDescription(label);
+                    screen.announce(advancedOpen[0]
+                        ? "Advanced setup details opened below. "
+                            + "In normal use, do not change "
+                            + "anything there."
+                        : "Advanced setup details closed.");
+                }
+            });
+        screen.add(advancedBox, 6);
+        addSub(act, advancedBox, "Advanced setup details");
+        addLine(act, advancedBox,
+            "In normal use, do not change anything here. "
+            + "The copy buttons below are only for Google "
+            + "Cloud setup: each one copies one value so it "
+            + "can be pasted into Google Cloud Console. "
+            + "No Web client, client secret or billing is "
+            + "needed: Google recognises the Android app by "
+            + "its package name and signing certificate.");
+        addLine(act, advancedBox,
+            "Google Testing: only test users you add "
             + "yourself in Google Cloud Console can connect. "
             + "Their connection expires about 7 days after "
-            + "consent. The project allows 100 test users in its "
-            + "whole lifetime; removing one does not free a "
-            + "slot. BCW Admin cannot add or remove Google test "
-            + "users.");
+            + "consent. The project allows 100 test users in "
+            + "its whole lifetime; removing one does not "
+            + "free a slot. BCW Admin cannot add or remove "
+            + "Google test users.");
         final String packageName =
             "com.blindcommunicationworld.bcwtoolspro";
         final String sha1 =
@@ -8020,76 +8053,112 @@ public final class AdminScreens {
             + "C0:94:4D:55";
         final String scope =
             "https://www.googleapis.com/auth/youtube.force-ssl";
-        screen.line("Android OAuth client package name: "
-            + packageName);
-        screen.button("Copy Android package name",
+        addLine(act, advancedBox,
+            "Package name for the Google Cloud Android "
+            + "client: " + packageName);
+        addButton(act, advancedBox,
+            "Copy package name for Google Cloud Android "
+            + "client",
             new Ui.Action() {
                 public void run() {
                     copy(act, screen, packageName,
-                        "Android package name copied.");
+                        "Package name copied. Paste it in "
+                        + "Google Cloud Console where it asks "
+                        + "for the package name.");
                 }
             });
-        screen.line("Android OAuth client signing SHA-1 for the "
-            + "current BCW Tools Pro APK: " + sha1
-            + ". If a future Play Store signing certificate is "
-            + "different, add another Android OAuth client with "
-            + "that SHA-1 in the same Google project.");
-        screen.button("Copy signing SHA-1", new Ui.Action() {
-            public void run() {
-                copy(act, screen, sha1, "Signing SHA-1 copied.");
-            }
-        });
-        screen.line("Only YouTube scope to request: " + scope);
-        screen.button("Copy YouTube scope", new Ui.Action() {
-            public void run() {
-                copy(act, screen, scope, "YouTube scope copied.");
-            }
-        });
-        final String[] mode = {"testing"};
-        final Button[] modeBtn = new Button[1];
-        modeBtn[0] = screen.button(
-            "Google mode: Testing. Tap to change to Production",
+        addLine(act, advancedBox,
+            "Signing SHA-1 for the Google Cloud Android "
+            + "client, for the current BCW Tools Pro APK: "
+            + sha1 + ". If a future Play Store signing "
+            + "certificate is different, add another Android "
+            + "OAuth client with that SHA-1 in the same "
+            + "Google project.");
+        addButton(act, advancedBox,
+            "Copy signing SHA-1 for Google Cloud Android "
+            + "client",
             new Ui.Action() {
                 public void run() {
-                    mode[0] = "testing".equals(mode[0])
-                        ? "production" : "testing";
-                    String label = "Google mode: "
-                        + ("testing".equals(mode[0])
-                            ? "Testing. Tap to change to Production"
-                            : "Production. Tap to change to Testing");
-                    modeBtn[0].setText(label);
-                    modeBtn[0].setContentDescription(label);
-                    screen.ok("production".equals(mode[0])
-                        ? "Production selected. Use it only after "
-                            + "the Google project is published "
-                            + "and verified. Tap Save."
-                        : "Testing selected. Only Google test "
-                            + "users can connect. Tap Save.");
+                    copy(act, screen, sha1,
+                        "Signing SHA-1 copied. Paste it in "
+                        + "Google Cloud Console where it asks "
+                        + "for the SHA-1 certificate "
+                        + "fingerprint.");
                 }
             });
-        final EditText clientIdInput = screen.field(
-            "Android OAuth client ID",
-            Ui.INPUT_TEXT,
+        addLine(act, advancedBox,
+            "YouTube permission scope to request: " + scope);
+        addButton(act, advancedBox,
+            "Copy YouTube permission scope for Google Cloud",
+            new Ui.Action() {
+                public void run() {
+                    copy(act, screen, scope,
+                        "YouTube permission scope copied. "
+                        + "Paste it in Google Cloud Console "
+                        + "where it asks for the scope.");
+                }
+            });
+        android.widget.TextView clientLabel =
+            Ui.lineText(act, "Android OAuth client ID");
+        clientLabel.setTypeface(
+            android.graphics.Typeface.DEFAULT_BOLD);
+        clientLabel.setTextSize(16);
+        advancedBox.addView(clientLabel, topParams(act, 18));
+        android.widget.TextView clientHint = Ui.lineText(act,
             "Copy it from Google Cloud Console, Clients, the "
             + "Android client. It ends with "
-            + ".apps.googleusercontent.com. No client secret "
-            + "is needed.");
-        screen.placeStatus();
+            + ".apps.googleusercontent.com. It is not a "
+            + "secret, and no client secret is needed.");
+        clientHint.setTextSize(15);
+        clientHint.setTag("bcw_muted");
+        advancedBox.addView(clientHint, topParams(act, 4));
+        final EditText clientIdInput = new EditText(act);
+        clientIdInput.setInputType(Ui.INPUT_TEXT);
+        clientIdInput.setTextSize(18);
+        clientIdInput.setMinHeight(Ui.dp(act, 56));
+        clientIdInput.setContentDescription(
+            "Android OAuth client ID");
+        clientIdInput.setSoundEffectsEnabled(true);
+        clientIdInput.setSingleLine(true);
+        advancedBox.addView(clientIdInput, topParams(act, 4));
+        addButton(act, advancedBox,
+            "Copy Android client ID shown in the box above",
+            new Ui.Action() {
+                public void run() {
+                    String clientId = clientIdInput.getText()
+                        .toString().trim();
+                    if (clientId.isEmpty()) {
+                        screen.err("No Android client ID is "
+                            + "shown in the box above yet, so "
+                            + "there is nothing to copy.");
+                        return;
+                    }
+                    copy(act, screen, clientId,
+                        "Android client ID copied.");
+                }
+            });
         final Button[] saveBtn = new Button[1];
-        saveBtn[0] = screen.button("Save", new Ui.Action() {
+        saveBtn[0] = addButton(act, advancedBox,
+            "Save Android client ID", new Ui.Action() {
             public void run() {
                 saveBtn[0].setEnabled(false);
                 screen.info("Saving, please wait");
                 ApiClient.post(act,
                     "/api/admin/youtube-settings",
+                    // Client only: the saved Testing/
+                    // Production mode is not sent, so the
+                    // backend keeps it exactly as chosen in
+                    // Feature control.
                     ApiClient.body(
-                        "mode", mode[0],
                         "androidClientId", clientIdInput.getText()
                             .toString().trim()),
                     new ApiClient.Callback() {
                         public void onOk(JSONObject data) {
                             saveBtn[0].setEnabled(true);
-                            screen.ok(describeYouTube(data));
+                            statusLine.setText(
+                                plainYouTubeStatus(data));
+                            screen.ok("Saved. "
+                                + describeYouTube(data));
                         }
                         public void onError(
                                 ApiClient.ApiException e) {
@@ -8101,7 +8170,8 @@ public final class AdminScreens {
                     });
             }
         });
-        screen.button("Open Google Cloud Console",
+        addButton(act, advancedBox,
+            "Open Google Cloud Console",
             new Ui.Action() {
                 public void run() {
                     try {
@@ -8123,25 +8193,21 @@ public final class AdminScreens {
                     if (!act.isCurrent(screen)) return;
                     JSONObject yt =
                         ApiClient.obj(data, "youtube");
-                    mode[0] = "production".equals(
-                        ApiClient.s(yt, "mode"))
-                        ? "production" : "testing";
-                    String label = "Google mode: "
-                        + ("testing".equals(mode[0])
-                            ? "Testing. Tap to change to Production"
-                            : "Production. Tap to change to Testing");
-                    modeBtn[0].setText(label);
-                    modeBtn[0].setContentDescription(label);
                     String clientId =
                         ApiClient.s(yt, "androidClientId");
                     if (!clientId.isEmpty()) {
                         clientIdInput.setText(clientId);
                     }
-                    screen.statusQuiet(describeYouTube(data));
+                    statusLine.setText(plainYouTubeStatus(data));
                 }
                 public void onError(ApiClient.ApiException e) {
                     if (!act.isCurrent(screen)) return;
                     if (!handle401(act, e)) {
+                        statusLine.setText(
+                            "Status: the saved YouTube Connect "
+                            + "settings could not be checked. "
+                            + "In normal use, do not change "
+                            + "anything here.");
                         screen.err(e.getMessage());
                     }
                 }
@@ -8149,16 +8215,41 @@ public final class AdminScreens {
         return screen;
     }
 
+    /** One plain status line for the top of the screen:
+     *  mode, whether the client is saved, and whether the
+     *  Owner needs to do anything. No technical values. */
+    private static String plainYouTubeStatus(JSONObject data) {
+        JSONObject yt = ApiClient.obj(data, "youtube");
+        String modeName = "production".equals(
+            ApiClient.s(yt, "mode")) ? "Production" : "Testing";
+        boolean clientSaved =
+            !ApiClient.s(yt, "androidClientId").isEmpty();
+        if (ApiClient.b(yt, "configured")) {
+            return "Status: " + modeName
+                + ". The client is saved. In normal use, you "
+                + "do not need to do anything on this screen.";
+        }
+        if (clientSaved) {
+            return "Status: " + modeName
+                + ". The client is saved, but setup is not "
+                + "complete on the server yet. In normal use, "
+                + "do not change anything here.";
+        }
+        return "Status: " + modeName
+            + ". The client is not saved yet. Open Advanced "
+            + "setup details below only to finish setup.";
+    }
+
     private static String describeYouTube(JSONObject data) {
         String msg = ApiClient.s(data, "message");
-        JSONObject yt = ApiClient.obj(data, "youtube");
-        String warning = ApiClient.s(yt, "testingWarning");
-        if (!msg.isEmpty()) {
-            return msg + (warning.isEmpty() ? "" : " " + warning);
+        String plain = plainYouTubeStatus(data);
+        if (msg != null
+                && msg.contains("may need to reconnect")) {
+            return plain + " The Android client ID changed, "
+                + "so people already connected may need to "
+                + "reconnect.";
         }
-        return ApiClient.b(yt, "configured")
-            ? "YouTube Connect is configured."
-            : "YouTube Connect is not configured yet.";
+        return plain;
     }
 
     // ---------- announcements / settings ----------
@@ -8952,7 +9043,8 @@ public final class AdminScreens {
             "send files attach voice room"},
         {FeatureStates.LIVE_STUDIO,
             "Voice, Live Studio and cricket",
-            "live studio stream broadcast scenes"},
+            "live studio stream broadcast scenes youtube "
+                + "connect testing production mode"},
         {FeatureStates.LIVE_STUDIO_GUESTS,
             "Voice, Live Studio and cricket",
             "live studio guests invite"},
@@ -9387,6 +9479,145 @@ public final class AdminScreens {
             || FeatureStates.isNewBundleKey(key);
     }
 
+    /** YouTube Testing/Production choice, with BCW Live
+     *  Studio in Feature control (owner 2026-12-26: this is
+     *  the one useful choice, and it stays here even after
+     *  Live Studio is public so Testing can be kept).
+     *  Owner only, like the backend endpoint; saving sends
+     *  the mode only, so the saved client is untouched.
+     *  Technical client maintenance stays hidden behind
+     *  Advanced setup details below. */
+    private static void addYouTubeModeChoice(
+            final MainActivity act, final Ui.Screen screen) {
+        screen.subheading("YouTube Connect mode");
+        screen.line("Owner only. Testing: only Google test "
+            + "users you added can connect, and a connection "
+            + "expires about 7 days after consent. "
+            + "Production: use only after the Google project "
+            + "is published and verified. This choice stays "
+            + "here with BCW Live Studio even after Live "
+            + "Studio is public, so Testing can be kept if "
+            + "you want.");
+        final String[][] modes = {
+            {"testing", "YouTube mode: Testing. Only Google "
+                + "test users can connect"},
+            {"production", "YouTube mode: Production. Use "
+                + "only after Google publishes and verifies "
+                + "the project"},
+        };
+        final String[] selected = {""};
+        final Button[] modeBtns = new Button[modes.length];
+        final Runnable paintModes = new Runnable() {
+            public void run() {
+                for (int i = 0; i < modes.length; i++) {
+                    if (modeBtns[i] == null) continue;
+                    String label = modes[i][1]
+                        + (modes[i][0].equals(selected[0])
+                            ? ", selected"
+                            : selected[0].isEmpty()
+                                ? ", checking saved mode" : "");
+                    modeBtns[i].setText(label);
+                    modeBtns[i].setContentDescription(label);
+                }
+            }
+        };
+        for (int i = 0; i < modes.length; i++) {
+            final String value = modes[i][0];
+            modeBtns[i] = screen.button(modes[i][1],
+                new Ui.Action() {
+                    public void run() {
+                        if (value.equals(selected[0])) {
+                            screen.announce("YouTube mode is "
+                                + "already "
+                                + ("testing".equals(value)
+                                    ? "Testing." : "Production."));
+                            return;
+                        }
+                        for (Button b : modeBtns) {
+                            b.setEnabled(false);
+                        }
+                        screen.info("Saving YouTube mode, "
+                            + "please wait");
+                        ApiClient.post(act,
+                            "/api/admin/youtube-settings",
+                            ApiClient.body("mode", value),
+                            new ApiClient.Callback() {
+                                public void onOk(
+                                        JSONObject data) {
+                                    for (Button b : modeBtns) {
+                                        b.setEnabled(true);
+                                    }
+                                    if (!act.isCurrent(screen)) {
+                                        return;
+                                    }
+                                    JSONObject yt = ApiClient
+                                        .obj(data, "youtube");
+                                    selected[0] = "production"
+                                        .equals(ApiClient.s(yt,
+                                            "mode"))
+                                        ? "production" : "testing";
+                                    paintModes.run();
+                                    screen.ok("YouTube mode is "
+                                        + "now "
+                                        + ("testing".equals(
+                                                selected[0])
+                                            ? "Testing. Only "
+                                                + "Google test "
+                                                + "users can "
+                                                + "connect."
+                                            : "Production."));
+                                }
+                                public void onError(
+                                        ApiClient.ApiException e) {
+                                    for (Button b : modeBtns) {
+                                        b.setEnabled(true);
+                                    }
+                                    if (!act.isCurrent(screen)) {
+                                        return;
+                                    }
+                                    paintModes.run();
+                                    if (!handle401(act, e)) {
+                                        screen.err(
+                                            e.getMessage());
+                                    }
+                                }
+                            });
+                    }
+                });
+        }
+        paintModes.run();
+        screen.button("Advanced setup details. Technical "
+                + "client maintenance only, normally not needed",
+            new Ui.Action() {
+                public void run() {
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return youtubeSettings(act);
+                        }
+                    });
+                }
+            });
+        ApiClient.get(act, "/api/admin/youtube-settings", true,
+            new ApiClient.Callback() {
+                public void onOk(JSONObject data) {
+                    if (!act.isCurrent(screen)) return;
+                    JSONObject yt =
+                        ApiClient.obj(data, "youtube");
+                    selected[0] = "production".equals(
+                        ApiClient.s(yt, "mode"))
+                        ? "production" : "testing";
+                    paintModes.run();
+                }
+                public void onError(ApiClient.ApiException e) {
+                    if (!act.isCurrent(screen)) return;
+                    if (!handle401(act, e)) {
+                        screen.err("YouTube mode could not be "
+                            + "checked. " + e.getMessage());
+                    }
+                }
+            });
+    }
+
     private static Ui.Screen featureStatePick(final MainActivity act,
             final String key, final String label,
             String passedCurrent) {
@@ -9545,6 +9776,11 @@ public final class AdminScreens {
                         }
                     });
             }
+        }
+        if (FeatureStates.LIVE_STUDIO.equals(key)
+                && "owner".equals(
+                    ApiClient.pref(act, "bcw_admin_role"))) {
+            addYouTubeModeChoice(act, screen);
         }
         screen.placeStatus();
         screen.button("Back", new Ui.Action() {

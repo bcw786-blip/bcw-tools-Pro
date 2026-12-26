@@ -36,6 +36,17 @@ public class BcwCallActivity extends Activity {
     private long connectedAt;
     private String signature = "";
     private boolean showingQuickReplies;
+    // Incoming heading auto-focus guard (owner report
+    // 2026-12-26): rebuilding the incoming screen used to
+    // re-focus the heading every time, so the screen
+    // reader spoke "Incoming call SIM ..." again over the
+    // announcer. With the announcer on, the announcer is
+    // the one voice that tells the call; the heading
+    // stays first in swipe order without auto-speech.
+    // Returning from quick replies is the member's own
+    // navigation, so focus (and its speech) is restored.
+    private Call incomingFocusCall;
+    private boolean forceIncomingFocus;
     private boolean showingKeypad;
     private boolean showingAddCall;
     private boolean showingManage;
@@ -93,9 +104,18 @@ public class BcwCallActivity extends Activity {
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        handleAction(intent);
-        signature = "";
-        rebuild();
+        // A plain re-launch (duplicate ringing report,
+        // full-screen intent arriving after the direct
+        // launch) must not rebuild the incoming screen:
+        // rebuilding re-focused the heading and the screen
+        // reader spoke the call again over the announcer.
+        // Only a real action or a changed call rebuilds.
+        if (handleAction(intent)) {
+            signature = "";
+            rebuild();
+        } else {
+            rebuildIfChanged();
+        }
     }
     @Override protected void onDestroy() {
         handler.removeCallbacks(timerTick);
@@ -105,6 +125,7 @@ public class BcwCallActivity extends Activity {
     @Override public void onBackPressed() {
         if (showingQuickReplies || showingKeypad || showingAddCall
                 || showingManage) {
+            if (showingQuickReplies) forceIncomingFocus = true;
             showingQuickReplies = false;
             showingKeypad = false;
             showingAddCall = false;
@@ -119,18 +140,24 @@ public class BcwCallActivity extends Activity {
         // Back does not end the call; it leaves the call screen.
         moveTaskToBack(true);
     }
-    private void handleAction(Intent intent) {
-        if (intent == null || intent.getAction() == null) return;
+    private boolean handleAction(Intent intent) {
+        if (intent == null || intent.getAction() == null) {
+            return false;
+        }
         String action = intent.getAction();
         Call ringing = BcwCallService.ringingCall();
-        if (ringing == null) return;
+        if (ringing == null) return false;
         if (action.endsWith("CALL_answer")) {
             answer(ringing);
+            return true;
         } else if (action.endsWith("CALL_decline")) {
             decline(ringing);
+            return true;
         } else if (action.endsWith("CALL_message")) {
             showingQuickReplies = true;
+            return true;
         }
+        return false;
     }
     private void answer(Call call) {
         try {
@@ -173,6 +200,7 @@ public class BcwCallActivity extends Activity {
             return;
         }
         Call ringing = BcwCallService.ringingCall();
+        if (ringing == null) incomingFocusCall = null;
         if (ringing != null && showingQuickReplies) {
             buildQuickReplies(ringing);
         } else if (ringing != null) {
@@ -353,7 +381,25 @@ public class BcwCallActivity extends Activity {
             public void run() { answer(call); }
         });
         answer.setTextColor(Color.rgb(0, 130, 0));
-        focusFirst(heading);
+        // One voice tells the call. With the announcer on,
+        // do not auto-focus the heading: that made the
+        // screen reader speak "Incoming call SIM ..." at
+        // once, then the announcer repeated the same call
+        // after the gap -- two announcement systems. The
+        // heading stays first in swipe order, and the
+        // member's own swipes still speak and duck as
+        // before. With the announcer off, the heading
+        // focus is the only telling, so it stays. A
+        // rebuild of the same ringing call never
+        // re-focuses; returning from quick replies does.
+        boolean announcerOn =
+            BcwPhone.prefBool(this, "announcer", true);
+        if (forceIncomingFocus
+                || (!announcerOn && incomingFocusCall != call)) {
+            focusFirst(heading);
+        }
+        incomingFocusCall = call;
+        forceIncomingFocus = false;
     }
     private long lastCallFrom(String number) {
         long latest = 0;
@@ -400,6 +446,7 @@ public class BcwCallActivity extends Activity {
         }
         button(root, "Back to incoming call", new Runnable() {
             public void run() {
+                forceIncomingFocus = true;
                 showingQuickReplies = false;
                 if (BcwCallService.instance != null) {
                     BcwCallService.instance.setQuickReplyOpen(false);

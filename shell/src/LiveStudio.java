@@ -24,9 +24,17 @@ import java.util.List;
  * screen-reader-first. Every visual property is a named numeric
  * or preset control (position presets, X/Y/width/height percent,
  * crop percent, opacity, rotation, exact volumes with plus/minus
- * step buttons), scenes switch with one tap, and the live screen
- * stays short: preview/status, scenes, hold-to-talk, mic, go
- * live, record, then sections.
+ * step buttons), scenes switch with one tap.
+ *
+ * Navigation (owner order 2026-12-26): setup home offers
+ * Prepare stream step by step (Destination, Scene/sources,
+ * Audio, Guests when enabled, Check/Go live; Previous/Next
+ * fixed at the bottom, step restored) plus Search Live Studio
+ * and direct categories, never a forced wizard. While live, a
+ * short Live now screen keeps Hold to talk / Mic / Scenes and
+ * Volume / Guests-or-Mixer / More fixed at the bottom; Stop
+ * live is protected inside More. Source edit, Mixer, Guests
+ * and Settings are hubs with section screens.
  *
  * Entry point for the parent integration:
  *   LiveStudio.screen(act)  -> Ui.Screen to navShowScreen(...)
@@ -98,34 +106,94 @@ public final class LiveStudio {
         }
     }
 
-    // ---------------------------------------------------- entry
-    public static Ui.Screen screen(final MainActivity act) {
-        final LiveStudioStore.State st = state(act);
-        final LiveStudioEngine engine = LiveStudioEngine.get(act);
-        engine.setDecorView(act.getWindow().getDecorView());
-        if (engine.currentSceneId().isEmpty()
-                && st.activeScene() != null) {
-            engine.switchScene(st.activeScene().id);
+    // Restored Prepare-stream step (owner order 2026-12-26):
+    // leaving Prepare for a category screen and coming Back
+    // returns to the same step object in the nav stack, and
+    // leaving Live Studio and returning resumes this step.
+    // In-memory only; no stored state or feature state changes.
+    private static int prepareStep = 0;
+    private static android.widget.TextView prepareStepHeading;
+
+    private static boolean guestsEnabled(MainActivity act) {
+        return FeatureStates.isOn(act,
+            FeatureStates.LIVE_STUDIO_GUESTS);
+    }
+
+    /** Guests entry with the existing feature-state behaviour:
+     *  On opens Guests, Coming soon explains, Hidden shows
+     *  nothing. Navigation redesign must not change this. */
+    private static void addGuestsButton(final MainActivity act,
+            final Ui.Screen screen) {
+        if (guestsEnabled(act)) {
+            screen.button(
+                "Guests: invite people into your stream",
+                new Ui.Action() {
+                    public void run() {
+                        act.navShowScreen(guestsScreen(act));
+                    }
+                });
+        } else if (!FeatureStates.isHidden(act,
+                FeatureStates.LIVE_STUDIO_GUESTS)) {
+            screen.button("Guests, coming soon",
+                new Ui.Action() {
+                    public void run() {
+                        screen.ok(FeatureStates
+                            .comingSoonNotice("Guests"));
+                    }
+                });
         }
-        final Ui.Screen screen = new Ui.Screen(act,
-            "BCW Live Studio");
-        engine.setListener(new LiveStudioEngine.Listener() {
-            public void onStatus(String message) {
-                if (act.isCurrent(screen)) screen.ok(message);
-            }
-            public void onError(String message) {
-                if (act.isCurrent(screen)) screen.err(message);
-            }
-            public void onLiveChanged(boolean live,
-                                      boolean recording) {
-                if (act.isCurrent(screen)) {
-                    act.replaceCurrentPreservingFocus(
-                        screen(act));
-                }
+    }
+
+    /** Direct categories, always available without the wizard:
+     *  Scenes/sources, Audio mixer, Destinations, Guests,
+     *  Recording/health, Settings. Used by setup home and More. */
+    private static void categoryButtons(final MainActivity act,
+            final Ui.Screen screen) {
+        screen.button("Scenes and sources", new Ui.Action() {
+            public void run() {
+                act.navShowScreen(scenesSourcesScreen(act));
             }
         });
+        screen.button("Audio mixer", new Ui.Action() {
+            public void run() {
+                act.navShowScreen(mixerScreen(act));
+            }
+        });
+        screen.button("Destinations: "
+                + destinationsSummary(state(act)),
+            new Ui.Action() {
+                public void run() {
+                    act.navShowScreen(destinationsScreen(act));
+                }
+            });
+        addGuestsButton(act, screen);
+        screen.button("Recording and health", new Ui.Action() {
+            public void run() {
+                act.navShowScreen(recordingHealthScreen(act));
+            }
+        });
+        screen.button("Settings", new Ui.Action() {
+            public void run() {
+                act.navShowScreen(settingsScreen(act));
+            }
+        });
+    }
 
-        // Preview / status
+    private static void addSearchButton(final MainActivity act,
+            Ui.Screen screen) {
+        screen.button("Search Live Studio", new Ui.Action() {
+            public void run() {
+                act.navShowScreen(searchScreen(act));
+            }
+        });
+    }
+
+    /** Preview picture (when on), spoken status and phone-load
+     *  warning, exactly as before, shared by setup and Live now. */
+    private static void addPreviewAndStatus(
+            final MainActivity act, Ui.Screen screen,
+            LiveStudioStore.State st) {
+        final LiveStudioEngine engine = LiveStudioEngine.get(act);
         screen.subheading("Preview and status");
         final LiveStudioStore.Settings s = st.settings;
         if (s.previewOn) {
@@ -176,13 +244,391 @@ public final class LiveStudio {
         String warning = LiveStudioDevice.loadWarning(st,
             LiveStudioDevice.probe(act));
         if (warning != null) screen.line(warning);
+    }
 
-        // Scenes quick switch
+    private static Button micButton(final MainActivity act,
+            final Ui.Screen screen,
+            final LiveStudioStore.Settings s,
+            final java.util.concurrent.Callable<Ui.Screen>
+                rebuild) {
+        Button btn = screen.button(micLabel(s), new Ui.Action() {
+            public void run() {
+                s.micMuted = !s.micMuted;
+                save(act);
+                screen.ok(s.micMuted
+                    ? "Microphone muted."
+                    : "Microphone open.");
+                try {
+                    act.replaceCurrentPreservingFocus(
+                        rebuild.call());
+                } catch (Exception ignored) {}
+            }
+        });
+        Ui.setStableKey(btn, "live-studio-mic");
+        return btn;
+    }
+
+    private static void recordingButton(final MainActivity act,
+            final Ui.Screen screen,
+            final java.util.concurrent.Callable<Ui.Screen>
+                rebuild) {
+        final LiveStudioEngine engine = LiveStudioEngine.get(act);
+        if (!engine.isRecording()) {
+            screen.button("Start recording", new Ui.Action() {
+                public void run() {
+                    if (!ensurePermissions(act, screen)) return;
+                    String err = engine.startRecording();
+                    if (err != null) screen.err(err);
+                    else {
+                        try {
+                            act.replaceCurrentPreservingFocus(
+                                rebuild.call());
+                        } catch (Exception ignored) {}
+                    }
+                }
+            });
+        } else {
+            screen.button("Stop recording", new Ui.Action() {
+                public void run() {
+                    engine.stopRecording();
+                    try {
+                        act.replaceCurrentPreservingFocus(
+                            rebuild.call());
+                    } catch (Exception ignored) {}
+                }
+            });
+        }
+    }
+
+    // ---------------------------------------------------- entry
+    /**
+     * Entry: setup home when not live (Prepare stream step by
+     * step, Search, direct categories, quick controls), and a
+     * short Live now screen with fixed bottom quick controls
+     * while live. Stop live is deliberately not on Live now;
+     * it lives in More behind its confirmation.
+     */
+    public static Ui.Screen screen(final MainActivity act) {
+        final LiveStudioStore.State st = state(act);
+        final LiveStudioEngine engine = LiveStudioEngine.get(act);
+        engine.setDecorView(act.getWindow().getDecorView());
+        if (engine.currentSceneId().isEmpty()
+                && st.activeScene() != null) {
+            engine.switchScene(st.activeScene().id);
+        }
+        final boolean live = engine.isLive();
+        final Ui.Screen screen = new Ui.Screen(act,
+            live ? "Live now" : "BCW Live Studio");
+        engine.setListener(new LiveStudioEngine.Listener() {
+            public void onStatus(String message) {
+                if (act.isCurrent(screen)) screen.ok(message);
+            }
+            public void onError(String message) {
+                if (act.isCurrent(screen)) screen.err(message);
+            }
+            public void onLiveChanged(boolean liveNow,
+                                      boolean recording) {
+                if (act.isCurrent(screen)) {
+                    act.replaceCurrentPreservingFocus(
+                        screen(act));
+                }
+            }
+        });
+        // Returning here (Back, foreground) after live started
+        // or stopped from another Live Studio screen rebuilds
+        // setup/Live now to match; unchanged state never
+        // rebuilds, so swiping is never disturbed.
+        screen.onResume = new Runnable() {
+            public void run() {
+                if (engine.isLive() != live
+                        && act.isCurrent(screen)) {
+                    act.replaceCurrentPreservingFocus(
+                        screen(act));
+                }
+            }
+        };
+        screen.onHide = new Runnable() {
+            public void run() {
+                engine.setHoldTalk(false);
+                if (!engine.isLive() && !engine.isRecording()) {
+                    engine.setPreviewWanted(false);
+                }
+            }
+        };
+        if (live) buildLiveNow(act, screen, st);
+        else buildSetupHome(act, screen, st);
+        return screen;
+    }
+
+    private static void buildSetupHome(final MainActivity act,
+            final Ui.Screen screen, LiveStudioStore.State st) {
+        final LiveStudioStore.Settings s = st.settings;
+        addPreviewAndStatus(act, screen, st);
+
+        screen.subheading("Prepare");
+        List<String> steps = prepareStepNames(act);
+        int step = Math.max(0, Math.min(prepareStep,
+            steps.size() - 1));
+        screen.button("Prepare stream, step by step"
+                + (step > 0
+                    ? ". Resume at step " + (step + 1) + " of "
+                        + steps.size() + ": " + steps.get(step)
+                    : ""),
+            new Ui.Action() {
+                public void run() {
+                    act.navShowScreen(prepareScreen(act));
+                }
+            });
+        screen.hint("Destination, scene and sources, audio"
+            + (guestsEnabled(act) ? ", guests" : "")
+            + ", then check and go live. Previous and Next "
+            + "stay fixed at the bottom. The categories below "
+            + "also open directly; the steps are never forced.");
+        addSearchButton(act, screen);
+
+        screen.subheading("Categories");
+        categoryButtons(act, screen);
+
+        screen.subheading("Quick controls");
+        screen.add(holdToTalkButton(act, screen, false));
+        screen.hint("Hold to talk: press and hold (with a screen "
+            + "reader, double-tap and hold). While held your mic "
+            + "is open and music or video sound lowers. Release "
+            + "and everything returns to how it was.");
+        micButton(act, screen, s,
+            new java.util.concurrent.Callable<Ui.Screen>() {
+                public Ui.Screen call() { return screen(act); }
+            });
+        screen.button("Pre-live checklist", new Ui.Action() {
+            public void run() {
+                act.navShowScreen(checklistScreen(act));
+            }
+        });
+        screen.button("Go live", new Ui.Action() {
+            public void run() { confirmGoLive(act, screen); }
+        });
+        screen.hint("Nothing runs when this studio is closed. "
+            + "Camera, microphone and encoding start only for "
+            + "preview, live or recording, and stop with them.");
+    }
+
+    /** Short live screen: preview/status only in the scroll,
+     *  permanent quick controls fixed at the bottom in two
+     *  rows like the Voice Room: Hold to talk / Mic / Scenes,
+     *  then Volume / Guests-or-Mixer / More. */
+    private static void buildLiveNow(final MainActivity act,
+            final Ui.Screen screen, LiveStudioStore.State st) {
+        final LiveStudioStore.Settings s = st.settings;
+        addPreviewAndStatus(act, screen, st);
+        screen.line("Destinations: "
+            + destinationsSummary(st) + ".");
+        screen.hint("Hold to talk, microphone and scenes are "
+            + "fixed at the bottom, with volume, "
+            + (guestsEnabled(act) ? "guests" : "mixer")
+            + " and More. Stop live is inside More, with a "
+            + "confirmation, so it cannot be tapped by mistake.");
+
+        LinearLayout bar = new LinearLayout(act);
+        bar.setOrientation(LinearLayout.VERTICAL);
+        bar.setBackgroundColor(Ui.bgColor(act));
+
+        LinearLayout row1 = Ui.barRow(act);
+        Button hold = holdToTalkButton(act, screen, true);
+        Ui.setStableKey(hold, "live-studio-hold");
+        row1.addView(hold, Ui.barParams(act, 1.4f));
+        Button mic = Ui.barButton(act, micLabel(s),
+            new Ui.Action() {
+                public void run() {
+                    s.micMuted = !s.micMuted;
+                    save(act);
+                    screen.ok(s.micMuted
+                        ? "Microphone muted."
+                        : "Microphone open.");
+                    act.replaceCurrentPreservingFocus(
+                        screen(act));
+                }
+            });
+        mic.setText(s.micMuted ? "Mic: muted" : "Mic: open");
+        mic.setContentDescription(micLabel(s));
+        Ui.setStableKey(mic, "live-studio-mic");
+        row1.addView(mic, Ui.barParams(act, 1f));
+        Button scenes = Ui.barButton(act,
+            "Scenes and sources, switch scene",
+            new Ui.Action() {
+                public void run() {
+                    act.navShowScreen(scenesSourcesScreen(act));
+                }
+            });
+        scenes.setText("Scenes");
+        scenes.setContentDescription(
+            "Scenes and sources, switch scene");
+        Ui.setStableKey(scenes, "live-studio-scenes");
+        row1.addView(scenes, Ui.barParams(act, 1f));
+        bar.addView(row1);
+
+        LinearLayout row2 = Ui.barRow(act);
+        Button volume = Ui.barButton(act,
+            "Volume, master and microphone levels in Audio "
+                + "mixer",
+            new Ui.Action() {
+                public void run() {
+                    act.navShowScreen(
+                        mixerSectionScreen(act, "volume"));
+                }
+            });
+        volume.setText("Volume");
+        volume.setContentDescription(
+            "Volume, master and microphone levels in Audio "
+                + "mixer");
+        Ui.setStableKey(volume, "live-studio-volume");
+        row2.addView(volume, Ui.barParams(act, 1f));
+        if (guestsEnabled(act)) {
+            Button guests = Ui.barButton(act,
+                "Guests: invite people into your stream",
+                new Ui.Action() {
+                    public void run() {
+                        act.navShowScreen(guestsScreen(act));
+                    }
+                });
+            guests.setText("Guests");
+            guests.setContentDescription(
+                "Guests: invite people into your stream");
+            Ui.setStableKey(guests, "live-studio-guests");
+            row2.addView(guests, Ui.barParams(act, 1f));
+        } else {
+            Button mixer = Ui.barButton(act, "Audio mixer",
+                new Ui.Action() {
+                    public void run() {
+                        act.navShowScreen(mixerScreen(act));
+                    }
+                });
+            mixer.setText("Mixer");
+            mixer.setContentDescription("Audio mixer");
+            Ui.setStableKey(mixer, "live-studio-mixer");
+            row2.addView(mixer, Ui.barParams(act, 1f));
+        }
+        Button more = Ui.barButton(act,
+            "More Live Studio controls", new Ui.Action() {
+                public void run() {
+                    act.navShowScreen(moreScreen(act));
+                }
+            });
+        more.setText("More");
+        more.setContentDescription("More Live Studio controls");
+        Ui.setStableKey(more, "live-studio-more");
+        row2.addView(more, Ui.barParams(act, 1f));
+        bar.addView(row2);
+        screen.bottomBar = bar;
+    }
+
+    /** More: every category, Search, and the protected
+     *  Stop live (confirmation) while live. */
+    private static Ui.Screen moreScreen(final MainActivity act) {
+        final LiveStudioEngine engine = LiveStudioEngine.get(act);
+        final boolean live = engine.isLive();
+        final boolean recording = engine.isRecording();
+        final Ui.Screen screen = new Ui.Screen(act,
+            "More Live Studio controls");
+        screen.onResume = new Runnable() {
+            public void run() {
+                if ((engine.isLive() != live
+                        || engine.isRecording() != recording)
+                        && act.isCurrent(screen)) {
+                    act.replaceCurrentPreservingFocus(
+                        moreScreen(act));
+                }
+            }
+        };
+        screen.line(statusWords(act));
+        addSearchButton(act, screen);
+        screen.subheading("Categories");
+        categoryButtons(act, screen);
+        screen.subheading("Stream");
+        if (!live) {
+            screen.button("Pre-live checklist", new Ui.Action() {
+                public void run() {
+                    act.navShowScreen(checklistScreen(act));
+                }
+            });
+            screen.button("Go live", new Ui.Action() {
+                public void run() {
+                    confirmGoLive(act, screen);
+                }
+            });
+        } else {
+            screen.button("Stop live", new Ui.Action() {
+                public void run() {
+                    Ui.confirm(act,
+                        "Stop the live stream for all "
+                        + "destinations?",
+                        new Ui.Action() {
+                            public void run() {
+                                engine.stopLive();
+                                act.replaceCurrentPreservingFocus(
+                                    screen(act));
+                            }
+                        });
+                }
+            });
+        }
+        return screen;
+    }
+
+    /** Recording, snapshot and stream health together. */
+    private static Ui.Screen recordingHealthScreen(
+            final MainActivity act) {
+        final LiveStudioEngine engine = LiveStudioEngine.get(act);
+        final Ui.Screen screen = new Ui.Screen(act,
+            "Recording and health");
+        screen.line(statusWords(act));
+        recordingButton(act, screen,
+            new java.util.concurrent.Callable<Ui.Screen>() {
+                public Ui.Screen call() {
+                    return recordingHealthScreen(act);
+                }
+            });
+        screen.button("Take snapshot picture", new Ui.Action() {
+            public void run() {
+                engine.setPreviewWanted(true);
+                engine.takeSnapshot();
+            }
+        });
+        screen.button("Stream health", new Ui.Action() {
+            public void run() {
+                act.navShowScreen(healthScreen(act));
+            }
+        });
+        screen.hint("Nothing runs when this studio is closed. "
+            + "Camera, microphone and encoding start only for "
+            + "preview, live or recording, and stop with them.");
+        return screen;
+    }
+
+    /** Scenes/sources category: quick switch, manage, sources
+     *  of the on-air scene, spoken summary and templates. */
+    private static Ui.Screen scenesSourcesScreen(
+            final MainActivity act) {
+        final LiveStudioStore.State st = state(act);
+        final LiveStudioEngine engine = LiveStudioEngine.get(act);
+        final String builtSceneId = engine.currentSceneId();
+        final Ui.Screen screen = new Ui.Screen(act,
+            "Scenes and sources");
+        screen.onResume = new Runnable() {
+            public void run() {
+                if (!builtSceneId.equals(
+                        engine.currentSceneId())
+                        && act.isCurrent(screen)) {
+                    act.replaceCurrentPreservingFocus(
+                        scenesSourcesScreen(act));
+                }
+            }
+        };
         screen.subheading("Scenes");
         for (final LiveStudioStore.Scene scene : st.scenes) {
             boolean active = scene.id.equals(
                 engine.currentSceneId());
-            screen.button((active ? "On air scene: " : "Scene: ")
+            Button sceneBtn = screen.button(
+                (active ? "On air scene: " : "Scene: ")
                     + scene.name
                     + (active ? "" : ". Tap to switch"),
                 new Ui.Action() {
@@ -190,9 +636,10 @@ public final class LiveStudio {
                         engine.switchScene(scene.id);
                         save(act);
                         act.replaceCurrentPreservingFocus(
-                            screen(act));
+                            scenesSourcesScreen(act));
                     }
                 });
+            Ui.setStableKey(sceneBtn, "live-scene:" + scene.id);
         }
         screen.button("Manage scenes", new Ui.Action() {
             public void run() {
@@ -217,132 +664,679 @@ public final class LiveStudio {
                     }
                 });
         }
-
-        // Live controls
-        screen.subheading("Live controls");
-        screen.add(holdToTalkButton(act, screen));
-        screen.hint("Hold to talk: press and hold (with a screen "
-            + "reader, double-tap and hold). While held your mic "
-            + "is open and music or video sound lowers. Release "
-            + "and everything returns to how it was.");
-        final Button micBtn = screen.button(
-            micLabel(s), new Ui.Action() {
-                public void run() {
-                    s.micMuted = !s.micMuted;
-                    save(act);
-                    screen.ok(s.micMuted
-                        ? "Microphone muted."
-                        : "Microphone open.");
-                    act.replaceCurrentPreservingFocus(screen(act));
-                }
-            });
-        screen.button("Audio mixer", new Ui.Action() {
-            public void run() {
-                act.navShowScreen(mixerScreen(act));
-            }
-        });
-        screen.button("Destinations: "
-                + destinationsSummary(st), new Ui.Action() {
-            public void run() {
-                act.navShowScreen(destinationsScreen(act));
-            }
-        });
-        if (FeatureStates.isOn(act,
-                FeatureStates.LIVE_STUDIO_GUESTS)) {
-            screen.button(
-                "Guests: invite people into your stream",
-                new Ui.Action() {
-                    public void run() {
-                        act.navShowScreen(guestsScreen(act));
-                    }
-                });
-        } else if (!FeatureStates.isHidden(act,
-                FeatureStates.LIVE_STUDIO_GUESTS)) {
-            screen.button("Guests, coming soon",
-                new Ui.Action() {
-                    public void run() {
-                        screen.ok(FeatureStates
-                            .comingSoonNotice("Guests"));
-                    }
-                });
-        }
-        screen.button("Pre-live checklist", new Ui.Action() {
-            public void run() {
-                act.navShowScreen(checklistScreen(act));
-            }
-        });
-        if (!engine.isLive()) {
-            screen.button("Go live", new Ui.Action() {
-                public void run() { confirmGoLive(act, screen); }
-            });
-        } else {
-            screen.button("Stop live", new Ui.Action() {
-                public void run() {
-                    Ui.confirm(act,
-                        "Stop the live stream for all "
-                        + "destinations?",
-                        new Ui.Action() {
-                            public void run() {
-                                engine.stopLive();
-                                act.replaceCurrentPreservingFocus(
-                                    screen(act));
-                            }
-                        });
-                }
-            });
-        }
-        if (!engine.isRecording()) {
-            screen.button("Start recording", new Ui.Action() {
-                public void run() {
-                    if (!ensurePermissions(act, screen)) return;
-                    String err = engine.startRecording();
-                    if (err != null) screen.err(err);
-                    else act.replaceCurrentPreservingFocus(
-                        screen(act));
-                }
-            });
-        } else {
-            screen.button("Stop recording", new Ui.Action() {
-                public void run() {
-                    engine.stopRecording();
-                    act.replaceCurrentPreservingFocus(screen(act));
-                }
-            });
-        }
-        screen.button("Take snapshot picture", new Ui.Action() {
-            public void run() {
-                engine.setPreviewWanted(true);
-                engine.takeSnapshot();
-            }
-        });
-        screen.button("Stream health", new Ui.Action() {
-            public void run() {
-                act.navShowScreen(healthScreen(act));
-            }
-        });
         screen.button("Templates and ready-made scenes",
             new Ui.Action() {
                 public void run() {
                     act.navShowScreen(templatesScreen(act));
                 }
             });
-        screen.button("Settings", new Ui.Action() {
-            public void run() {
-                act.navShowScreen(settingsScreen(act));
-            }
-        });
-        screen.hint("Nothing runs when this studio is closed. "
-            + "Camera, microphone and encoding start only for "
-            + "preview, live or recording, and stop with them.");
+        return screen;
+    }
 
-        screen.onHide = new Runnable() {
+    // ------------------------------------------- prepare stream
+    private static List<String> prepareStepNames(
+            MainActivity act) {
+        List<String> steps = new ArrayList<String>();
+        steps.add("Destination");
+        steps.add("Scene and sources");
+        steps.add("Audio");
+        if (guestsEnabled(act)) steps.add("Guests");
+        steps.add("Check and go live");
+        return steps;
+    }
+
+    /**
+     * Prepare stream, step by step with Previous/Next fixed at
+     * the bottom. Each step summarises and opens the same
+     * category screens as the direct categories; Back from
+     * those returns to this same step. Nothing is forced:
+     * setup home categories bypass the wizard entirely.
+     */
+    private static Ui.Screen prepareScreen(
+            final MainActivity act) {
+        final LiveStudioStore.State st = state(act);
+        final LiveStudioEngine engine = LiveStudioEngine.get(act);
+        final List<String> steps = prepareStepNames(act);
+        if (prepareStep < 0) prepareStep = 0;
+        if (prepareStep > steps.size() - 1) {
+            prepareStep = steps.size() - 1;
+        }
+        final int step = prepareStep;
+        final String stepName = steps.get(step);
+        final Ui.Screen screen = new Ui.Screen(act,
+            "Prepare stream");
+        screen.onResume = new Runnable() {
             public void run() {
-                engine.setHoldTalk(false);
-                if (!engine.isLive() && !engine.isRecording()) {
-                    engine.setPreviewWanted(false);
+                if (engine.isLive() && act.isCurrent(screen)) {
+                    act.replaceCurrentPreservingFocus(
+                        screen(act));
                 }
             }
         };
+        prepareStepHeading = screen.subheadingStop(
+            "Step " + (step + 1) + " of " + steps.size()
+                + ": " + stepName);
+        addSearchButton(act, screen);
+
+        if ("Destination".equals(stepName)) {
+            screen.line("Destinations: "
+                + destinationsSummary(st) + ".");
+            screen.hint("Switch on the destinations for this "
+                + "stream. One Go live starts them all.");
+            for (final LiveStudioStore.Destination d
+                    : st.destinations) {
+                String status = !d.enabled ? "switched off"
+                    : (d.ready() ? "ready" : "not ready");
+                screen.button(d.name + ", "
+                        + (d.isYouTubeConnect()
+                            ? "YouTube connected channel"
+                            : LiveStudioStore.platformWords(
+                                d.platform) + " stream key")
+                        + ", " + status,
+                    new Ui.Action() {
+                        public void run() {
+                            act.navShowScreen(
+                                destinationEditScreen(act, d.id));
+                        }
+                    });
+            }
+            screen.button("Destinations, add or manage",
+                new Ui.Action() {
+                    public void run() {
+                        act.navShowScreen(
+                            destinationsScreen(act));
+                    }
+                });
+        } else if ("Scene and sources".equals(stepName)) {
+            screen.line(statusWords(act));
+            for (final LiveStudioStore.Scene scene : st.scenes) {
+                boolean active = scene.id.equals(
+                    engine.currentSceneId());
+                Button sceneBtn = screen.button((active
+                        ? "On air scene: " : "Scene: ")
+                        + scene.name
+                        + (active ? "" : ". Tap to switch"),
+                    new Ui.Action() {
+                        public void run() {
+                            engine.switchScene(scene.id);
+                            save(act);
+                            act.replaceCurrentPreservingFocus(
+                                prepareScreen(act));
+                        }
+                    });
+                Ui.setStableKey(sceneBtn,
+                    "live-scene:" + scene.id);
+            }
+            screen.button("Manage scenes", new Ui.Action() {
+                public void run() {
+                    act.navShowScreen(scenesScreen(act));
+                }
+            });
+            LiveStudioStore.Scene active = st.sceneById(
+                engine.currentSceneId());
+            if (active != null) {
+                final String sceneId = active.id;
+                screen.button("Sources in " + active.name,
+                    new Ui.Action() {
+                        public void run() {
+                            act.navShowScreen(
+                                sourcesScreen(act, sceneId));
+                        }
+                    });
+                screen.button("Scene summary, spoken",
+                    new Ui.Action() {
+                        public void run() {
+                            screen.ok(
+                                sceneSummary(act, sceneId));
+                        }
+                    });
+            }
+            screen.button("Templates and ready-made scenes",
+                new Ui.Action() {
+                    public void run() {
+                        act.navShowScreen(templatesScreen(act));
+                    }
+                });
+        } else if ("Audio".equals(stepName)) {
+            final LiveStudioStore.Settings s = st.settings;
+            screen.add(holdToTalkButton(act, screen, false));
+            screen.hint("Hold to talk: press and hold (with a "
+                + "screen reader, double-tap and hold). While "
+                + "held your mic is open and music or video "
+                + "sound lowers. Release and everything returns "
+                + "to how it was.");
+            micButton(act, screen, s,
+                new java.util.concurrent.Callable<Ui.Screen>() {
+                    public Ui.Screen call() {
+                        return prepareScreen(act);
+                    }
+                });
+            stepper(act, screen, "Master volume", "percent",
+                0, 100, 5,
+                new IntGetter() {
+                    public int get() { return s.masterVolume; }
+                }, new IntSetter() {
+                    public void set(int v) {
+                        s.masterVolume = v;
+                    }
+                });
+            screen.line("Reader mute: "
+                + (s.readerMute ? "on" : "off")
+                + ". Change it in Audio mixer, Reader mute.");
+            screen.button("Audio mixer", new Ui.Action() {
+                public void run() {
+                    act.navShowScreen(mixerScreen(act));
+                }
+            });
+        } else if ("Guests".equals(stepName)) {
+            LiveStudioGuests guests = LiveStudioGuests.get();
+            if (guests.isSessionOpen()
+                    && guests.isHostMode()) {
+                int waiting = 0;
+                for (LiveStudioGuests.Guest g
+                        : guests.guestList()) {
+                    if ("waiting".equals(g.state)) waiting++;
+                }
+                screen.line("Guest session open. Admitted "
+                    + guests.admittedCount() + " of "
+                    + guests.maxGuests() + " maximum, "
+                    + waiting + " waiting.");
+            } else if (guests.isSessionOpen()) {
+                screen.line("You are a guest in "
+                    + guests.programmeName() + ".");
+            } else {
+                screen.line("No guest session open yet. Guests "
+                    + "are optional; open a session only if "
+                    + "people will join this stream.");
+            }
+            addGuestsButton(act, screen);
+        } else {
+            // Check and go live.
+            screen.line(statusWords(act));
+            screen.line("Destinations: "
+                + destinationsSummary(st) + ".");
+            screen.line("Microphone: "
+                + (st.settings.micMuted ? "muted" : "open")
+                + ".");
+            String warning = LiveStudioDevice.loadWarning(st,
+                LiveStudioDevice.probe(act));
+            if (warning != null) screen.line(warning);
+            screen.button("Pre-live checklist", new Ui.Action() {
+                public void run() {
+                    act.navShowScreen(checklistScreen(act));
+                }
+            });
+            recordingButton(act, screen,
+                new java.util.concurrent.Callable<Ui.Screen>() {
+                    public Ui.Screen call() {
+                        return prepareScreen(act);
+                    }
+                });
+            screen.button("Go live", new Ui.Action() {
+                public void run() {
+                    confirmGoLive(act, screen);
+                }
+            });
+        }
+
+        LinearLayout bar = new LinearLayout(act);
+        bar.setOrientation(LinearLayout.VERTICAL);
+        bar.setBackgroundColor(Ui.bgColor(act));
+        LinearLayout row = Ui.barRow(act);
+        Button previous = Ui.barButton(act,
+            step > 0
+                ? "Previous step, " + steps.get(step - 1)
+                : "Previous step, this is the first step",
+            new Ui.Action() {
+                public void run() {
+                    if (step <= 0) {
+                        screen.info("This is the first step: "
+                            + stepName + ".");
+                        return;
+                    }
+                    prepareStep = step - 1;
+                    act.replaceCurrent(prepareScreen(act));
+                    Ui.focusForAccessibility(
+                        prepareStepHeading, 350);
+                }
+            });
+        previous.setText("Previous");
+        previous.setContentDescription(step > 0
+            ? "Previous step, " + steps.get(step - 1)
+            : "Previous step, this is the first step");
+        Ui.setStableKey(previous, "prepare-previous");
+        row.addView(previous, Ui.barParams(act, 1f));
+        Button next = Ui.barButton(act,
+            step < steps.size() - 1
+                ? "Next step, " + steps.get(step + 1)
+                : "Next step, this is the last step",
+            new Ui.Action() {
+                public void run() {
+                    if (step >= steps.size() - 1) {
+                        screen.info("This is the last step: "
+                            + stepName + ". Go live is on "
+                            + "this screen.");
+                        return;
+                    }
+                    prepareStep = step + 1;
+                    act.replaceCurrent(prepareScreen(act));
+                    Ui.focusForAccessibility(
+                        prepareStepHeading, 350);
+                }
+            });
+        next.setText("Next");
+        next.setContentDescription(step < steps.size() - 1
+            ? "Next step, " + steps.get(step + 1)
+            : "Next step, this is the last step");
+        Ui.setStableKey(next, "prepare-next");
+        row.addView(next, Ui.barParams(act, 1f));
+        bar.addView(row);
+        screen.bottomBar = bar;
+        return screen;
+    }
+
+    // ---------------------------------------------------- search
+    private static final class SearchEntry {
+        final String label;
+        final String keywords;
+        final boolean popular;
+        final Ui.Action action;
+        SearchEntry(String label, String keywords,
+                boolean popular, Ui.Action action) {
+            this.label = label;
+            this.keywords = keywords;
+            this.popular = popular;
+            this.action = action;
+        }
+    }
+
+    private static SearchEntry searchEntry(String label,
+            String keywords, boolean popular,
+            final MainActivity act,
+            final java.util.concurrent.Callable<Ui.Screen>
+                target) {
+        return new SearchEntry(label, keywords, popular,
+            new Ui.Action() {
+                public void run() {
+                    try {
+                        act.navShowScreen(target.call());
+                    } catch (Exception ignored) {}
+                }
+            });
+    }
+
+    /** Every searchable control/category/scene/source/
+     *  destination/guest, jumping to the screen or section
+     *  that holds it. Guests entries follow the existing
+     *  feature state: nothing guest-related when Hidden. */
+    private static List<SearchEntry> searchEntries(
+            final MainActivity act) {
+        final LiveStudioStore.State st = state(act);
+        final LiveStudioEngine engine = LiveStudioEngine.get(act);
+        List<SearchEntry> out = new ArrayList<SearchEntry>();
+        out.add(searchEntry("Prepare stream, step by step",
+            "prepare setup wizard destination scene audio guests "
+                + "check go live steps", true, act,
+            new java.util.concurrent.Callable<Ui.Screen>() {
+                public Ui.Screen call() {
+                    return prepareScreen(act);
+                }
+            }));
+        out.add(searchEntry("Scenes and sources",
+            "scene scenes source sources layer switch on air "
+                + "templates", true, act,
+            new java.util.concurrent.Callable<Ui.Screen>() {
+                public Ui.Screen call() {
+                    return scenesSourcesScreen(act);
+                }
+            }));
+        out.add(searchEntry("Audio mixer",
+            "audio mixer volume microphone mic music video "
+                + "ducking reader mute levels", true, act,
+            new java.util.concurrent.Callable<Ui.Screen>() {
+                public Ui.Screen call() {
+                    return mixerScreen(act);
+                }
+            }));
+        out.add(searchEntry("Destinations",
+            "destination destinations youtube facebook twitch "
+                + "kick tiktok stream key server platform",
+            true, act,
+            new java.util.concurrent.Callable<Ui.Screen>() {
+                public Ui.Screen call() {
+                    return destinationsScreen(act);
+                }
+            }));
+        if (guestsEnabled(act)) {
+            out.add(searchEntry(
+                "Guests: invite people into your stream",
+                "guest guests invite admitted waiting session",
+                true, act,
+                new java.util.concurrent.Callable<Ui.Screen>() {
+                    public Ui.Screen call() {
+                        return guestsScreen(act);
+                    }
+                }));
+        }
+        out.add(searchEntry("Recording and health",
+            "recording record snapshot picture stream health "
+                + "bitrate dropped", true, act,
+            new java.util.concurrent.Callable<Ui.Screen>() {
+                public Ui.Screen call() {
+                    return recordingHealthScreen(act);
+                }
+            }));
+        out.add(searchEntry("Settings",
+            "settings quality canvas battery preview backup "
+                + "reset output", true, act,
+            new java.util.concurrent.Callable<Ui.Screen>() {
+                public Ui.Screen call() {
+                    return settingsScreen(act);
+                }
+            }));
+        out.add(new SearchEntry(
+            "Hold to talk, on the main Live Studio screen",
+            "hold talk microphone mic open duck lower music",
+            false, new Ui.Action() {
+                public void run() {
+                    act.replaceCurrent(screen(act));
+                }
+            }));
+        out.add(searchEntry(
+            "Microphone volume and mute, in Audio mixer",
+            "microphone mic mute open volume master levels",
+            false, act,
+            new java.util.concurrent.Callable<Ui.Screen>() {
+                public Ui.Screen call() {
+                    return mixerSectionScreen(act, "volume");
+                }
+            }));
+        out.add(searchEntry("Master volume, in Audio mixer",
+            "master volume loud quiet levels", false, act,
+            new java.util.concurrent.Callable<Ui.Screen>() {
+                public Ui.Screen call() {
+                    return mixerSectionScreen(act, "volume");
+                }
+            }));
+        out.add(searchEntry("Ducking, in Audio mixer",
+            "duck ducking lower music video background speech "
+                + "fade hold", false, act,
+            new java.util.concurrent.Callable<Ui.Screen>() {
+                public Ui.Screen call() {
+                    return mixerSectionScreen(act, "ducking");
+                }
+            }));
+        out.add(searchEntry("Reader mute, in Audio mixer",
+            "reader mute screen reader talkback headphones "
+                + "microphone", false, act,
+            new java.util.concurrent.Callable<Ui.Screen>() {
+                public Ui.Screen call() {
+                    return mixerSectionScreen(act, "reader");
+                }
+            }));
+        out.add(searchEntry(
+            "Sound sources in the on-air scene, in Audio mixer",
+            "source volume muted video audio scene sound",
+            false, act,
+            new java.util.concurrent.Callable<Ui.Screen>() {
+                public Ui.Screen call() {
+                    return mixerSectionScreen(act, "sources");
+                }
+            }));
+        out.add(searchEntry("Manage scenes",
+            "add scene duplicate delete rename transition fade "
+                + "audio behaviour", false, act,
+            new java.util.concurrent.Callable<Ui.Screen>() {
+                public Ui.Screen call() {
+                    return scenesScreen(act);
+                }
+            }));
+        out.add(searchEntry(
+            "Templates and ready-made scenes",
+            "template ready made camera talk audio cricket news "
+                + "religious tutorial music interview standard",
+            false, act,
+            new java.util.concurrent.Callable<Ui.Screen>() {
+                public Ui.Screen call() {
+                    return templatesScreen(act);
+                }
+            }));
+        out.add(searchEntry("Pre-live checklist",
+            "checklist check ready permission camera microphone "
+                + "destination", false, act,
+            new java.util.concurrent.Callable<Ui.Screen>() {
+                public Ui.Screen call() {
+                    return checklistScreen(act);
+                }
+            }));
+        out.add(new SearchEntry(
+            "Go live, final prepare step",
+            "go live start stream broadcast", false,
+            new Ui.Action() {
+                public void run() {
+                    prepareStep =
+                        prepareStepNames(act).size() - 1;
+                    act.navShowScreen(prepareScreen(act));
+                }
+            }));
+        if (engine.isLive()) {
+            out.add(searchEntry(
+                "Stop live, in More, with confirmation",
+                "stop live end stream finish", false, act,
+                new java.util.concurrent.Callable<Ui.Screen>() {
+                    public Ui.Screen call() {
+                        return moreScreen(act);
+                    }
+                }));
+        }
+        out.add(searchEntry("Stream health",
+            "health bitrate dropped frames connection upload",
+            false, act,
+            new java.util.concurrent.Callable<Ui.Screen>() {
+                public Ui.Screen call() {
+                    return healthScreen(act);
+                }
+            }));
+        out.add(searchEntry(
+            "Output quality, in Settings",
+            "quality profile canvas landscape portrait square "
+                + "width height frames fps bitrate keyframe "
+                + "resolution 720 1080", false, act,
+            new java.util.concurrent.Callable<Ui.Screen>() {
+                public Ui.Screen call() {
+                    return settingsSectionScreen(act, "output");
+                }
+            }));
+        out.add(searchEntry(
+            "Battery and safety, in Settings",
+            "battery saver preview picture ask before going "
+                + "live confirm safety", false, act,
+            new java.util.concurrent.Callable<Ui.Screen>() {
+                public Ui.Screen call() {
+                    return settingsSectionScreen(act, "battery");
+                }
+            }));
+        out.add(searchEntry(
+            "Backup and reset, in Settings",
+            "backup export import encrypted password reset "
+                + "starter scenes", false, act,
+            new java.util.concurrent.Callable<Ui.Screen>() {
+                public Ui.Screen call() {
+                    return settingsSectionScreen(act, "backup");
+                }
+            }));
+        for (final LiveStudioStore.Scene scene : st.scenes) {
+            final String sceneId = scene.id;
+            out.add(searchEntry("Scene: " + scene.name,
+                "scene " + scene.name, false, act,
+                new java.util.concurrent.Callable<Ui.Screen>() {
+                    public Ui.Screen call() {
+                        return sceneEditScreen(act, sceneId);
+                    }
+                }));
+            out.add(searchEntry("Sources in " + scene.name,
+                "sources layers " + scene.name, false, act,
+                new java.util.concurrent.Callable<Ui.Screen>() {
+                    public Ui.Screen call() {
+                        return sourcesScreen(act, sceneId);
+                    }
+                }));
+            for (final LiveStudioStore.Source src
+                    : scene.sources) {
+                final String sourceId = src.id;
+                out.add(searchEntry(
+                    "Source: " + src.name + ", in "
+                        + scene.name,
+                    "source " + src.name + " "
+                        + LiveStudioStore.sourceTypeWords(
+                            src.type)
+                        + " position size crop opacity volume "
+                        + scene.name,
+                    false, act,
+                    new java.util.concurrent.Callable<Ui.Screen>() {
+                        public Ui.Screen call() {
+                            return sourceEditScreen(act, sceneId,
+                                sourceId);
+                        }
+                    }));
+            }
+        }
+        for (final LiveStudioStore.Destination d
+                : st.destinations) {
+            final String destinationId = d.id;
+            out.add(searchEntry("Destination: " + d.name,
+                "destination " + d.name + " "
+                    + LiveStudioStore.platformWords(d.platform)
+                    + " " + d.title, false, act,
+                new java.util.concurrent.Callable<Ui.Screen>() {
+                    public Ui.Screen call() {
+                        return destinationEditScreen(act,
+                            destinationId);
+                    }
+                }));
+        }
+        if (guestsEnabled(act)) {
+            LiveStudioGuests guests = LiveStudioGuests.get();
+            if (guests.isSessionOpen()
+                    && guests.isHostMode()) {
+                for (final LiveStudioGuests.Guest g
+                        : guests.guestList()) {
+                    if ("removed".equals(g.state)) continue;
+                    final String section =
+                        "admitted".equals(g.state)
+                            ? "admitted" : "waiting";
+                    out.add(searchEntry(
+                        "Guest: " + g.name + ", " + g.state,
+                        "guest " + g.name + " " + g.state
+                            + " admit remove mute volume camera",
+                        false, act,
+                        new java.util.concurrent.Callable<
+                                Ui.Screen>() {
+                            public Ui.Screen call() {
+                                return guestsScreen(act, section);
+                            }
+                        }));
+                }
+            }
+            out.add(searchEntry(
+                "Guest session settings, in Guests",
+                "guest maximum cameras quality hear monitor "
+                    + "usage guard allowance", false, act,
+                new java.util.concurrent.Callable<Ui.Screen>() {
+                    public Ui.Screen call() {
+                        return guestsScreen(act, "settings");
+                    }
+                }));
+        }
+        return out;
+    }
+
+    /** Search Live Studio: type, Search, results below jump
+     *  straight to the control, category, scene, source,
+     *  destination or guest. Empty search shows categories. */
+    private static Ui.Screen searchScreen(
+            final MainActivity act) {
+        final Ui.Screen screen = new Ui.Screen(act,
+            "Search Live Studio");
+        final String[] query = {""};
+        final Runnable[] paintRef = new Runnable[1];
+        final EditText[] searchRef = new EditText[1];
+        searchRef[0] = screen.searchRow("Search Live Studio",
+            "Type a control, scene, source, destination or "
+                + "guest name. For example, ducking, reader "
+                + "mute, or a scene name.",
+            new Ui.Action() {
+                public void run() {
+                    query[0] = searchRef[0].getText().toString()
+                        .trim();
+                    if (paintRef[0] != null) paintRef[0].run();
+                }
+            },
+            new Ui.Action() {
+                public void run() {
+                    query[0] = "";
+                    if (paintRef[0] != null) paintRef[0].run();
+                }
+            });
+        final LinearLayout box = new LinearLayout(act);
+        box.setOrientation(LinearLayout.VERTICAL);
+        screen.add(box, 6);
+        screen.placeStatus();
+        final Runnable paint = new Runnable() {
+            public void run() {
+                box.removeAllViews();
+                String q = query[0].toLowerCase(
+                    java.util.Locale.US);
+                String[] tokens = q.isEmpty()
+                    ? new String[0] : q.split("\\s+");
+                int shown = 0;
+                for (final SearchEntry entry
+                        : searchEntries(act)) {
+                    if (tokens.length == 0) {
+                        if (!entry.popular) continue;
+                    } else {
+                        String hay = (entry.label + " "
+                            + entry.keywords).toLowerCase(
+                                java.util.Locale.US);
+                        boolean all = true;
+                        for (String token : tokens) {
+                            if (!hay.contains(token)) {
+                                all = false;
+                                break;
+                            }
+                        }
+                        if (!all) continue;
+                    }
+                    shown++;
+                    screen.buttonIn(box, entry.label, 0,
+                        entry.action);
+                }
+                if (shown == 0) {
+                    android.widget.TextView none =
+                        new android.widget.TextView(act);
+                    none.setText("No Live Studio control matches "
+                        + "\"" + query[0] + "\". Try one word, "
+                        + "for example volume, scene, guests or "
+                        + "settings.");
+                    none.setTextSize(17);
+                    none.setFocusable(true);
+                    box.addView(none,
+                        Ui.matchWrapParams(act, 12));
+                    screen.err("No matches for " + query[0]
+                        + ".");
+                } else if (tokens.length > 0) {
+                    screen.ok(shown + (shown == 1
+                        ? " match. Swipe down for results."
+                        : " matches. Swipe down for results."));
+                } else {
+                    screen.statusQuiet("Categories. Type above "
+                        + "and tap Search to jump to a "
+                        + "control.");
+                }
+            }
+        };
+        paintRef[0] = paint;
+        paint.run();
         return screen;
     }
 
@@ -393,7 +1387,8 @@ public final class LiveStudio {
     }
 
     private static Button holdToTalkButton(
-            final MainActivity act, final Ui.Screen screen) {
+            final MainActivity act, final Ui.Screen screen,
+            final boolean compact) {
         final LiveStudioEngine engine = LiveStudioEngine.get(act);
         final Button btn = Ui.makeButton(act,
             "Hold to talk", 0, new Ui.Action() {
@@ -412,7 +1407,8 @@ public final class LiveStudio {
                 int action = event.getActionMasked();
                 if (action == MotionEvent.ACTION_DOWN) {
                     engine.setHoldTalk(true);
-                    btn.setText("Talking... release to stop");
+                    btn.setText(compact ? "Talking"
+                        : "Talking... release to stop");
                     v.performHapticFeedback(
                         android.view.HapticFeedbackConstants
                             .LONG_PRESS);
@@ -432,6 +1428,18 @@ public final class LiveStudio {
                     engine.setHoldTalk(false);
                 }
             });
+        if (compact) {
+            // Fixed bottom-bar form: short visible text, the
+            // full spoken label above stays unchanged.
+            btn.setSingleLine(true);
+            btn.setMaxLines(1);
+            btn.setTextSize(16);
+            btn.setMinWidth(0);
+            btn.setMinimumWidth(0);
+            btn.setPadding(Ui.dp(act, 4), Ui.dp(act, 6),
+                Ui.dp(act, 4), Ui.dp(act, 6));
+            btn.setGravity(android.view.Gravity.CENTER);
+        }
         return btn;
     }
 
@@ -698,9 +1706,10 @@ public final class LiveStudio {
     private interface BoolGetter { boolean get(); }
     private interface BoolSetter { void set(boolean value); }
 
-    /** Exact numeric control: one line speaking the value, then
-     *  Decrease / Increase step buttons. Labels update in place
-     *  so TalkBack focus is never thrown away. */
+    /** Exact numeric control: a visible value line (not a
+     *  swipe stop), then Decrease / Increase step buttons that
+     *  speak the current value. Labels update in place so
+     *  TalkBack focus is never thrown away. */
     private static void stepper(final MainActivity act,
             final Ui.Screen screen, final String label,
             final String unit, final int min, final int max,
@@ -708,6 +1717,14 @@ public final class LiveStudio {
             final IntSetter setter) {
         final android.widget.TextView line = screen.line(
             label + ": " + getter.get() + " " + unit);
+        // One fewer swipe stop per stepper (2026-12-26): the
+        // value line stays visible for sighted users, while
+        // Decrease/Increase buttons already speak
+        // "Decrease <label>, now <value> <unit>" and every
+        // change is announced, so no spoken value is lost.
+        line.setFocusable(false);
+        line.setImportantForAccessibility(
+            View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         final Button[] buttons = new Button[2];
         Ui.Action decrease = new Ui.Action() {
             public void run() {
@@ -1317,6 +2334,14 @@ public final class LiveStudio {
         0xFF00E5FF, 0xFFFF5252, 0xFF448AFF, 0xFFFF9100,
         0xFFFF4081, 0xFF10243E, 0xFF1E3A2A, 0x00000000};
 
+    /**
+     * Source edit hub (2026-12-26): summary, name, shown and
+     * locked, then one button per section. The old single long
+     * list is split into File/type, Position and size, Crop/
+     * opacity/rotation, Text and colours, Sound and playback,
+     * and Layer and more; every control keeps its old label
+     * and behaviour inside its section.
+     */
     private static Ui.Screen sourceEditScreen(
             final MainActivity act, final String sceneId,
             final String sourceId) {
@@ -1375,248 +2400,423 @@ public final class LiveStudio {
             }, "Locked. Unlock to move or resize.",
             "Unlocked.");
 
+        screen.subheading("Source sections");
         if (LiveStudioStore.SRC_IMAGE.equals(src.type)
                 || LiveStudioStore.SRC_VIDEO.equals(src.type)
-                || LiveStudioStore.SRC_AUDIO.equals(src.type)) {
-            screen.button(src.uri.isEmpty()
-                    ? "Choose file" : "Choose a different file",
+                || LiveStudioStore.SRC_AUDIO.equals(src.type)
+                || LiveStudioStore.SRC_SCREEN.equals(src.type)
+                || LiveStudioStore.SRC_CAMERA_FRONT
+                    .equals(src.type)
+                || LiveStudioStore.SRC_CAMERA_BACK
+                    .equals(src.type)) {
+            screen.button("File and type controls",
                 new Ui.Action() {
                     public void run() {
-                        pickFile(act, sceneId, src);
+                        act.navShowScreen(sourceSectionScreen(
+                            act, sceneId, sourceId, "basic"));
                     }
                 });
         }
-        if (LiveStudioStore.SRC_AUDIO.equals(src.type)
-                || LiveStudioStore.SRC_VIDEO.equals(src.type)) {
-            toggle(act, screen, "Background audio channel",
-                new BoolGetter() {
-                    public boolean get() {
-                        return src.backgroundAudio;
-                    }
-                }, new BoolSetter() {
-                    public void set(boolean v) {
-                        src.backgroundAudio = v;
-                    }
-                }, src.name + " uses Background ducking "
-                    + "settings in Audio mixer.",
-                src.name + " uses Music or Video ducking "
-                    + "settings in Audio mixer.");
-        }
-        if (LiveStudioStore.SRC_SCREEN.equals(src.type)) {
-            screen.hint("Viewers see everything on your phone "
-                + "screen, including notifications and anything "
-                + "you open. Turn on Do Not Disturb, and never "
-                + "open passwords or private messages while live.");
-            screen.button("Allow screen capture again",
-                new Ui.Action() {
-                    public void run() {
-                        requestScreenConsent(act);
-                    }
-                });
-        }
-        if (LiveStudioStore.SRC_CAMERA_FRONT.equals(src.type)
-                || LiveStudioStore.SRC_CAMERA_BACK.equals(src.type)) {
-            toggle(act, screen, "Camera torch",
-                new BoolGetter() {
-                    public boolean get() {
-                        return engine.isTorchOn();
-                    }
-                }, new BoolSetter() {
-                    public void set(boolean v) {
-                        engine.setTorch(v);
-                    }
-                }, "Torch on.", "Torch off.");
-            stepper(act, screen, "Camera zoom", "percent",
-                100, 400, 25,
-                new IntGetter() {
-                    public int get() { return engine.zoomPct(); }
-                }, new IntSetter() {
-                    public void set(int v) { engine.setZoomPct(v); }
-                });
-        }
-
-        if (LiveStudioStore.sourceHasPicture(src.type)
-                && !src.locked) {
-            screen.subheading("Position and size");
-            String[] presetValues =
-                new String[POSITION_PRESETS.length];
-            String[] presetWords =
-                new String[POSITION_PRESETS.length];
-            for (int i = 0; i < POSITION_PRESETS.length; i++) {
-                presetValues[i] = POSITION_PRESETS[i][0];
-                presetWords[i] = POSITION_PRESETS[i][1];
-            }
-            final Ui.Screen screenRef = screen;
-            choice(act, screen, "Position preset",
-                presetValues, presetWords,
-                new java.util.concurrent.Callable<String>() {
-                    public String call() { return "full"; }
-                }, null, new ChoiceSetter() {
-                    public void set(String v) {
-                        pushUndo(act);
-                        applyPositionPreset(src, v);
-                        engine.sourcesChanged();
-                    }
-                });
-            stepper(act, screen, "X position from left",
-                "percent", 0, 100, 1,
-                new IntGetter() {
-                    public int get() { return src.x; }
-                }, new IntSetter() {
-                    public void set(int v) { src.x = v; }
-                });
-            stepper(act, screen, "Y position from top",
-                "percent", 0, 100, 1,
-                new IntGetter() {
-                    public int get() { return src.y; }
-                }, new IntSetter() {
-                    public void set(int v) { src.y = v; }
-                });
-            stepper(act, screen, "Width", "percent", 1, 100, 1,
-                new IntGetter() {
-                    public int get() { return src.w; }
-                }, new IntSetter() {
-                    public void set(int v) { src.w = v; }
-                });
-            stepper(act, screen, "Height", "percent", 1, 100, 1,
-                new IntGetter() {
-                    public int get() { return src.h; }
-                }, new IntSetter() {
-                    public void set(int v) { src.h = v; }
-                });
-            screen.subheading("Crop, opacity, rotation");
-            stepper(act, screen, "Crop left", "percent",
-                0, 49, 1,
-                new IntGetter() {
-                    public int get() { return src.cropLeft; }
-                }, new IntSetter() {
-                    public void set(int v) { src.cropLeft = v; }
-                });
-            stepper(act, screen, "Crop right", "percent",
-                0, 49, 1,
-                new IntGetter() {
-                    public int get() { return src.cropRight; }
-                }, new IntSetter() {
-                    public void set(int v) { src.cropRight = v; }
-                });
-            stepper(act, screen, "Crop top", "percent",
-                0, 49, 1,
-                new IntGetter() {
-                    public int get() { return src.cropTop; }
-                }, new IntSetter() {
-                    public void set(int v) { src.cropTop = v; }
-                });
-            stepper(act, screen, "Crop bottom", "percent",
-                0, 49, 1,
-                new IntGetter() {
-                    public int get() { return src.cropBottom; }
-                }, new IntSetter() {
-                    public void set(int v) { src.cropBottom = v; }
-                });
-            stepper(act, screen, "Opacity", "percent",
-                0, 100, 5,
-                new IntGetter() {
-                    public int get() { return src.opacity; }
-                }, new IntSetter() {
-                    public void set(int v) { src.opacity = v; }
-                });
-            stepper(act, screen, "Rotation", "degrees",
-                -180, 180, 5,
-                new IntGetter() {
-                    public int get() { return src.rotation; }
-                }, new IntSetter() {
-                    public void set(int v) { src.rotation = v; }
-                });
-            toggle(act, screen, "Mirror left-right",
-                new BoolGetter() {
-                    public boolean get() {
-                        return src.flipHorizontal;
-                    }
-                }, new BoolSetter() {
-                    public void set(boolean v) {
-                        src.flipHorizontal = v;
-                    }
-                }, "Mirrored.", "Mirror off.");
-            screen.button("Reset position and crop",
-                new Ui.Action() {
-                    public void run() {
-                        pushUndo(act);
-                        applyPositionPreset(src, "full");
-                        src.cropLeft = src.cropRight = 0;
-                        src.cropTop = src.cropBottom = 0;
-                        src.opacity = 100;
-                        src.rotation = 0;
-                        src.flipHorizontal = false;
-                        save(act);
-                        engine.sourcesChanged();
-                        act.replaceCurrentPreservingFocus(
-                            sourceEditScreen(act, sceneId,
-                                sourceId));
-                    }
-                });
-        }
-
-        if (LiveStudioStore.SRC_TEXT.equals(src.type)
-                || LiveStudioStore.SRC_TICKER.equals(src.type)
-                || LiveStudioStore.SRC_COUNTDOWN.equals(src.type)) {
-            final EditText textField = screen.field(
-                LiveStudioStore.SRC_COUNTDOWN.equals(src.type)
-                    ? "Countdown label" : "Text to show",
-                Ui.INPUT_TEXT);
-            textField.setText(src.text);
-            screen.button("Save text", new Ui.Action() {
+        if (LiveStudioStore.sourceHasPicture(src.type)) {
+            screen.button("Position and size", new Ui.Action() {
                 public void run() {
-                    pushUndo(act);
-                    src.text = textField.getText().toString();
-                    save(act);
-                    engine.sourcesChanged();
-                    screen.ok("Text saved.");
+                    act.navShowScreen(sourceSectionScreen(
+                        act, sceneId, sourceId, "position"));
                 }
             });
-            stepper(act, screen, "Text size", "percent of height",
-                2, 20, 1,
-                new IntGetter() {
-                    public int get() { return src.fontSizePct; }
-                }, new IntSetter() {
-                    public void set(int v) { src.fontSizePct = v; }
-                });
-            colorChoice(act, screen, "Text colour", true, src);
-            colorChoice(act, screen, "Background colour",
-                false, src);
-        }
-        if (LiveStudioStore.SRC_COLOR.equals(src.type)) {
-            colorChoice(act, screen, "Background colour",
-                false, src);
-        }
-        if (LiveStudioStore.SRC_TICKER.equals(src.type)) {
-            stepper(act, screen, "Ticker speed", "of 10",
-                1, 10, 1,
-                new IntGetter() {
-                    public int get() { return src.tickerSpeed; }
-                }, new IntSetter() {
-                    public void set(int v) { src.tickerSpeed = v; }
-                });
-        }
-        if (LiveStudioStore.SRC_COUNTDOWN.equals(src.type)) {
-            stepper(act, screen, "Countdown length", "seconds",
-                10, 3600, 10,
-                new IntGetter() {
-                    public int get() { return src.countdownSec; }
-                }, new IntSetter() {
-                    public void set(int v) { src.countdownSec = v; }
-                });
-            screen.button("Restart countdown now",
+            screen.button("Crop, opacity and rotation",
                 new Ui.Action() {
                     public void run() {
-                        engine.resetCountdown(src.id);
-                        screen.ok("Countdown restarted at "
-                            + src.countdownSec + " seconds.");
+                        act.navShowScreen(sourceSectionScreen(
+                            act, sceneId, sourceId, "crop"));
                     }
                 });
         }
-
+        if (LiveStudioStore.SRC_TEXT.equals(src.type)
+                || LiveStudioStore.SRC_TICKER.equals(src.type)
+                || LiveStudioStore.SRC_COUNTDOWN.equals(src.type)
+                || LiveStudioStore.SRC_COLOR.equals(src.type)) {
+            screen.button("Text and colours", new Ui.Action() {
+                public void run() {
+                    act.navShowScreen(sourceSectionScreen(
+                        act, sceneId, sourceId, "text"));
+                }
+            });
+        }
         if (LiveStudioStore.sourceHasSound(src.type)) {
-            screen.subheading("Sound and playback");
+            screen.button("Sound and playback", new Ui.Action() {
+                public void run() {
+                    act.navShowScreen(sourceSectionScreen(
+                        act, sceneId, sourceId, "sound"));
+                }
+            });
+        }
+        screen.button("Layer and more", new Ui.Action() {
+            public void run() {
+                act.navShowScreen(sourceSectionScreen(
+                    act, sceneId, sourceId, "layer"));
+            }
+        });
+        undoRedoButtons(act, screen,
+            new java.util.concurrent.Callable<Ui.Screen>() {
+                public Ui.Screen call() {
+                    return sourceEditScreen(act, sceneId, sourceId);
+                }
+            });
+        return screen;
+    }
+
+    private static String sourceSectionTitle(String section) {
+        if ("basic".equals(section)) {
+            return "File and type controls";
+        }
+        if ("position".equals(section)) {
+            return "Position and size";
+        }
+        if ("crop".equals(section)) {
+            return "Crop, opacity and rotation";
+        }
+        if ("text".equals(section)) return "Text and colours";
+        if ("sound".equals(section)) {
+            return "Sound and playback";
+        }
+        return "Layer and more";
+    }
+
+    private static Ui.Screen sourceSectionScreen(
+            final MainActivity act, final String sceneId,
+            final String sourceId, final String section) {
+        final LiveStudioStore.State st = state(act);
+        final LiveStudioStore.Scene scene = st.sceneById(sceneId);
+        final LiveStudioStore.Source src = scene == null ? null
+            : scene.sourceById(sourceId);
+        final LiveStudioEngine engine = LiveStudioEngine.get(act);
+        Ui.Screen screen = new Ui.Screen(act,
+            sourceSectionTitle(section));
+        if (scene == null || src == null) {
+            screen.line("This source no longer exists.");
+            return screen;
+        }
+        screen.line(src.name + ", "
+            + LiveStudioStore.sourceTypeWords(src.type) + ".");
+
+        if ("basic".equals(section)) {
+            if (LiveStudioStore.SRC_IMAGE.equals(src.type)
+                    || LiveStudioStore.SRC_VIDEO.equals(src.type)
+                    || LiveStudioStore.SRC_AUDIO
+                        .equals(src.type)) {
+                screen.button(src.uri.isEmpty()
+                        ? "Choose file"
+                        : "Choose a different file",
+                    new Ui.Action() {
+                        public void run() {
+                            pickFile(act, sceneId, src);
+                        }
+                    });
+            }
+            if (LiveStudioStore.SRC_AUDIO.equals(src.type)
+                    || LiveStudioStore.SRC_VIDEO.equals(src.type)) {
+                toggle(act, screen, "Background audio channel",
+                    new BoolGetter() {
+                        public boolean get() {
+                            return src.backgroundAudio;
+                        }
+                    }, new BoolSetter() {
+                        public void set(boolean v) {
+                            src.backgroundAudio = v;
+                        }
+                    }, src.name + " uses Background ducking "
+                        + "settings in Audio mixer.",
+                    src.name + " uses Music or Video ducking "
+                        + "settings in Audio mixer.");
+            }
+            if (LiveStudioStore.SRC_SCREEN.equals(src.type)) {
+                screen.hint("Viewers see everything on your "
+                    + "phone screen, including notifications and "
+                    + "anything you open. Turn on Do Not "
+                    + "Disturb, and never open passwords or "
+                    + "private messages while live.");
+                screen.button("Allow screen capture again",
+                    new Ui.Action() {
+                        public void run() {
+                            requestScreenConsent(act);
+                        }
+                    });
+            }
+            if (LiveStudioStore.SRC_CAMERA_FRONT
+                        .equals(src.type)
+                    || LiveStudioStore.SRC_CAMERA_BACK
+                        .equals(src.type)) {
+                toggle(act, screen, "Camera torch",
+                    new BoolGetter() {
+                        public boolean get() {
+                            return engine.isTorchOn();
+                        }
+                    }, new BoolSetter() {
+                        public void set(boolean v) {
+                            engine.setTorch(v);
+                        }
+                    }, "Torch on.", "Torch off.");
+                stepper(act, screen, "Camera zoom", "percent",
+                    100, 400, 25,
+                    new IntGetter() {
+                        public int get() {
+                            return engine.zoomPct();
+                        }
+                    }, new IntSetter() {
+                        public void set(int v) {
+                            engine.setZoomPct(v);
+                        }
+                    });
+            }
+            return screen;
+        }
+
+        if ("position".equals(section)
+                || "crop".equals(section)) {
+            if (!LiveStudioStore.sourceHasPicture(src.type)) {
+                screen.line("This source has no picture to "
+                    + "position.");
+                return screen;
+            }
+            if (src.locked) {
+                screen.line(src.name + " is locked against "
+                    + "changes. Unlock it to move, resize or "
+                    + "crop.");
+                screen.button(
+                    "Locked against changes: on. Tap to change",
+                    new Ui.Action() {
+                        public void run() {
+                            src.locked = false;
+                            save(act);
+                            screen.ok("Unlocked.");
+                            act.replaceCurrentPreservingFocus(
+                                sourceSectionScreen(act, sceneId,
+                                    sourceId, section));
+                        }
+                    });
+                return screen;
+            }
+            if ("position".equals(section)) {
+                String[] presetValues =
+                    new String[POSITION_PRESETS.length];
+                String[] presetWords =
+                    new String[POSITION_PRESETS.length];
+                for (int i = 0;
+                        i < POSITION_PRESETS.length; i++) {
+                    presetValues[i] = POSITION_PRESETS[i][0];
+                    presetWords[i] = POSITION_PRESETS[i][1];
+                }
+                choice(act, screen, "Position preset",
+                    presetValues, presetWords,
+                    new java.util.concurrent.Callable<String>() {
+                        public String call() { return "full"; }
+                    }, null, new ChoiceSetter() {
+                        public void set(String v) {
+                            pushUndo(act);
+                            applyPositionPreset(src, v);
+                            engine.sourcesChanged();
+                        }
+                    });
+                stepper(act, screen, "X position from left",
+                    "percent", 0, 100, 1,
+                    new IntGetter() {
+                        public int get() { return src.x; }
+                    }, new IntSetter() {
+                        public void set(int v) { src.x = v; }
+                    });
+                stepper(act, screen, "Y position from top",
+                    "percent", 0, 100, 1,
+                    new IntGetter() {
+                        public int get() { return src.y; }
+                    }, new IntSetter() {
+                        public void set(int v) { src.y = v; }
+                    });
+                stepper(act, screen, "Width", "percent",
+                    1, 100, 1,
+                    new IntGetter() {
+                        public int get() { return src.w; }
+                    }, new IntSetter() {
+                        public void set(int v) { src.w = v; }
+                    });
+                stepper(act, screen, "Height", "percent",
+                    1, 100, 1,
+                    new IntGetter() {
+                        public int get() { return src.h; }
+                    }, new IntSetter() {
+                        public void set(int v) { src.h = v; }
+                    });
+            } else {
+                stepper(act, screen, "Crop left", "percent",
+                    0, 49, 1,
+                    new IntGetter() {
+                        public int get() { return src.cropLeft; }
+                    }, new IntSetter() {
+                        public void set(int v) {
+                            src.cropLeft = v;
+                        }
+                    });
+                stepper(act, screen, "Crop right", "percent",
+                    0, 49, 1,
+                    new IntGetter() {
+                        public int get() {
+                            return src.cropRight;
+                        }
+                    }, new IntSetter() {
+                        public void set(int v) {
+                            src.cropRight = v;
+                        }
+                    });
+                stepper(act, screen, "Crop top", "percent",
+                    0, 49, 1,
+                    new IntGetter() {
+                        public int get() { return src.cropTop; }
+                    }, new IntSetter() {
+                        public void set(int v) {
+                            src.cropTop = v;
+                        }
+                    });
+                stepper(act, screen, "Crop bottom", "percent",
+                    0, 49, 1,
+                    new IntGetter() {
+                        public int get() {
+                            return src.cropBottom;
+                        }
+                    }, new IntSetter() {
+                        public void set(int v) {
+                            src.cropBottom = v;
+                        }
+                    });
+                stepper(act, screen, "Opacity", "percent",
+                    0, 100, 5,
+                    new IntGetter() {
+                        public int get() { return src.opacity; }
+                    }, new IntSetter() {
+                        public void set(int v) {
+                            src.opacity = v;
+                        }
+                    });
+                stepper(act, screen, "Rotation", "degrees",
+                    -180, 180, 5,
+                    new IntGetter() {
+                        public int get() { return src.rotation; }
+                    }, new IntSetter() {
+                        public void set(int v) {
+                            src.rotation = v;
+                        }
+                    });
+                toggle(act, screen, "Mirror left-right",
+                    new BoolGetter() {
+                        public boolean get() {
+                            return src.flipHorizontal;
+                        }
+                    }, new BoolSetter() {
+                        public void set(boolean v) {
+                            src.flipHorizontal = v;
+                        }
+                    }, "Mirrored.", "Mirror off.");
+                screen.button("Reset position and crop",
+                    new Ui.Action() {
+                        public void run() {
+                            pushUndo(act);
+                            applyPositionPreset(src, "full");
+                            src.cropLeft = src.cropRight = 0;
+                            src.cropTop = src.cropBottom = 0;
+                            src.opacity = 100;
+                            src.rotation = 0;
+                            src.flipHorizontal = false;
+                            save(act);
+                            engine.sourcesChanged();
+                            act.replaceCurrentPreservingFocus(
+                                sourceSectionScreen(act, sceneId,
+                                    sourceId, section));
+                        }
+                    });
+            }
+            return screen;
+        }
+
+        if ("text".equals(section)) {
+            if (LiveStudioStore.SRC_TEXT.equals(src.type)
+                    || LiveStudioStore.SRC_TICKER.equals(src.type)
+                    || LiveStudioStore.SRC_COUNTDOWN
+                        .equals(src.type)) {
+                final EditText textField = screen.field(
+                    LiveStudioStore.SRC_COUNTDOWN.equals(src.type)
+                        ? "Countdown label" : "Text to show",
+                    Ui.INPUT_TEXT);
+                textField.setText(src.text);
+                screen.button("Save text", new Ui.Action() {
+                    public void run() {
+                        pushUndo(act);
+                        src.text = textField.getText().toString();
+                        save(act);
+                        engine.sourcesChanged();
+                        screen.ok("Text saved.");
+                    }
+                });
+                stepper(act, screen, "Text size",
+                    "percent of height", 2, 20, 1,
+                    new IntGetter() {
+                        public int get() {
+                            return src.fontSizePct;
+                        }
+                    }, new IntSetter() {
+                        public void set(int v) {
+                            src.fontSizePct = v;
+                        }
+                    });
+                colorChoice(act, screen, "Text colour", true,
+                    src);
+                colorChoice(act, screen, "Background colour",
+                    false, src);
+            }
+            if (LiveStudioStore.SRC_COLOR.equals(src.type)) {
+                colorChoice(act, screen, "Background colour",
+                    false, src);
+            }
+            if (LiveStudioStore.SRC_TICKER.equals(src.type)) {
+                stepper(act, screen, "Ticker speed", "of 10",
+                    1, 10, 1,
+                    new IntGetter() {
+                        public int get() {
+                            return src.tickerSpeed;
+                        }
+                    }, new IntSetter() {
+                        public void set(int v) {
+                            src.tickerSpeed = v;
+                        }
+                    });
+            }
+            if (LiveStudioStore.SRC_COUNTDOWN.equals(src.type)) {
+                stepper(act, screen, "Countdown length",
+                    "seconds", 10, 3600, 10,
+                    new IntGetter() {
+                        public int get() {
+                            return src.countdownSec;
+                        }
+                    }, new IntSetter() {
+                        public void set(int v) {
+                            src.countdownSec = v;
+                        }
+                    });
+                screen.button("Restart countdown now",
+                    new Ui.Action() {
+                        public void run() {
+                            engine.resetCountdown(src.id);
+                            screen.ok("Countdown restarted at "
+                                + src.countdownSec + " seconds.");
+                        }
+                    });
+            }
+            return screen;
+        }
+
+        if ("sound".equals(section)) {
+            if (!LiveStudioStore.sourceHasSound(src.type)) {
+                screen.line("This source has no sound.");
+                return screen;
+            }
             stepper(act, screen, "Volume", "percent",
                 0, 100, 5,
                 new IntGetter() {
@@ -1628,7 +2828,9 @@ public final class LiveStudio {
                 new BoolGetter() {
                     public boolean get() { return src.muted; }
                 }, new BoolSetter() {
-                    public void set(boolean v) { src.muted = v; }
+                    public void set(boolean v) {
+                        src.muted = v;
+                    }
                 }, src.name + " muted. Picture still shows.",
                 src.name + " sound on.");
             toggle(act, screen, "Playing",
@@ -1653,15 +2855,18 @@ public final class LiveStudio {
             stepper(act, screen, "Start trim", "seconds",
                 0, 3600, 5,
                 new IntGetter() {
-                    public int get() { return src.trimStartSec; }
+                    public int get() {
+                        return src.trimStartSec;
+                    }
                 }, new IntSetter() {
                     public void set(int v) {
                         src.trimStartSec = v;
                         engine.sourcesChanged();
                     }
                 });
-            stepper(act, screen, "End trim, zero means to the end",
-                "seconds", 0, 7200, 5,
+            stepper(act, screen,
+                "End trim, zero means to the end", "seconds",
+                0, 7200, 5,
                 new IntGetter() {
                     public int get() { return src.trimEndSec; }
                 }, new IntSetter() {
@@ -1672,9 +2877,10 @@ public final class LiveStudio {
                 });
             screen.hint("Volume zero sends the picture with no "
                 + "sound. An audio file sends sound only.");
+            return screen;
         }
 
-        screen.subheading("Layer and more");
+        // Layer and more.
         final int index = scene.sources.indexOf(src);
         if (index < scene.sources.size() - 1) {
             screen.button("Bring one layer forward",
@@ -1685,8 +2891,8 @@ public final class LiveStudio {
                         scene.sources.add(index + 1, src);
                         save(act);
                         act.replaceCurrentPreservingFocus(
-                            sourceEditScreen(act, sceneId,
-                                sourceId));
+                            sourceSectionScreen(act, sceneId,
+                                sourceId, section));
                     }
                 });
         }
@@ -1698,7 +2904,8 @@ public final class LiveStudio {
                     scene.sources.add(index - 1, src);
                     save(act);
                     act.replaceCurrentPreservingFocus(
-                        sourceEditScreen(act, sceneId, sourceId));
+                        sourceSectionScreen(act, sceneId,
+                            sourceId, section));
                 }
             });
         }
@@ -1720,6 +2927,9 @@ public final class LiveStudio {
                             scene.sources.remove(src);
                             save(act);
                             engine.sourcesChanged();
+                            // Leave this section and the
+                            // deleted source's hub together.
+                            act.navBack();
                             act.navBack();
                         }
                     });
@@ -1728,7 +2938,8 @@ public final class LiveStudio {
         undoRedoButtons(act, screen,
             new java.util.concurrent.Callable<Ui.Screen>() {
                 public Ui.Screen call() {
-                    return sourceEditScreen(act, sceneId, sourceId);
+                    return sourceSectionScreen(act, sceneId,
+                        sourceId, section);
                 }
             });
         return screen;
@@ -1769,7 +2980,6 @@ public final class LiveStudio {
     private static void duckControls(final MainActivity act,
             Ui.Screen screen, final String target,
             final LiveStudioStore.Duck d) {
-        screen.subheading(target + " ducking");
         toggle(act, screen, target + " duck on",
             new BoolGetter() {
                 public boolean get() { return d.on; }
@@ -1831,11 +3041,38 @@ public final class LiveStudio {
             });
     }
 
+    private static String mixerSummary(
+            LiveStudioStore.Settings s) {
+        return s.masterVolume + "/" + s.micVolume + "/"
+            + s.micMuted + "/" + s.videoVolume + "/"
+            + s.videoMuted + "/" + s.musicVolume + "/"
+            + s.musicMuted + "/" + s.readerMute + "/"
+            + s.musicDuck.on + s.videoDuck.on
+            + s.backgroundDuck.on + "/" + s.holdDuckPct;
+    }
+
+    /**
+     * Audio mixer hub (2026-12-26): levels button, then
+     * Volume and microphone, Ducking, Reader mute, sound
+     * sources and guests as separate sections instead of one
+     * long list. Every control keeps its old label/behaviour.
+     */
     private static Ui.Screen mixerScreen(final MainActivity act) {
         final LiveStudioStore.State st = state(act);
         final LiveStudioStore.Settings s = st.settings;
         final LiveStudioEngine engine = LiveStudioEngine.get(act);
-        Ui.Screen screen = new Ui.Screen(act, "Audio mixer");
+        final String builtSummary = mixerSummary(s);
+        final Ui.Screen screen = new Ui.Screen(act, "Audio mixer");
+        screen.onResume = new Runnable() {
+            public void run() {
+                if (!builtSummary.equals(
+                        mixerSummary(state(act).settings))
+                        && act.isCurrent(screen)) {
+                    act.replaceCurrentPreservingFocus(
+                        mixerScreen(act));
+                }
+            }
+        };
         screen.button("Hear current levels", new Ui.Action() {
             public void run() {
                 screen.ok("Microphone level "
@@ -1847,165 +3084,295 @@ public final class LiveStudio {
                         : " Levels move while live or recording."));
             }
         });
-        stepper(act, screen, "Master volume", "percent",
-            0, 100, 5,
-            new IntGetter() {
-                public int get() { return s.masterVolume; }
-            }, new IntSetter() {
-                public void set(int v) { s.masterVolume = v; }
-            });
-        stepper(act, screen, "Microphone volume", "percent",
-            0, 150, 5,
-            new IntGetter() {
-                public int get() { return s.micVolume; }
-            }, new IntSetter() {
-                public void set(int v) { s.micVolume = v; }
-            });
-        toggle(act, screen, "Microphone muted",
-            new BoolGetter() {
-                public boolean get() { return s.micMuted; }
-            }, new BoolSetter() {
-                public void set(boolean v) { s.micMuted = v; }
-            }, "Microphone muted. Hold to talk still opens it "
-                + "while held.",
-            "Microphone open.");
-        screen.subheading("Video and music channels, all scenes");
-        stepper(act, screen, "Video volume", "percent",
-            0, 150, 5,
-            new IntGetter() {
-                public int get() { return s.videoVolume; }
-            }, new IntSetter() {
-                public void set(int v) { s.videoVolume = v; }
-            });
-        toggle(act, screen, "Video muted",
-            new BoolGetter() {
-                public boolean get() { return s.videoMuted; }
-            }, new BoolSetter() {
-                public void set(boolean v) { s.videoMuted = v; }
-            }, "Video sound muted in every scene.",
-            "Video sound on.");
-        stepper(act, screen, "Music volume", "percent",
-            0, 150, 5,
-            new IntGetter() {
-                public int get() { return s.musicVolume; }
-            }, new IntSetter() {
-                public void set(int v) { s.musicVolume = v; }
-            });
-        toggle(act, screen, "Music muted",
-            new BoolGetter() {
-                public boolean get() { return s.musicMuted; }
-            }, new BoolSetter() {
-                public void set(boolean v) { s.musicMuted = v; }
-            }, "Music muted in every scene.",
-            "Music on.");
-        screen.hint("Mixer channels are global across scenes: "
-            + "host microphone, each guest, video and music "
-            + "stay as set when you switch scene, unless you "
-            + "change them here or enabled Scene audio "
-            + "behaviour for that scene.");
-        screen.subheading("Ducking");
-        screen.hint("Ducking lowers a target channel under "
-            + "speech, then restores it exactly. Music, Video "
-            + "and Background each have their own settings. "
-            + "Default: on, triggered by host speech, guest "
-            + "speech and Hold to talk, duck level 25 percent, "
-            + "fade down 150 milliseconds, fade up 600 "
-            + "milliseconds. Hold to talk ducks immediately "
-            + "and restores the exact previous level.");
-        duckControls(act, screen, "Music", s.musicDuck);
-        duckControls(act, screen, "Video", s.videoDuck);
-        duckControls(act, screen, "Background",
-            s.backgroundDuck);
-        stepper(act, screen, "Level during hold to talk",
-            "percent", 0, 100, 5,
-            new IntGetter() {
-                public int get() { return s.holdDuckPct; }
-            }, new IntSetter() {
-                public void set(int v) { s.holdDuckPct = v; }
-            });
-        screen.subheading("Reader mute");
-        screen.hint("Reader mute is off by default. When on, "
-            + "your microphone is muted only while your screen "
-            + "reader is speaking, so viewers do not hear it. "
-            + "Your own voice in that same moment is muted too. "
-            + "With headphones the reader is already private, "
-            + "so no muting is needed.");
-        toggle(act, screen, "Reader mute",
-            new BoolGetter() {
-                public boolean get() { return s.readerMute; }
-            }, new BoolSetter() {
-                public void set(boolean v) {
-                    s.readerMute = v;
-                    save(act);
-                    engine.refreshReaderMute();
+        screen.subheading("Mixer sections");
+        screen.button("Volume and microphone, master "
+                + s.masterVolume + " percent, microphone "
+                + (s.micMuted ? "muted" : "open"),
+            new Ui.Action() {
+                public void run() {
+                    act.navShowScreen(
+                        mixerSectionScreen(act, "volume"));
                 }
-            }, "Reader mute on. Swiping will briefly mute only "
-                + "your microphone while the reader speaks.",
-            "Reader mute off. Your microphone will not mute "
-                + "by itself.");
-        toggle(act, screen,
-            "No reader muting while headphones are in use",
-            new BoolGetter() {
-                public boolean get() {
-                    return s.readerMuteHeadphonesExempt;
+            });
+        screen.button("Ducking, music "
+                + (s.musicDuck.on ? "on" : "off")
+                + ", video " + (s.videoDuck.on ? "on" : "off")
+                + ", background "
+                + (s.backgroundDuck.on ? "on" : "off"),
+            new Ui.Action() {
+                public void run() {
+                    act.navShowScreen(
+                        mixerSectionScreen(act, "ducking"));
                 }
-            }, new BoolSetter() {
-                public void set(boolean v) {
-                    s.readerMuteHeadphonesExempt = v;
-                    save(act);
-                    engine.refreshReaderMute();
+            });
+        screen.button("Reader mute: "
+                + (s.readerMute ? "on" : "off"),
+            new Ui.Action() {
+                public void run() {
+                    act.navShowScreen(
+                        mixerSectionScreen(act, "reader"));
                 }
-            }, "With headphones, your mic stays open.",
-            "Reader mute applies even with headphones.");
-        screen.subheading("Sound sources in the on-air scene");
-        LiveStudioStore.Scene scene = st.sceneById(
-            engine.currentSceneId());
-        boolean any = false;
-        if (scene != null) {
-            for (final LiveStudioStore.Source src
-                    : scene.sources) {
-                if (!LiveStudioStore.sourceHasSound(src.type)
-                        || LiveStudioStore.SRC_GUEST.equals(
-                            src.type)) {
-                    // Guest sound is mixed per guest below, not
-                    // per scene source, so it stays the same in
-                    // every scene.
-                    continue;
+            });
+        screen.button("Sound sources in the on-air scene",
+            new Ui.Action() {
+                public void run() {
+                    act.navShowScreen(
+                        mixerSectionScreen(act, "sources"));
                 }
-                any = true;
-                stepper(act, screen, src.name + " volume",
-                    "percent", 0, 100, 5,
-                    new IntGetter() {
-                        public int get() { return src.volume; }
-                    }, new IntSetter() {
-                        public void set(int v) { src.volume = v; }
-                    });
-                toggle(act, screen, src.name + " muted",
-                    new BoolGetter() {
-                        public boolean get() { return src.muted; }
-                    }, new BoolSetter() {
-                        public void set(boolean v) {
-                            src.muted = v;
-                        }
-                    }, src.name + " muted.",
-                    src.name + " sound on.");
+            });
+        screen.button("Guests in your stream", new Ui.Action() {
+            public void run() {
+                act.navShowScreen(
+                    mixerSectionScreen(act, "guests"));
             }
+        });
+        screen.hint("Sound from other apps cannot be separated "
+            + "on Android. Only sound inside BCW Live Studio "
+            + "can be mixed. Headphones keep your screen reader "
+            + "out of the microphone.");
+        return screen;
+    }
+
+    private static String mixerSectionTitle(String section) {
+        if ("volume".equals(section)) {
+            return "Volume and microphone";
         }
-        if (!any) {
-            screen.line("No video or audio sources in this "
-                + "scene. Add one from Sources.");
+        if ("ducking".equals(section)) return "Ducking";
+        if ("reader".equals(section)) return "Reader mute";
+        if ("sources".equals(section)) {
+            return "Sound sources in the on-air scene";
         }
+        return "Guests in your stream";
+    }
+
+    private static Ui.Screen mixerSectionScreen(
+            final MainActivity act, final String section) {
+        final LiveStudioStore.State st = state(act);
+        final LiveStudioStore.Settings s = st.settings;
+        final LiveStudioEngine engine = LiveStudioEngine.get(act);
+        final Ui.Screen screen = new Ui.Screen(act,
+            mixerSectionTitle(section));
+
+        if ("volume".equals(section)) {
+            screen.button("Hear current levels", new Ui.Action() {
+                public void run() {
+                    screen.ok("Microphone level "
+                        + engine.micPeakPct() + " percent. "
+                        + "Master level "
+                        + engine.masterPeakPct() + " percent."
+                        + (engine.isLive()
+                                || engine.isRecording()
+                            ? ""
+                            : " Levels move while live or "
+                                + "recording."));
+                }
+            });
+            stepper(act, screen, "Master volume", "percent",
+                0, 100, 5,
+                new IntGetter() {
+                    public int get() { return s.masterVolume; }
+                }, new IntSetter() {
+                    public void set(int v) {
+                        s.masterVolume = v;
+                    }
+                });
+            stepper(act, screen, "Microphone volume", "percent",
+                0, 150, 5,
+                new IntGetter() {
+                    public int get() { return s.micVolume; }
+                }, new IntSetter() {
+                    public void set(int v) { s.micVolume = v; }
+                });
+            toggle(act, screen, "Microphone muted",
+                new BoolGetter() {
+                    public boolean get() { return s.micMuted; }
+                }, new BoolSetter() {
+                    public void set(boolean v) {
+                        s.micMuted = v;
+                    }
+                }, "Microphone muted. Hold to talk still opens "
+                    + "it while held.",
+                "Microphone open.");
+            screen.subheading(
+                "Video and music channels, all scenes");
+            stepper(act, screen, "Video volume", "percent",
+                0, 150, 5,
+                new IntGetter() {
+                    public int get() { return s.videoVolume; }
+                }, new IntSetter() {
+                    public void set(int v) {
+                        s.videoVolume = v;
+                    }
+                });
+            toggle(act, screen, "Video muted",
+                new BoolGetter() {
+                    public boolean get() { return s.videoMuted; }
+                }, new BoolSetter() {
+                    public void set(boolean v) {
+                        s.videoMuted = v;
+                    }
+                }, "Video sound muted in every scene.",
+                "Video sound on.");
+            stepper(act, screen, "Music volume", "percent",
+                0, 150, 5,
+                new IntGetter() {
+                    public int get() { return s.musicVolume; }
+                }, new IntSetter() {
+                    public void set(int v) {
+                        s.musicVolume = v;
+                    }
+                });
+            toggle(act, screen, "Music muted",
+                new BoolGetter() {
+                    public boolean get() { return s.musicMuted; }
+                }, new BoolSetter() {
+                    public void set(boolean v) {
+                        s.musicMuted = v;
+                    }
+                }, "Music muted in every scene.",
+                "Music on.");
+            screen.hint("Mixer channels are global across "
+                + "scenes: host microphone, each guest, video "
+                + "and music stay as set when you switch scene, "
+                + "unless you change them here or enabled Scene "
+                + "audio behaviour for that scene.");
+            return screen;
+        }
+
+        if ("ducking".equals(section)) {
+            final String builtSummary = mixerSummary(s);
+            screen.onResume = new Runnable() {
+                public void run() {
+                    if (!builtSummary.equals(mixerSummary(
+                            state(act).settings))
+                            && act.isCurrent(screen)) {
+                        act.replaceCurrentPreservingFocus(
+                            mixerSectionScreen(act, section));
+                    }
+                }
+            };
+            screen.hint("Ducking lowers a target channel under "
+                + "speech, then restores it exactly. Music, "
+                + "Video and Background each have their own "
+                + "settings. Default: on, triggered by host "
+                + "speech, guest speech and Hold to talk, duck "
+                + "level 25 percent, fade down 150 "
+                + "milliseconds, fade up 600 milliseconds. "
+                + "Hold to talk ducks immediately and restores "
+                + "the exact previous level.");
+            duckTargetButton(act, screen, "Music", s.musicDuck);
+            duckTargetButton(act, screen, "Video", s.videoDuck);
+            duckTargetButton(act, screen, "Background",
+                s.backgroundDuck);
+            stepper(act, screen, "Level during hold to talk",
+                "percent", 0, 100, 5,
+                new IntGetter() {
+                    public int get() { return s.holdDuckPct; }
+                }, new IntSetter() {
+                    public void set(int v) {
+                        s.holdDuckPct = v;
+                    }
+                });
+            return screen;
+        }
+
+        if ("reader".equals(section)) {
+            screen.hint("Reader mute is off by default. When "
+                + "on, your microphone is muted only while your "
+                + "screen reader is speaking, so viewers do not "
+                + "hear it. Your own voice in that same moment "
+                + "is muted too. With headphones the reader is "
+                + "already private, so no muting is needed.");
+            toggle(act, screen, "Reader mute",
+                new BoolGetter() {
+                    public boolean get() { return s.readerMute; }
+                }, new BoolSetter() {
+                    public void set(boolean v) {
+                        s.readerMute = v;
+                        save(act);
+                        engine.refreshReaderMute();
+                    }
+                }, "Reader mute on. Swiping will briefly mute "
+                    + "only your microphone while the reader "
+                    + "speaks.",
+                "Reader mute off. Your microphone will not "
+                    + "mute by itself.");
+            toggle(act, screen,
+                "No reader muting while headphones are in use",
+                new BoolGetter() {
+                    public boolean get() {
+                        return s.readerMuteHeadphonesExempt;
+                    }
+                }, new BoolSetter() {
+                    public void set(boolean v) {
+                        s.readerMuteHeadphonesExempt = v;
+                        save(act);
+                        engine.refreshReaderMute();
+                    }
+                }, "With headphones, your mic stays open.",
+                "Reader mute applies even with headphones.");
+            return screen;
+        }
+
+        if ("sources".equals(section)) {
+            LiveStudioStore.Scene scene = st.sceneById(
+                engine.currentSceneId());
+            boolean any = false;
+            if (scene != null) {
+                for (final LiveStudioStore.Source src
+                        : scene.sources) {
+                    if (!LiveStudioStore.sourceHasSound(src.type)
+                            || LiveStudioStore.SRC_GUEST.equals(
+                                src.type)) {
+                        // Guest sound is mixed per guest, not
+                        // per scene source, so it stays the
+                        // same in every scene.
+                        continue;
+                    }
+                    any = true;
+                    stepper(act, screen, src.name + " volume",
+                        "percent", 0, 100, 5,
+                        new IntGetter() {
+                            public int get() {
+                                return src.volume;
+                            }
+                        }, new IntSetter() {
+                            public void set(int v) {
+                                src.volume = v;
+                            }
+                        });
+                    toggle(act, screen, src.name + " muted",
+                        new BoolGetter() {
+                            public boolean get() {
+                                return src.muted;
+                            }
+                        }, new BoolSetter() {
+                            public void set(boolean v) {
+                                src.muted = v;
+                            }
+                        }, src.name + " muted.",
+                        src.name + " sound on.");
+                }
+            }
+            if (!any) {
+                screen.line("No video or audio sources in this "
+                    + "scene. Add one from Sources.");
+            }
+            return screen;
+        }
+
+        // Guests in your stream.
         LiveStudioGuests guestEngine = LiveStudioGuests.get();
         if (guestEngine.isSessionOpen()
                 && guestEngine.isHostMode()) {
-            screen.subheading("Guests in your stream");
             boolean anyGuest = false;
             for (final LiveStudioGuests.Guest g
                     : guestEngine.guestList()) {
                 if (!"admitted".equals(g.state)) continue;
                 anyGuest = true;
-                stepper(act, screen, g.name + " volume in stream",
-                    "percent", 0, 150, 10,
+                stepper(act, screen,
+                    g.name + " volume in stream", "percent",
+                    0, 150, 10,
                     new IntGetter() {
                         public int get() { return g.volume; }
                     }, new IntSetter() {
@@ -2033,11 +3400,38 @@ public final class LiveStudio {
             screen.hint("Guest volume and mute here apply in "
                 + "every scene. Guest camera position and size "
                 + "are set per scene in Sources.");
+        } else {
+            screen.line("No guest session is open. Admitted "
+                + "guests get volume and mute here.");
+            addGuestsButton(act, screen);
         }
-        screen.hint("Sound from other apps cannot be separated "
-            + "on Android. Only sound inside BCW Live Studio "
-            + "can be mixed. Headphones keep your screen reader "
-            + "out of the microphone.");
+        return screen;
+    }
+
+    private static void duckTargetButton(
+            final MainActivity act, Ui.Screen screen,
+            final String target, LiveStudioStore.Duck d) {
+        screen.button(target + " ducking: "
+                + (d.on ? "on" : "off") + ", level "
+                + d.levelPct + " percent",
+            new Ui.Action() {
+                public void run() {
+                    act.navShowScreen(
+                        duckTargetScreen(act, target));
+                }
+            });
+    }
+
+    private static Ui.Screen duckTargetScreen(
+            final MainActivity act, final String target) {
+        LiveStudioStore.Settings s = state(act).settings;
+        Ui.Screen screen = new Ui.Screen(act,
+            target + " ducking");
+        LiveStudioStore.Duck d = "Music".equals(target)
+            ? s.musicDuck
+            : ("Video".equals(target)
+                ? s.videoDuck : s.backgroundDuck);
+        duckControls(act, screen, target, d);
         return screen;
     }
 
@@ -2385,20 +3779,37 @@ public final class LiveStudio {
                         + "chooser. Choose the account that "
                         + "owns your YouTube channel, then allow "
                         + "the YouTube permission.");
-                    LiveStudioYouTube.connect(act, destinationId,
-                        new LiveStudioYouTube.ActionCallback() {
-                            public void onDone(String message) {
-                                Ui.Screen next =
-                                    youtubeDestinationEditScreen(
-                                        act, destinationId);
-                                act.replaceCurrentPreservingFocus(
-                                    next);
-                                next.ok(message);
-                            }
-                            public void onError(String message) {
-                                screen.err(message);
-                            }
-                        });
+                    try {
+                        LiveStudioYouTube.connect(act,
+                            destinationId,
+                            new LiveStudioYouTube
+                                    .ActionCallback() {
+                                public void onDone(
+                                        String message) {
+                                    Ui.Screen next =
+                                        youtubeDestinationEditScreen(
+                                            act, destinationId);
+                                    act.replaceCurrentPreservingFocus(
+                                        next);
+                                    next.ok(message);
+                                }
+                                public void onError(
+                                        String message) {
+                                    screen.err(message);
+                                }
+                            });
+                    } catch (Throwable t) {
+                        // Never throw the member out of the
+                        // app for a failed Google chooser
+                        // (owner phone 2026-12-26).
+                        android.util.Log.e("BCW",
+                            "Connect YouTube failed", t);
+                        screen.err("Google account chooser "
+                            + "could not open. Tap Connect "
+                            + "YouTube channel and try again, "
+                            + "or use Add YouTube stream key "
+                            + "instead.");
+                    }
                 }
             });
         screen.button("Refresh YouTube connection status",
@@ -3150,160 +4561,249 @@ public final class LiveStudio {
     }
 
     // ------------------------------------------------- settings
+    private static String settingsSummary(
+            LiveStudioStore.Settings s) {
+        return s.profile + "/" + s.canvas + "/" + s.width + "x"
+            + s.height + "/" + s.fps + "/"
+            + s.videoBitrateKbps + "/" + s.audioBitrateKbps
+            + "/" + s.keyframeSec + "/" + s.batterySaver + "/"
+            + s.previewOn + "/" + s.confirmBeforeLive;
+    }
+
+    /**
+     * Live Studio settings hub (2026-12-26): Output quality,
+     * Battery and safety, and Backup and reset as separate
+     * sections instead of one long list. Every control keeps
+     * its old label and behaviour inside its section.
+     */
     private static Ui.Screen settingsScreen(
             final MainActivity act) {
         final LiveStudioStore.State st = state(act);
         final LiveStudioStore.Settings s = st.settings;
-        final LiveStudioEngine engine = LiveStudioEngine.get(act);
         final LiveStudioDevice.Caps caps =
             LiveStudioDevice.probe(act);
-        Ui.Screen screen = new Ui.Screen(act,
+        final String builtSummary = settingsSummary(s);
+        final Ui.Screen screen = new Ui.Screen(act,
             "Live Studio settings");
+        screen.onResume = new Runnable() {
+            public void run() {
+                if (!builtSummary.equals(settingsSummary(
+                        state(act).settings))
+                        && act.isCurrent(screen)) {
+                    act.replaceCurrentPreservingFocus(
+                        settingsScreen(act));
+                }
+            }
+        };
         screen.line("This phone: " + caps.summary());
-        screen.subheading("Output quality");
-        screen.hint("Auto chooses from your phone. Light saves "
-            + "battery and data. High needs a strong phone and "
-            + "fast upload. Custom uses your exact numbers "
-            + "below.");
-        choice(act, screen, "Quality profile",
-            new String[]{"auto", "light", "balanced", "high",
-                "custom"},
-            new String[]{"Auto, from this phone",
-                "Light, battery and data saver",
-                "Balanced, 720p", "High, 1080p", "Custom"},
-            new java.util.concurrent.Callable<String>() {
-                public String call() { return s.profile; }
-            }, null, new ChoiceSetter() {
-                public void set(String v) {
-                    s.profile = v;
-                    LiveStudioDevice.applyProfile(s, caps);
-                }
-            });
-        choice(act, screen, "Canvas shape",
-            new String[]{"landscape", "portrait", "square"},
-            new String[]{"Landscape, wide", "Portrait, tall",
-                "Square"},
-            new java.util.concurrent.Callable<String>() {
-                public String call() { return s.canvas; }
-            }, null, new ChoiceSetter() {
-                public void set(String v) {
-                    s.canvas = v;
-                    if (!"custom".equals(s.profile)) {
-                        LiveStudioDevice.applyProfile(s, caps);
-                    } else {
-                        int w = s.width, h = s.height;
-                        if ("portrait".equals(v) && w > h) {
-                            s.width = h; s.height = w;
-                        } else if ("landscape".equals(v)
-                                && h > w) {
-                            s.width = h; s.height = w;
-                        } else if ("square".equals(v)) {
-                            s.width = Math.max(w, h);
-                            s.height = s.width;
-                        }
-                    }
-                }
-            });
         screen.line("Current output: " + s.width + " by "
             + s.height + ", " + s.fps + " frames per second, "
             + "video " + s.videoBitrateKbps + " kilobits, audio "
             + s.audioBitrateKbps + " kilobits. "
             + LiveStudioDevice.uploadWords(s, 1));
-        screen.hint("Exact numbers below apply when the profile "
-            + "is Custom. Changing quality takes effect next "
-            + "time you go live or record.");
-        stepper(act, screen, "Width", "pixels", 320, 1920, 160,
-            new IntGetter() {
-                public int get() { return s.width; }
-            }, new IntSetter() {
-                public void set(int v) {
-                    s.width = v - (v % 2);
-                    s.profile = "custom";
+        screen.subheading("Settings sections");
+        screen.button("Output quality", new Ui.Action() {
+            public void run() {
+                act.navShowScreen(
+                    settingsSectionScreen(act, "output"));
+            }
+        });
+        screen.button("Battery and safety, preview "
+                + (s.previewOn ? "on" : "off"),
+            new Ui.Action() {
+                public void run() {
+                    act.navShowScreen(
+                        settingsSectionScreen(act, "battery"));
                 }
             });
-        stepper(act, screen, "Height", "pixels", 240, 1920, 120,
-            new IntGetter() {
-                public int get() { return s.height; }
-            }, new IntSetter() {
-                public void set(int v) {
-                    s.height = v - (v % 2);
-                    s.profile = "custom";
-                }
-            });
-        stepper(act, screen, "Frames per second", "fps",
-            15, 60, 5,
-            new IntGetter() {
-                public int get() { return s.fps; }
-            }, new IntSetter() {
-                public void set(int v) {
-                    s.fps = v;
-                    s.profile = "custom";
-                }
-            });
-        stepper(act, screen, "Video bitrate", "kilobits",
-            400, 8000, 100,
-            new IntGetter() {
-                public int get() { return s.videoBitrateKbps; }
-            }, new IntSetter() {
-                public void set(int v) {
-                    s.videoBitrateKbps = v;
-                    s.profile = "custom";
-                }
-            });
-        stepper(act, screen, "Audio bitrate", "kilobits",
-            64, 320, 32,
-            new IntGetter() {
-                public int get() { return s.audioBitrateKbps; }
-            }, new IntSetter() {
-                public void set(int v) {
-                    s.audioBitrateKbps = v;
-                    s.profile = "custom";
-                }
-            });
-        stepper(act, screen, "Keyframe every", "seconds",
-            1, 4, 1,
-            new IntGetter() {
-                public int get() { return s.keyframeSec; }
-            }, new IntSetter() {
-                public void set(int v) { s.keyframeSec = v; }
-            });
-        screen.subheading("Battery and safety");
-        toggle(act, screen,
-            "Battery saver while live: slow preview first, "
-            + "then effects, then bitrate if hot",
-            new BoolGetter() {
-                public boolean get() { return s.batterySaver; }
-            }, new BoolSetter() {
-                public void set(boolean v) { s.batterySaver = v; }
-            }, "Battery saver on. You will be told each time "
-                + "it steps quality down or back up.",
-            "Battery saver off. Full quality even if the "
-                + "phone gets hot.");
-        toggle(act, screen, "Show preview picture",
-            new BoolGetter() {
-                public boolean get() { return s.previewOn; }
-            }, new BoolSetter() {
-                public void set(boolean v) {
-                    s.previewOn = v;
-                    if (!v && !engine.isLive()
-                            && !engine.isRecording()) {
-                        engine.setPreviewWanted(false);
+        screen.button("Backup and reset", new Ui.Action() {
+            public void run() {
+                act.navShowScreen(
+                    settingsSectionScreen(act, "backup"));
+            }
+        });
+        return screen;
+    }
+
+    private static Ui.Screen settingsSectionScreen(
+            final MainActivity act, final String section) {
+        final LiveStudioStore.State st = state(act);
+        final LiveStudioStore.Settings s = st.settings;
+        final LiveStudioEngine engine = LiveStudioEngine.get(act);
+        final LiveStudioDevice.Caps caps =
+            LiveStudioDevice.probe(act);
+        String title = "output".equals(section)
+            ? "Output quality"
+            : ("battery".equals(section)
+                ? "Battery and safety" : "Backup and reset");
+        final Ui.Screen screen = new Ui.Screen(act, title);
+
+        if ("output".equals(section)) {
+            screen.line("This phone: " + caps.summary());
+            screen.hint("Auto chooses from your phone. Light "
+                + "saves battery and data. High needs a strong "
+                + "phone and fast upload. Custom uses your "
+                + "exact numbers below.");
+            choice(act, screen, "Quality profile",
+                new String[]{"auto", "light", "balanced", "high",
+                    "custom"},
+                new String[]{"Auto, from this phone",
+                    "Light, battery and data saver",
+                    "Balanced, 720p", "High, 1080p", "Custom"},
+                new java.util.concurrent.Callable<String>() {
+                    public String call() { return s.profile; }
+                }, null, new ChoiceSetter() {
+                    public void set(String v) {
+                        s.profile = v;
+                        LiveStudioDevice.applyProfile(s, caps);
                     }
-                }
-            }, "Preview on.", "Preview off. Saves battery; "
-                + "viewers still see the full picture.");
-        toggle(act, screen, "Ask before going live",
-            new BoolGetter() {
-                public boolean get() {
-                    return s.confirmBeforeLive;
-                }
-            }, new BoolSetter() {
-                public void set(boolean v) {
-                    s.confirmBeforeLive = v;
-                }
-            }, "You will confirm each time, with destinations "
-                + "and microphone state spoken.",
-            "Go live starts immediately.");
+                });
+            choice(act, screen, "Canvas shape",
+                new String[]{"landscape", "portrait", "square"},
+                new String[]{"Landscape, wide", "Portrait, tall",
+                    "Square"},
+                new java.util.concurrent.Callable<String>() {
+                    public String call() { return s.canvas; }
+                }, null, new ChoiceSetter() {
+                    public void set(String v) {
+                        s.canvas = v;
+                        if (!"custom".equals(s.profile)) {
+                            LiveStudioDevice.applyProfile(s, caps);
+                        } else {
+                            int w = s.width, h = s.height;
+                            if ("portrait".equals(v) && w > h) {
+                                s.width = h; s.height = w;
+                            } else if ("landscape".equals(v)
+                                    && h > w) {
+                                s.width = h; s.height = w;
+                            } else if ("square".equals(v)) {
+                                s.width = Math.max(w, h);
+                                s.height = s.width;
+                            }
+                        }
+                    }
+                });
+            screen.line("Current output: " + s.width + " by "
+                + s.height + ", " + s.fps
+                + " frames per second, video "
+                + s.videoBitrateKbps + " kilobits, audio "
+                + s.audioBitrateKbps + " kilobits. "
+                + LiveStudioDevice.uploadWords(s, 1));
+            screen.hint("Exact numbers below apply when the "
+                + "profile is Custom. Changing quality takes "
+                + "effect next time you go live or record.");
+            stepper(act, screen, "Width", "pixels",
+                320, 1920, 160,
+                new IntGetter() {
+                    public int get() { return s.width; }
+                }, new IntSetter() {
+                    public void set(int v) {
+                        s.width = v - (v % 2);
+                        s.profile = "custom";
+                    }
+                });
+            stepper(act, screen, "Height", "pixels",
+                240, 1920, 120,
+                new IntGetter() {
+                    public int get() { return s.height; }
+                }, new IntSetter() {
+                    public void set(int v) {
+                        s.height = v - (v % 2);
+                        s.profile = "custom";
+                    }
+                });
+            stepper(act, screen, "Frames per second", "fps",
+                15, 60, 5,
+                new IntGetter() {
+                    public int get() { return s.fps; }
+                }, new IntSetter() {
+                    public void set(int v) {
+                        s.fps = v;
+                        s.profile = "custom";
+                    }
+                });
+            stepper(act, screen, "Video bitrate", "kilobits",
+                400, 8000, 100,
+                new IntGetter() {
+                    public int get() {
+                        return s.videoBitrateKbps;
+                    }
+                }, new IntSetter() {
+                    public void set(int v) {
+                        s.videoBitrateKbps = v;
+                        s.profile = "custom";
+                    }
+                });
+            stepper(act, screen, "Audio bitrate", "kilobits",
+                64, 320, 32,
+                new IntGetter() {
+                    public int get() {
+                        return s.audioBitrateKbps;
+                    }
+                }, new IntSetter() {
+                    public void set(int v) {
+                        s.audioBitrateKbps = v;
+                        s.profile = "custom";
+                    }
+                });
+            stepper(act, screen, "Keyframe every", "seconds",
+                1, 4, 1,
+                new IntGetter() {
+                    public int get() { return s.keyframeSec; }
+                }, new IntSetter() {
+                    public void set(int v) {
+                        s.keyframeSec = v;
+                    }
+                });
+            return screen;
+        }
+
+        if ("battery".equals(section)) {
+            toggle(act, screen,
+                "Battery saver while live: slow preview first, "
+                + "then effects, then bitrate if hot",
+                new BoolGetter() {
+                    public boolean get() {
+                        return s.batterySaver;
+                    }
+                }, new BoolSetter() {
+                    public void set(boolean v) {
+                        s.batterySaver = v;
+                    }
+                }, "Battery saver on. You will be told each "
+                    + "time it steps quality down or back up.",
+                "Battery saver off. Full quality even if the "
+                    + "phone gets hot.");
+            toggle(act, screen, "Show preview picture",
+                new BoolGetter() {
+                    public boolean get() { return s.previewOn; }
+                }, new BoolSetter() {
+                    public void set(boolean v) {
+                        s.previewOn = v;
+                        if (!v && !engine.isLive()
+                                && !engine.isRecording()) {
+                            engine.setPreviewWanted(false);
+                        }
+                    }
+                }, "Preview on.", "Preview off. Saves battery; "
+                    + "viewers still see the full picture.");
+            toggle(act, screen, "Ask before going live",
+                new BoolGetter() {
+                    public boolean get() {
+                        return s.confirmBeforeLive;
+                    }
+                }, new BoolSetter() {
+                    public void set(boolean v) {
+                        s.confirmBeforeLive = v;
+                    }
+                }, "You will confirm each time, with "
+                    + "destinations and microphone state "
+                    + "spoken.",
+                "Go live starts immediately.");
+            return screen;
+        }
+
+        // Backup and reset.
         screen.subheading("Backup of scenes and destinations");
         screen.hint("The backup file is encrypted with your "
             + "password and contains your stream keys, so keep "
@@ -3390,6 +4890,10 @@ public final class LiveStudio {
                                 LiveStudioStore.save(act, fresh);
                                 engine.updateState(fresh);
                                 engine.sourcesChanged();
+                                // Leave this section and the
+                                // settings hub together, as
+                                // reset left Settings before.
+                                act.navBack();
                                 act.navBack();
                             }
                         });
@@ -3493,16 +4997,63 @@ public final class LiveStudio {
 
 
     // --------------------------------------------------- guests
-    private static Ui.Screen guestsScreen(final MainActivity act) {
+    private static Ui.Screen guestsScreen(
+            final MainActivity act) {
+        return guestsScreen(act, "hub");
+    }
+
+    /**
+     * Guests hub and sections (2026-12-26): before a session,
+     * invitations and host session settings are separate
+     * screens with Open guest session on the hub; while
+     * hosting, Invite, Waiting guests, Admitted guests and
+     * Session/monitor are separate. The guest's own short
+     * screen is unchanged. Guest logic, labels and the
+     * feature-state gate are untouched; a section that no
+     * longer fits the session state falls back to the hub.
+     */
+    private static Ui.Screen guestsScreen(
+            final MainActivity act, String sectionIn) {
         final LiveStudioStore.State st = state(act);
         final LiveStudioStore.Settings s = st.settings;
         final LiveStudioGuests guests = LiveStudioGuests.get();
-        final Ui.Screen screen = new Ui.Screen(act, "Guests");
+        String section = sectionIn;
+        if (!guests.isSessionOpen()) {
+            if (!"invitations".equals(section)
+                    && !"settings".equals(section)) {
+                section = "hub";
+            }
+        } else if (guests.isHostMode()) {
+            if (!"invite".equals(section)
+                    && !"waiting".equals(section)
+                    && !"admitted".equals(section)
+                    && !"session".equals(section)) {
+                section = "hub";
+            }
+        } else {
+            section = "hub";
+        }
+        final String builtSection = section;
+        String title = "Guests";
+        if ("invitations".equals(section)) {
+            title = "Your guest invitations";
+        } else if ("settings".equals(section)) {
+            title = "Host session settings";
+        } else if ("invite".equals(section)) {
+            title = "Invite a BCW member";
+        } else if ("waiting".equals(section)) {
+            title = "Waiting guests";
+        } else if ("admitted".equals(section)) {
+            title = "Admitted guests, in your stream";
+        } else if ("session".equals(section)) {
+            title = "Guest session and monitor";
+        }
+        final Ui.Screen screen = new Ui.Screen(act, title);
         guests.setListener(new LiveStudioGuests.Listener() {
             public void onGuestsChanged() {
                 if (act.isCurrent(screen)) {
                     act.replaceCurrentPreservingFocus(
-                        guestsScreen(act));
+                        guestsScreen(act, builtSection));
                 }
             }
             public void onStatus(String message) {
@@ -3512,22 +5063,15 @@ public final class LiveStudio {
                 if (act.isCurrent(screen)) screen.err(message);
             }
         });
-        screen.hint("This is a private guest session for this "
-            + "programme only, separate from the public Live "
-            + "Voice Room. Only approved BCW members you invite "
-            + "by name inside BCW can enter; there is no "
-            + "external link and no join code. Guests wait "
-            + "until you admit them. "
-            + "Invite 3 to 4 people into your stream. "
-            + "Guests join with microphone and, if you allow it, "
-            + "camera. Audio-first is the default: it costs "
-            + "almost nothing and saves battery. Headphones for "
-            + "you and your guests stop echo.");
+
         if (!guests.isSessionOpen()) {
             guests.fetchUsage(act);
             guests.fetchMyInvites(act);
-            if (!guests.myInvites().isEmpty()) {
-                screen.subheading("Your guest invitations");
+            if ("invitations".equals(section)) {
+                if (guests.myInvites().isEmpty()) {
+                    screen.line("No guest invitations for you "
+                        + "right now.");
+                }
                 for (final LiveStudioGuests.Invite inv
                         : guests.myInvites()) {
                     screen.line(inv.hostName
@@ -3576,102 +5120,160 @@ public final class LiveStudio {
                             }
                         });
                 }
+                return screen;
             }
-            screen.subheading("Host a guest session");
-            stepper(act, screen, "Maximum admitted guests",
-                "people", 1, LiveStudioGuests.HARD_MAX_GUESTS, 1,
-                new IntGetter() {
-                    public int get() { return s.maxGuests; }
-                }, new IntSetter() {
-                    public void set(int v) { s.maxGuests = v; }
-                });
-            toggle(act, screen, "Allow guest cameras",
-                new BoolGetter() {
-                    public boolean get() {
-                        return s.guestVideoAllowed;
+            if ("settings".equals(section)) {
+                screen.subheading("Host a guest session");
+                stepper(act, screen, "Maximum admitted guests",
+                    "people", 1,
+                    LiveStudioGuests.HARD_MAX_GUESTS, 1,
+                    new IntGetter() {
+                        public int get() { return s.maxGuests; }
+                    }, new IntSetter() {
+                        public void set(int v) {
+                            s.maxGuests = v;
+                        }
+                    });
+                toggle(act, screen, "Allow guest cameras",
+                    new BoolGetter() {
+                        public boolean get() {
+                            return s.guestVideoAllowed;
+                        }
+                    }, new BoolSetter() {
+                        public void set(boolean v) {
+                            s.guestVideoAllowed = v;
+                        }
+                    }, "Guests may join with camera. At most "
+                        + LiveStudioGuests.MAX_CAMERA_GUESTS
+                        + " cameras at once.",
+                    "Audio-only guests. Cheapest and lightest.");
+                choice(act, screen, "Guest camera quality cap",
+                    new String[]{"360", "480", "720"},
+                    new String[]{"360p, lightest",
+                        "480p, balanced", "720p, heaviest"},
+                    new java.util.concurrent.Callable<String>() {
+                        public String call() {
+                            return String.valueOf(
+                                s.guestVideoHeight);
+                        }
+                    }, null, new ChoiceSetter() {
+                        public void set(String v) {
+                            s.guestVideoHeight =
+                                Integer.parseInt(v);
+                        }
+                    });
+                toggle(act, screen, "Guests can hear me",
+                    new BoolGetter() {
+                        public boolean get() {
+                            return s.guestsHearHost;
+                        }
+                    }, new BoolSetter() {
+                        public void set(boolean v) {
+                            s.guestsHearHost = v;
+                        }
+                    }, "Your microphone is sent to guests so "
+                        + "you can talk with them.",
+                    "Guests hear each other but not you "
+                        + "directly.");
+                stepper(act, screen,
+                    "Guest volume in my ear, monitor", "percent",
+                    0, 100, 10,
+                    new IntGetter() {
+                        public int get() {
+                            return s.guestMonitorVolume;
+                        }
+                    }, new IntSetter() {
+                        public void set(int v) {
+                            s.guestMonitorVolume = v;
+                            guests.setMonitorVolume(v);
+                        }
+                    });
+                stepper(act, screen,
+                    "Hard usage guard, stops new guest sessions "
+                    + "before the 1000 gigabytes free allowance",
+                    "gigabytes", 100, 950, 50,
+                    new IntGetter() {
+                        public int get() {
+                            return s.usageGuardGb;
+                        }
+                    }, new IntSetter() {
+                        public void set(int v) {
+                            s.usageGuardGb = v;
+                        }
+                    });
+                screen.line(guests.usageWords());
+                String usageWarning = guests.usageWarningWords();
+                if (!usageWarning.isEmpty()) {
+                    screen.line(usageWarning);
+                }
+                screen.line("Estimate for your settings: "
+                    + s.maxGuests + " audio guests for one hour "
+                    + "use about " + String.format(
+                        java.util.Locale.US, "%.0f",
+                        LiveStudioGuests.estimateMbPerHour(
+                            s.maxGuests, 0, s.guestVideoHeight))
+                    + " megabytes of the shared allowance"
+                    + (s.guestVideoAllowed
+                        ? "; with " + LiveStudioGuests
+                            .MAX_CAMERA_GUESTS + " cameras at "
+                            + s.guestVideoHeight + "p about "
+                            + String.format(java.util.Locale.US,
+                                "%.0f", LiveStudioGuests
+                                    .estimateMbPerHour(
+                                        s.maxGuests,
+                                        LiveStudioGuests
+                                            .MAX_CAMERA_GUESTS,
+                                        s.guestVideoHeight))
+                            + " megabytes per hour" : "")
+                    + ". These are estimates; exact billing "
+                    + "cannot be read from the app, so the hard "
+                    + "guard is the real protection.");
+                screen.button("Open guest session",
+                    new Ui.Action() {
+                        public void run() {
+                            if (!ensurePermissions(act, screen)) {
+                                return;
+                            }
+                            guests.hostStart(act, s);
+                            screen.info(
+                                "Opening guest session...");
+                        }
+                    });
+                return screen;
+            }
+            // Hub, no session open.
+            screen.hint("This is a private guest session for "
+                + "this programme only, separate from the "
+                + "public Live Voice Room. Only approved BCW "
+                + "members you invite by name inside BCW can "
+                + "enter; there is no external link and no join "
+                + "code. Guests wait until you admit them. "
+                + "Invite 3 to 4 people into your stream. "
+                + "Guests join with microphone and, if you "
+                + "allow it, camera. Audio-first is the "
+                + "default: it costs almost nothing and saves "
+                + "battery. Headphones for you and your guests "
+                + "stop echo.");
+            if (!guests.myInvites().isEmpty()) {
+                screen.button("Your guest invitations, "
+                        + guests.myInvites().size(),
+                    new Ui.Action() {
+                        public void run() {
+                            act.navShowScreen(guestsScreen(act,
+                                "invitations"));
+                        }
+                    });
+            }
+            screen.button("Host session settings",
+                new Ui.Action() {
+                    public void run() {
+                        act.navShowScreen(
+                            guestsScreen(act, "settings"));
                     }
-                }, new BoolSetter() {
-                    public void set(boolean v) {
-                        s.guestVideoAllowed = v;
-                    }
-                }, "Guests may join with camera. At most "
-                    + LiveStudioGuests.MAX_CAMERA_GUESTS
-                    + " cameras at once.",
-                "Audio-only guests. Cheapest and lightest.");
-            choice(act, screen, "Guest camera quality cap",
-                new String[]{"360", "480", "720"},
-                new String[]{"360p, lightest",
-                    "480p, balanced", "720p, heaviest"},
-                new java.util.concurrent.Callable<String>() {
-                    public String call() {
-                        return String.valueOf(s.guestVideoHeight);
-                    }
-                }, null, new ChoiceSetter() {
-                    public void set(String v) {
-                        s.guestVideoHeight =
-                            Integer.parseInt(v);
-                    }
-                });
-            toggle(act, screen, "Guests can hear me",
-                new BoolGetter() {
-                    public boolean get() {
-                        return s.guestsHearHost;
-                    }
-                }, new BoolSetter() {
-                    public void set(boolean v) {
-                        s.guestsHearHost = v;
-                    }
-                }, "Your microphone is sent to guests so you "
-                    + "can talk with them.",
-                "Guests hear each other but not you directly.");
-            stepper(act, screen,
-                "Guest volume in my ear, monitor", "percent",
-                0, 100, 10,
-                new IntGetter() {
-                    public int get() {
-                        return s.guestMonitorVolume;
-                    }
-                }, new IntSetter() {
-                    public void set(int v) {
-                        s.guestMonitorVolume = v;
-                        guests.setMonitorVolume(v);
-                    }
-                });
-            stepper(act, screen,
-                "Hard usage guard, stops new guest sessions "
-                + "before the 1000 gigabytes free allowance",
-                "gigabytes", 100, 950, 50,
-                new IntGetter() {
-                    public int get() { return s.usageGuardGb; }
-                }, new IntSetter() {
-                    public void set(int v) { s.usageGuardGb = v; }
                 });
             screen.line(guests.usageWords());
-            String usageWarning = guests.usageWarningWords();
-            if (!usageWarning.isEmpty()) {
-                screen.line(usageWarning);
-            }
-            screen.line("Estimate for your settings: "
-                + s.maxGuests + " audio guests for one hour "
-                + "use about " + String.format(
-                    java.util.Locale.US, "%.0f",
-                    LiveStudioGuests.estimateMbPerHour(
-                        s.maxGuests, 0, s.guestVideoHeight))
-                + " megabytes of the shared allowance"
-                + (s.guestVideoAllowed
-                    ? "; with " + LiveStudioGuests
-                        .MAX_CAMERA_GUESTS + " cameras at "
-                        + s.guestVideoHeight + "p about "
-                        + String.format(java.util.Locale.US,
-                            "%.0f", LiveStudioGuests
-                                .estimateMbPerHour(s.maxGuests,
-                                    LiveStudioGuests
-                                        .MAX_CAMERA_GUESTS,
-                                    s.guestVideoHeight))
-                        + " megabytes per hour" : "")
-                + ". These are estimates; exact billing "
-                + "cannot be read from the app, so the hard "
-                + "guard is the real protection.");
+            String hubWarning = guests.usageWarningWords();
+            if (!hubWarning.isEmpty()) screen.line(hubWarning);
             screen.button("Open guest session", new Ui.Action() {
                 public void run() {
                     if (!ensurePermissions(act, screen)) return;
@@ -3683,7 +5285,7 @@ public final class LiveStudio {
         }
 
         if (!guests.isHostMode()) {
-            // Guest view of an open session.
+            // Guest view of an open session: short, unchanged.
             screen.line("Programme: " + guests.programmeName()
                 + ". Host: " + guests.hostName()
                 + ". Your state: " + guests.myState() + "."
@@ -3733,139 +5335,198 @@ public final class LiveStudio {
         }
 
         // Host view of an open session.
+        int waiting = 0;
+        for (LiveStudioGuests.Guest g : guests.guestList()) {
+            if ("waiting".equals(g.state)) waiting++;
+        }
+        if ("invite".equals(section)) {
+            final EditText memberField = screen.field(
+                "Invite a BCW member by name", Ui.INPUT_TEXT);
+            screen.button("Send BCW invitation", new Ui.Action() {
+                public void run() {
+                    String name = memberField.getText().toString()
+                        .trim();
+                    if (name.isEmpty()) {
+                        screen.err(
+                            "Type the member's name first.");
+                        return;
+                    }
+                    guests.hostInviteMember(name);
+                }
+            });
+            if (!guests.sentInvites().isEmpty()) {
+                screen.subheading("Invitations you sent");
+                for (LiveStudioGuests.Invite inv
+                        : guests.sentInvites()) {
+                    screen.line(inv.memberName + ": "
+                        + inv.status + ".");
+                }
+            }
+            return screen;
+        }
+        if ("waiting".equals(section)) {
+            boolean anyWaiting = false;
+            for (final LiveStudioGuests.Guest g
+                    : guests.guestList()) {
+                if (!"waiting".equals(g.state)) continue;
+                anyWaiting = true;
+                screen.line(g.name + ", waiting, "
+                    + (g.cameraOn ? "with camera" : "audio-only")
+                    + ". Nothing of theirs is in your stream "
+                    + "yet.");
+                screen.button("Admit " + g.name, new Ui.Action() {
+                    public void run() {
+                        guests.hostAdmit(g.guestId);
+                    }
+                });
+                screen.button("Remove " + g.name,
+                    new Ui.Action() {
+                        public void run() {
+                            guests.hostRemoveGuest(g.guestId);
+                        }
+                    });
+            }
+            if (!anyWaiting) {
+                screen.line("Nobody is waiting.");
+            }
+            return screen;
+        }
+        if ("admitted".equals(section)) {
+            boolean anyAdmitted = false;
+            for (final LiveStudioGuests.Guest g
+                    : guests.guestList()) {
+                if (!"admitted".equals(g.state)) continue;
+                anyAdmitted = true;
+                screen.line(g.name + ", admitted, "
+                    + (g.cameraOn ? "camera on" : "audio-only")
+                    + (g.mutedByHost ? ", muted by you" : "")
+                    + ", level " + g.peakPct + " percent.");
+                stepper(act, screen,
+                    g.name + " volume in stream", "percent",
+                    0, 150, 10,
+                    new IntGetter() {
+                        public int get() { return g.volume; }
+                    }, new IntSetter() {
+                        public void set(int v) { g.volume = v; }
+                    });
+                toggle(act, screen, g.name + " muted",
+                    new BoolGetter() {
+                        public boolean get() {
+                            return g.mutedByHost;
+                        }
+                    }, new BoolSetter() {
+                        public void set(boolean v) {
+                            guests.hostMuteGuest(g.guestId, v);
+                        }
+                    }, g.name + " muted. Viewers no longer "
+                        + "hear them.",
+                    g.name + " unmuted.");
+                if (g.cameraOn) {
+                    screen.button("Add " + g.name
+                            + " camera to on-air scene",
+                        new Ui.Action() {
+                            public void run() {
+                                addGuestToScene(act, g);
+                                screen.ok(g.name + " camera "
+                                    + "added to the on-air scene "
+                                    + "with a name banner. "
+                                    + "Arrange it in Sources.");
+                            }
+                        });
+                }
+                screen.button("Remove " + g.name,
+                    new Ui.Action() {
+                        public void run() {
+                            Ui.confirm(act, "Remove " + g.name
+                                    + " from the stream?",
+                                new Ui.Action() {
+                                    public void run() {
+                                        guests.hostRemoveGuest(
+                                            g.guestId);
+                                    }
+                                });
+                        }
+                    });
+            }
+            if (!anyAdmitted) {
+                screen.line("No guests admitted yet.");
+            }
+            return screen;
+        }
+        if ("session".equals(section)) {
+            screen.line(guests.usageWords());
+            String openWarning = guests.usageWarningWords();
+            if (!openWarning.isEmpty()) {
+                screen.line(openWarning);
+            }
+            stepper(act, screen,
+                "Guest volume in my ear, monitor", "percent",
+                0, 100, 10,
+                new IntGetter() {
+                    public int get() {
+                        return s.guestMonitorVolume;
+                    }
+                }, new IntSetter() {
+                    public void set(int v) {
+                        s.guestMonitorVolume = v;
+                        guests.setMonitorVolume(v);
+                    }
+                });
+            screen.hint("Echo warning: if guests play from "
+                + "your speaker, your microphone may send their "
+                + "voices back. Headphones stop this.");
+            screen.button("Close guest session", new Ui.Action() {
+                public void run() {
+                    Ui.confirm(act, "Close the guest session? "
+                            + "All guests are removed. Your "
+                            + "stream itself continues.",
+                        new Ui.Action() {
+                            public void run() {
+                                guests.hostEnd();
+                                act.replaceCurrentPreservingFocus(
+                                    guestsScreen(act));
+                            }
+                        });
+                }
+            });
+            return screen;
+        }
+        // Host hub.
         screen.line("Admitted " + guests.admittedCount()
             + " of " + guests.maxGuests() + " maximum. Invite "
             + "approved BCW members by name below; they get a "
             + "BCW notification and a simple guest screen. "
             + "There is no external link and no join code.");
         screen.line(guests.usageWords());
-        String openWarning = guests.usageWarningWords();
-        if (!openWarning.isEmpty()) screen.line(openWarning);
-        final EditText memberField = screen.field(
-            "Invite a BCW member by name", Ui.INPUT_TEXT);
-        screen.button("Send BCW invitation", new Ui.Action() {
+        String hubWarning = guests.usageWarningWords();
+        if (!hubWarning.isEmpty()) screen.line(hubWarning);
+        screen.button("Invite a BCW member", new Ui.Action() {
             public void run() {
-                String name = memberField.getText().toString()
-                    .trim();
-                if (name.isEmpty()) {
-                    screen.err("Type the member's name first.");
-                    return;
-                }
-                guests.hostInviteMember(name);
+                act.navShowScreen(guestsScreen(act, "invite"));
             }
         });
-        if (!guests.sentInvites().isEmpty()) {
-            screen.subheading("Invitations you sent");
-            for (LiveStudioGuests.Invite inv
-                    : guests.sentInvites()) {
-                screen.line(inv.memberName + ": " + inv.status
-                    + ".");
-            }
-        }
-        screen.subheading("Waiting guests");
-        boolean anyWaiting = false;
-        for (final LiveStudioGuests.Guest g
-                : guests.guestList()) {
-            if (!"waiting".equals(g.state)) continue;
-            anyWaiting = true;
-            screen.line(g.name + ", waiting, "
-                + (g.cameraOn ? "with camera" : "audio-only")
-                + ". Nothing of theirs is in your stream yet.");
-            screen.button("Admit " + g.name, new Ui.Action() {
-                public void run() { guests.hostAdmit(g.guestId); }
-            });
-            screen.button("Remove " + g.name, new Ui.Action() {
+        screen.button("Waiting guests, " + waiting,
+            new Ui.Action() {
                 public void run() {
-                    guests.hostRemoveGuest(g.guestId);
+                    act.navShowScreen(
+                        guestsScreen(act, "waiting"));
                 }
             });
-        }
-        if (!anyWaiting) {
-            screen.line("Nobody is waiting.");
-        }
-        screen.subheading("Admitted guests, in your stream");
-        boolean anyAdmitted = false;
-        for (final LiveStudioGuests.Guest g
-                : guests.guestList()) {
-            if (!"admitted".equals(g.state)) continue;
-            anyAdmitted = true;
-            screen.line(g.name + ", admitted, "
-                + (g.cameraOn ? "camera on" : "audio-only")
-                + (g.mutedByHost ? ", muted by you" : "")
-                + ", level " + g.peakPct + " percent.");
-            stepper(act, screen, g.name + " volume in stream",
-                "percent", 0, 150, 10,
-                new IntGetter() {
-                    public int get() { return g.volume; }
-                }, new IntSetter() {
-                    public void set(int v) { g.volume = v; }
-                });
-            toggle(act, screen, g.name + " muted",
-                new BoolGetter() {
-                    public boolean get() { return g.mutedByHost; }
-                }, new BoolSetter() {
-                    public void set(boolean v) {
-                        guests.hostMuteGuest(g.guestId, v);
-                    }
-                }, g.name + " muted. Viewers no longer hear "
-                    + "them.",
-                g.name + " unmuted.");
-            if (g.cameraOn) {
-                screen.button("Add " + g.name
-                        + " camera to on-air scene",
-                    new Ui.Action() {
-                        public void run() {
-                            addGuestToScene(act, g);
-                            screen.ok(g.name + " camera added "
-                                + "to the on-air scene with a "
-                                + "name banner. Arrange it in "
-                                + "Sources.");
-                        }
-                    });
-            }
-            screen.button("Remove " + g.name, new Ui.Action() {
+        screen.button("Admitted guests, in your stream, "
+                + guests.admittedCount(),
+            new Ui.Action() {
                 public void run() {
-                    Ui.confirm(act, "Remove " + g.name
-                            + " from the stream?",
-                        new Ui.Action() {
-                            public void run() {
-                                guests.hostRemoveGuest(g.guestId);
-                            }
-                        });
+                    act.navShowScreen(
+                        guestsScreen(act, "admitted"));
                 }
             });
-        }
-        if (!anyAdmitted) {
-            screen.line("No guests admitted yet.");
-        }
-        stepper(act, screen,
-            "Guest volume in my ear, monitor", "percent",
-            0, 100, 10,
-            new IntGetter() {
-                public int get() { return s.guestMonitorVolume; }
-            }, new IntSetter() {
-                public void set(int v) {
-                    s.guestMonitorVolume = v;
-                    guests.setMonitorVolume(v);
+        screen.button("Guest session and monitor",
+            new Ui.Action() {
+                public void run() {
+                    act.navShowScreen(
+                        guestsScreen(act, "session"));
                 }
             });
-        screen.hint("Echo warning: if guests play from your "
-            + "speaker, your microphone may send their voices "
-            + "back. Headphones stop this.");
-        screen.button("Close guest session", new Ui.Action() {
-            public void run() {
-                Ui.confirm(act, "Close the guest session? "
-                        + "All guests are removed. Your stream "
-                        + "itself continues.",
-                    new Ui.Action() {
-                        public void run() {
-                            guests.hostEnd();
-                            act.replaceCurrentPreservingFocus(
-                                guestsScreen(act));
-                        }
-                    });
-            }
-        });
         return screen;
     }
 

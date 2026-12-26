@@ -665,7 +665,7 @@ public final class BcwPhone {
         LinearLayout bar = new LinearLayout(act);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         String[][] tabs = {
-            {TAB_RECENTS, "Recents"}, {TAB_CONTACTS, "Contacts"},
+            {TAB_RECENTS, "Recent logs"}, {TAB_CONTACTS, "Contacts"},
             {TAB_MESSAGES, "Messages"}, {TAB_KEYPAD, "Keypad"},
         };
         for (final String[] tab : tabs) {
@@ -923,7 +923,7 @@ public final class BcwPhone {
                                                     + identity(act,
                                                         r.name, r.number)
                                                     + " will be removed "
-                                                    + "from Recents. "
+                                                    + "from Recent logs. "
                                                     + "Your total call "
                                                     + "records will not "
                                                     + "change.",
@@ -972,7 +972,7 @@ public final class BcwPhone {
         preloadKeypadIndex(act);
         topActions(act, screen, false, TAB_RECENTS);
         addTabs(act, screen, TAB_RECENTS);
-        screen.subheadingStop("Recents").setLayoutParams(
+        screen.subheadingStop("Recent logs").setLayoutParams(
             Ui.matchWrapParams(act, 10));
         if (needPermission(act, screen, Manifest.permission.READ_CALL_LOG,
                 "BCW Phone needs the call log permission to show your "
@@ -987,7 +987,7 @@ public final class BcwPhone {
         final boolean searching = query != null && !query.isEmpty();
         final EditText searchField;
         if (searching) {
-            searchField = screen.field("Search recents by name or number",
+            searchField = screen.field("Search recent logs by name or number",
                 Ui.INPUT_TEXT);
             if (!"\u0001".equals(query)) searchField.setText(query);
             screen.searchButton(searchField, "Search", new Ui.Action() {
@@ -1014,7 +1014,7 @@ public final class BcwPhone {
             paintRecents(act, screen, listBox, cached, q, query);
             shownSig[0] = recentsSignature(cached);
         } else {
-            loadingLine(act, listBox, "Loading recents, please wait");
+            loadingLine(act, listBox, "Loading recent logs, please wait");
         }
         final Context app = act.getApplicationContext();
         BG.execute(new Runnable() {
@@ -1049,18 +1049,37 @@ public final class BcwPhone {
     }
 
     // ---------- per-person history ----------
-    private static Ui.Screen historyScreen(final MainActivity act,
-            final String number, final String nameIn) {
-        final String name = nameIn == null || nameIn.isEmpty()
-            ? contactNameFor(act, number) : nameIn;
-        final Ui.Screen screen = new Ui.Screen(act, "Call history");
-        screen.line(identity(act, name, number));
-        LinearLayout row = new LinearLayout(act);
-        row.setOrientation(LinearLayout.HORIZONTAL);
+    // Instant open (owner order 2026-12-26): tapping a name
+    // in Recent logs shows this screen at once, online or
+    // offline. Nothing here queries the call log or the
+    // contacts on the UI thread (that full 2000-row scan,
+    // with a contact lookup per unnamed row, was the delay):
+    // the shell paints from the name already known and the
+    // rows already in recentsCache, then the full call-log
+    // scan and the contact-name lookup run on BG and refresh
+    // the list below in place, only if something changed,
+    // keeping TalkBack focus where it is. Opening history
+    // needs no network at all, so the click can never wait
+    // on a connection.
+    private static List<CallRow> historyRows(List<CallRow> all,
+            String number) {
+        List<CallRow> rows = new ArrayList<CallRow>();
+        if (all != null) {
+            for (CallRow r : all) {
+                if (sameNumber(r.number, number)) rows.add(r);
+            }
+        }
+        return rows;
+    }
+    private static void paintHistoryActions(final MainActivity act,
+            final Ui.Screen screen, LinearLayout row,
+            final String number, final String[] knownName) {
+        row.removeAllViews();
         // Unsaved number: Add contact in the same action row,
         // opening BCW's own add-contact screen with the number
         // filled (owner 2026-12-24).
-        String[] labels = name == null || name.isEmpty()
+        String[] labels = knownName[0] == null
+                || knownName[0].isEmpty()
             ? new String[]{"Voice call", "Video call", "Message",
                 "Add contact", "More options"}
             : new String[]{"Voice call", "Video call", "Message",
@@ -1088,7 +1107,8 @@ public final class BcwPhone {
                     } else {
                         act.navShow(new Ui.Factory() {
                             public Ui.Screen create() {
-                                return historyMoreScreen(act, number, name);
+                                return historyMoreScreen(act, number,
+                                    knownName[0]);
                             }
                         });
                     }
@@ -1098,17 +1118,23 @@ public final class BcwPhone {
             row.addView(b, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         }
-        screen.add(row, 10);
-        List<CallRow> rows = new ArrayList<CallRow>();
-        for (CallRow r : callLog(act, 2000)) {
-            if (sameNumber(r.number, number)) rows.add(r);
+    }
+    private static void paintHistory(final MainActivity act,
+            final Ui.Screen screen, LinearLayout box,
+            List<CallRow> rows, final String number,
+            final String[] knownName) {
+        box.removeAllViews();
+        if (rows.isEmpty()) {
+            TextView line = Ui.lineText(act,
+                "No calls with this number yet.");
+            box.addView(line, Ui.matchWrapParams(act, 10));
         }
-        if (rows.isEmpty()) screen.line("No calls with this number yet.");
         String lastDay = "";
         for (CallRow r : rows) {
             String day = dayLabel(r.date);
             if (!day.equals(lastDay)) {
-                screen.subheading(day);
+                box.addView(Ui.headingText(act, day, 20),
+                    Ui.matchWrapParams(act, 26));
                 lastDay = day;
             }
             StringBuilder sb = new StringBuilder();
@@ -1120,7 +1146,8 @@ public final class BcwPhone {
             if (r.slot > 0) sb.append(", SIM ").append(r.slot);
             final CallRow rowCopy = r;
             Button callButton = Ui.compactListItem(act,
-                screen.button(sb.toString(), new Ui.Action() {
+                screen.buttonIn(box, sb.toString(), 0,
+                new Ui.Action() {
                 public void run() {
                     act.navShow(new Ui.Factory() {
                         public Ui.Screen create() {
@@ -1129,6 +1156,9 @@ public final class BcwPhone {
                     });
                 }
             }));
+            // Stable identity so an in-place refresh returns
+            // focus to this same call even when labels repeat.
+            Ui.setStableKey(callButton, "call:" + rowCopy.id);
             callButton.setOnLongClickListener(
                 new View.OnLongClickListener() {
                 public boolean onLongClick(View v) {
@@ -1138,7 +1168,7 @@ public final class BcwPhone {
                                 rowCopy, new Ui.Factory() {
                                 public Ui.Screen create() {
                                     return historyScreen(act, number,
-                                        name);
+                                        knownName[0]);
                                 }
                             });
                         }
@@ -1147,6 +1177,79 @@ public final class BcwPhone {
                 }
             });
         }
+    }
+    private static Ui.Screen historyScreen(final MainActivity act,
+            final String number, final String nameIn) {
+        // Name from the tapped row, else the in-memory cache
+        // only: no contact query before the screen appears.
+        final String[] knownName = {nameIn == null ? "" : nameIn};
+        if (knownName[0].isEmpty()) {
+            String cachedName = nameCache.get(number);
+            if (cachedName != null) knownName[0] = cachedName;
+        }
+        final Ui.Screen screen = new Ui.Screen(act, "Call history");
+        final TextView identityLine =
+            screen.line(identity(act, knownName[0], number));
+        final LinearLayout actionRow = new LinearLayout(act);
+        actionRow.setOrientation(LinearLayout.HORIZONTAL);
+        paintHistoryActions(act, screen, actionRow, number,
+            knownName);
+        screen.add(actionRow, 10);
+        final LinearLayout listBox = new LinearLayout(act);
+        listBox.setOrientation(LinearLayout.VERTICAL);
+        screen.add(listBox, 4);
+        // Cached/local rows first: the calls with this person
+        // already in the Recent logs cache paint at once.
+        // No cached row does not yet mean no calls (older
+        // calls sit beyond the cache), so that case shows the
+        // quiet loading line until the background scan lands.
+        final String[] shownSig = {null};
+        List<CallRow> cachedRows =
+            historyRows(recentsCache, number);
+        if (!cachedRows.isEmpty()) {
+            paintHistory(act, screen, listBox, cachedRows,
+                number, knownName);
+            shownSig[0] = recentsSignature(cachedRows);
+        } else {
+            loadingLine(act, listBox,
+                "Loading call history, please wait");
+        }
+        final Context app = act.getApplicationContext();
+        BG.execute(new Runnable() {
+            public void run() {
+                final String freshName = knownName[0].isEmpty()
+                    ? contactNameFor(app, number) : knownName[0];
+                final List<CallRow> fresh =
+                    historyRows(callLog(app, 2000), number);
+                act.runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (!act.isCurrent(screen)) return;
+                        if (!freshName.equals(knownName[0])) {
+                            knownName[0] = freshName;
+                            identityLine.setText(identity(act,
+                                freshName, number));
+                            // Add contact follows saved/unsaved,
+                            // refreshed in place like the list.
+                            Ui.FocusKey keepAction =
+                                focusKeyInBox(screen, actionRow);
+                            paintHistoryActions(act, screen,
+                                actionRow, number, knownName);
+                            if (keepAction != null) {
+                                act.restoreFocus(keepAction);
+                            }
+                        }
+                        String sig = recentsSignature(fresh);
+                        if (sig.equals(shownSig[0])) return;
+                        Ui.FocusKey keep =
+                            focusKeyInBox(screen, listBox);
+                        paintHistory(act, screen, listBox, fresh,
+                            number, knownName);
+                        shownSig[0] = sig;
+                        if (keep != null) act.restoreFocus(keep);
+                    }
+                });
+            }
+        });
         return screen;
     }
     private static Ui.Screen callDetailScreen(final MainActivity act,
@@ -1229,7 +1332,7 @@ public final class BcwPhone {
                         return confirmScreen(act,
                             "Clear this person's history?",
                             "All calls with " + identity(act, name, number)
-                                + " will be removed from Recents. Your "
+                                + " will be removed from Recent logs. Your "
                                 + "total call records will not change.",
                             "Clear history", new Ui.Action() {
                                 public void run() {
@@ -1397,7 +1500,7 @@ public final class BcwPhone {
             callTypeText(r.type, r.video) + " with "
                 + identity(act, r.name, r.number) + ", "
                 + dateTime(r.date)
-                + " will be removed from Recents. Only this call "
+                + " will be removed from Recent logs. Only this call "
                 + "is deleted; your total call records will not "
                 + "change.",
             "Delete this call", new Ui.Action() {
@@ -4015,7 +4118,15 @@ public final class BcwPhone {
             }
         };
         screen.onResume = new Runnable() {
-            public void run() { openSmsAddress = address; }
+            public void run() {
+                openSmsAddress = address;
+                // Returning to the open conversation (from
+                // another app, or after the process was
+                // restarted) clears its shade notification
+                // too, not only first opening it
+                // (owner order 2026-12-26).
+                BcwSms.clearForAddress(act, address);
+            }
         };
         return screen;
     }
@@ -5717,7 +5828,7 @@ public final class BcwPhone {
             + "lock recording, then tap Send. With TalkBack, double "
             + "tap and hold to record, lift your finger to send."},
         {"BCW Phone, making calls",
-            "Open Tools, BCW Phone. Recents shows your call log. "
+            "Open Tools, BCW Phone. Recent logs shows your call log. "
             + "Contacts holds your contacts, Messages holds SIM "
             + "messages, Keypad dials a number. The Call button is "
             + "below 0. Hold 0 for plus. Back leaves BCW Phone."},

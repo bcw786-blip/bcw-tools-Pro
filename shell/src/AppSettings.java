@@ -1,36 +1,187 @@
 package __PACKAGE__;
 
+import android.content.Context;
 import android.os.Build;
 import android.widget.Button;
 import org.json.JSONObject;
 
 /**
- * Settings (owner design 2026-12-22 night): one place on
- * Home, before Account. Inside: Auto download, notification
- * and notification-sound choices (moved here from My
- * profile, View polls and the Admin dashboard - the same
- * saved choices, no duplication), language and dark mode,
- * the file-open choice and player background playback.
+ * Settings (owner design 2026-12-22 night; categories
+ * 2026-12-26): one place on Home, before Account. The main
+ * Settings screen is a short list of categories, never one
+ * huge list, so future options stay manageable: each
+ * category opens its own screen with the related settings.
+ * Inside: Auto download, notification and
+ * notification-sound choices (moved here from My profile,
+ * View polls and the Admin dashboard - the same saved
+ * choices, no duplication), language and dark mode, the
+ * file-open choice and player background playback.
  * File Manager and Player settings are the SAME shared
  * settings: their entry points inside File Manager and
  * BCW Player open the same screens and the same saved
  * choices, so a change anywhere reflects everywhere.
+ * Only important long-term On/Off options (such as Auto
+ * selfie, default Off) also appear here; detailed choices
+ * stay inside their own tool (owner order 2026-12-26).
  */
 public final class AppSettings {
     private AppSettings() {}
 
+    /**
+     * Auto selfie capture (owner order 2026-12-26): default
+     * Off, because a sighted helper may use the phone
+     * manually; the member can turn it On here or in the
+     * camera tool. Both places MUST read/write this one
+     * saved choice through these helpers, never a second
+     * key, so the two can never disagree.
+     */
+    public static final String AUTO_SELFIE_PREF = "bcw_auto_selfie";
+    public static boolean autoSelfieOn(Context ctx) {
+        return ApiClient.prefs(ctx)
+            .getBoolean(AUTO_SELFIE_PREF, false);
+    }
+    public static void setAutoSelfie(Context ctx, boolean on) {
+        ApiClient.prefs(ctx).edit()
+            .putBoolean(AUTO_SELFIE_PREF, on).apply();
+    }
+
+    /** Main Settings: categories only, one swipe each. */
     public static Ui.Screen screen(final MainActivity act) {
         final Ui.Screen screen = new Ui.Screen(act, "Settings");
+        final boolean admin = ApiClient.isAdmin();
 
-        screen.subheading("Auto download");
+        screen.button("Auto download. Which chat files "
+                + "download by themselves",
+            new Ui.Action() {
+                public void run() {
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return autoDownloadScreen(act);
+                        }
+                    });
+                }
+            });
+        screen.button(admin
+                ? "Notifications. Polls and notification sounds"
+                : "Notifications. Chat, personal messages, "
+                    + "polls, friend announcements and sounds",
+            new Ui.Action() {
+                public void run() {
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return notificationsScreen(act);
+                        }
+                    });
+                }
+            });
+        screen.button("Language and dark mode",
+            new Ui.Action() {
+                public void run() {
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return languageScreen(act);
+                        }
+                    });
+                }
+            });
+        screen.button(admin
+                ? "Files and player. Opening files"
+                : "Files and player. Opening files, "
+                    + "background playback and Player Settings",
+            new Ui.Action() {
+                public void run() {
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return filesPlayerScreen(act);
+                        }
+                    });
+                }
+            });
+        if (!admin) {
+            // Camera/selfie is a Tools Pro member tool; the
+            // light Admin app has no camera settings, the
+            // same rule as the full BCW Player above.
+            screen.button("Camera and selfie. "
+                    + "Auto selfie capture",
+                new Ui.Action() {
+                    public void run() {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return cameraScreen(act);
+                            }
+                        });
+                    }
+                });
+        }
+        if (!admin && !FeatureStates.isHidden(act,
+                FeatureStates.HELP_CENTRE)) {
+            final boolean helpOff = !FeatureStates.isOn(act,
+                FeatureStates.HELP_CENTRE);
+            screen.button(helpOff
+                    ? "Help Centre, coming soon"
+                    : "Help Centre. Search how every BCW feature "
+                        + "is used",
+                new Ui.Action() {
+                public void run() {
+                    if (helpOff) {
+                        screen.info(FeatureStates
+                            .comingSoonNotice("Help Centre"));
+                        return;
+                    }
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return BcwPhone.helpCentreScreen(act, "");
+                        }
+                    });
+                }
+            });
+        }
+        screen.button("Privacy. Crash reports",
+            new Ui.Action() {
+                public void run() {
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return privacyScreen(act);
+                        }
+                    });
+                }
+            });
+        screen.button(admin
+                ? "About. Version and What's new"
+                : "About. Version, What's new and log out",
+            new Ui.Action() {
+                public void run() {
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return aboutScreen(act);
+                        }
+                    });
+                }
+            });
+        screen.placeStatus();
+        NativeTools.backButton(screen);
+        return screen;
+    }
+
+    private static Ui.Screen autoDownloadScreen(
+            final MainActivity act) {
+        final Ui.Screen screen =
+            new Ui.Screen(act, "Auto download");
         screen.hint("Choose which chat files download by "
             + "themselves when they arrive. A type that is "
             + "off shows a Download button in the chat "
             + "instead. Voice notes always download by "
             + "themselves; there is no option for them.");
         Attachments.addAutoDownloadRows(act, screen);
+        screen.placeStatus();
+        NativeTools.backButton(screen);
+        return screen;
+    }
 
-        screen.subheading("Notifications");
+    private static Ui.Screen notificationsScreen(
+            final MainActivity act) {
+        final Ui.Screen screen =
+            new Ui.Screen(act, "Notifications");
         if (Build.VERSION.SDK_INT >= 33
                 && !AdminNotify.notificationsAllowed(act)) {
             screen.button("Allow notifications",
@@ -48,7 +199,8 @@ public final class AppSettings {
                                         + "not allowed. Tap "
                                         + "Allow notifications "
                                         + "and choose Allow.");
-                                act.replaceCurrent(screen(act));
+                                act.replaceCurrent(
+                                    notificationsScreen(act));
                             }
                         });
                 }
@@ -173,12 +325,29 @@ public final class AppSettings {
         screen.hint("BCW has its own fixed notification "
             + "tune for every kind of notification. "
             + "Preview it here.");
+        screen.placeStatus();
+        NativeTools.backButton(screen);
+        return screen;
+    }
 
-        screen.subheading("Language and dark mode");
+    private static Ui.Screen languageScreen(
+            final MainActivity act) {
+        final Ui.Screen screen =
+            new Ui.Screen(act, "Language and dark mode");
         Lang.addButton(screen, new Ui.Factory() {
-            public Ui.Screen create() { return screen(act); }
+            public Ui.Screen create() {
+                return languageScreen(act);
+            }
         });
+        screen.placeStatus();
+        NativeTools.backButton(screen);
+        return screen;
+    }
 
+    private static Ui.Screen filesPlayerScreen(
+            final MainActivity act) {
+        final Ui.Screen screen =
+            new Ui.Screen(act, "Files and player");
         screen.subheading("Opening files");
         screen.button("Open files with, "
                 + (FileManager.openWithChooser(act)
@@ -204,7 +373,6 @@ public final class AppSettings {
                 + "check player, to keep this app light. "
                 + "For the full BCW Player, use the BCW "
                 + "Tools Pro app.");
-            addAbout(act, screen, false);
             screen.placeStatus();
             NativeTools.backButton(screen);
             return screen;
@@ -235,53 +403,115 @@ public final class AppSettings {
                 MediaPlayer.openSettings(act);
             }
         });
-
-        if (!FeatureStates.isHidden(act,
-                FeatureStates.HELP_CENTRE)) {
-            screen.subheading("Help Centre");
-            final boolean helpOff = !FeatureStates.isOn(act,
-                FeatureStates.HELP_CENTRE);
-            screen.button(helpOff
-                    ? "Help Centre, coming soon"
-                    : "Help Centre. Search how every BCW feature "
-                        + "is used",
-                new Ui.Action() {
-                public void run() {
-                    if (helpOff) {
-                        screen.info(FeatureStates
-                            .comingSoonNotice("Help Centre"));
-                        return;
-                    }
-                    act.navShow(new Ui.Factory() {
-                        public Ui.Screen create() {
-                            return BcwPhone.helpCentreScreen(act, "");
-                        }
-                    });
-                }
-            });
-        }
-        addAbout(act, screen, true);
         screen.placeStatus();
         NativeTools.backButton(screen);
         return screen;
     }
 
-    /** About at the end of Settings: app version (never on
-     *  Home), What's new, and Log out last by merit
-     *  (owner 2026-12-24). */
-    private static void addAbout(final MainActivity act,
-            Ui.Screen screen, boolean withLogout) {
-        screen.subheading("About");
+    private static Ui.Screen cameraScreen(
+            final MainActivity act) {
+        final Ui.Screen screen =
+            new Ui.Screen(act, "Camera and selfie");
+        final boolean[] autoSelfie = {autoSelfieOn(act)};
+        final Button[] autoSelfieBtn = new Button[1];
+        autoSelfieBtn[0] = screen.button(
+            autoSelfieLabel(autoSelfie[0]), new Ui.Action() {
+            public void run() {
+                autoSelfie[0] = !autoSelfie[0];
+                setAutoSelfie(act, autoSelfie[0]);
+                Ui.relabel(autoSelfieBtn[0],
+                    autoSelfieLabel(autoSelfie[0]));
+                screen.announce("Auto selfie capture "
+                    + (autoSelfie[0] ? "on." : "off."));
+            }
+        });
+        screen.hint("Auto selfie is Off by default. When it "
+            + "is On, the camera takes the selfie by itself "
+            + "when your face is in the right position. When "
+            + "it is Off, you or a sighted helper take the "
+            + "photo manually. Detailed camera choices stay "
+            + "inside the camera tool itself.");
+        if (!ApiClient.isAdmin()) {
+            screen.hint("Face guidance uses Google ML Kit "
+                + "offline on this phone. Your photo and "
+                + "face are not sent to Google; ML Kit sends "
+                + "Google technical usage and performance "
+                + "information, as its terms require us to "
+                + "tell you.");
+        }
+        screen.placeStatus();
+        NativeTools.backButton(screen);
+        return screen;
+    }
+
+    /** Privacy: automatic crash reports (Crashlytics,
+     *  owner order 2026-12-26). On by default so a crash
+     *  reaches the owner with its cause without the
+     *  member sending anything; the member can turn it
+     *  Off here. Same screen in both apps. */
+    private static Ui.Screen privacyScreen(
+            final MainActivity act) {
+        final Ui.Screen screen =
+            new Ui.Screen(act, "Privacy");
+        final boolean[] crash = {PushClient.crashReportsOn(act)};
+        final Button[] crashBtn = new Button[1];
+        crashBtn[0] = screen.button(
+            crashReportsLabel(crash[0]), new Ui.Action() {
+            public void run() {
+                crash[0] = !crash[0];
+                PushClient.setCrashReports(act, crash[0]);
+                Ui.relabel(crashBtn[0],
+                    crashReportsLabel(crash[0]));
+                screen.announce("Crash reports "
+                    + (crash[0] ? "on." : "off."));
+            }
+        });
+        screen.hint("Crash reports are On by default. If "
+            + "the app crashes, a report goes by itself "
+            + "to the BCW owner: the cause of the crash, "
+            + "the app version, the phone model and the "
+            + "Android version. Your name, phone number, "
+            + "email, messages and files are never "
+            + "included, and you never have to send "
+            + "anything or tap a notification. Turn this "
+            + "Off if you do not want crash reports "
+            + "sent; Off takes full effect from the next "
+            + "time the app starts, and reports stored "
+            + "on this phone but not yet sent are "
+            + "deleted.");
+        screen.placeStatus();
+        NativeTools.backButton(screen);
+        return screen;
+    }
+
+    private static String crashReportsLabel(boolean on) {
+        return "Crash reports, " + (on ? "On" : "Off")
+            + ". Tap to turn " + (on ? "off" : "on");
+    }
+
+    /** About: app version (never on Home), What's new, and
+     *  Log out last by merit (owner 2026-12-24). */
+    private static Ui.Screen aboutScreen(
+            final MainActivity act) {
+        final Ui.Screen screen = new Ui.Screen(act, "About");
         screen.line("BCW Tools Pro version "
             + ApiClient.installedVersionName(act));
         screen.button(Changelog.BUTTON_LABEL, new Ui.Action() {
             public void run() { Changelog.open(act); }
         });
-        if (withLogout) {
+        if (!ApiClient.isAdmin()) {
             screen.button(Lang.t(act, "logout"), new Ui.Action() {
                 public void run() { PublicScreens.logout(act); }
             });
         }
+        screen.placeStatus();
+        NativeTools.backButton(screen);
+        return screen;
+    }
+
+    private static String autoSelfieLabel(boolean on) {
+        return "Auto selfie capture, " + (on ? "On" : "Off")
+            + ". Tap to turn " + (on ? "off" : "on");
     }
 
     private static String friendPresenceLabel(boolean on) {

@@ -82,6 +82,24 @@ public class BcwCallService extends InCallService {
     private boolean seenAccessibilityAudio;
     private boolean announcerAwaitingEnd;
     private int awaitingGeneration;
+    // Announcement speech identification (owner report
+    // 2026-12-26: second announcement disturbed the ring
+    // volume). Accessibility audio is global: it cannot say
+    // WHICH speech is playing. The old code armed the
+    // end-detector the moment an announcement was sent, so
+    // the end of other speech already playing/queued ahead
+    // of it (focus speech, notification, phone system) was
+    // taken as the announcement ending: ring rose, the real
+    // announcement then spoke and ducked again, and the
+    // next repeat was timed from the false end. Now an
+    // announcement is only sent into quiet (brief deferral
+    // while other accessibility speech plays), and only
+    // audio seen STARTING after it was sent counts as its
+    // speech; only that speech ending finishes it.
+    private boolean announceSpeechSeen;
+    private long announceEstimateMs;
+    private int announceDeferCount;
+    private String lastNotificationSignature = "";
     private long focusFallbackUntil;
     private Runnable announceFallbackRunnable;
     private Runnable announceGraceRunnable;
@@ -255,9 +273,13 @@ public class BcwCallService extends InCallService {
     private void onRinging(Call call) {
         // onCallAdded and the state callback can both report the
         // same ringing call; ring and announce only once for it.
+        // Do not show the screen or re-post the notification
+        // again either: re-launching the activity rebuilt the
+        // incoming screen and re-focused its heading, so the
+        // screen reader spoke "Incoming call" again over the
+        // announcer, and each notification update could be
+        // announced again by the phone system.
         if (ringingFor == call && ringPlayer != null) {
-            refreshNotification();
-            showCallUi();
             return;
         }
         ringingFor = call;
@@ -320,7 +342,15 @@ public class BcwCallService extends InCallService {
         unregisterPlaybackCallback();
         accessibilityAudioActive = false;
         announcerAwaitingEnd = false;
+        announceSpeechSeen = false;
+        announceDeferCount = 0;
+        // No stale focus-duck estimate may leak into the
+        // next call and duck its first ring.
         focusFallbackUntil = 0;
+        if (focusFallbackRunnable != null) {
+            handler.removeCallbacks(focusFallbackRunnable);
+            focusFallbackRunnable = null;
+        }
         ringFullUntil = 0;
         if (ringPlayer != null) {
             try { ringPlayer.stop(); } catch (Exception ignored) {}
@@ -342,7 +372,8 @@ public class BcwCallService extends InCallService {
         boolean duck = quickReplyOpen
             || announcerDuckHeld
             || (accessibilityAudioActive && now >= ringFullUntil)
-            || now < focusFallbackUntil;
+            || (now < focusFallbackUntil
+                && now >= ringFullUntil);
         try {
             float volume = duck ? 0.08f : 1f;
             ringPlayer.setVolume(volume, volume);
@@ -371,31 +402,34 @@ public class BcwCallService extends InCallService {
     public void noteFocusSpeech(long estimateMs) {
         if (ringPlayer == null) return;
         long now = System.currentTimeMillis();
-        if (now < ringFullUntil) return;
-        if (accessibilityAudioActive) {
-            applyRingVolume();
-            return;
-        }
         if (seenAccessibilityAudio
                 && Build.VERSION.SDK_INT >= 26) {
             // Trust the callback: speech starting will duck
-            // the moment it actually plays.
+            // the moment it actually plays (and the first
+            // full-ring gap still applies in applyRingVolume).
+            applyRingVolume();
             return;
         }
-        focusFallbackUntil = now
-            + Math.max(600, Math.min(5000, estimateMs));
+        // Estimate fallback (no accessibility audio ever
+        // seen: older Android or a voice on another usage).
+        // Remember it even inside the first full-ring gap:
+        // applyRingVolume gates it until the gap ends, so
+        // focus speech still playing across the boundary
+        // ducks from the boundary instead of being lost.
+        long bounded = Math.max(600, Math.min(5000, estimateMs));
+        focusFallbackUntil = now + bounded;
         applyRingVolume();
         if (focusFallbackRunnable != null) {
             handler.removeCallbacks(focusFallbackRunnable);
         }
         focusFallbackRunnable = new Runnable() {
             public void run() {
+                focusFallbackRunnable = null;
                 focusFallbackUntil = 0;
                 applyRingVolume();
             }
         };
-        handler.postDelayed(focusFallbackRunnable,
-            Math.max(600, Math.min(5000, estimateMs)));
+        handler.postDelayed(focusFallbackRunnable, bounded);
     }
     public void setQuickReplyOpen(boolean open) {
         quickReplyOpen = open;
@@ -460,11 +494,34 @@ public class BcwCallService extends InCallService {
             handler.removeCallbacks(announceGraceRunnable);
             announceGraceRunnable = null;
         }
+        if (active && !was && announcerAwaitingEnd
+                && !announceSpeechSeen) {
+            // First accessibility speech starting after the
+            // announcement was sent into quiet: this is the
+            // announcement speaking. The estimate timers must
+            // no longer finish it mid-speech (they fired
+            // while slow/queued speech was still playing,
+            // raising the ring over it and timing the next
+            // repeat to overlap it). Only this speech ending
+            // finishes it, with a long safety cap in case
+            // other speech keeps the audio active after it.
+            announceSpeechSeen = true;
+            if (announceFallbackRunnable != null) {
+                handler.removeCallbacks(announceFallbackRunnable);
+                announceFallbackRunnable = null;
+            }
+            scheduleAnnouncementFinish(awaitingGeneration,
+                announceEstimateMs + 6000);
+        }
         applyRingVolume();
-        if (was && !active && announcerAwaitingEnd) {
+        if (was && !active && announcerAwaitingEnd
+                && announceSpeechSeen) {
             // Announcement speech actually ended. Short
             // grace for a queued continuation, then finish
             // (ring back full, next repeat after the gap).
+            // An end with no speech seen since sending is
+            // some other speech ending before the
+            // announcement started; it must not finish it.
             final int generation = awaitingGeneration;
             if (announceGraceRunnable != null) {
                 handler.removeCallbacks(announceGraceRunnable);
@@ -481,7 +538,7 @@ public class BcwCallService extends InCallService {
                     }
                 }
             };
-            handler.postDelayed(announceGraceRunnable, 600);
+            handler.postDelayed(announceGraceRunnable, 1000);
         }
     }
     public boolean isQuickReplyOpen() { return quickReplyOpen; }
@@ -532,6 +589,8 @@ public class BcwCallService extends InCallService {
             BcwPhone.prefInt(this, "announcer_gap", 5)));
         announceCount = 0;
         announceWaits = 0;
+        announceDeferCount = 0;
+        announceSpeechSeen = false;
         seenAccessibilityAudio = false;
         if (!screenReaderEnabled()) ensureTts();
         // Full ringtone first: the first announcement
@@ -567,6 +626,24 @@ public class BcwCallService extends InCallService {
             releaseAnnouncerDuck();
             return;
         }
+        if (accessibilityAudioActive
+                && announceDeferCount < 20) {
+            // Other speech is actually playing now (the
+            // member swiping the call screen, a notification,
+            // or the phone's own caller readout). Sending
+            // the announcement into it queues two speeches
+            // in the screen reader and makes the global
+            // audio end impossible to attribute. Wait for
+            // quiet instead; the settled gap is a minimum,
+            // no repeat is used up, and the ring stays
+            // ducked for the speech that is playing. The
+            // cap (20 x 400 ms) guarantees the announcement
+            // is still sent on a busy screen.
+            announceDeferCount++;
+            scheduleAnnouncement(generation, 400);
+            return;
+        }
+        announceDeferCount = 0;
         if (screenReaderEnabled()) {
             // Screen-reader route only. Stop any direct engine
             // left from before the screen reader was turned on,
@@ -575,17 +652,23 @@ public class BcwCallService extends InCallService {
             if (tts != null) tts.stop();
             announceCount++;
             // No duck yet: duck only when accessibility
-            // speech is actually playing (already playing,
-            // or starting now -- the playback callback
-            // applies it). If none is detected shortly,
-            // the estimate fallback ducks instead, so a
-            // voice on another usage is still heard.
+            // speech is actually playing (starting now --
+            // the playback callback applies it). If none is
+            // detected shortly, the estimate fallback ducks
+            // instead, so a voice on another usage is still
+            // heard. Speech seen starting after this send
+            // is what marks the announcement as speaking;
+            // if the deferral cap sent it into other speech
+            // anyway, that speech counts as speaking so its
+            // end still finishes the announcement.
             announcerAwaitingEnd = true;
             awaitingGeneration = generation;
-            sendAccessibilityAnnouncement(announceText);
-            applyRingVolume();
+            announceSpeechSeen = accessibilityAudioActive;
             final long estimate = estimateSpeechMs(announceText)
                 + (announceCount == 1 ? 700 : 0);
+            announceEstimateMs = estimate;
+            sendAccessibilityAnnouncement(announceText);
+            applyRingVolume();
             if (announceFallbackRunnable != null) {
                 handler.removeCallbacks(announceFallbackRunnable);
             }
@@ -594,7 +677,12 @@ public class BcwCallService extends InCallService {
                     announceFallbackRunnable = null;
                     if (generation != announceGeneration
                             || !announcerAwaitingEnd) return;
-                    if (!accessibilityAudioActive) {
+                    // Only when no announcement speech was
+                    // ever seen: speech that already played
+                    // and ended inside these 900 ms must not
+                    // be re-ducked here until the estimate.
+                    if (!accessibilityAudioActive
+                            && !announceSpeechSeen) {
                         holdAnnouncerDuck();
                         scheduleAnnouncementFinish(generation,
                             Math.max(800, estimate - 900));
@@ -603,9 +691,11 @@ public class BcwCallService extends InCallService {
             };
             handler.postDelayed(announceFallbackRunnable, 900);
             // Safety cap only: actual speech end normally
-            // finishes far sooner via the callback above.
+            // finishes far sooner via the callback above,
+            // and speech starting replaces this with a
+            // longer cap so it cannot cut real speech.
             scheduleAnnouncementFinish(generation,
-                estimate + 3000);
+                estimate + 6000);
             return;
         }
         // No screen reader: direct default TTS fallback.
@@ -670,6 +760,8 @@ public class BcwCallService extends InCallService {
             announceGraceRunnable = null;
         }
         announcerAwaitingEnd = false;
+        announceSpeechSeen = false;
+        announceDeferCount = 0;
         currentUtteranceId = null;
         releaseAnnouncerDuck();
         if (announceCall != null
@@ -831,6 +923,8 @@ public class BcwCallService extends InCallService {
             announceGraceRunnable = null;
         }
         announcerAwaitingEnd = false;
+        announceSpeechSeen = false;
+        announceDeferCount = 0;
         currentUtteranceId = null;
         announceCall = null;
         if (tts != null) tts.stop();
@@ -849,6 +943,19 @@ public class BcwCallService extends InCallService {
             ? "Incoming call" + (slot > 0 ? " SIM " + slot : "")
             : "BCW Phone call";
         String text = BcwPhone.identity(this, name, number);
+        // Post once per call state/identity. This used to
+        // re-post on every state/details/duplicate-ringing
+        // callback; onlyAlertOnce stops the sound, but each
+        // update is a fresh notification event the phone
+        // system / screen reader may announce again over
+        // the announcer. The one posted notification keeps
+        // its shade text and full-screen intent unchanged.
+        String signature = number + "|" + call.getState()
+            + "|" + slot + "|" + title + "|" + text;
+        if (signature.equals(lastNotificationSignature)) {
+            return;
+        }
+        lastNotificationSignature = signature;
         Intent open = new Intent(this, BcwCallActivity.class);
         open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         PendingIntent openIntent = PendingIntent.getActivity(this, 1,
@@ -891,6 +998,7 @@ public class BcwCallService extends InCallService {
             android.R.drawable.sym_call_incoming, label, pending).build();
     }
     private void cancelNotification() {
+        lastNotificationSignature = "";
         NotificationManager nm = (NotificationManager)
             getSystemService(Context.NOTIFICATION_SERVICE);
         nm.cancel(NOTIF_ID);

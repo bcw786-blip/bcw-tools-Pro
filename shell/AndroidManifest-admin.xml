@@ -34,10 +34,11 @@
             android:name=".AdminNotify"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
-        <service
-            android:name=".MediaPlayer$PlaybackService"
-            android:exported="false"
-            android:foregroundServiceType="mediaPlayback" />
+        <!-- No BCW Player in BCW Admin, so no playback
+             service is declared here: the Admin MediaPlayer
+             stub has no such class, and a declaration pointing
+             at a missing class could only crash if started.
+             The build now fails on any such declaration. -->
         <receiver
             android:name=".PackageInstaller$InstallReceiver"
             android:exported="false" />
@@ -105,7 +106,23 @@
             <meta-data
                 android:name="com.google.firebase.components:com.google.firebase.installations.FirebaseInstallationsKtxRegistrar"
                 android:value="com.google.firebase.components.ComponentRegistrar" />
+            <!-- Crashlytics + Sessions (owner order
+                 2026-12-26): eager components, started by
+                 PushClient's manual FirebaseApp init from
+                 the backend-fetched config; no baked-in
+                 google-services config, same dormant
+                 model as Messaging. -->
+            <meta-data
+                android:name="com.google.firebase.components:com.google.firebase.crashlytics.CrashlyticsRegistrar"
+                android:value="com.google.firebase.components.ComponentRegistrar" />
+            <meta-data
+                android:name="com.google.firebase.components:com.google.firebase.sessions.FirebaseSessionsRegistrar"
+                android:value="com.google.firebase.components.ComponentRegistrar" />
         </service>
+        <service
+            android:name="com.google.firebase.sessions.SessionLifecycleService"
+            android:enabled="false"
+            android:exported="false" />
         <activity
             android:name="com.google.android.gms.common.api.GoogleApiActivity"
             android:theme="@android:style/Theme.Translucent.NoTitleBar"
@@ -132,9 +149,19 @@
         <meta-data
             android:name="firebase_messaging_auto_init_enabled"
             android:value="false" />
+        <!-- Crashlytics collection On by default; the
+             member can turn it Off in Settings, Privacy
+             (PushClient.setCrashReports). -->
+        <meta-data
+            android:name="firebase_crashlytics_collection_enabled"
+            android:value="true" />
         <meta-data
             android:name="com.google.firebase.messaging.default_notification_channel_id"
             android:value="bcw_general" />
+        <service
+            android:name=".JumboJobs$ProcessingService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync|mediaProcessing" />
     </application>
 
     <!-- Permissions: minimal, owner-only admin app. -->
@@ -161,6 +188,8 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />

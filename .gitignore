@@ -71,3 +71,11 @@ firebase
 # Generated BCW sounds (shell/generate-*-sounds.py)
 shell/res/raw/*.wav
 shell/res/raw/*.ogg
+
+# Generated BCW logo resources (decoded from shell/brand/*.b64)
+shell/res/drawable-nodpi/bcw_logo_full.webp
+shell/res/drawable-nodpi/bcw_logo_mark.webp
+shell/res/mipmap-nodpi/ic_launcher.png
+
+# ML Kit vendor AARs (pinned + SHA-256 in shell/build-apk.py; downloaded once)
+shell/vendor/mlkit/

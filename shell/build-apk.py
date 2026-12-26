@@ -16,7 +16,8 @@ Env:    ANDROID_SDK (default ~/workspace/android-toolchain/sdk)
         BCW_BUILD_WORK (default .../hidden_files/build-work)
 Output: $BCW_OUT_DIR/bcw-tools-pro.apk / bcw-admin.apk
 """
-import base64, hashlib, os, shutil, struct, subprocess, sys, urllib.request, zipfile
+import base64, hashlib, os, shutil, struct, subprocess, sys, urllib.request, uuid, zipfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent          # github-app/
@@ -38,7 +39,7 @@ OUT_DIR = Path(os.environ.get(
 # see no update prompt at all. Version names may drift apart;
 # that is fine and expected.
 VERSIONS = {
-    "public": (75, "2.12.0"),
+    "public": (76, "2.12.1"),
     "admin": (75, "2.11.0"),
 }
 
@@ -60,6 +61,120 @@ def run(cmd):
         print(r.stdout[-3000:]); print(r.stderr[-3000:])
         raise SystemExit(f"FAILED: {cmd[0]}")
     return r
+
+ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
+
+def manifest_components(manifest_text, pkg):
+    """Every class Android instantiates BY NAME from the
+    manifest: application/activity/service/receiver/provider
+    android:name, an activity-alias's targetActivity (the
+    alias name itself is not a class and must never be
+    required in dex), and Firebase component registrars named
+    in meta-data (loaded by Class.forName). Returns fully
+    qualified class names in manifest order, de-duplicated.
+
+    This list drives BOTH the R8 keep rules and the post-R8
+    dex name check, so a new activity/service/receiver (for
+    example a media export service) is protected the moment
+    it is declared -- nobody has to remember a second list.
+    R8 once renamed BcwSms$ActionReceiver because it was
+    missing from the hand-written keeps, and shade
+    Reply/Mark-as-read/Delete then pointed at a class that
+    no longer existed (owner phone, 2026-12-26)."""
+    def resolve(name):
+        if not name:
+            return None
+        if name.startswith("."):
+            return pkg + name
+        if "." not in name:
+            return pkg + "." + name
+        return name
+    root = ET.fromstring(manifest_text)
+    out = []
+    for el in root.iter():
+        tag = el.tag.rsplit("}", 1)[-1]
+        name = None
+        if tag in ("application", "activity", "service",
+                   "receiver", "provider"):
+            name = resolve(el.get(ANDROID_NS + "name"))
+        elif tag == "activity-alias":
+            name = resolve(el.get(ANDROID_NS + "targetActivity"))
+        elif tag == "meta-data":
+            meta = el.get(ANDROID_NS + "name") or ""
+            prefix = "com.google.firebase.components:"
+            if meta.startswith(prefix):
+                name = meta[len(prefix):]
+        if name and name not in out:
+            out.append(name)
+    return out
+
+
+def dex_defined_classes(dex_blobs):
+    """Exact class descriptors DEFINED in the dex files, parsed
+    from class_defs. A substring search is NOT proof a class
+    exists: R8 can rename a class while leaving its old
+    descriptor behind as a type reference in signatures
+    (that is exactly how v2.12.0 shipped an
+    AuthorizationResult defined only under an obfuscated
+    name, so Connect YouTube crashed before Google's
+    account chooser, owner phone 2026-12-26; the old
+    substring check passed on the leftover descriptor)."""
+    defined = set()
+    for dex in dex_blobs:
+        def u32(off):
+            return int.from_bytes(dex[off:off + 4], "little")
+        string_ids_size, string_ids_off = u32(56), u32(60)
+        type_ids_off = u32(68)
+        class_defs_size, class_defs_off = u32(96), u32(100)
+        strings = []
+        for i in range(string_ids_size):
+            off = u32(string_ids_off + 4 * i)
+            # Skip the uleb128 length, then read to the NUL.
+            while dex[off] & 0x80:
+                off += 1
+            off += 1
+            end = dex.index(b"\x00", off)
+            strings.append(dex[off:end].decode("utf-8", "replace"))
+        for i in range(class_defs_size):
+            class_idx = u32(class_defs_off + 32 * i)
+            descriptor_idx = u32(type_ids_off + 4 * class_idx)
+            defined.add(strings[descriptor_idx])
+    return defined
+
+
+# Google AuthorizationClient (Connect YouTube channel) classes
+# reached BY EXACT NAME from outside this dex: SignInHubActivity
+# and RevocationBoundService are instantiated by Android from
+# the manifest, AuthorizationRequest/RevokeAccessRequest are
+# parcelled TO Google Play services (which unparcels them by
+# class name), and AuthorizationResult/GoogleSignInAccount are
+# parcelled back FROM Play services into this app (unparcelled
+# here by class name + CREATOR). In v2.12.0 every one of
+# these kept its exact name EXCEPT AuthorizationResult,
+# which R8 renamed (verified in the shipped dex, and still
+# renamed in the 2026-12-26 local build before this fix):
+# Play services parcels the authorize() result back with
+# the exact class name, this app could not unparcel it, and
+# tapping Connect YouTube threw the member
+# out of the app with no chooser and no error. The consumer
+# rules only keep names of ReflectedParcelable classes;
+# AuthorizationResult is not one, so explicit keeps plus the
+# class-definition check below are required in BOTH apps
+# (Admin compiles the same Live Studio sources and declares
+# the same manifest components).
+GOOGLE_AUTH_CLASSES = (
+    "com.google.android.gms.auth.api.identity.AuthorizationRequest",
+    "com.google.android.gms.auth.api.identity.AuthorizationResult",
+    "com.google.android.gms.auth.api.identity.RevokeAccessRequest",
+    "com.google.android.gms.auth.api.signin.GoogleSignInAccount",
+    "com.google.android.gms.auth.api.signin.RevocationBoundService",
+    "com.google.android.gms.auth.api.signin.internal.SignInConfiguration",
+    "com.google.android.gms.auth.api.signin.internal.SignInHubActivity",
+    "com.google.android.gms.common.api.GoogleApiActivity",
+    "com.google.android.gms.common.api.Scope",
+    "com.google.android.gms.common.api.Status",
+)
+
 
 def assemble_assets(kind, dest):
     """dest = assets dir; web bundle goes under dest/public/."""
@@ -360,6 +475,23 @@ FIREBASE_DIR = VENDOR / "firebase"
 # must be built from FFmpeg source (LGPL) with the NDK, so
 # codecs the phone itself cannot decode (some AC3/DTS/HEVC
 # variants) may still fail honestly. Pinned + SHA-256.
+# Media Editor (owner order 2026-12-26) adds Media3
+# Transformer + Effect + Muxer 1.8.0 (Apache-2.0, same
+# version train; ~719 KB of AARs, no native libraries, so
+# no ABI or 16 KB alignment impact, minSdk 21 < 24, fully
+# offline). Their only extra dependency,
+# androidx.concurrent:concurrent-futures, is already in the
+# Firebase vendor set (1.1.0; Transformer uses only
+# CallbackToFutureAdapter from it). Effect loads its GLSL
+# shaders from assets/shaders/, so prepare_media3 also
+# collects asset dirs and the public build packages them.
+# Admin stays light (owner decision 2026-12-22): the Media3
+# jars are on Admin's javac classpath ONLY, because the
+# shared MediaEditors.java references Transformer; they are
+# not R8 inputs, resources or assets in Admin, so the Admin
+# APK does not grow and never loads them (tools and
+# Share/Open are public-app only, and MediaEditors guards
+# the Transformer path with ApiClient.isAdmin()).
 MEDIA3_ARTIFACTS = (
     ("media3-exoplayer-1.8.0.aar", "https://dl.google.com/dl/android/maven2/androidx/media3/media3-exoplayer/1.8.0/media3-exoplayer-1.8.0.aar", "606275b20c57e5991834470457a23576ffd0e92db5bfa2a4562ac1782d2166fb", True),
     ("media3-common-1.8.0.aar", "https://dl.google.com/dl/android/maven2/androidx/media3/media3-common/1.8.0/media3-common-1.8.0.aar", "001efb6ce0d21965a32c17b9c5be317c07c8722fb680601b19906f64064536b2", False),
@@ -372,6 +504,9 @@ MEDIA3_ARTIFACTS = (
     ("guava-33.3.1-android.jar", "https://repo1.maven.org/maven2/com/google/guava/guava/33.3.1-android/guava-33.3.1-android.jar", "2c3e41d1b380f2044d257947a3aa82dabf3ae4b978622745254aa18b6cf89ab0", False),
     ("annotation-jvm-1.6.0.jar", "https://dl.google.com/dl/android/maven2/androidx/annotation/annotation-jvm/1.6.0/annotation-jvm-1.6.0.jar", "60b10b5ef5769b79570172e015b8159405c92f034ba88b9391a977589c9deb4e", False),
     ("collection-1.2.0.jar", "https://dl.google.com/dl/android/maven2/androidx/collection/collection/1.2.0/collection-1.2.0.jar", "16d77e8c443fa55fe9a6074d00445d520ca5c9f913cefdbf4828356255214e42", False),
+    ("media3-transformer-1.8.0.aar", "https://dl.google.com/dl/android/maven2/androidx/media3/media3-transformer/1.8.0/media3-transformer-1.8.0.aar", "168e18968ee4ef576c2e29d9cb507cff6f1b38d021c4513220a9b9eac51c404d", False),
+    ("media3-effect-1.8.0.aar", "https://dl.google.com/dl/android/maven2/androidx/media3/media3-effect/1.8.0/media3-effect-1.8.0.aar", "36d99f1df6697e6edf918a9affd8e03fe09f5e4665d2307263c832cc8287855d", False),
+    ("media3-muxer-1.8.0.aar", "https://dl.google.com/dl/android/maven2/androidx/media3/media3-muxer/1.8.0/media3-muxer-1.8.0.aar", "19a50447e487e84b34a8c77f7ee7be04f0e0a3b63ff62b5c2df2e0da720c479b", False),
 )
 MEDIA3_DIR = VENDOR / "media3"
 
@@ -394,7 +529,7 @@ def ensure_media3():
         tmp.replace(dest)
 
 def prepare_media3(work):
-    jars, res_dirs, rules = [], [], []
+    jars, res_dirs, rules, assets_dirs = [], [], [], []
     for filename, _url, _sha, include_res in MEDIA3_ARTIFACTS:
         path = MEDIA3_DIR / filename
         if filename.endswith(".jar"):
@@ -409,10 +544,215 @@ def prepare_media3(work):
             jars.append(classes)
         if include_res and (extracted / "res").is_dir():
             res_dirs.append(extracted / "res")
+        # Media3 Effect shaders live in the AAR assets and are
+        # loaded from assets/shaders/ at runtime; without them
+        # every video effect export fails on the phone.
+        if (extracted / "assets").is_dir():
+            assets_dirs.append(extracted / "assets")
         proguard = extracted / "proguard.txt"
         if proguard.is_file():
             rules.append(proguard.read_text())
-    return dict(jars=jars, res_dirs=res_dirs, rules=rules)
+    return dict(jars=jars, res_dirs=res_dirs, rules=rules,
+                assets_dirs=assets_dirs)
+
+# Face guidance (owner decision 2026-12-26, local hold):
+# Google ML Kit bundled face detection 16.1.7
+# (com.google.mlkit:face-detection, ML Kit Terms of
+# Service, not open source; the owner accepted about
+# 6 MB growth). Bundled = the model ships inside the
+# APK (assets/models_bundled/ + libface_detector_v2_jni.so
+# for arm64-v8a and armeabi-v7a only; x86/x86_64 stay out,
+# as with WebRTC/libVLC), so guidance works fully offline
+# with no Play Services model download. Detection itself
+# is on-device; ML Kit still sends Google technical
+# usage/performance metrics, which the camera screen and
+# the Urdu Media Editor guide disclose to members.
+# Only the artifacts NOT already in the Firebase/Media3
+# vendor sets are listed here: the shared graph
+# (play-services base/basement/tasks, firebase-components,
+# firebase-encoders, transport-api 5.0.0, androidx core/
+# lifecycle/exifinterface/annotation, kotlin-stdlib,
+# javax.inject) is already pinned above at versions newer
+# than ML Kit's POM asks for, exactly as Gradle's
+# newest-wins resolution would pick in this app.
+# transport-runtime/backend-cct are therefore 5.0.0 (the
+# pair firebase-datatransport 21.0.0 resolves to), not
+# ML Kit's older 2.2.6/2.3.3, and firebase-encoders-json
+# is 19.0.0 for the same reason. ML Kit common's POM also
+# lists appcompat 1.6.1, but no class in any artifact
+# below references appcompat (checked 2026-12-26), so it
+# is not shipped; if a future ML Kit version references
+# it, the R8/dex checks and phone test must catch that.
+# Admin stays light: ML Kit jars are on Admin's javac
+# classpath ONLY (shared MediaCapture.java references
+# them); no ML Kit code, assets, native library or
+# manifest component ships in Admin, and MediaCapture
+# guards the ML Kit path with ApiClient.isAdmin(),
+# falling back to framework face detection there.
+MLKIT_ARTIFACTS = (
+    ("face-detection-16.1.7.aar", "https://dl.google.com/dl/android/maven2/com/google/mlkit/face-detection/16.1.7/face-detection-16.1.7.aar", "3d8556a418b5474598d7f747f8e235de8f5da23ae529e3b0a2d8d4dbe83f6ded"),
+    ("common-18.11.0.aar", "https://dl.google.com/dl/android/maven2/com/google/mlkit/common/18.11.0/common-18.11.0.aar", "66408a08dbb2465687ff5dd0c8f6410b56549ce3ecf449d9096f3712282131d0"),
+    ("vision-common-17.2.0.aar", "https://dl.google.com/dl/android/maven2/com/google/mlkit/vision-common/17.2.0/vision-common-17.2.0.aar", "82d48b74656e60e320dda24b7997b409200aeaa6671567d1a992907b8cdb8f0e"),
+    ("vision-interfaces-16.1.0.aar", "https://dl.google.com/dl/android/maven2/com/google/mlkit/vision-interfaces/16.1.0/vision-interfaces-16.1.0.aar", "396c13dc49fc689981042203ff1174cd13ee94d6a096691d2fb22d952764cf0b"),
+    ("play-services-mlkit-face-detection-17.1.0.aar", "https://dl.google.com/dl/android/maven2/com/google/android/gms/play-services-mlkit-face-detection/17.1.0/play-services-mlkit-face-detection-17.1.0.aar", "cb9f8b51d5ed7f28fb72601590f9021a5c4b9adf799b62b2045fe3868d707d5e"),
+    ("image-1.0.0-beta1.aar", "https://dl.google.com/dl/android/maven2/com/google/android/odml/image/1.0.0-beta1/image-1.0.0-beta1.aar", "2e71aa31f83a9415277f119de67195726f07d1760e9542c111778c320e3aa1f2"),
+    ("firebase-encoders-json-19.0.0.aar", "https://dl.google.com/dl/android/maven2/com/google/firebase/firebase-encoders-json/19.0.0/firebase-encoders-json-19.0.0.aar", "f72d65dfd4a6f3850ac93cacf720433adbe932179884455fa7c5dd5db5a475c4"),
+    ("transport-runtime-5.0.0.aar", "https://dl.google.com/dl/android/maven2/com/google/android/datatransport/transport-runtime/5.0.0/transport-runtime-5.0.0.aar", "88f7db549974ddb062d039c909d60955ae8f39c3b54d0fa97021274a948dad1c"),
+    ("transport-backend-cct-5.0.0.aar", "https://dl.google.com/dl/android/maven2/com/google/android/datatransport/transport-backend-cct/5.0.0/transport-backend-cct-5.0.0.aar", "0213d2ad87cc1e3b717f6502681fe9c43273a5d9bb5353a5a21c8df404e32d37"),
+)
+MLKIT_DIR = VENDOR / "mlkit"
+
+def ensure_mlkit():
+    MLKIT_DIR.mkdir(parents=True, exist_ok=True)
+    for filename, url, want in MLKIT_ARTIFACTS:
+        dest = MLKIT_DIR / filename
+        if dest.is_file() and _sha256(dest) == want:
+            continue
+        print("Downloading ML Kit vendor file:", filename)
+        tmp = dest.with_suffix(dest.suffix + ".part")
+        with urllib.request.urlopen(url, timeout=180) as response, \
+                open(tmp, "wb") as out:
+            shutil.copyfileobj(response, out)
+        got = _sha256(tmp)
+        if got != want:
+            tmp.unlink()
+            raise SystemExit(
+                f"ML Kit vendor checksum mismatch: {filename}")
+        tmp.replace(dest)
+
+def prepare_mlkit(work):
+    """Extract the verified ML Kit artifacts for one build:
+    classes.jar list for javac/R8, consumer R8 rules, the
+    bundled model assets (assets/models_bundled/, loaded
+    by ML Kit at runtime) and the face detector native
+    library for the two ABIs the apps ship."""
+    jars, rules, assets_dirs = [], [], []
+    native_sos = {}
+    for filename, _url, _sha in MLKIT_ARTIFACTS:
+        path = MLKIT_DIR / filename
+        extracted = work / "mlkit" / filename[:-4]
+        extracted.mkdir(parents=True)
+        with zipfile.ZipFile(path) as z:
+            z.extractall(extracted)
+        classes = extracted / "classes.jar"
+        if classes.is_file():
+            jars.append(classes)
+        if (extracted / "assets").is_dir():
+            assets_dirs.append(extracted / "assets")
+        proguard = extracted / "proguard.txt"
+        if proguard.is_file():
+            rules.append(proguard.read_text())
+        if filename.startswith("face-detection-"):
+            for abi in ("arm64-v8a", "armeabi-v7a"):
+                so = (extracted / "jni" / abi
+                      / "libface_detector_v2_jni.so")
+                assert so.is_file(), f"ML Kit .so missing: {so}"
+                native_sos[abi] = so
+    assert len(native_sos) == 2, native_sos
+    assert assets_dirs, "ML Kit bundled model assets missing"
+    return dict(jars=jars, rules=rules,
+                assets_dirs=assets_dirs, native_sos=native_sos)
+
+# Firebase Crashlytics 21.1.1 (owner order 2026-12-26,
+# local hold): automatic crash reports to the owner's own
+# Firebase console, no member action, no notification to
+# tap. This version train matches the pinned Firebase
+# graph exactly (firebase-common 23.0.0, components
+# 20.0.0, encoders 18.0.0, encoders-json 19.0.0,
+# installations 20.0.0, play-services-tasks 18.4.1,
+# kotlin-stdlib 2.1.21, datatransport 5.0.0), so only the
+# artifacts NOT already pinned are listed here, plus the
+# three shared ones (encoders-json, transport-runtime,
+# transport-backend-cct) that the ML Kit set also lists:
+# Crashlytics ships in BOTH apps while ML Kit is public
+# only, so build() drops those three from the ML Kit jars
+# and takes them from here for both apps, avoiding
+# duplicate classes in the public dex. Two pinned versions
+# are older than Crashlytics' POM asks for and were
+# checked member-by-member on 2026-12-26 instead of
+# upgrading working push code: firebase-measurement-
+# connector stays 19.0.0 (Crashlytics calls only
+# logEvent/registerAnalyticsConnectorListener, both
+# present) and the DataStore train stays 1.1.7 (Sessions
+# calls MultiProcessDataStoreFactory.create(Serializer,
+# ReplaceFileCorruptionHandler, List, CoroutineScope,
+# Function0), present with that exact signature).
+# Sessions also needs kotlinx-serialization json+core
+# 1.8.1. No NDK/native crash reporting: Java/Kotlin
+# crashes and ANRs only, native .so crashes are not
+# captured (documented limit). The Crashlytics AAR also
+# carries libs/scotty-minified.jar (its upload client),
+# which prepare_crashlytics includes.
+# Crashlytics refuses to start without a per-build
+# mapping_file_id string resource (the Gradle plugin
+# normally generates it), so build() generates a fresh
+# UUID resource for every build and saves that build's
+# R8 mapping.txt beside it under hidden_files/
+# crashlytics-mappings/ for the Firebase CLI upload
+# (see docs/GUIDEBOOK-UR.md, Crashlytics section).
+CRASHLYTICS_ARTIFACTS = (
+    ("firebase-crashlytics-21.1.1.aar", "https://dl.google.com/dl/android/maven2/com/google/firebase/firebase-crashlytics/21.1.1/firebase-crashlytics-21.1.1.aar", "ea98c267072b6a4477879c3a45b80d8fbfae76081e86cdc0152f64f44d3bdc6a"),
+    ("firebase-sessions-4.0.3.aar", "https://dl.google.com/dl/android/maven2/com/google/firebase/firebase-sessions/4.0.3/firebase-sessions-4.0.3.aar", "48456ca61e2bf1b72ef7fa9247d27c51afe1a742a85a474e58a73aff6ac3b407"),
+    ("firebase-config-interop-17.0.0.aar", "https://dl.google.com/dl/android/maven2/com/google/firebase/firebase-config-interop/17.0.0/firebase-config-interop-17.0.0.aar", "18ad9f2617660ce6effc4e872dc39c4751a438ca91bd28cd8ee507db9a064df1"),
+    ("firebase-encoders-json-19.0.0.aar", "https://dl.google.com/dl/android/maven2/com/google/firebase/firebase-encoders-json/19.0.0/firebase-encoders-json-19.0.0.aar", "f72d65dfd4a6f3850ac93cacf720433adbe932179884455fa7c5dd5db5a475c4"),
+    ("transport-runtime-5.0.0.aar", "https://dl.google.com/dl/android/maven2/com/google/android/datatransport/transport-runtime/5.0.0/transport-runtime-5.0.0.aar", "88f7db549974ddb062d039c909d60955ae8f39c3b54d0fa97021274a948dad1c"),
+    ("transport-backend-cct-5.0.0.aar", "https://dl.google.com/dl/android/maven2/com/google/android/datatransport/transport-backend-cct/5.0.0/transport-backend-cct-5.0.0.aar", "0213d2ad87cc1e3b717f6502681fe9c43273a5d9bb5353a5a21c8df404e32d37"),
+    ("kotlinx-serialization-json-jvm-1.8.1.jar", "https://repo1.maven.org/maven2/org/jetbrains/kotlinx/kotlinx-serialization-json-jvm/1.8.1/kotlinx-serialization-json-jvm-1.8.1.jar", "8769e5647557e3700919c32d508f5c5dad53c5d8234cd10846354fbcff14aa24"),
+    ("kotlinx-serialization-core-jvm-1.8.1.jar", "https://repo1.maven.org/maven2/org/jetbrains/kotlinx/kotlinx-serialization-core-jvm/1.8.1/kotlinx-serialization-core-jvm-1.8.1.jar", "3565b6d4d789bf70683c45566944287fc1d8dc75c23d98bd87d01059cc76f2b3"),
+)
+CRASHLYTICS_DIR = VENDOR / "crashlytics"
+
+def ensure_crashlytics():
+    CRASHLYTICS_DIR.mkdir(parents=True, exist_ok=True)
+    for filename, url, want in CRASHLYTICS_ARTIFACTS:
+        dest = CRASHLYTICS_DIR / filename
+        if dest.is_file() and _sha256(dest) == want:
+            continue
+        print("Downloading Crashlytics vendor file:", filename)
+        tmp = dest.with_suffix(dest.suffix + ".part")
+        with urllib.request.urlopen(url, timeout=180) as response, \
+                open(tmp, "wb") as out:
+            shutil.copyfileobj(response, out)
+        got = _sha256(tmp)
+        if got != want:
+            tmp.unlink()
+            raise SystemExit(
+                f"Crashlytics vendor checksum mismatch: {filename}")
+        tmp.replace(dest)
+
+def prepare_crashlytics(work):
+    """Extract the verified Crashlytics artifacts for one
+    build: classes.jar plus any libs/*.jar inside an AAR
+    (Crashlytics' scotty upload client), and consumer R8
+    rules from proguard.txt and jar-embedded
+    META-INF/com.android.tools/proguard/*.pro
+    (kotlinx-serialization). Ships in BOTH apps."""
+    jars, rules = [], []
+    for filename, _url, _sha in CRASHLYTICS_ARTIFACTS:
+        path = CRASHLYTICS_DIR / filename
+        if filename.endswith(".jar"):
+            jars.append(path)
+            with zipfile.ZipFile(path) as z:
+                for name in z.namelist():
+                    if (name.startswith(
+                            "META-INF/com.android.tools/proguard/")
+                            and name.endswith(".pro")):
+                        rules.append(z.read(name).decode())
+            continue
+        extracted = work / "crashlytics" / filename[:-4]
+        extracted.mkdir(parents=True)
+        with zipfile.ZipFile(path) as z:
+            z.extractall(extracted)
+        classes = extracted / "classes.jar"
+        if classes.is_file():
+            jars.append(classes)
+        libs = extracted / "libs"
+        if libs.is_dir():
+            jars += sorted(libs.glob("*.jar"))
+        proguard = extracted / "proguard.txt"
+        if proguard.is_file():
+            rules.append(proguard.read_text())
+    return dict(jars=jars, rules=rules)
 
 # BCW Player strong engine: libVLC 3.6.4 (VideoLAN, LGPL),
 # official Maven Central AAR, pinned + SHA-256 verified.
@@ -735,9 +1075,20 @@ def build(kind):
     # BCW Admin is light (owner decision 2026-12-22 night):
     # no BCW Player, no Media3, no libVLC in Admin. Chat
     # media uses the small check player in
-    # shell/src-admin/MediaPlayer.java.
+    # shell/src-admin/MediaPlayer.java. Media3 vendor files
+    # are still ensured for Admin because the shared
+    # MediaEditors.java references Transformer and javac
+    # needs the jars on its classpath; nothing Media3 is
+    # packaged into the Admin APK (see MEDIA3_ARTIFACTS).
+    ensure_media3()
+    # ML Kit jars are ensured for both kinds for the javac
+    # classpath; only the public app packages them (see
+    # MLKIT_ARTIFACTS).
+    ensure_mlkit()
+    # Crashlytics ships in BOTH apps (see
+    # CRASHLYTICS_ARTIFACTS).
+    ensure_crashlytics()
     if kind == "public":
-        ensure_media3()
         ensure_libvlc()
     cfg = APPS[kind]
     VERSION_CODE, VERSION_NAME = VERSIONS[kind]
@@ -748,8 +1099,28 @@ def build(kind):
     work.mkdir(parents=True)
 
     firebase = prepare_firebase(work)
-    media3 = (prepare_media3(work) if kind == "public"
-              else {"jars": [], "res_dirs": [], "rules": []})
+    # Both kinds prepare Media3 for the javac classpath; only
+    # the public app packages its code, resources and shader
+    # assets (Admin light rule above).
+    media3 = prepare_media3(work)
+    if kind != "public":
+        media3["res_dirs"] = []
+        media3["rules"] = []
+        media3["assets_dirs"] = []
+    mlkit = prepare_mlkit(work)
+    if kind != "public":
+        mlkit["rules"] = []
+        mlkit["assets_dirs"] = []
+        mlkit["native_sos"] = {}
+    crashlytics = prepare_crashlytics(work)
+    # encoders-json + transport-runtime/backend-cct are in
+    # both the ML Kit and Crashlytics vendor sets at the
+    # same versions; take them from Crashlytics (both
+    # apps) so the public dex has no duplicate classes.
+    mlkit["jars"] = [j for j in mlkit["jars"]
+                     if "encoders-json" not in str(j)
+                     and "transport-runtime" not in str(j)
+                     and "transport-backend-cct" not in str(j)]
     # Guava (Media3) already contains ListenableFuture; the
     # Firebase listenablefuture-only jar would duplicate it.
     firebase["jars"] = [j for j in firebase["jars"]
@@ -759,10 +1130,28 @@ def build(kind):
                       if "annotation-jvm" not in j.name
                       and "collection-" not in j.name]
 
+    # Crashlytics mapping file ID: a fresh UUID for THIS
+    # build, as the string resource Crashlytics reads at
+    # startup (it throws and refuses to start without one;
+    # the Gradle plugin normally generates it). The same
+    # UUID + this build's R8 mapping.txt are saved after
+    # the build for the Firebase CLI mapping upload, so
+    # console stack traces de-obfuscate to real names.
+    mapping_id = str(uuid.uuid4())
+    crashlytics_res = work / "crashlytics-res"
+    (crashlytics_res / "values").mkdir(parents=True)
+    (crashlytics_res / "values" / "crashlytics.xml").write_text(
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        "<resources>\n"
+        '    <string name="com.google.firebase.crashlytics.'
+        'mapping_file_id" translatable="false">'
+        + mapping_id + "</string>\n</resources>\n")
+
     # 1. resources: shell res plus the 3 Firebase AAR resource
-    #    sets (messaging, play-services-basement, androidx.core).
+    #    sets (messaging, play-services-basement, androidx.core)
+    #    plus the generated Crashlytics mapping-id resource.
     res_zips = []
-    for i, res_dir in enumerate([SHELL / "res"]
+    for i, res_dir in enumerate([SHELL / "res", crashlytics_res]
                                 + firebase["res_dirs"]
                                 + media3["res_dirs"]):
         res_zip = work / f"res{i}.zip"
@@ -773,6 +1162,14 @@ def build(kind):
     # 2. assets + link
     assets = work / "assets"
     assemble_assets(kind, assets)
+    # Media3 Effect GLSL shaders (public only; empty for
+    # Admin): loaded from assets/shaders/ at runtime.
+    for assets_dir in media3["assets_dirs"]:
+        shutil.copytree(assets_dir, assets, dirs_exist_ok=True)
+    # ML Kit bundled face model (public only; empty for
+    # Admin): loaded from assets/models_bundled/ at runtime.
+    for assets_dir in mlkit["assets_dirs"]:
+        shutil.copytree(assets_dir, assets, dirs_exist_ok=True)
     # Manifest version attrs come from the same VERSION_* constants.
     manifest = work / cfg["manifest"]
     manifest.write_text((SHELL / cfg["manifest"]).read_text()
@@ -813,12 +1210,28 @@ def build(kind):
         manifest_bytes = z.read("AndroidManifest.xml")
     for required in ("firebase_messaging_installation_id_enabled",
                      "firebase_messaging_auto_init_enabled",
+                     "firebase_crashlytics_collection_enabled",
+                     "com.google.firebase.crashlytics."
+                     "CrashlyticsRegistrar",
+                     "com.google.firebase.sessions."
+                     "FirebaseSessionsRegistrar",
                      "com.google.firebase.MESSAGING_EVENT",
                      ".PushService", ".BcwApplication"):
         if required.encode("utf-16-le") not in manifest_bytes:
             raise SystemExit(
                 "MANIFEST CHECK FAILED: " + required
                 + " missing from linked APK. Do not ship.")
+    # The mapping_file_id value itself must be in the
+    # linked resources, or Crashlytics refuses to start
+    # on the phone and no crash is ever reported.
+    with zipfile.ZipFile(unsigned) as z:
+        arsc = z.read("resources.arsc")
+    if (mapping_id.encode() not in arsc
+            and mapping_id.encode("utf-16-le") not in arsc):
+        raise SystemExit(
+            "CRASHLYTICS CHECK FAILED: mapping_file_id "
+            + mapping_id + " missing from resources.arsc. "
+            "Do not ship this build.")
 
     # 3. java sources: every shell/src/*.java (native screens + shell),
     #    with package / app-kind / OTA manifest URL substituted.
@@ -845,9 +1258,15 @@ def build(kind):
     classpath = ":".join(str(j) for j in
                          [TESS_JAR, ORT_JAR, WEBRTC_JAR] + ARCHIVE_JARS
                          + firebase["jars"] + media3["jars"]
+                         + mlkit["jars"] + crashlytics["jars"]
                          + ([LIBVLC_JAR] if kind == "public"
                             else []))
-    run([JAVA / "javac", "-source", "8", "-target", "8", "-g:none",
+    # -g:lines,source (not -g:none): Crashlytics traces
+    # need line numbers to pinpoint a crash; R8 renames
+    # the source-file attribute to plain "SourceFile"
+    # (see rules below), so no real file names ship.
+    run([JAVA / "javac", "-source", "8", "-target", "8",
+         "-g:lines,source",
          "-bootclasspath", ANDROID_JAR,
          "-cp", classpath,
          "-d", classes, *java_files])
@@ -863,48 +1282,80 @@ def build(kind):
     # Consumer rules shipped inside the Firebase/AndroidX/
     # coroutines artifacts (registrar keeps, Parcelable CREATORs,
     # ServiceLoader names, volatile fields, ...).
-    consumer_rules = "\n".join(firebase["rules"] + media3["rules"])
+    consumer_rules = "\n".join(
+        firebase["rules"] + media3["rules"] + mlkit["rules"]
+        + crashlytics["rules"])
+    # Manifest components: keep + dex-check list, derived from
+    # the manifest itself (see manifest_components). An
+    # own-package component with no compiled class is a build
+    # failure, not a silent crash-if-started on the phone.
+    components = manifest_components(manifest.read_text(), pkg)
+    compiled = {str(c.relative_to(classes))[:-len(".class")]
+                .replace("/", ".") for c in class_files}
+    for comp in components:
+        if comp.startswith(pkg + ".") and comp not in compiled:
+            raise SystemExit(
+                "MANIFEST COMPONENT CHECK FAILED: " + comp
+                + " is declared in " + cfg["manifest"]
+                + " but no such class was compiled. "
+                "Fix the manifest or add the class. "
+                "Do not ship this build.")
+    component_keeps = "\n".join(
+        f"-keep class {comp} {{ *; }}" for comp in components)
     vlc_keep = ("-keep class org.videolan.** { *; }"
                 if kind == "public" else "")
+    # ML Kit classes reached BY NAME outside the dex: the
+    # datatransport backend factory named in manifest
+    # meta-data (backend:...) and the bundled-model
+    # dynamite module descriptor, looked up by its exact
+    # class-name convention. Manifest components and the
+    # ML Kit component registrars are already kept via
+    # manifest_components above.
+    mlkit_keep = ("""
+-keep class com.google.android.datatransport.cct.CctBackendFactory { *; }
+-keep class com.google.android.gms.dynamite.descriptors.com.google.mlkit.dynamite.face.ModuleDescriptor { *; }
+""" if kind == "public" else "")
     rules.write_text(consumer_rules + f"""
--keep class {pkg}.MainActivity {{ *; }}
--keep class {pkg}.AdminNotify {{ *; }}
--keep class {pkg}.AdminNotify$BootReceiver {{ *; }}
--keep class {pkg}.UpdateNotify {{ *; }}
+{component_keeps}
 -keepclassmembers class {pkg}.MainActivity$NativeBridge {{ public *; }}
 -keepattributes Signature
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile
 -keep class com.googlecode.tesseract.** {{ *; }}
 -keep class com.googlecode.leptonica.** {{ *; }}
 -keep class cz.adaptech.tesseract4android.** {{ *; }}
 -keep class ai.onnxruntime.** {{ *; }}
--keep class {pkg}.VoiceRoomService {{ *; }}
--keep class {pkg}.VoiceRecordService {{ *; }}
--keep class {pkg}.LiveStudioService {{ *; }}
--keep class {pkg}.BcwPhoneActivity {{ *; }}
--keep class {pkg}.BcwCallActivity {{ *; }}
--keep class {pkg}.BcwCallService {{ *; }}
--keep class {pkg}.BcwSms {{ *; }}
--keep class {pkg}.BcwSms$RespondService {{ *; }}
--keep class {pkg}.BcwApplication {{ *; }}
--keep class {pkg}.PushService {{ *; }}
--keep class com.google.firebase.iid.FirebaseInstanceIdReceiver {{ *; }}
--keep class com.google.firebase.components.ComponentDiscoveryService {{ *; }}
--keep class com.google.android.gms.common.api.GoogleApiActivity {{ *; }}
--keep class com.google.android.gms.auth.api.signin.internal.SignInHubActivity {{ *; }}
--keep class com.google.android.gms.auth.api.signin.RevocationBoundService {{ *; }}
 -keep class org.webrtc.** {{ *; }}
 -keep class org.jni_zero.** {{ *; }}
 {vlc_keep}
+{mlkit_keep}
+-keep class com.google.android.gms.auth.api.identity.** {{ *; }}
+-keep class com.google.android.gms.auth.api.signin.** {{ *; }}
+-keep class com.google.android.gms.common.api.Scope {{ *; }}
+-keep class com.google.android.gms.common.api.Status {{ *; }}
+-keepnames class com.google.android.gms.internal.auth?api.**
+-keepnames class com.google.android.gms.internal.auth.**
 -keepattributes *Annotation*
 -allowaccessmodification
 -assumenosideeffects class android.util.Log {{ public static *** d(...); public static *** v(...); public static *** i(...); public static *** w(...); public static *** e(...); }}
 -dontwarn **
 """)
+    # Media3 jars are R8 inputs only in the public app. In
+    # Admin they were javac-classpath only, so the shared
+    # MediaEditors Transformer references stay unresolved
+    # (-dontwarn **) and no Media3 code ships in Admin;
+    # that code path is public-only and isAdmin-guarded.
+    # --pg-map-output: this build's R8 mapping, saved
+    # below with the mapping_file_id for the Firebase CLI
+    # upload that makes Crashlytics traces readable.
     run([JAVA / "java", "-cp", R8_JAR, "com.android.tools.r8.R8", "--release", "--min-api", "24",
          "--lib", ANDROID_JAR, "--pg-conf", rules,
+         "--pg-map-output", work / "mapping.txt",
          "--output", dexdir, *class_files, TESS_JAR, ORT_JAR,
          WEBRTC_JAR, *ARCHIVE_JARS, *firebase["jars"],
-         *media3["jars"],
+         *crashlytics["jars"],
+         *(media3["jars"] if kind == "public" else []),
+         *(mlkit["jars"] if kind == "public" else []),
          *([LIBVLC_JAR] if kind == "public" else [])])
 
     # PERMANENT native-name check (voice crash, Dec 2026): the
@@ -937,6 +1388,9 @@ def build(kind):
                      b"Lcom/google/firebase/messaging/FirebaseMessagingRegistrar;",
                      b"Lcom/google/firebase/installations/FirebaseInstallationsRegistrar;",
                      b"Lcom/google/firebase/installations/FirebaseInstallationsKtxRegistrar;",
+                     b"Lcom/google/firebase/crashlytics/CrashlyticsRegistrar;",
+                     b"Lcom/google/firebase/sessions/FirebaseSessionsRegistrar;",
+                     b"Lcom/google/firebase/sessions/SessionLifecycleService;",
                      b"Lcom/google/firebase/FirebaseCommonKtxRegistrar;",
                      b"Lcom/google/android/gms/common/api/GoogleApiActivity;",
                      b"Lcom/google/android/gms/auth/api/signin/internal/SignInHubActivity;",
@@ -946,16 +1400,71 @@ def build(kind):
                      b"onRegistered",
                      b"firebase_messaging_installation_id_enabled")
                     + ((b"Lorg/videolan/libvlc/LibVLC;",
-                        b"Lorg/videolan/libvlc/MediaPlayer;")
-                       if kind == "public" else ())):
+                        b"Lorg/videolan/libvlc/MediaPlayer;",
+                        # ML Kit entry points reached by name:
+                        # init provider + component discovery
+                        # and its registrars (manifest
+                        # meta-data), datatransport scheduling
+                        # and backend factory, and the bundled
+                        # model dynamite descriptor.
+                        b"Lcom/google/mlkit/common/internal/MlKitInitProvider;",
+                        b"Lcom/google/mlkit/common/internal/MlKitComponentDiscoveryService;",
+                        b"Lcom/google/mlkit/common/internal/CommonComponentRegistrar;",
+                        b"Lcom/google/mlkit/vision/face/internal/FaceRegistrar;",
+                        b"Lcom/google/mlkit/vision/common/internal/VisionCommonRegistrar;",
+                        b"Lcom/google/android/datatransport/runtime/scheduling/jobscheduling/JobInfoSchedulerService;",
+                        b"Lcom/google/android/datatransport/runtime/scheduling/jobscheduling/AlarmManagerSchedulerBroadcastReceiver;",
+                        b"Lcom/google/android/datatransport/runtime/backends/TransportBackendDiscovery;",
+                        b"Lcom/google/android/datatransport/cct/CctBackendFactory;",
+                        b"Lcom/google/android/gms/dynamite/descriptors/com/google/mlkit/dynamite/face/ModuleDescriptor;")
+                       if kind == "public" else ())
+                    # Every manifest component Android instantiates
+                    # by name must keep its exact class name, in
+                    # BOTH apps. The list is derived from the
+                    # manifest (manifest_components), so new
+                    # components/services are checked without a
+                    # second hand-written list. R8 once renamed
+                    # BcwSms$ActionReceiver, so shade
+                    # Reply/Mark-as-read/Delete broadcasts pointed
+                    # at a class that no longer existed and failed
+                    # silently on the phone (owner, 2026-12-26).
+                    # Activity-alias names are not classes and
+                    # are never required here; their
+                    # targetActivity is.
+                    + tuple(("L" + comp.replace(".", "/")
+                             + ";").encode()
+                            for comp in components)):
         if required not in dex_bytes:
             raise SystemExit(
                 "NATIVE NAME CHECK FAILED: " + required.decode()
                 + " missing from dex; R8 renamed a class the "
                 "native voice library looks up by name. "
                 "Do not ship this build.")
-    print("Native name check ok: JniZero, WebRTC and Firebase "
-          "push names present")
+    print("Native name check ok: JniZero, WebRTC, Firebase "
+          "push names and all", len(components),
+          "manifest components present")
+    # Class-DEFINITION check (Connect YouTube crash,
+    # 2026-12-26): every manifest component and every Google
+    # AuthorizationClient class reached by exact name from
+    # Android/Play services must be DEFINED in the dex under
+    # that exact name. The substring check above cannot prove
+    # this (a renamed class can leave its old descriptor as a
+    # type reference, as AuthorizationResult did in v2.12.0
+    # while its definition carried an obfuscated name).
+    defined = dex_defined_classes(
+        [d.read_bytes() for d in sorted(dexdir.glob("*.dex"))])
+    for comp in list(components) + list(GOOGLE_AUTH_CLASSES):
+        descriptor = "L" + comp.replace(".", "/") + ";"
+        if descriptor not in defined:
+            raise SystemExit(
+                "DEX CLASS CHECK FAILED: " + comp
+                + " has no class definition under that exact "
+                "name in the dex; Android/Play services reach "
+                "it by name and would crash. Do not ship "
+                "this build.")
+    print("Dex class check ok:", len(components),
+          "manifest components and", len(GOOGLE_AUTH_CLASSES),
+          "Google auth classes defined under exact names")
 
     # 5. package dex, align, sign (same debug keystore as v1/v2)
     final = work / "final-unsigned.apk"
@@ -1003,6 +1512,12 @@ def build(kind):
                              "libc++_shared.so"):
                     so = LIBVLC_DIR / "jni" / abi / name
                     z.write(so, f"lib/{abi}/{name}")
+        # ML Kit bundled face detector native library,
+        # public app only (Admin has no camera entry and
+        # stays light). Both shipped ABIs, checked for
+        # 16 KB alignment by check_native_libs below.
+        for abi, so in sorted(mlkit["native_sos"].items()):
+            z.write(so, f"lib/{abi}/{so.name}")
         if kind == "public":
             for abi in ("arm64-v8a", "armeabi-v7a"):
                 for so in sorted((VENDOR / "tesseract" / "jni" / abi).glob("*.so")):
@@ -1022,7 +1537,16 @@ def build(kind):
             "lib/armeabi-v7a/libdatastore_shared_counter.so",
             "classes.dex") + ((
             "lib/arm64-v8a/libvlc.so",
-            "lib/armeabi-v7a/libvlc.so")
+            "lib/armeabi-v7a/libvlc.so",
+            # Media3 Effect shaders: video effect exports
+            # fail without them, so fail the build instead.
+            "assets/shaders/fragment_shader_copy_es2.glsl",
+            # ML Kit bundled face model + native library:
+            # guidance fails without them, so fail the
+            # build instead.
+            "assets/models_bundled/blazeface.tfl",
+            "lib/arm64-v8a/libface_detector_v2_jni.so",
+            "lib/armeabi-v7a/libface_detector_v2_jni.so")
             if kind == "public" else ())):
         if required not in names:
             raise SystemExit(
@@ -1059,6 +1583,44 @@ def build(kind):
          "--out", out, aligned])
     run([BT / "apksigner", "verify", "--verbose", out])
     print("BUILT", out, out.stat().st_size, "bytes")
+    # Save THIS build's Crashlytics mapping bundle OUTSIDE
+    # the APK and outside Git: mapping.txt reveals every
+    # original class/method name, so it must never ship to
+    # members or a public repo. Upload it to the owner's
+    # Firebase project for the exact APK that is released
+    # (firebase crashlytics:mappingfile:upload, see
+    # docs/GUIDEBOOK-UR.md); a mapping from any other
+    # build does not de-obfuscate this build's crashes.
+    mapping_src = work / "mapping.txt"
+    if not mapping_src.is_file() or mapping_src.stat().st_size == 0:
+        raise SystemExit(
+            "CRASHLYTICS CHECK FAILED: R8 mapping.txt "
+            "missing/empty; console traces would stay "
+            "obfuscated. Do not ship this build.")
+    mapping_root = Path(os.environ.get(
+        "BCW_MAPPING_DIR",
+        HOME / "workspace/goals/bcw-tools-pro-app"
+        / "hidden_files/crashlytics-mappings"))
+    mapping_dir = mapping_root / (
+        f"{kind}-v{VERSION_NAME}-vc{VERSION_CODE}-{mapping_id}")
+    mapping_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(mapping_src, mapping_dir / "mapping.txt")
+    shutil.copy2(crashlytics_res / "values" / "crashlytics.xml",
+                 mapping_dir / "crashlytics.xml")
+    (mapping_dir / "BUILD-INFO.txt").write_text(
+        "BCW Crashlytics mapping bundle (PRIVATE: never "
+        "share, never commit to a public repo)\n"
+        f"app: {kind} ({cfg['package']})\n"
+        f"version: {VERSION_NAME} (versionCode {VERSION_CODE})\n"
+        f"mapping_file_id: {mapping_id}\n"
+        f"apk: {out.name} {out.stat().st_size} bytes\n"
+        f"apk sha256: {_sha256(out)}\n"
+        "Upload for the exact released APK:\n"
+        "  firebase crashlytics:mappingfile:upload "
+        "--app=<FIREBASE_ANDROID_APP_ID> "
+        f"--resource-file={mapping_dir / 'crashlytics.xml'} "
+        f"{mapping_dir / 'mapping.txt'}\n")
+    print("Crashlytics mapping bundle saved:", mapping_dir)
 
 if __name__ == "__main__":
     which = sys.argv[1] if len(sys.argv) > 1 else "both"

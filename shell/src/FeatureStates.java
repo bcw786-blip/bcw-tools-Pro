@@ -137,6 +137,24 @@ public final class FeatureStates {
     public static final String LEGACY_CHAT_ATTACHMENTS =
         "chat-attachments";
 
+    /** Media Editor (owner order 2026-12-26): the old Audio
+     *  Editor and Video Editor tools became one Media Editor
+     *  entry that opens the audio interface for an audio file
+     *  and the video interface for a video file. There is no
+     *  new server key for it: the two old keys stay in ITEMS
+     *  and in Admin Feature control exactly as before, so
+     *  every state the owner already set keeps working, and
+     *  the combined entry derives its state from them (see
+     *  state/isOn/isHidden/testerAccess): open when either
+     *  old editor is open, hidden only when both are hidden,
+     *  coming soon when neither is open but at least one is
+     *  visible. Share/Open actions keep gating on the old
+     *  per-editor keys, so turning Audio Editor off still
+     *  removes "edit its sound" exactly as before. */
+    public static final String MEDIA_EDITOR = "tool:media-editor";
+    public static final String AUDIO_EDITOR = "tool:audio-editor";
+    public static final String VIDEO_EDITOR = "tool:video-editor";
+
     /** New tools/facilities of the 2026-12-22 bundle. Each is
      *  its own Feature control item, Off / Coming soon for
      *  ordinary members until the owner turns it On. */
@@ -279,6 +297,15 @@ public final class FeatureStates {
      *  never silently turns sending files or polls off (or
      *  on) before the first settings fetch. */
     public static String state(Context act, String key) {
+        if (MEDIA_EDITOR.equals(key)) {
+            String audio = state(act, AUDIO_EDITOR);
+            String video = state(act, VIDEO_EDITOR);
+            if (ON.equals(audio) || ON.equals(video)) return ON;
+            if (HIDDEN.equals(audio) && HIDDEN.equals(video)) {
+                return HIDDEN;
+            }
+            return OFF;
+        }
         String saved = ApiClient.pref(act, prefKey(key));
         if (ON.equals(saved) || OFF.equals(saved) || HIDDEN.equals(saved)) {
             return saved;
@@ -323,6 +350,10 @@ public final class FeatureStates {
      *  owner's saved For-testers choice always wins over this
      *  default, per feature. */
     public static boolean testerAccess(Context act, String key) {
+        if (MEDIA_EDITOR.equals(key)) {
+            return testerAccess(act, AUDIO_EDITOR)
+                || testerAccess(act, VIDEO_EDITOR);
+        }
         if (!updateTester(act)) return false;
         String pref = "bcw_tester_feature_"
             + key.replace(':', '_').replace('-', '_');

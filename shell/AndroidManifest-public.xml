@@ -30,9 +30,10 @@
                  Share sheet: ONE entry, "BCW Tools Pro", for
                  every shared file or text; ShareOpen then offers
                  only the actions that apply and are On.
-                 Open-with: "BCW Player" for audio/video/image,
-                 "BCW Tools Pro" for documents, text, app
-                 packages and archives. -->
+                 Open-with: "BCW Player" and "BCW Jumbo Media
+                 Editor" for audio/video/image, "BCW Tools Pro"
+                 for documents, text, app packages and
+                 archives. -->
             <intent-filter android:label="BCW Tools Pro">
                 <action android:name="android.intent.action.SEND" />
                 <action android:name="android.intent.action.SEND_MULTIPLE" />
@@ -63,6 +64,397 @@
             </intent-filter>
             <intent-filter android:label="BCW Player">
                 <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:pathPattern=".*\.mp3" />
+                <data android:pathPattern=".*\..*\.mp3" />
+                <data android:pathPattern=".*\..*\..*\.mp3" />
+                <data android:pathPattern=".*\..*\..*\..*\.mp3" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.mp3" />
+                <data android:pathPattern=".*\.MP3" />
+                <data android:pathPattern=".*\..*\.MP3" />
+                <data android:pathPattern=".*\..*\..*\.MP3" />
+                <data android:pathPattern=".*\..*\..*\..*\.MP3" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.MP3" />
+                <data android:pathPattern=".*\.m4a" />
+                <data android:pathPattern=".*\..*\.m4a" />
+                <data android:pathPattern=".*\..*\..*\.m4a" />
+                <data android:pathPattern=".*\..*\..*\..*\.m4a" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.m4a" />
+                <data android:pathPattern=".*\.M4A" />
+                <data android:pathPattern=".*\..*\.M4A" />
+                <data android:pathPattern=".*\..*\..*\.M4A" />
+                <data android:pathPattern=".*\..*\..*\..*\.M4A" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.M4A" />
+                <data android:pathPattern=".*\.m4b" />
+                <data android:pathPattern=".*\..*\.m4b" />
+                <data android:pathPattern=".*\..*\..*\.m4b" />
+                <data android:pathPattern=".*\..*\..*\..*\.m4b" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.m4b" />
+                <data android:pathPattern=".*\.M4B" />
+                <data android:pathPattern=".*\..*\.M4B" />
+                <data android:pathPattern=".*\..*\..*\.M4B" />
+                <data android:pathPattern=".*\..*\..*\..*\.M4B" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.M4B" />
+                <data android:pathPattern=".*\.aac" />
+                <data android:pathPattern=".*\..*\.aac" />
+                <data android:pathPattern=".*\..*\..*\.aac" />
+                <data android:pathPattern=".*\..*\..*\..*\.aac" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.aac" />
+                <data android:pathPattern=".*\.AAC" />
+                <data android:pathPattern=".*\..*\.AAC" />
+                <data android:pathPattern=".*\..*\..*\.AAC" />
+                <data android:pathPattern=".*\..*\..*\..*\.AAC" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.AAC" />
+                <data android:pathPattern=".*\.wav" />
+                <data android:pathPattern=".*\..*\.wav" />
+                <data android:pathPattern=".*\..*\..*\.wav" />
+                <data android:pathPattern=".*\..*\..*\..*\.wav" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.wav" />
+                <data android:pathPattern=".*\.WAV" />
+                <data android:pathPattern=".*\..*\.WAV" />
+                <data android:pathPattern=".*\..*\..*\.WAV" />
+                <data android:pathPattern=".*\..*\..*\..*\.WAV" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.WAV" />
+                <data android:pathPattern=".*\.ogg" />
+                <data android:pathPattern=".*\..*\.ogg" />
+                <data android:pathPattern=".*\..*\..*\.ogg" />
+                <data android:pathPattern=".*\..*\..*\..*\.ogg" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.ogg" />
+                <data android:pathPattern=".*\.OGG" />
+                <data android:pathPattern=".*\..*\.OGG" />
+                <data android:pathPattern=".*\..*\..*\.OGG" />
+                <data android:pathPattern=".*\..*\..*\..*\.OGG" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.OGG" />
+                <data android:pathPattern=".*\.oga" />
+                <data android:pathPattern=".*\..*\.oga" />
+                <data android:pathPattern=".*\..*\..*\.oga" />
+                <data android:pathPattern=".*\..*\..*\..*\.oga" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.oga" />
+                <data android:pathPattern=".*\.OGA" />
+                <data android:pathPattern=".*\..*\.OGA" />
+                <data android:pathPattern=".*\..*\..*\.OGA" />
+                <data android:pathPattern=".*\..*\..*\..*\.OGA" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.OGA" />
+                <data android:pathPattern=".*\.opus" />
+                <data android:pathPattern=".*\..*\.opus" />
+                <data android:pathPattern=".*\..*\..*\.opus" />
+                <data android:pathPattern=".*\..*\..*\..*\.opus" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.opus" />
+                <data android:pathPattern=".*\.OPUS" />
+                <data android:pathPattern=".*\..*\.OPUS" />
+                <data android:pathPattern=".*\..*\..*\.OPUS" />
+                <data android:pathPattern=".*\..*\..*\..*\.OPUS" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.OPUS" />
+                <data android:pathPattern=".*\.flac" />
+                <data android:pathPattern=".*\..*\.flac" />
+                <data android:pathPattern=".*\..*\..*\.flac" />
+                <data android:pathPattern=".*\..*\..*\..*\.flac" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.flac" />
+                <data android:pathPattern=".*\.FLAC" />
+                <data android:pathPattern=".*\..*\.FLAC" />
+                <data android:pathPattern=".*\..*\..*\.FLAC" />
+                <data android:pathPattern=".*\..*\..*\..*\.FLAC" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.FLAC" />
+                <data android:pathPattern=".*\.amr" />
+                <data android:pathPattern=".*\..*\.amr" />
+                <data android:pathPattern=".*\..*\..*\.amr" />
+                <data android:pathPattern=".*\..*\..*\..*\.amr" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.amr" />
+                <data android:pathPattern=".*\.AMR" />
+                <data android:pathPattern=".*\..*\.AMR" />
+                <data android:pathPattern=".*\..*\..*\.AMR" />
+                <data android:pathPattern=".*\..*\..*\..*\.AMR" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.AMR" />
+                <data android:pathPattern=".*\.mid" />
+                <data android:pathPattern=".*\..*\.mid" />
+                <data android:pathPattern=".*\..*\..*\.mid" />
+                <data android:pathPattern=".*\..*\..*\..*\.mid" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.mid" />
+                <data android:pathPattern=".*\.MID" />
+                <data android:pathPattern=".*\..*\.MID" />
+                <data android:pathPattern=".*\..*\..*\.MID" />
+                <data android:pathPattern=".*\..*\..*\..*\.MID" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.MID" />
+                <data android:pathPattern=".*\.midi" />
+                <data android:pathPattern=".*\..*\.midi" />
+                <data android:pathPattern=".*\..*\..*\.midi" />
+                <data android:pathPattern=".*\..*\..*\..*\.midi" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.midi" />
+                <data android:pathPattern=".*\.MIDI" />
+                <data android:pathPattern=".*\..*\.MIDI" />
+                <data android:pathPattern=".*\..*\..*\.MIDI" />
+                <data android:pathPattern=".*\..*\..*\..*\.MIDI" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.MIDI" />
+                <data android:pathPattern=".*\.wma" />
+                <data android:pathPattern=".*\..*\.wma" />
+                <data android:pathPattern=".*\..*\..*\.wma" />
+                <data android:pathPattern=".*\..*\..*\..*\.wma" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.wma" />
+                <data android:pathPattern=".*\.WMA" />
+                <data android:pathPattern=".*\..*\.WMA" />
+                <data android:pathPattern=".*\..*\..*\.WMA" />
+                <data android:pathPattern=".*\..*\..*\..*\.WMA" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.WMA" />
+                <data android:pathPattern=".*\.mp4" />
+                <data android:pathPattern=".*\..*\.mp4" />
+                <data android:pathPattern=".*\..*\..*\.mp4" />
+                <data android:pathPattern=".*\..*\..*\..*\.mp4" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.mp4" />
+                <data android:pathPattern=".*\.MP4" />
+                <data android:pathPattern=".*\..*\.MP4" />
+                <data android:pathPattern=".*\..*\..*\.MP4" />
+                <data android:pathPattern=".*\..*\..*\..*\.MP4" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.MP4" />
+                <data android:pathPattern=".*\.mkv" />
+                <data android:pathPattern=".*\..*\.mkv" />
+                <data android:pathPattern=".*\..*\..*\.mkv" />
+                <data android:pathPattern=".*\..*\..*\..*\.mkv" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.mkv" />
+                <data android:pathPattern=".*\.MKV" />
+                <data android:pathPattern=".*\..*\.MKV" />
+                <data android:pathPattern=".*\..*\..*\.MKV" />
+                <data android:pathPattern=".*\..*\..*\..*\.MKV" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.MKV" />
+                <data android:pathPattern=".*\.webm" />
+                <data android:pathPattern=".*\..*\.webm" />
+                <data android:pathPattern=".*\..*\..*\.webm" />
+                <data android:pathPattern=".*\..*\..*\..*\.webm" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.webm" />
+                <data android:pathPattern=".*\.WEBM" />
+                <data android:pathPattern=".*\..*\.WEBM" />
+                <data android:pathPattern=".*\..*\..*\.WEBM" />
+                <data android:pathPattern=".*\..*\..*\..*\.WEBM" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.WEBM" />
+                <data android:pathPattern=".*\.avi" />
+                <data android:pathPattern=".*\..*\.avi" />
+                <data android:pathPattern=".*\..*\..*\.avi" />
+                <data android:pathPattern=".*\..*\..*\..*\.avi" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.avi" />
+                <data android:pathPattern=".*\.AVI" />
+                <data android:pathPattern=".*\..*\.AVI" />
+                <data android:pathPattern=".*\..*\..*\.AVI" />
+                <data android:pathPattern=".*\..*\..*\..*\.AVI" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.AVI" />
+                <data android:pathPattern=".*\.mov" />
+                <data android:pathPattern=".*\..*\.mov" />
+                <data android:pathPattern=".*\..*\..*\.mov" />
+                <data android:pathPattern=".*\..*\..*\..*\.mov" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.mov" />
+                <data android:pathPattern=".*\.MOV" />
+                <data android:pathPattern=".*\..*\.MOV" />
+                <data android:pathPattern=".*\..*\..*\.MOV" />
+                <data android:pathPattern=".*\..*\..*\..*\.MOV" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.MOV" />
+                <data android:pathPattern=".*\.3gp" />
+                <data android:pathPattern=".*\..*\.3gp" />
+                <data android:pathPattern=".*\..*\..*\.3gp" />
+                <data android:pathPattern=".*\..*\..*\..*\.3gp" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.3gp" />
+                <data android:pathPattern=".*\.3GP" />
+                <data android:pathPattern=".*\..*\.3GP" />
+                <data android:pathPattern=".*\..*\..*\.3GP" />
+                <data android:pathPattern=".*\..*\..*\..*\.3GP" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.3GP" />
+                <data android:pathPattern=".*\.mpg" />
+                <data android:pathPattern=".*\..*\.mpg" />
+                <data android:pathPattern=".*\..*\..*\.mpg" />
+                <data android:pathPattern=".*\..*\..*\..*\.mpg" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.mpg" />
+                <data android:pathPattern=".*\.MPG" />
+                <data android:pathPattern=".*\..*\.MPG" />
+                <data android:pathPattern=".*\..*\..*\.MPG" />
+                <data android:pathPattern=".*\..*\..*\..*\.MPG" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.MPG" />
+                <data android:pathPattern=".*\.mpeg" />
+                <data android:pathPattern=".*\..*\.mpeg" />
+                <data android:pathPattern=".*\..*\..*\.mpeg" />
+                <data android:pathPattern=".*\..*\..*\..*\.mpeg" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.mpeg" />
+                <data android:pathPattern=".*\.MPEG" />
+                <data android:pathPattern=".*\..*\.MPEG" />
+                <data android:pathPattern=".*\..*\..*\.MPEG" />
+                <data android:pathPattern=".*\..*\..*\..*\.MPEG" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.MPEG" />
+                <data android:pathPattern=".*\.m4v" />
+                <data android:pathPattern=".*\..*\.m4v" />
+                <data android:pathPattern=".*\..*\..*\.m4v" />
+                <data android:pathPattern=".*\..*\..*\..*\.m4v" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.m4v" />
+                <data android:pathPattern=".*\.M4V" />
+                <data android:pathPattern=".*\..*\.M4V" />
+                <data android:pathPattern=".*\..*\..*\.M4V" />
+                <data android:pathPattern=".*\..*\..*\..*\.M4V" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.M4V" />
+                <data android:pathPattern=".*\.ts" />
+                <data android:pathPattern=".*\..*\.ts" />
+                <data android:pathPattern=".*\..*\..*\.ts" />
+                <data android:pathPattern=".*\..*\..*\..*\.ts" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.ts" />
+                <data android:pathPattern=".*\.TS" />
+                <data android:pathPattern=".*\..*\.TS" />
+                <data android:pathPattern=".*\..*\..*\.TS" />
+                <data android:pathPattern=".*\..*\..*\..*\.TS" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.TS" />
+                <data android:pathPattern=".*\.wmv" />
+                <data android:pathPattern=".*\..*\.wmv" />
+                <data android:pathPattern=".*\..*\..*\.wmv" />
+                <data android:pathPattern=".*\..*\..*\..*\.wmv" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.wmv" />
+                <data android:pathPattern=".*\.WMV" />
+                <data android:pathPattern=".*\..*\.WMV" />
+                <data android:pathPattern=".*\..*\..*\.WMV" />
+                <data android:pathPattern=".*\..*\..*\..*\.WMV" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.WMV" />
+                <data android:pathPattern=".*\.jpg" />
+                <data android:pathPattern=".*\..*\.jpg" />
+                <data android:pathPattern=".*\..*\..*\.jpg" />
+                <data android:pathPattern=".*\..*\..*\..*\.jpg" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.jpg" />
+                <data android:pathPattern=".*\.JPG" />
+                <data android:pathPattern=".*\..*\.JPG" />
+                <data android:pathPattern=".*\..*\..*\.JPG" />
+                <data android:pathPattern=".*\..*\..*\..*\.JPG" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.JPG" />
+                <data android:pathPattern=".*\.jpeg" />
+                <data android:pathPattern=".*\..*\.jpeg" />
+                <data android:pathPattern=".*\..*\..*\.jpeg" />
+                <data android:pathPattern=".*\..*\..*\..*\.jpeg" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.jpeg" />
+                <data android:pathPattern=".*\.JPEG" />
+                <data android:pathPattern=".*\..*\.JPEG" />
+                <data android:pathPattern=".*\..*\..*\.JPEG" />
+                <data android:pathPattern=".*\..*\..*\..*\.JPEG" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.JPEG" />
+                <data android:pathPattern=".*\.png" />
+                <data android:pathPattern=".*\..*\.png" />
+                <data android:pathPattern=".*\..*\..*\.png" />
+                <data android:pathPattern=".*\..*\..*\..*\.png" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.png" />
+                <data android:pathPattern=".*\.PNG" />
+                <data android:pathPattern=".*\..*\.PNG" />
+                <data android:pathPattern=".*\..*\..*\.PNG" />
+                <data android:pathPattern=".*\..*\..*\..*\.PNG" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.PNG" />
+                <data android:pathPattern=".*\.gif" />
+                <data android:pathPattern=".*\..*\.gif" />
+                <data android:pathPattern=".*\..*\..*\.gif" />
+                <data android:pathPattern=".*\..*\..*\..*\.gif" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.gif" />
+                <data android:pathPattern=".*\.GIF" />
+                <data android:pathPattern=".*\..*\.GIF" />
+                <data android:pathPattern=".*\..*\..*\.GIF" />
+                <data android:pathPattern=".*\..*\..*\..*\.GIF" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.GIF" />
+                <data android:pathPattern=".*\.webp" />
+                <data android:pathPattern=".*\..*\.webp" />
+                <data android:pathPattern=".*\..*\..*\.webp" />
+                <data android:pathPattern=".*\..*\..*\..*\.webp" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.webp" />
+                <data android:pathPattern=".*\.WEBP" />
+                <data android:pathPattern=".*\..*\.WEBP" />
+                <data android:pathPattern=".*\..*\..*\.WEBP" />
+                <data android:pathPattern=".*\..*\..*\..*\.WEBP" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.WEBP" />
+                <data android:pathPattern=".*\.bmp" />
+                <data android:pathPattern=".*\..*\.bmp" />
+                <data android:pathPattern=".*\..*\..*\.bmp" />
+                <data android:pathPattern=".*\..*\..*\..*\.bmp" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.bmp" />
+                <data android:pathPattern=".*\.BMP" />
+                <data android:pathPattern=".*\..*\.BMP" />
+                <data android:pathPattern=".*\..*\..*\.BMP" />
+                <data android:pathPattern=".*\..*\..*\..*\.BMP" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.BMP" />
+                <data android:pathPattern=".*\.heic" />
+                <data android:pathPattern=".*\..*\.heic" />
+                <data android:pathPattern=".*\..*\..*\.heic" />
+                <data android:pathPattern=".*\..*\..*\..*\.heic" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.heic" />
+                <data android:pathPattern=".*\.HEIC" />
+                <data android:pathPattern=".*\..*\.HEIC" />
+                <data android:pathPattern=".*\..*\..*\.HEIC" />
+                <data android:pathPattern=".*\..*\..*\..*\.HEIC" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.HEIC" />
+                <data android:pathPattern=".*\.heif" />
+                <data android:pathPattern=".*\..*\.heif" />
+                <data android:pathPattern=".*\..*\..*\.heif" />
+                <data android:pathPattern=".*\..*\..*\..*\.heif" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.heif" />
+                <data android:pathPattern=".*\.HEIF" />
+                <data android:pathPattern=".*\..*\.HEIF" />
+                <data android:pathPattern=".*\..*\..*\.HEIF" />
+                <data android:pathPattern=".*\..*\..*\..*\.HEIF" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.HEIF" />
+                <data android:pathPattern=".*\.avif" />
+                <data android:pathPattern=".*\..*\.avif" />
+                <data android:pathPattern=".*\..*\..*\.avif" />
+                <data android:pathPattern=".*\..*\..*\..*\.avif" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.avif" />
+                <data android:pathPattern=".*\.AVIF" />
+                <data android:pathPattern=".*\..*\.AVIF" />
+                <data android:pathPattern=".*\..*\..*\.AVIF" />
+                <data android:pathPattern=".*\..*\..*\..*\.AVIF" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.AVIF" />
+                <data android:pathPattern=".*\.svg" />
+                <data android:pathPattern=".*\..*\.svg" />
+                <data android:pathPattern=".*\..*\..*\.svg" />
+                <data android:pathPattern=".*\..*\..*\..*\.svg" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.svg" />
+                <data android:pathPattern=".*\.SVG" />
+                <data android:pathPattern=".*\..*\.SVG" />
+                <data android:pathPattern=".*\..*\..*\.SVG" />
+                <data android:pathPattern=".*\..*\..*\..*\.SVG" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.SVG" />
+                <data android:pathPattern=".*\.tif" />
+                <data android:pathPattern=".*\..*\.tif" />
+                <data android:pathPattern=".*\..*\..*\.tif" />
+                <data android:pathPattern=".*\..*\..*\..*\.tif" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.tif" />
+                <data android:pathPattern=".*\.TIF" />
+                <data android:pathPattern=".*\..*\.TIF" />
+                <data android:pathPattern=".*\..*\..*\.TIF" />
+                <data android:pathPattern=".*\..*\..*\..*\.TIF" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.TIF" />
+                <data android:pathPattern=".*\.tiff" />
+                <data android:pathPattern=".*\..*\.tiff" />
+                <data android:pathPattern=".*\..*\..*\.tiff" />
+                <data android:pathPattern=".*\..*\..*\..*\.tiff" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.tiff" />
+                <data android:pathPattern=".*\.TIFF" />
+                <data android:pathPattern=".*\..*\.TIFF" />
+                <data android:pathPattern=".*\..*\..*\.TIFF" />
+                <data android:pathPattern=".*\..*\..*\..*\.TIFF" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.TIFF" />
+            </intent-filter>
+        </activity-alias>
+        <!-- BCW Jumbo Media Editor Open-with/Edit entry (owner
+             order 2026-12-26): same audio/video/picture types
+             as BCW Player above, so Android offers both; this
+             one edits, BCW Player still plays/views. Share
+             stays the one BCW Tools Pro entry, whose chooser
+             offers the editor inside BCW. -->
+        <activity-alias
+            android:name=".JumboMediaEditorAlias"
+            android:label="BCW Jumbo Media Editor"
+            android:exported="true"
+            android:targetActivity=".MainActivity">
+            <intent-filter android:label="BCW Jumbo Media Editor">
+                <action android:name="android.intent.action.VIEW" />
+                <action android:name="android.intent.action.EDIT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="audio/*" />
+                <data android:mimeType="video/*" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+            <intent-filter android:label="BCW Jumbo Media Editor">
+                <action android:name="android.intent.action.VIEW" />
+                <action android:name="android.intent.action.EDIT" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:scheme="content" />
                 <data android:scheme="file" />
@@ -902,6 +1294,20 @@
                 <action android:name="android.telecom.InCallService" />
             </intent-filter>
         </service>
+        <!-- Flash / Class 0 SIM message (owner order
+             2026-12-26): Save/Cancel screen over the lock
+             screen, like a classic flash message. Not
+             exported; only BCW's own full-screen intent /
+             notification opens it. -->
+        <activity
+            android:name=".BcwFlashSmsActivity"
+            android:label="Flash message"
+            android:theme="@style/Theme.Bcw"
+            android:launchMode="singleTop"
+            android:excludeFromRecents="true"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:exported="false" />
         <receiver
             android:name=".BcwSms"
             android:label="BCW Phone"
@@ -1024,7 +1430,23 @@
             <meta-data
                 android:name="com.google.firebase.components:com.google.firebase.installations.FirebaseInstallationsKtxRegistrar"
                 android:value="com.google.firebase.components.ComponentRegistrar" />
+            <!-- Crashlytics + Sessions (owner order
+                 2026-12-26): eager components, started by
+                 PushClient's manual FirebaseApp init from
+                 the backend-fetched config; no baked-in
+                 google-services config, same dormant
+                 model as Messaging. -->
+            <meta-data
+                android:name="com.google.firebase.components:com.google.firebase.crashlytics.CrashlyticsRegistrar"
+                android:value="com.google.firebase.components.ComponentRegistrar" />
+            <meta-data
+                android:name="com.google.firebase.components:com.google.firebase.sessions.FirebaseSessionsRegistrar"
+                android:value="com.google.firebase.components.ComponentRegistrar" />
         </service>
+        <service
+            android:name="com.google.firebase.sessions.SessionLifecycleService"
+            android:enabled="false"
+            android:exported="false" />
         <activity
             android:name="com.google.android.gms.common.api.GoogleApiActivity"
             android:theme="@android:style/Theme.Translucent.NoTitleBar"
@@ -1051,9 +1473,60 @@
         <meta-data
             android:name="firebase_messaging_auto_init_enabled"
             android:value="false" />
+        <!-- Crashlytics collection On by default; the
+             member can turn it Off in Settings, Privacy
+             (PushClient.setCrashReports). -->
+        <meta-data
+            android:name="firebase_crashlytics_collection_enabled"
+            android:value="true" />
         <meta-data
             android:name="com.google.firebase.messaging.default_notification_channel_id"
             android:value="bcw_general" />
+        <!-- ML Kit bundled face detection (owner decision
+             2026-12-26): init provider, component discovery
+             with its registrars, and the datatransport
+             scheduling/backend pieces ML Kit metrics use.
+             Public app only; BCW Admin ships no ML Kit.
+             These are the exact components the ML Kit and
+             datatransport AAR manifests declare, merged by
+             hand because this build has no manifest merger. -->
+        <provider
+            android:name="com.google.mlkit.common.internal.MlKitInitProvider"
+            android:authorities="com.blindcommunicationworld.bcwtoolspro.mlkitinitprovider"
+            android:exported="false"
+            android:initOrder="99" />
+        <service
+            android:name="com.google.mlkit.common.internal.MlKitComponentDiscoveryService"
+            android:directBootAware="true"
+            android:exported="false">
+            <meta-data
+                android:name="com.google.firebase.components:com.google.mlkit.common.internal.CommonComponentRegistrar"
+                android:value="com.google.firebase.components.ComponentRegistrar" />
+            <meta-data
+                android:name="com.google.firebase.components:com.google.mlkit.vision.face.internal.FaceRegistrar"
+                android:value="com.google.firebase.components.ComponentRegistrar" />
+            <meta-data
+                android:name="com.google.firebase.components:com.google.mlkit.vision.common.internal.VisionCommonRegistrar"
+                android:value="com.google.firebase.components.ComponentRegistrar" />
+        </service>
+        <service
+            android:name="com.google.android.datatransport.runtime.scheduling.jobscheduling.JobInfoSchedulerService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <receiver
+            android:name="com.google.android.datatransport.runtime.scheduling.jobscheduling.AlarmManagerSchedulerBroadcastReceiver"
+            android:exported="false" />
+        <service
+            android:name="com.google.android.datatransport.runtime.backends.TransportBackendDiscovery"
+            android:exported="false">
+            <meta-data
+                android:name="backend:com.google.android.datatransport.cct.CctBackendFactory"
+                android:value="cct" />
+        </service>
+        <service
+            android:name=".JumboJobs$ProcessingService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync|mediaProcessing" />
     </application>
 
     <!-- Permissions: maximal set declared now so future OTA tools can
@@ -1081,6 +1554,7 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
