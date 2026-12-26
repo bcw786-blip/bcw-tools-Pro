@@ -492,6 +492,10 @@ public final class VoiceRoom {
         Button holdBtn;
         // Push-to-talk UI state (engine owns mode/held truth).
         boolean holdTouchActive;
+        // True while the approved open cue is playing and the
+        // mic is still closed; the mic opens only after it.
+        boolean holdPendingOpen;
+        int holdGeneration;
         long suppressHoldClickUntil;
         boolean lastMicBlocked;
         // Announcement held back while a PTT mic is open, so
@@ -1130,7 +1134,8 @@ public final class VoiceRoom {
             boolean blockStarted = blocked && !lastMicBlocked;
             lastMicBlocked = blocked;
             if (blocked != engine.isMicBlocked()) {
-                boolean wasHeld = engine.isPttHeld();
+                boolean wasHeld = engine.isPttHeld()
+                    || holdPendingOpen;
                 engine.setMicBlocked(blocked);
                 if (wasHeld) endHoldUi();
             }
@@ -1159,7 +1164,7 @@ public final class VoiceRoom {
             // speaking is skipped while held, recording/notice
             // wait until release (pendingAnnounce).
             if (newSpeakers.length() > 0 && act.isCurrent(screen)
-                    && !engine.isPttHeld()
+                    && !engine.isPttHeld() && !holdPendingOpen
                     && now - lastSpeakingAnnounceAt > 3000) {
                 lastSpeakingAnnounceAt = now;
                 screen.announce(newSpeakers + " speaking.");
@@ -1371,7 +1376,7 @@ public final class VoiceRoom {
             if (holdBtn.getVisibility() != vis) {
                 holdBtn.setVisibility(vis);
             }
-            if (!show || engine.isPttHeld()) return;
+            if (!show || engine.isPttHeld() || holdPendingOpen) return;
             String label;
             if (engine.isMicBlocked()) {
                 label = "Hold to talk. " + state.micBlockedReason()
@@ -1856,7 +1861,7 @@ public final class VoiceRoom {
                     + "Then you can mute and unmute your mic.");
                 return;
             }
-            if (engine.isPttHeld()) {
+            if (engine.isPttHeld() || holdPendingOpen) {
                 // Mute during a hold ends the hold at once;
                 // push-to-talk itself stays engaged.
                 endHold();
@@ -1928,6 +1933,7 @@ public final class VoiceRoom {
                         // release ends the hold); a sighted
                         // long press is already held via touch.
                         if (!VoiceEngine.get().isPttHeld()
+                                && !holdPendingOpen
                                 && System.currentTimeMillis()
                                     >= suppressHoldClickUntil) {
                             beginHold();
@@ -1960,7 +1966,8 @@ public final class VoiceRoom {
                         return opened;
                     }
                     if (action == MotionEvent.ACTION_MOVE) {
-                        if (VoiceEngine.get().isPttHeld()
+                        if ((VoiceEngine.get().isPttHeld()
+                                || holdPendingOpen)
                                 && touchOutsideHold(v, event)) {
                             // Slid off the button: that is a
                             // release, never a stuck mic.
@@ -1969,7 +1976,8 @@ public final class VoiceRoom {
                                 System.currentTimeMillis() + 700;
                             return true;
                         }
-                        return VoiceEngine.get().isPttHeld();
+                        return VoiceEngine.get().isPttHeld()
+                            || holdPendingOpen;
                     }
                     if (action == MotionEvent.ACTION_UP
                             || action == MotionEvent.ACTION_CANCEL) {
@@ -1979,7 +1987,8 @@ public final class VoiceRoom {
                                 .requestDisallowInterceptTouchEvent(
                                     false);
                         }
-                        if (VoiceEngine.get().isPttHeld()) {
+                        if (VoiceEngine.get().isPttHeld()
+                                || holdPendingOpen) {
                             suppressHoldClickUntil =
                                 System.currentTimeMillis() + 700;
                             endHold();
@@ -2001,13 +2010,15 @@ public final class VoiceRoom {
                     }
                     if (event.getAction() == KeyEvent.ACTION_DOWN) {
                         if (event.getRepeatCount() == 0
-                                && !VoiceEngine.get().isPttHeld()) {
+                                && !VoiceEngine.get().isPttHeld()
+                                && !holdPendingOpen) {
                             beginHold();
                         }
                         return true;
                     }
                     if (event.getAction() == KeyEvent.ACTION_UP) {
-                        if (VoiceEngine.get().isPttHeld()) {
+                        if (VoiceEngine.get().isPttHeld()
+                                || holdPendingOpen) {
                             suppressHoldClickUntil =
                                 System.currentTimeMillis() + 700;
                             endHold();
@@ -2033,7 +2044,7 @@ public final class VoiceRoom {
 
         void holdClicked() {
             VoiceEngine engine = VoiceEngine.get();
-            if (engine.isPttHeld()) return;
+            if (engine.isPttHeld() || holdPendingOpen) return;
             if (!engine.hasMicSeat()) {
                 screen.info("Take a mic seat first. Then hold "
                     + "Hold to talk to speak only while held.");
@@ -2056,8 +2067,8 @@ public final class VoiceRoom {
          *  under an admin/event block. No announcement on
          *  success: the mic is open, haptic only. */
         boolean beginHold() {
-            VoiceEngine engine = VoiceEngine.get();
-            if (engine.isPttHeld()) return true;
+            final VoiceEngine engine = VoiceEngine.get();
+            if (engine.isPttHeld() || holdPendingOpen) return true;
             if (!engine.isJoined() || !engine.hasMicSeat()) {
                 holdClicked();
                 return false;
@@ -2066,21 +2077,38 @@ public final class VoiceRoom {
                 holdClicked();
                 return false;
             }
-            if (!engine.beginPttHold()) {
-                holdClicked();
-                return false;
-            }
+            // Approved Hold sounds (owner, 2026-12-26): the
+            // open cue plays while the mic is still closed and
+            // the mic opens only after it finishes, so the cue
+            // never reaches the room. Releasing during the cue
+            // cancels the pending open (endHold); the mic then
+            // never opens at all.
+            holdPendingOpen = true;
+            final int generation = ++holdGeneration;
             if (holdBtn != null) {
                 holdBtn.setPressed(true);
                 holdBtn.performHapticFeedback(
                     HapticFeedbackConstants.LONG_PRESS);
             }
-            handler.removeCallbacks(holdWatchdog);
-            handler.postDelayed(holdWatchdog, 500);
-            sendHeartbeat(true);
-            // Mute button now reads Mute; Hold label itself is
-            // deliberately not rewritten while held.
-            paintMyMic();
+            HoldTalkSounds.playOpenThen(act, new Runnable() {
+                public void run() {
+                    if (generation != holdGeneration
+                            || !holdPendingOpen) return;
+                    holdPendingOpen = false;
+                    if (!engine.beginPttHold()) {
+                        endHoldUi();
+                        holdClicked();
+                        return;
+                    }
+                    handler.removeCallbacks(holdWatchdog);
+                    handler.postDelayed(holdWatchdog, 500);
+                    sendHeartbeat(true);
+                    // Mute button now reads Mute; Hold label
+                    // itself is deliberately not rewritten
+                    // while held.
+                    paintMyMic();
+                }
+            });
             return true;
         }
 
@@ -2089,7 +2117,14 @@ public final class VoiceRoom {
          *  while held is spoken now that the mic is closed. */
         void endHold() {
             VoiceEngine engine = VoiceEngine.get();
-            boolean wasHeld = engine.isPttHeld();
+            boolean wasHeld = engine.isPttHeld()
+                || holdPendingOpen;
+            // Cancel any pending open first: a release during
+            // the open cue must never open the mic afterwards.
+            // The close cue below then plays with the mic
+            // already closed, so it never reaches the room.
+            holdPendingOpen = false;
+            holdGeneration++;
             engine.endPttHold();
             endHoldUi();
             if (wasHeld) {
@@ -2097,6 +2132,7 @@ public final class VoiceRoom {
                     holdBtn.performHapticFeedback(
                         HapticFeedbackConstants.CLOCK_TICK);
                 }
+                HoldTalkSounds.playClose(act);
                 sendHeartbeat(true);
                 paintMyMic();
                 if (!pendingAnnounce.isEmpty()
@@ -2112,6 +2148,8 @@ public final class VoiceRoom {
          *  (admin block, audio-focus loss): no re-mute, no
          *  announcement into a possibly open mic. */
         void endHoldUi() {
+            holdPendingOpen = false;
+            holdGeneration++;
             handler.removeCallbacks(holdWatchdog);
             holdTouchActive = false;
             if (holdBtn != null) holdBtn.setPressed(false);
@@ -2119,7 +2157,8 @@ public final class VoiceRoom {
 
         void announceUnlessHeld(String message) {
             if (message == null || message.isEmpty()) return;
-            if (VoiceEngine.get().isPttHeld()) {
+            if (VoiceEngine.get().isPttHeld()
+                    || holdPendingOpen) {
                 pendingAnnounce = message;
             } else {
                 screen.announce(message);

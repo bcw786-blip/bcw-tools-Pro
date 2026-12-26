@@ -431,7 +431,7 @@ async function appApkInfo(env, request) {
         sha256: "", size: 0, downloadUrl: "", releaseNotes: "",
         releaseNotesUr: "",
         changelog: changelogFor("public",
-          await getFeatureStates(env)),
+          await getFeatureStates(env), app),
         changesSince: [],
         publishedAt: null, mandatory: false, stage: "testers" });
     }
@@ -469,7 +469,8 @@ async function appApkInfo(env, request) {
     // parts about an Off/Hidden/Coming soon feature drop out until
     // the owner turns it On (owner 2026-12-21). Testers see all.
     changelog: changelogFor(audience,
-      audience === "public" ? await getFeatureStates(env) : null),
+      audience === "public" ? await getFeatureStates(env) : null,
+      app),
     changesSince: changesSince(
       new URL(request.url).searchParams.get("installed"), app,
       info.versionCode, audience,
@@ -597,7 +598,7 @@ async function appChangelog(request, env) {
   const audience = await notesAudience(env, request);
   const states = audience === "public"
     ? await getFeatureStates(env) : null;
-  const list = changelogFor(audience, states);
+  const list = changelogFor(audience, states, app);
   return ok({
     app,
     changelog: list,

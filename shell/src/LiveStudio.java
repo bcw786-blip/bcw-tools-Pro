@@ -240,7 +240,7 @@ public final class LiveStudio {
                 engine.setPreviewWanted(false);
             }
         }
-        screen.line(statusWords(act));
+        addStatusLine(act, screen);
         String warning = LiveStudioDevice.loadWarning(st,
             LiveStudioDevice.probe(act));
         if (warning != null) screen.line(warning);
@@ -539,7 +539,7 @@ public final class LiveStudio {
                 }
             }
         };
-        screen.line(statusWords(act));
+        addStatusLine(act, screen);
         addSearchButton(act, screen);
         screen.subheading("Categories");
         categoryButtons(act, screen);
@@ -580,7 +580,7 @@ public final class LiveStudio {
         final LiveStudioEngine engine = LiveStudioEngine.get(act);
         final Ui.Screen screen = new Ui.Screen(act,
             "Recording and health");
-        screen.line(statusWords(act));
+        addStatusLine(act, screen);
         recordingButton(act, screen,
             new java.util.concurrent.Callable<Ui.Screen>() {
                 public Ui.Screen call() {
@@ -748,7 +748,7 @@ public final class LiveStudio {
                     }
                 });
         } else if ("Scene and sources".equals(stepName)) {
-            screen.line(statusWords(act));
+            addStatusLine(act, screen);
             for (final LiveStudioStore.Scene scene : st.scenes) {
                 boolean active = scene.id.equals(
                     engine.currentSceneId());
@@ -852,7 +852,7 @@ public final class LiveStudio {
             addGuestsButton(act, screen);
         } else {
             // Check and go live.
-            screen.line(statusWords(act));
+            addStatusLine(act, screen);
             screen.line("Destinations: "
                 + destinationsSummary(st) + ".");
             screen.line("Microphone: "
@@ -1356,11 +1356,7 @@ public final class LiveStudio {
           .append(scene == null ? "none" : scene.name)
           .append(". ");
         if (engine.isLive()) {
-            long secs = (System.currentTimeMillis()
-                - engine.liveStartedAtMs()) / 1000;
-            sb.append("LIVE for ").append(secs / 60)
-              .append(" minutes ").append(secs % 60)
-              .append(" seconds. ");
+            sb.append("LIVE. ");
         } else {
             sb.append("Not live. ");
         }
@@ -1372,6 +1368,74 @@ public final class LiveStudio {
           .append(", ").append(st.settings.fps)
           .append(" frames per second.");
         return sb.toString();
+    }
+
+
+    /** Status line plus, while live, a live-duration line.
+     *  Same proven pattern as the BCW Phone in-call timer:
+     *  the digits refresh every second visually, with no
+     *  live region and no announcement, so the screen reader
+     *  never repeats it while focus stays there; touching /
+     *  focusing it again speaks the current duration once. */
+    private static void addStatusLine(final MainActivity act,
+            Ui.Screen screen) {
+        screen.line(statusWords(act));
+        final LiveStudioEngine engine = LiveStudioEngine.get(act);
+        if (!engine.isLive()) return;
+        final android.widget.TextView duration = screen.line(
+            "Live duration " + BcwPhone.clockText(
+                liveDurationSeconds(engine)));
+        duration.setAccessibilityLiveRegion(
+            View.ACCESSIBILITY_LIVE_REGION_NONE);
+        duration.setContentDescription("Live duration "
+            + BcwPhone.durationText(liveDurationSeconds(engine)));
+        duration.setAccessibilityDelegate(
+            new View.AccessibilityDelegate() {
+                @Override public boolean performAccessibilityAction(
+                        View host, int action,
+                        android.os.Bundle args) {
+                    boolean result =
+                        super.performAccessibilityAction(
+                            host, action, args);
+                    if (action == android.view.accessibility
+                            .AccessibilityNodeInfo
+                            .ACTION_ACCESSIBILITY_FOCUS) {
+                        host.setContentDescription(
+                            "Live duration "
+                            + BcwPhone.durationText(
+                                liveDurationSeconds(engine)));
+                    }
+                    return result;
+                }
+            });
+        final Handler handler =
+            new Handler(Looper.getMainLooper());
+        final Runnable tick = new Runnable() {
+            public void run() {
+                if (!engine.isLive()
+                        || !duration.isAttachedToWindow()) return;
+                duration.setText("Live duration "
+                    + BcwPhone.clockText(
+                        liveDurationSeconds(engine)));
+                handler.postDelayed(this, 1000);
+            }
+        };
+        duration.addOnAttachStateChangeListener(
+            new View.OnAttachStateChangeListener() {
+                public void onViewAttachedToWindow(View v) {
+                    handler.removeCallbacks(tick);
+                    handler.post(tick);
+                }
+                public void onViewDetachedFromWindow(View v) {
+                    handler.removeCallbacks(tick);
+                }
+            });
+    }
+
+    private static long liveDurationSeconds(
+            LiveStudioEngine engine) {
+        return Math.max(0, (System.currentTimeMillis()
+            - engine.liveStartedAtMs()) / 1000);
     }
 
     private static String destinationsSummary(
@@ -1390,11 +1454,15 @@ public final class LiveStudio {
             final MainActivity act, final Ui.Screen screen,
             final boolean compact) {
         final LiveStudioEngine engine = LiveStudioEngine.get(act);
+        final boolean[] held = {false};
+        final long[] suppressClickUntil = {0};
+        final Runnable[] pendingOpen = {null};
+        final int[] holdGeneration = {0};
         final Button btn = Ui.makeButton(act,
             "Hold to talk", 0, new Ui.Action() {
                 public void run() {
-                    // A plain tap does nothing on purpose: the
-                    // mic opens only while held.
+                    if (System.currentTimeMillis()
+                            < suppressClickUntil[0]) return;
                     screen.info("Press and hold to talk. "
                         + "Release to stop.");
                 }
@@ -1402,35 +1470,114 @@ public final class LiveStudio {
         btn.setContentDescription("Hold to talk. Press and hold "
             + "to open your microphone and lower other sound. "
             + "Release to return to normal.");
+        btn.setLongClickable(true);
+        btn.setHapticFeedbackEnabled(true);
+        final Runnable begin = new Runnable() {
+            public void run() {
+                if (held[0]) return;
+                held[0] = true;
+                btn.setPressed(true);
+                btn.setText(compact ? "Talking"
+                    : "Talking... release to stop");
+                btn.performHapticFeedback(
+                    android.view.HapticFeedbackConstants.LONG_PRESS);
+                // Approved Hold sounds (owner, 2026-12-26):
+                // the open cue plays before the mic opens and
+                // the mic opens only after it finishes, so the
+                // cue never enters the live/recorded audio.
+                // The generation guard stops a stale pending
+                // open from an earlier quick release opening
+                // the mic during a later cue.
+                final int generation = ++holdGeneration[0];
+                pendingOpen[0] = new Runnable() {
+                    public void run() {
+                        if (generation != holdGeneration[0]) return;
+                        pendingOpen[0] = null;
+                        if (held[0]) engine.setHoldTalk(true);
+                    }
+                };
+                HoldTalkSounds.playOpenThen(act, pendingOpen[0]);
+            }
+        };
+        final Runnable end = new Runnable() {
+            public void run() {
+                if (!held[0]) return;
+                held[0] = false;
+                holdGeneration[0]++;
+                pendingOpen[0] = null;
+                // Mic closes first; the close cue below then
+                // plays outside the live/recorded audio.
+                engine.setHoldTalk(false);
+                btn.setPressed(false);
+                btn.setText("Hold to talk");
+                suppressClickUntil[0] =
+                    System.currentTimeMillis() + 700;
+                btn.performHapticFeedback(
+                    android.view.HapticFeedbackConstants.CLOCK_TICK);
+                HoldTalkSounds.playClose(act);
+            }
+        };
+        btn.setOnLongClickListener(new View.OnLongClickListener() {
+            public boolean onLongClick(View v) {
+                begin.run();
+                return true;
+            }
+        });
         btn.setOnTouchListener(new View.OnTouchListener() {
             public boolean onTouch(View v, MotionEvent event) {
                 int action = event.getActionMasked();
                 if (action == MotionEvent.ACTION_DOWN) {
-                    engine.setHoldTalk(true);
-                    btn.setText(compact ? "Talking"
-                        : "Talking... release to stop");
-                    v.performHapticFeedback(
-                        android.view.HapticFeedbackConstants
-                            .LONG_PRESS);
-                } else if (action == MotionEvent.ACTION_UP
-                        || action == MotionEvent.ACTION_CANCEL) {
-                    engine.setHoldTalk(false);
-                    btn.setText("Hold to talk");
+                    if (v.getParent() != null) {
+                        v.getParent()
+                            .requestDisallowInterceptTouchEvent(true);
+                    }
+                    begin.run();
+                    return true;
                 }
-                return false; // keep click/accessibility events
+                if (action == MotionEvent.ACTION_UP
+                        || action == MotionEvent.ACTION_CANCEL) {
+                    if (v.getParent() != null) {
+                        v.getParent()
+                            .requestDisallowInterceptTouchEvent(false);
+                    }
+                    end.run();
+                    // Consume release: no misleading TalkBack
+                    // click after the hold has ended.
+                    return true;
+                }
+                return held[0];
+            }
+        });
+        btn.setOnKeyListener(new View.OnKeyListener() {
+            public boolean onKey(View v, int keyCode,
+                    android.view.KeyEvent event) {
+                if (keyCode != android.view.KeyEvent.KEYCODE_DPAD_CENTER
+                        && keyCode != android.view.KeyEvent.KEYCODE_ENTER
+                        && keyCode != android.view.KeyEvent.KEYCODE_SPACE) {
+                    return false;
+                }
+                if (event.getAction()
+                        == android.view.KeyEvent.ACTION_DOWN) {
+                    if (event.getRepeatCount() == 0) begin.run();
+                    return true;
+                }
+                if (event.getAction()
+                        == android.view.KeyEvent.ACTION_UP) {
+                    end.run();
+                    return true;
+                }
+                return false;
             }
         });
         btn.addOnAttachStateChangeListener(
             new View.OnAttachStateChangeListener() {
                 public void onViewAttachedToWindow(View v) {}
                 public void onViewDetachedFromWindow(View v) {
-                    // Never leave the mic stuck open.
+                    end.run();
                     engine.setHoldTalk(false);
                 }
             });
         if (compact) {
-            // Fixed bottom-bar form: short visible text, the
-            // full spoken label above stays unchanged.
             btn.setSingleLine(true);
             btn.setMaxLines(1);
             btn.setTextSize(16);

@@ -140,18 +140,16 @@ public final class FeatureStates {
     /** Media Editor (owner order 2026-12-26): the old Audio
      *  Editor and Video Editor tools became one Media Editor
      *  entry that opens the audio interface for an audio file
-     *  and the video interface for a video file. There is no
-     *  new server key for it: the two old keys stay in ITEMS
-     *  and in Admin Feature control exactly as before, so
-     *  every state the owner already set keeps working, and
-     *  the combined entry derives its state from them (see
-     *  state/isOn/isHidden/testerAccess): open when either
-     *  old editor is open, hidden only when both are hidden,
-     *  coming soon when neither is open but at least one is
-     *  visible. Share/Open actions keep gating on the old
-     *  per-editor keys, so turning Audio Editor off still
-     *  removes "edit its sound" exactly as before. */
-    public static final String MEDIA_EDITOR = "tool:media-editor";
+     *  and the video interface for a video file. One server key now controls the whole editor in
+     *  Admin Feature control. The old keys remain only for
+     *  migration and older app versions; before the new key
+     *  arrives the safest restrictive old combination is
+     *  used. Every Jumbo route gates on the new key. */
+    public static final String JUMBO_MEDIA_EDITOR =
+        "tool:jumbo-media-editor";
+    public static final String MEDIA_EDITOR = JUMBO_MEDIA_EDITOR;
+    public static final String LEGACY_MEDIA_EDITOR =
+        "tool:media-editor";
     public static final String AUDIO_EDITOR = "tool:audio-editor";
     public static final String VIDEO_EDITOR = "tool:video-editor";
 
@@ -203,8 +201,7 @@ public final class FeatureStates {
         {"tool:notepad", "Notepad", "Tools"},
         {"tool:file-manager", "File Manager", "Tools"},
         {"tool:calculator", "Calculator", "Tools"},
-        {"tool:audio-editor", "Audio Editor", "Tools"},
-        {"tool:video-editor", "Video Editor", "Tools"},
+        {"tool:jumbo-media-editor", "BCW Jumbo Media Editor", "Tools"},
         {"tool:voice-recorder", "Voice Recorder", "Tools"},
         {"tool:permission-centre", "Permission Centre", "Tools"},
         {"tool:reader", "Reader", "Tools"},
@@ -297,14 +294,19 @@ public final class FeatureStates {
      *  never silently turns sending files or polls off (or
      *  on) before the first settings fetch. */
     public static String state(Context act, String key) {
-        if (MEDIA_EDITOR.equals(key)) {
+        if (JUMBO_MEDIA_EDITOR.equals(key)) {
+            String saved = ApiClient.pref(act, prefKey(key));
+            if (ON.equals(saved) || OFF.equals(saved)
+                    || HIDDEN.equals(saved)) return saved;
+            // Restrictive migration from the two old editors:
+            // never open Jumbo if either was Off/Hidden.
             String audio = state(act, AUDIO_EDITOR);
             String video = state(act, VIDEO_EDITOR);
-            if (ON.equals(audio) || ON.equals(video)) return ON;
-            if (HIDDEN.equals(audio) && HIDDEN.equals(video)) {
+            if (HIDDEN.equals(audio) || HIDDEN.equals(video)) {
                 return HIDDEN;
             }
-            return OFF;
+            if (OFF.equals(audio) || OFF.equals(video)) return OFF;
+            return ON;
         }
         String saved = ApiClient.pref(act, prefKey(key));
         if (ON.equals(saved) || OFF.equals(saved) || HIDDEN.equals(saved)) {
@@ -350,11 +352,16 @@ public final class FeatureStates {
      *  owner's saved For-testers choice always wins over this
      *  default, per feature. */
     public static boolean testerAccess(Context act, String key) {
-        if (MEDIA_EDITOR.equals(key)) {
-            return testerAccess(act, AUDIO_EDITOR)
-                || testerAccess(act, VIDEO_EDITOR);
-        }
         if (!updateTester(act)) return false;
+        if (JUMBO_MEDIA_EDITOR.equals(key)) {
+            String pref = "bcw_tester_feature_"
+                + key.replace(':', '_').replace('-', '_');
+            if (ApiClient.prefs(act).contains(pref)) {
+                return ApiClient.prefBool(act, pref);
+            }
+            return testerAccess(act, AUDIO_EDITOR)
+                && testerAccess(act, VIDEO_EDITOR);
+        }
         String pref = "bcw_tester_feature_"
             + key.replace(':', '_').replace('-', '_');
         if (ApiClient.prefs(act).contains(pref)) {

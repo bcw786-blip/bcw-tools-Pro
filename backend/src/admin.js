@@ -1765,7 +1765,7 @@ export function memberCategoryValue(user, group, admin = null,
 }
 /** Survey groups with counts, built from the members themselves. */
 export function buildMemberCategories(users, admin = null,
-    nowMs = Date.now()) {
+    nowMs = Date.now(), versionContext = {}) {
   return MEMBER_CATEGORY_GROUPS.map((group) => {
     const byValue = new Map();
     for (const user of users) {
@@ -1790,15 +1790,43 @@ export function buildMemberCategories(users, admin = null,
       }
       return 0;
     };
-    const options = [...byValue.values()].sort((a, b) => {
+    let options = [...byValue.values()];
+    if (group.key === "appVersion") {
+      const current = cleanCatText(
+        versionContext.currentPublicVersion);
+      const staged = cleanCatText(
+        versionContext.stagedVersion);
+      for (const o of options) {
+        if (o.value === current) {
+          o.label = `App version ${o.value}, current public version`;
+          o.versionKind = "current-public";
+        } else if (o.value === staged && staged !== current) {
+          o.label = `App version ${o.value}, staged tester version, not public yet`;
+          o.versionKind = "staged-tester";
+        } else if (o.value !== "unknown") {
+          o.versionKind = "older";
+        }
+      }
+    }
+    options = options.sort((a, b) => {
       const rank = (o) => (o.value === "unknown" ? 1 : 0);
       if (rank(a) !== rank(b)) return rank(a) - rank(b);
       if (a.value === "unknown") return 0;
       if (group.key === "joined") {
         return b.value.localeCompare(a.value);
       }
-      if (group.key === "appVersion"
-          || group.key === "androidVersion") {
+      if (group.key === "appVersion") {
+        // Current public first, then any clearly labelled
+        // staged tester version, then older versions in
+        // numeric descending order (never string order).
+        const kindRank = (o) => o.versionKind === "current-public"
+          ? 0 : o.versionKind === "staged-tester" ? 1 : 2;
+        return kindRank(a) - kindRank(b)
+          || compareVersionDesc(a, b)
+          || b.count - a.count
+          || a.label.localeCompare(b.label);
+      }
+      if (group.key === "androidVersion") {
         return compareVersionDesc(a, b)
           || b.count - a.count
           || a.label.localeCompare(b.label);
@@ -1833,13 +1861,25 @@ async function memberCategoryRows(env, admin = null) {
 export async function adminMemberCategories(request, env) {
   const admin = await requireMemberSurvey(request, env);
   const users = await memberCategoryRows(env, admin);
+  const [snapshot, currentInfo] = await Promise.all([
+    getJsonSetting(env, PUBLIC_DOWNLOAD_KEY, null),
+    getJsonSetting(env, "apk_info_public", null),
+  ]);
+  const publicInfo = publicDownloadSnapshot(snapshot)
+    || (currentInfo && currentInfo.stage !== "testers"
+      ? currentInfo : null);
+  const versionContext = {
+    currentPublicVersion: publicInfo?.versionName || "",
+    stagedVersion: currentInfo?.stage === "testers"
+      ? currentInfo.versionName || "" : "",
+  };
   return ok({
     totalMembers: users.length,
     registeredMembers: users.length,
     approvedMembers: users.filter(
       (u) => cleanCatText(u.status).toLowerCase() === "approved")
       .length,
-    groups: buildMemberCategories(users, admin),
+    groups: buildMemberCategories(users, admin, Date.now(), versionContext),
   });
 }
 

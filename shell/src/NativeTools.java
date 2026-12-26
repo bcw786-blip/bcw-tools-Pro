@@ -521,7 +521,8 @@ public final class NativeTools {
             // before the one Media Editor entry (2026-12-26)
             // become the Media Editor favourite, once.
             if (FeatureStates.AUDIO_EDITOR.equals(clean)
-                    || FeatureStates.VIDEO_EDITOR.equals(clean)) {
+                    || FeatureStates.VIDEO_EDITOR.equals(clean)
+                    || FeatureStates.LEGACY_MEDIA_EDITOR.equals(clean)) {
                 clean = FeatureStates.MEDIA_EDITOR;
             }
             if (!out.contains(clean)) out.add(clean);
@@ -680,7 +681,8 @@ public final class NativeTools {
         // Home-screen shortcuts made for the old Audio Editor
         // / Video Editor entries open the Media Editor now.
         if (FeatureStates.AUDIO_EDITOR.equals(id)
-                || FeatureStates.VIDEO_EDITOR.equals(id)) {
+                || FeatureStates.VIDEO_EDITOR.equals(id)
+                || FeatureStates.LEGACY_MEDIA_EDITOR.equals(id)) {
             id = FeatureStates.MEDIA_EDITOR;
         }
         for (ToolEntry t : visibleTools(act)) {

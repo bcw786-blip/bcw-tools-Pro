@@ -18,11 +18,13 @@ import javax.crypto.spec.SecretKeySpec;
 /**
  * BCW's protected sounds (owner security order 2026-12-21).
  *
- * The final poll sounds (create door+bell, vote, end shutter)
- * and the final dialpad tones (owner approved 2026-12-24,
- * fixed always, no Off setting) ship only inside the
- * encrypted packs in assets, AES-256-GCM sealed per sound by
- * shell/pack-poll-sounds.mjs / shell/pack-dialpad-tones.mjs. There is no plain
+ * The final poll sounds (create door+bell, vote, end shutter),
+ * the final dialpad tones (owner approved 2026-12-24, fixed
+ * always, no Off setting) and the final Hold-to-talk sounds
+ * (owner approved 2026-12-26, permanent, never to change)
+ * ship only inside the encrypted packs in assets, AES-256-GCM
+ * sealed per sound by shell/pack-poll-sounds.mjs,
+ * shell/pack-dialpad-tones.mjs and shell/pack-hold-sounds.mjs. There is no plain
  * audio file in the APK, nothing is downloaded, and playback
  * works fully offline: the sound is opened in memory only,
  * its SHA-256 is checked against the value below, and it is
@@ -40,7 +42,7 @@ public final class ProtectedSounds {
     private ProtectedSounds() {}
 
     private static final String[] ASSETS = {
-        "bcw_sounds.pack", "bcw_dialpad.pack"};
+        "bcw_sounds.pack", "bcw_dialpad.pack", "bcw_hold.pack"};
     private static final int MASK = 0x5a;
     // Key material, split and XOR-masked (same parts as the
     // pack script). SHA-256 of the joined parts is the key.
@@ -97,6 +99,12 @@ public final class ProtectedSounds {
         {"bcw_dialpad_hash",
             "897b42b118ce721edf6b7905c7cfcc1f",
             "aee4864c506dde688e7598d081078939"},
+        {"bcw_hold_mic_open",
+            "b88b3f5ddfef9c74fba636b0055b560c",
+            "c75278eebc7d6efa4fa86604b16bf5f3"},
+        {"bcw_hold_mic_close",
+            "d72d5da7d7ebab18ce86f6411e57d23e",
+            "b91c385344ce4d244c535e19d470a3ae"},
     };
 
     private static MediaPlayer player;

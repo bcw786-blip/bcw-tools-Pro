@@ -54,6 +54,20 @@
 
 export const CHANGELOG = [
   {
+  version: "2.11.2", versionCode: 77, seq: 84, date: "26 Dec 2026", app: "admin",
+  changes: "Feature control now has one BCW Jumbo Media Editor control for the whole editor. Members by category shows the current public app version first, then older versions in descending order; a staged tester version is labelled separately. Hold to talk now has its own clear start and end sounds. BCW Live Studio now shows how long you have been live; focusing that line speaks the current live time once, without repeating. In BCW Phone, call time now starts when the other person answers, not while the call is still ringing. No existing sound has changed.",
+  changesUr: "Feature control میں اب پورے ایڈیٹر کے لیے ایک BCW Jumbo Media Editor کنٹرول ہے۔ Members by category میں موجودہ عوامی ایپ ورژن سب سے پہلے، پھر پرانے ورژن نیچے کی ترتیب میں آتے ہیں؛ staged tester ورژن الگ نام سے دکھتا ہے۔ Hold to talk کی اب اپنی واضح شروع اور اختتام کی آوازیں ہیں۔ BCW Live Studio اب دکھاتا ہے کہ آپ کتنی دیر سے لائیو ہیں؛ اس لائن پر توجہ لانے سے موجودہ لائیو وقت ایک بار بولا جاتا ہے، بار بار نہیں۔ BCW Phone میں کال کا وقت اب دوسرے شخص کے جواب دینے پر شروع ہوتا ہے، گھنٹی بجتے وقت نہیں۔ کوئی موجودہ آواز نہیں بدلی۔",
+  testerChanges: "Feature control now has one BCW Jumbo Media Editor control for the whole editor. Members by category shows the current public app version first, then older versions in descending order; a staged tester version is labelled separately. Hold to talk now has its own clear start and end sounds. BCW Live Studio now shows how long you have been live; focusing that line speaks the current live time once, without repeating. In BCW Phone, call time now starts when the other person answers, not while the call is still ringing. No existing sound has changed. Please test Feature control search for Jumbo, Audio and Video, and Members by category, Select app version. Also test the live duration line while live, and that an outgoing call shows Calling with no counting until answered.",
+  testerChangesUr: "Feature control میں اب پورے ایڈیٹر کے لیے ایک BCW Jumbo Media Editor کنٹرول ہے۔ Members by category میں موجودہ عوامی ایپ ورژن سب سے پہلے، پھر پرانے ورژن نیچے کی ترتیب میں آتے ہیں؛ staged tester ورژن الگ نام سے دکھتا ہے۔ Hold to talk کی اب اپنی واضح شروع اور اختتام کی آوازیں ہیں۔ BCW Live Studio اب دکھاتا ہے کہ آپ کتنی دیر سے لائیو ہیں؛ اس لائن پر توجہ لانے سے موجودہ لائیو وقت ایک بار بولا جاتا ہے، بار بار نہیں۔ BCW Phone میں کال کا وقت اب دوسرے شخص کے جواب دینے پر شروع ہوتا ہے، گھنٹی بجتے وقت نہیں۔ کوئی موجودہ آواز نہیں بدلی۔ براہ کرم Feature control میں Jumbo، Audio اور Video تلاش، اور Members by category، Select app version آزمائیں۔ لائیو کے دوران live duration لائن بھی آزمائیں، اور یہ کہ باہر جانے والی کال جواب ملنے تک Calling دکھائے اور گنتی شروع نہ ہو۔",
+  },
+  {
+  version: "2.12.2", versionCode: 77, seq: 83, date: "26 Dec 2026", app: "public",
+  changes: "Hold to talk now has its own clear start and end sounds in the Live Voice Room and BCW Live Studio, and releasing it no longer makes a misleading click. What's new now shows only the updates that belong in this app, in clean order. BCW Live Studio now shows how long you have been live; focusing that line speaks the current live time once, without repeating. In BCW Phone, call time now starts when the other person answers, not while the call is still ringing. No existing sound has changed.",
+  changesUr: "Hold to talk کی اب Live Voice Room اور BCW Live Studio میں اپنی واضح شروع اور اختتام کی آوازیں ہیں، اور چھوڑنے پر گمراہ کن click نہیں آتا۔ What's new میں اب صرف اسی ایپ کی اپڈیٹس صاف ترتیب میں آتی ہیں۔ BCW Live Studio اب دکھاتا ہے کہ آپ کتنی دیر سے لائیو ہیں؛ اس لائن پر توجہ لانے سے موجودہ لائیو وقت ایک بار بولا جاتا ہے، بار بار نہیں۔ BCW Phone میں کال کا وقت اب دوسرے شخص کے جواب دینے پر شروع ہوتا ہے، گھنٹی بجتے وقت نہیں۔ کوئی موجودہ آواز نہیں بدلی۔",
+  testerChanges: "Hold to talk now has its own clear start and end sounds in the Live Voice Room and BCW Live Studio, and releasing it no longer makes a misleading click. What's new now shows only the updates that belong in this app, in clean order. BCW Live Studio now shows how long you have been live; focusing that line speaks the current live time once, without repeating. In BCW Phone, call time now starts when the other person answers, not while the call is still ringing. No existing sound has changed. Please test: Hold to talk in the Live Voice Room and in Live Studio, start and release, including a quick release; that the start sound is not heard by others; that no click follows release; What's new; and that no existing sound has changed. Also test the live duration line while live, and that an outgoing call shows Calling with no counting until answered.",
+  testerChangesUr: "Hold to talk کی اب Live Voice Room اور BCW Live Studio میں اپنی واضح شروع اور اختتام کی آوازیں ہیں، اور چھوڑنے پر گمراہ کن click نہیں آتا۔ What's new میں اب صرف اسی ایپ کی اپڈیٹس صاف ترتیب میں آتی ہیں۔ BCW Live Studio اب دکھاتا ہے کہ آپ کتنی دیر سے لائیو ہیں؛ اس لائن پر توجہ لانے سے موجودہ لائیو وقت ایک بار بولا جاتا ہے، بار بار نہیں۔ BCW Phone میں کال کا وقت اب دوسرے شخص کے جواب دینے پر شروع ہوتا ہے، گھنٹی بجتے وقت نہیں۔ کوئی موجودہ آواز نہیں بدلی۔ براہ کرم آزمائیں: Live Voice Room اور Live Studio میں Hold to talk شروع اور چھوڑنا، جلدی چھوڑنا سمیت؛ شروع کی آواز دوسروں کو نہ سنائی دے؛ چھوڑنے کے بعد click نہ آئے؛ What's new؛ اور کوئی موجودہ آواز نہ بدلی ہو۔ لائیو کے دوران live duration لائن بھی آزمائیں، اور یہ کہ باہر جانے والی کال جواب ملنے تک Calling دکھائے اور گنتی شروع نہ ہو۔",
+  },
+  {
   version: "2.11.0", versionCode: 75, seq: 82, date: "25 Dec 2026",
   changes: "Feature control is now in seven clear categories with Search all features. Manual account approval is a Feature control, On as before; waiting users are seen only by the Owner or an Admin with the Approve new users right. Official messages have Message info with read counts and names, and no wrong member name. Home and sections refresh properly without Close all. The app is smoother and kinder to battery. No sound has changed.",
   changesUr: "Feature control اب سات واضح categories میں ہے اور Search all features بھی ہے۔ Manual account approval Feature control میں ہے، پہلے کی طرح On؛ waiting users صرف Owner یا Approve new users حق والا Admin دیکھ سکتا ہے۔ Official پیغامات میں Message info ہے جس میں پڑھنے کی تعداد اور نام ہیں، اور غلط ممبر نام نہیں آتا۔ Home اور حصے Close all کے بغیر ٹھیک تازہ ہوتے ہیں۔ ایپ زیادہ ہموار اور بیٹری کے لیے بہتر ہے۔ کوئی آواز نہیں بدلی۔",
@@ -819,8 +833,8 @@ export const CHANGELOG = [
 // visitors) shipped between shell vc6 and vc7, so a vc6 user updating
 // straight to latest must still see them: vc6 maps to seq 1.
 export const INSTALLED_SEQ = {
-  public: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33, 37: 34, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56, 60: 57, 61: 58, 62: 59, 63: 60, 64: 61, 65: 62, 66: 63, 67: 65, 68: 67, 69: 69, 70: 71, 71: 73, 72: 75, 73: 77, 74: 79, 75: 81 },
-  admin: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 23: 20, 24: 23, 25: 25, 26: 26, 27: 27, 28: 28, 29: 29, 30: 30, 31: 31, 32: 32, 33: 33, 34: 34, 38: 35, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56, 60: 57, 61: 58, 62: 59, 63: 60, 64: 61, 65: 62, 66: 64, 67: 66, 68: 68, 69: 70, 70: 72, 71: 74, 72: 76, 73: 78, 74: 80, 75: 82 },
+  public: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33, 37: 34, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56, 60: 57, 61: 58, 62: 59, 63: 60, 64: 61, 65: 62, 66: 63, 67: 65, 68: 67, 69: 69, 70: 71, 71: 73, 72: 75, 73: 77, 74: 79, 75: 81, 76: 82, 77: 83 },
+  admin: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 23: 20, 24: 23, 25: 25, 26: 26, 27: 27, 28: 28, 29: 29, 30: 30, 31: 31, 32: 32, 33: 33, 34: 34, 38: 35, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56, 60: 57, 61: 58, 62: 59, 63: 60, 64: 61, 65: 62, 66: 64, 67: 66, 68: 68, 69: 70, 70: 72, 71: 74, 72: 76, 73: 78, 74: 80, 75: 82, 76: 82, 77: 84 },
 };
 
 /**
@@ -867,10 +881,15 @@ export function installedSeq(installedVersionCode, app) {
  * map every part shows (the full public text, as bundled in the
  * app). Tester audience always sees every part.
  */
-export function changelogFor(audience, featureStates = null) {
+export function changelogFor(audience, featureStates = null, app = "public") {
   const tester = audience === "tester";
   const out = [];
   for (const e of CHANGELOG) {
+    // Admin-only entries never appear in Tools Pro What's new.
+    // From seq 62 the list alternates public/Admin releases;
+    // even seq entries in that range are the Admin releases.
+    if (app !== "admin" && (e.app === "admin"
+        || (e.seq >= 62 && e.seq % 2 === 0))) continue;
     const { testerChanges, testerChangesUr, parts, ...pub } = e;
     if (tester) {
       out.push({
@@ -980,7 +999,7 @@ export function changesSince(installedVersionCode, app, targetVersionCode,
   const targetSeq = targetVersionCode === undefined
     ? null : installedSeq(targetVersionCode, app);
   const seen = new Set();
-  return changelogFor(audience, featureStates).filter((e) => {
+  return changelogFor(audience, featureStates, app).filter((e) => {
     if (e.seq <= seq) return false;
     if (targetSeq !== null && e.seq > targetSeq) return false;
     if (seen.has(e.seq)) return false;

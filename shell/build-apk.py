@@ -39,8 +39,8 @@ OUT_DIR = Path(os.environ.get(
 # see no update prompt at all. Version names may drift apart;
 # that is fine and expected.
 VERSIONS = {
-    "public": (76, "2.12.1"),
-    "admin": (76, "2.11.1"),
+    "public": (77, "2.12.2"),
+    "admin": (77, "2.11.2"),
 }
 
 APPS = {
@@ -234,6 +234,24 @@ def assemble_assets(kind, dest):
         b64 = SHELL / "sounds" / "bcw_dialpad_pack.bin.b64"
         assert b64.is_file(), "bcw_dialpad_pack missing"
         (dest / "bcw_dialpad.pack").write_bytes(
+            base64.b64decode(b64.read_text()))
+    # Protected Hold-to-talk sounds (owner approved 2026-12-26,
+    # permanent): same encrypted-pack rule, in both apps (both
+    # compile Voice Room and Live Studio from the shared shell).
+    plain_hold = [p.name for p in
+                  (SHELL / "res" / "raw").glob("bcw_hold_mic_*.wav")]
+    if plain_hold:
+        raise SystemExit(
+            "plain hold sounds must not ship: "
+            + ", ".join(plain_hold)
+            + " (run node shell/pack-hold-sounds.mjs <folder>)")
+    hold_pack = SHELL / "sounds" / "bcw_hold_pack.bin"
+    if hold_pack.is_file():
+        shutil.copy2(hold_pack, dest / "bcw_hold.pack")
+    else:
+        b64 = SHELL / "sounds" / "bcw_hold_pack.bin.b64"
+        assert b64.is_file(), "bcw_hold_pack missing"
+        (dest / "bcw_hold.pack").write_bytes(
             base64.b64decode(b64.read_text()))
     assert (public / "index.html").is_file(), "index.html missing from bundle"
     if kind == "public":

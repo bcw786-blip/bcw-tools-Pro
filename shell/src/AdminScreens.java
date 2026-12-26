@@ -9080,10 +9080,8 @@ public final class AdminScreens {
         // Tools
         {"tool:notepad", "Tools", "notepad notes write"},
         {"tool:calculator", "Tools", "calculator maths"},
-        {"tool:audio-editor", "Tools",
-            "audio editor cut join sound"},
-        {"tool:video-editor", "Tools",
-            "video editor cut join"},
+        {FeatureStates.JUMBO_MEDIA_EDITOR, "Tools",
+            "jumbo media editor audio video picture photo record convert"},
         {"tool:tasbih-counter", "Tools",
             "tasbih counter zikr"},
         {"tool:unit-currency-converter", "Tools",
@@ -9458,6 +9456,18 @@ public final class AdminScreens {
             + key.replace(':', '_').replace('-', '_');
         if (ApiClient.prefs(act).contains(pref)) {
             return ApiClient.prefBool(act, pref);
+        }
+        if (FeatureStates.JUMBO_MEDIA_EDITOR.equals(key)) {
+            String a = "bcw_admin_tester_feature_"
+                + FeatureStates.AUDIO_EDITOR
+                    .replace(':', '_').replace('-', '_');
+            String v = "bcw_admin_tester_feature_"
+                + FeatureStates.VIDEO_EDITOR
+                    .replace(':', '_').replace('-', '_');
+            return ApiClient.prefs(act).contains(a)
+                && ApiClient.prefs(act).contains(v)
+                && ApiClient.prefBool(act, a)
+                && ApiClient.prefBool(act, v);
         }
         // Split chat keys: until fresh server states land,
         // show the old single chat-attachments tester

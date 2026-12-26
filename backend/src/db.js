@@ -597,7 +597,10 @@ export async function getCommunityModes(env) {
 export const FEATURE_STATES = ["on", "off", "hidden"];
 export const FEATURE_KEYS = [
   "tool:document-reader", "tool:notepad", "tool:file-manager",
-  "tool:calculator", "tool:audio-editor", "tool:video-editor",
+  "tool:calculator", "tool:jumbo-media-editor",
+  // Legacy editor keys: older clients only; new Admin shows
+  // the single Jumbo control above and mirrors it to these.
+  "tool:audio-editor", "tool:video-editor",
   "tool:voice-recorder", "tool:permission-centre", "tool:reader",
   "tool:tasbih-counter", "tool:unit-currency-converter",
   "tool:zakat-percent-calculator", "tool:age-calculator",
@@ -720,6 +723,16 @@ export const SPLIT_FEATURE_KEYS = [
   "chat-files-personal",
 ];
 export const LEGACY_SPLIT_FEATURE_KEY = "chat-attachments";
+export const JUMBO_MEDIA_EDITOR_KEY = "tool:jumbo-media-editor";
+export const LEGACY_EDITOR_KEYS = [
+  "tool:audio-editor", "tool:video-editor"];
+export function restrictiveEditorState(audio, video) {
+  const a = normalizeFeatureState(audio, "on");
+  const v = normalizeFeatureState(video, "on");
+  if (a === "hidden" || v === "hidden") return "hidden";
+  if (a === "off" || v === "off") return "off";
+  return "on";
+}
 
 export const FEATURE_DEFAULTS = Object.fromEntries(
   FEATURE_KEYS.map((k) => [k,
@@ -767,6 +780,15 @@ export async function getFeatureStates(env) {
       states[LEGACY_SPLIT_FEATURE_KEY] = states["chat-files-public"];
     }
   }
+  // Jumbo migration: new key authoritative. Until saved, use
+  // safest restrictive combination of old Audio/Video states;
+  // then mirror it to legacy keys for older clients.
+  if (!saved || saved[JUMBO_MEDIA_EDITOR_KEY] === undefined) {
+    states[JUMBO_MEDIA_EDITOR_KEY] = restrictiveEditorState(
+      states[LEGACY_EDITOR_KEYS[0]], states[LEGACY_EDITOR_KEYS[1]]);
+  }
+  states[LEGACY_EDITOR_KEYS[0]] = states[JUMBO_MEDIA_EDITOR_KEY];
+  states[LEGACY_EDITOR_KEYS[1]] = states[JUMBO_MEDIA_EDITOR_KEY];
   // Community modes are the older setting; they win unless a feature
   // state was explicitly saved for those keys.
   if (!saved || saved["community-whatsapp-groups"] === undefined) {
@@ -835,7 +857,16 @@ export async function getFeatureTesterAccess(env) {
     if (SPLIT_FEATURE_KEYS.some((k) => saved[k] !== undefined)) {
       out[LEGACY_SPLIT_FEATURE_KEY] = out["chat-files-public"];
     }
+    if (saved[JUMBO_MEDIA_EDITOR_KEY] === undefined) {
+      out[JUMBO_MEDIA_EDITOR_KEY] =
+        out[LEGACY_EDITOR_KEYS[0]] && out[LEGACY_EDITOR_KEYS[1]];
+    }
+  } else {
+    out[JUMBO_MEDIA_EDITOR_KEY] =
+      out[LEGACY_EDITOR_KEYS[0]] && out[LEGACY_EDITOR_KEYS[1]];
   }
+  out[LEGACY_EDITOR_KEYS[0]] = out[JUMBO_MEDIA_EDITOR_KEY];
+  out[LEGACY_EDITOR_KEYS[1]] = out[JUMBO_MEDIA_EDITOR_KEY];
   return out;
 }
 export async function setFeatureTesterAccess(env, partial) {
@@ -855,6 +886,22 @@ export async function setFeatureTesterAccess(env, partial) {
     for (const key of SPLIT_FEATURE_KEYS) {
       next[key] = partial[LEGACY_SPLIT_FEATURE_KEY] === true;
     }
+  }
+  if (partial && partial[JUMBO_MEDIA_EDITOR_KEY] !== undefined) {
+    next[LEGACY_EDITOR_KEYS[0]] = next[JUMBO_MEDIA_EDITOR_KEY];
+    next[LEGACY_EDITOR_KEYS[1]] = next[JUMBO_MEDIA_EDITOR_KEY];
+  } else if (partial && LEGACY_EDITOR_KEYS.some(
+      (k) => partial[k] !== undefined)) {
+    const current = await getFeatureTesterAccess(env);
+    const a = partial[LEGACY_EDITOR_KEYS[0]] !== undefined
+      ? partial[LEGACY_EDITOR_KEYS[0]] === true
+      : current[LEGACY_EDITOR_KEYS[0]];
+    const v = partial[LEGACY_EDITOR_KEYS[1]] !== undefined
+      ? partial[LEGACY_EDITOR_KEYS[1]] === true
+      : current[LEGACY_EDITOR_KEYS[1]];
+    next[JUMBO_MEDIA_EDITOR_KEY] = a && v;
+    next[LEGACY_EDITOR_KEYS[0]] = next[JUMBO_MEDIA_EDITOR_KEY];
+    next[LEGACY_EDITOR_KEYS[1]] = next[JUMBO_MEDIA_EDITOR_KEY];
   }
   await setSetting(env, "feature_tester_access", JSON.stringify(next));
   return getFeatureTesterAccess(env);
@@ -880,6 +927,20 @@ export async function setFeatureStates(env, partial) {
       next[key] = normalizeFeatureState(
         partial[LEGACY_SPLIT_FEATURE_KEY], FEATURE_DEFAULTS[key]);
     }
+  }
+  if (partial && partial[JUMBO_MEDIA_EDITOR_KEY] !== undefined) {
+    next[LEGACY_EDITOR_KEYS[0]] = next[JUMBO_MEDIA_EDITOR_KEY];
+    next[LEGACY_EDITOR_KEYS[1]] = next[JUMBO_MEDIA_EDITOR_KEY];
+  } else if (partial && LEGACY_EDITOR_KEYS.some(
+      (k) => partial[k] !== undefined)) {
+    const current = await getFeatureStates(env);
+    const a = partial[LEGACY_EDITOR_KEYS[0]] !== undefined
+      ? next[LEGACY_EDITOR_KEYS[0]] : current[LEGACY_EDITOR_KEYS[0]];
+    const v = partial[LEGACY_EDITOR_KEYS[1]] !== undefined
+      ? next[LEGACY_EDITOR_KEYS[1]] : current[LEGACY_EDITOR_KEYS[1]];
+    next[JUMBO_MEDIA_EDITOR_KEY] = restrictiveEditorState(a, v);
+    next[LEGACY_EDITOR_KEYS[0]] = next[JUMBO_MEDIA_EDITOR_KEY];
+    next[LEGACY_EDITOR_KEYS[1]] = next[JUMBO_MEDIA_EDITOR_KEY];
   }
   await setSetting(env, "feature_states", JSON.stringify(next));
   // Keep the older community mode settings in step.

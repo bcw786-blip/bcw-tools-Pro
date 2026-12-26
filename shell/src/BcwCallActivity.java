@@ -34,6 +34,7 @@ public class BcwCallActivity extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private TextView timerView;
     private long connectedAt;
+    private Call connectedCall;
     private String signature = "";
     private boolean showingQuickReplies;
     // Incoming heading auto-focus guard (owner report
@@ -468,13 +469,30 @@ public class BcwCallActivity extends Activity {
         String name = BcwPhone.contactNameFor(this, number);
         TextView heading = line(root,
             BcwPhone.identity(this, name, number), 22, true);
+        // Call time starts only when the call is answered /
+        // connected (owner order 2026-12-26): telecom connect
+        // time when it gives one, otherwise the moment the
+        // call first reaches ACTIVE/HOLDING. While an
+        // outgoing call is still connecting/dialling (not yet
+        // answered) no counting starts; the line just says
+        // Calling. A different primary call never inherits
+        // the previous call's start.
+        if (connectedCall != call) {
+            connectedCall = call;
+            connectedAt = 0;
+        }
         if (call.getDetails().getConnectTimeMillis() > 0) {
             connectedAt = call.getDetails().getConnectTimeMillis();
-        } else if (connectedAt == 0) {
+        } else if (connectedAt == 0
+                && (call.getState() == Call.STATE_ACTIVE
+                    || call.getState() == Call.STATE_HOLDING)) {
             connectedAt = System.currentTimeMillis();
         }
-        timerView = line(root, BcwPhone.clockText(
-            Math.max(0, (System.currentTimeMillis() - connectedAt) / 1000)),
+        timerView = line(root, connectedAt > 0
+            ? BcwPhone.clockText(Math.max(0,
+                (System.currentTimeMillis() - connectedAt) / 1000))
+            : call.getState() == Call.STATE_CONNECTING
+                ? "Connecting" : "Calling",
             18, false);
         armTimer();
         // Call time speaks once when focus lands on it; the digits
@@ -488,11 +506,18 @@ public class BcwCallActivity extends Activity {
                     if (action == android.view.accessibility
                             .AccessibilityNodeInfo
                             .ACTION_ACCESSIBILITY_FOCUS) {
-                        long seconds = Math.max(0,
-                            (System.currentTimeMillis() - connectedAt)
-                                / 1000);
-                        host.setContentDescription("Call time "
-                            + BcwPhone.durationText(seconds));
+                        if (connectedAt > 0) {
+                            long seconds = Math.max(0,
+                                (System.currentTimeMillis()
+                                    - connectedAt) / 1000);
+                            host.setContentDescription("Call time "
+                                + BcwPhone.durationText(seconds));
+                        } else {
+                            host.setContentDescription(
+                                "Calling. The call has not been "
+                                + "answered yet, so call time has "
+                                + "not started.");
+                        }
                     }
                     return result;
                 }

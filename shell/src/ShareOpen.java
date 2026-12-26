@@ -274,8 +274,8 @@ public final class ShareOpen {
      *  either old editor is open for this member). */
     public static String editorKeyFor(Kind kind) {
         switch (kind) {
-            case AUDIO: return FeatureStates.AUDIO_EDITOR;
-            case VIDEO: return FeatureStates.VIDEO_EDITOR;
+            case AUDIO: return FeatureStates.JUMBO_MEDIA_EDITOR;
+            case VIDEO: return FeatureStates.JUMBO_MEDIA_EDITOR;
             case IMAGE: return FeatureStates.MEDIA_EDITOR;
             default: return null;
         }
@@ -522,16 +522,16 @@ public final class ShareOpen {
                 // stays on the old per-editor keys, so the
                 // owner's existing Feature control choices
                 // keep their exact meaning.
-                if (share && on(act, FeatureStates.AUDIO_EDITOR)) {
+                if (share && on(act, FeatureStates.JUMBO_MEDIA_EDITOR)) {
                     ids.add("media-editor");
                 }
                 break;
             case VIDEO:
                 if (on(act, KEY_MEDIA_PLAYER)) ids.add("play");
-                if (share && on(act, FeatureStates.VIDEO_EDITOR)) {
+                if (share && on(act, FeatureStates.JUMBO_MEDIA_EDITOR)) {
                     ids.add("media-editor");
                 }
-                if (share && on(act, FeatureStates.AUDIO_EDITOR)) {
+                if (share && on(act, FeatureStates.JUMBO_MEDIA_EDITOR)) {
                     ids.add("media-editor-sound");
                 }
                 break;

@@ -128,7 +128,7 @@ for (const e of changelogFor("public")) {
 }
 // Tester audience keeps the staged wording where an entry has it,
 // and falls back to the public text where it does not.
-const testerList = changelogFor("tester");
+const testerList = changelogFor("tester", null, "admin");
 for (let i = 0; i < CHANGELOG.length; i++) {
   assert.equal(testerList[i].changes,
     CHANGELOG[i].testerChanges || CHANGELOG[i].changes);
@@ -220,7 +220,11 @@ for (const e of openPending) {
   }
 }
 // No state map = full public text (bundled mirror behaviour).
-assert.equal(changelogFor("public").length, CHANGELOG.length);
+assert.ok(changelogFor("public").every((e) =>
+  e.app !== "admin" && !(e.seq >= 62 && e.seq % 2 === 0)),
+  "Admin entries out of public What's new");
+assert.equal(changelogFor("public", null, "admin").length,
+  CHANGELOG.length);
 // Opening note: unannounced parts once, then only the short line.
 const cashNote = featureOpeningNote("tool:cash-reader", 0);
 assert.ok(cashNote.text.startsWith(
