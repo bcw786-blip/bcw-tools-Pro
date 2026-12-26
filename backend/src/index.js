@@ -500,9 +500,16 @@ async function publicApkDownload(env) {
 
 function serveApkParts(env, info, filename) {
   const totalParts = Number(info.parts);
+  // Part files are numbered from info.partsStart (older builds
+  // part00.txt..., the v2.12.2/v2.11.2 staged build part01.txt...).
+  // The stream worker fetches part<from>.txt .. part<to-1>.txt,
+  // so the offset must be carried here and in the public
+  // download snapshot, or the first part is missing and the
+  // download is empty/wrong.
+  const start = Number(info.partsStart) || 0;
   const ranges = [];
   for (let a = 0; a < totalParts; a += 4) {
-    ranges.push([a, Math.min(totalParts, a + 4)]);
+    ranges.push([start + a, start + Math.min(totalParts, a + 4)]);
   }
   let rangeIndex = 0;
   let reader = null;
