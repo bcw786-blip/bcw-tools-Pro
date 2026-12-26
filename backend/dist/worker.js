@@ -1,7 +1,12 @@
 var __defProp = Object.defineProperty;
 var __getOwnPropNames = Object.getOwnPropertyNames;
-var __esm = (fn, res) => function __init() {
-  return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
+var __esm = (fn, res, err) => function __init() {
+  if (err) throw err[0];
+  try {
+    return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
+  } catch (e) {
+    throw err = [e], e;
+  }
 };
 var __export = (target, all2) => {
   for (var name in all2)
@@ -1827,6 +1832,8 @@ var init_db = __esm({
       // the single Jumbo control above and mirrors it to these.
       "tool:audio-editor",
       "tool:video-editor",
+      // Legacy Voice Recorder key: older clients only; recording
+      // now lives in Jumbo and new Admin does not show it.
       "tool:voice-recorder",
       "tool:permission-centre",
       "tool:reader",
@@ -3646,6 +3653,28 @@ var init_changelog = __esm({
   "src/changelog.js"() {
     CHANGELOG = [
       {
+        version: "2.11.3",
+        versionCode: 78,
+        seq: 86,
+        date: "26 Dec 2026",
+        app: "admin",
+        changes: "Feature control no longer shows the separate Voice Recorder control, because recording now lives in BCW Jumbo Media Editor under its one control. No sound has changed.",
+        changesUr: "Feature control \u0645\u06CC\u06BA \u0627\u0628 \u0627\u0644\u06AF Voice Recorder \u06A9\u0646\u0679\u0631\u0648\u0644 \u0646\u06C1\u06CC\u06BA \u062F\u06A9\u06BE\u062A\u0627\u060C \u06A9\u06CC\u0648\u0646\u06A9\u06C1 \u0631\u06CC\u06A9\u0627\u0631\u0688\u0646\u06AF \u0627\u0628 BCW Jumbo Media Editor \u0645\u06CC\u06BA \u0627\u0633 \u06A9\u06D2 \u0627\u06CC\u06A9 \u06A9\u0646\u0679\u0631\u0648\u0644 \u06A9\u06D2 \u062A\u062D\u062A \u06C1\u06D2\u06D4 \u06A9\u0648\u0626\u06CC \u0622\u0648\u0627\u0632 \u0646\u06C1\u06CC\u06BA \u0628\u062F\u0644\u06CC\u06D4",
+        testerChanges: "Feature control no longer shows the separate Voice Recorder control, because recording now lives in BCW Jumbo Media Editor under its one control. No sound has changed. Please test: Feature control search for Voice Recorder and Jumbo; only the Jumbo control should appear.",
+        testerChangesUr: "Feature control \u0645\u06CC\u06BA \u0627\u0628 \u0627\u0644\u06AF Voice Recorder \u06A9\u0646\u0679\u0631\u0648\u0644 \u0646\u06C1\u06CC\u06BA \u062F\u06A9\u06BE\u062A\u0627\u060C \u06A9\u06CC\u0648\u0646\u06A9\u06C1 \u0631\u06CC\u06A9\u0627\u0631\u0688\u0646\u06AF \u0627\u0628 BCW Jumbo Media Editor \u0645\u06CC\u06BA \u0627\u0633 \u06A9\u06D2 \u0627\u06CC\u06A9 \u06A9\u0646\u0679\u0631\u0648\u0644 \u06A9\u06D2 \u062A\u062D\u062A \u06C1\u06D2\u06D4 \u06A9\u0648\u0626\u06CC \u0622\u0648\u0627\u0632 \u0646\u06C1\u06CC\u06BA \u0628\u062F\u0644\u06CC\u06D4 Please test: Feature control search for Voice Recorder and Jumbo; only the Jumbo control should appear."
+      },
+      {
+        version: "2.12.3",
+        versionCode: 78,
+        seq: 85,
+        date: "26 Dec 2026",
+        app: "public",
+        changes: "Recording is now at the top of BCW Jumbo Media Editor: Record audio, Record video and Camera and selfie photo come first, then editing a file, Picture editor and the online library, in clear sections. The separate Voice Recorder tool is removed because recording now lives in BCW Jumbo Media Editor with advanced settings; your old recordings are not deleted, and a Voice Recorder favourite or shortcut now opens BCW Jumbo Media Editor. Update downloading is now part by part: if the internet is slow or stops, the download pauses and continues from the same place when it returns, instead of starting again, and a finished download is reused. BCW Live Studio now has one entry on Home only. Live recording can be switched on before live and then starts exactly when live starts; during live, Start recording from now records from that moment, and Stop live stops and saves it. The recording is exactly what viewers see and hear. Picking a file in BCW Jumbo Media Editor now opens BCW File Manager first, showing only the wanted type with search, recent files and folders, with Browse phone files for the system picker. No sound has changed.",
+        changesUr: "\u0631\u06CC\u06A9\u0627\u0631\u0688\u0646\u06AF \u0627\u0628 BCW Jumbo Media Editor \u06A9\u06D2 \u0633\u0628 \u0633\u06D2 \u0627\u0648\u067E\u0631 \u06C1\u06D2: \u067E\u06C1\u0644\u06D2 Record audio\u060C Record video \u0627\u0648\u0631 Camera and selfie photo \u0622\u062A\u06D2 \u06C1\u06CC\u06BA\u060C \u067E\u06BE\u0631 \u0641\u0627\u0626\u0644 \u06A9\u06CC \u0627\u06CC\u0688\u06CC\u0679\u0646\u06AF\u060C Picture editor \u0627\u0648\u0631 \u0622\u0646 \u0644\u0627\u0626\u0646 \u0644\u0627\u0626\u0628\u0631\u06CC\u0631\u06CC\u060C \u0648\u0627\u0636\u062D \u062D\u0635\u0648\u06BA \u0645\u06CC\u06BA\u06D4 \u0627\u0644\u06AF Voice Recorder \u0679\u0648\u0644 \u06C1\u0679\u0627 \u062F\u06CC\u0627 \u06AF\u06CC\u0627 \u06C1\u06D2 \u06A9\u06CC\u0648\u0646\u06A9\u06C1 \u0631\u06CC\u06A9\u0627\u0631\u0688\u0646\u06AF \u0627\u0628 \u062C\u062F\u06CC\u062F \u062A\u0631\u062A\u06CC\u0628\u0627\u062A \u06A9\u06D2 \u0633\u0627\u062A\u06BE BCW Jumbo Media Editor \u0645\u06CC\u06BA \u06C1\u06D2\u061B \u0622\u067E \u06A9\u06CC \u067E\u0631\u0627\u0646\u06CC \u0631\u06CC\u06A9\u0627\u0631\u0688\u0646\u06AF\u0632 \u062D\u0630\u0641 \u0646\u06C1\u06CC\u06BA \u06C1\u0648\u062A\u06CC\u06BA\u060C \u0627\u0648\u0631 Voice Recorder \u06A9\u0627 \u067E\u0633\u0646\u062F\u06CC\u062F\u06C1 \u06CC\u0627 \u0634\u0627\u0631\u0679 \u06A9\u0679 \u0627\u0628 BCW Jumbo Media Editor \u06A9\u06BE\u0648\u0644\u06D2 \u06AF\u0627\u06D4 \u0627\u067E\u0688\u06CC\u0679 \u0688\u0627\u0624\u0646 \u0644\u0648\u0688 \u0627\u0628 \u062D\u0635\u0648\u06BA \u0645\u06CC\u06BA \u06C1\u0648\u062A\u0627 \u06C1\u06D2: \u0627\u0646\u0679\u0631\u0646\u06CC\u0679 \u0633\u0633\u062A \u06C1\u0648 \u06CC\u0627 \u0631\u06A9 \u062C\u0627\u0626\u06D2 \u062A\u0648 \u0688\u0627\u0624\u0646 \u0644\u0648\u0688 \u0648\u06C1\u06CC\u06BA \u0631\u06A9 \u06A9\u0631 \u0627\u0646\u0679\u0631\u0646\u06CC\u0679 \u0648\u0627\u067E\u0633 \u0622\u0646\u06D2 \u067E\u0631 \u0648\u06C1\u06CC\u06BA \u0633\u06D2 \u062C\u0627\u0631\u06CC \u0631\u06C1\u062A\u0627 \u06C1\u06D2\u060C \u0634\u0631\u0648\u0639 \u0633\u06D2 \u0646\u06C1\u06CC\u06BA\u060C \u0627\u0648\u0631 \u0645\u06A9\u0645\u0644 \u0688\u0627\u0624\u0646 \u0644\u0648\u0688 \u062F\u0648\u0628\u0627\u0631\u06C1 \u0627\u0633\u062A\u0639\u0645\u0627\u0644 \u06C1\u0648\u062A\u0627 \u06C1\u06D2\u06D4 BCW Live Studio \u0627\u0628 \u0635\u0631\u0641 Home \u067E\u0631 \u0627\u06CC\u06A9 \u06C1\u06CC \u062C\u06AF\u06C1 \u06C1\u06D2\u06D4 Live \u0631\u06CC\u06A9\u0627\u0631\u0688\u0646\u06AF live \u0633\u06D2 \u067E\u06C1\u0644\u06D2 \u0622\u0646 \u06A9\u06CC \u062C\u0627 \u0633\u06A9\u062A\u06CC \u06C1\u06D2 \u0627\u0648\u0631 \u067E\u06BE\u0631 \u0628\u0627\u0644\u06A9\u0644 live \u0634\u0631\u0648\u0639 \u06C1\u0648\u062A\u06D2 \u06C1\u06CC \u0634\u0631\u0648\u0639 \u06C1\u0648\u062A\u06CC \u06C1\u06D2\u061B live \u06A9\u06D2 \u062F\u0648\u0631\u0627\u0646 Start recording from now \u0627\u0633\u06CC \u0644\u0645\u062D\u06D2 \u0633\u06D2 \u0631\u06CC\u06A9\u0627\u0631\u0688 \u06A9\u0631\u062A\u0627 \u06C1\u06D2\u060C \u0627\u0648\u0631 Stop live \u0627\u0633\u06D2 \u0631\u0648\u06A9 \u06A9\u0631 \u0645\u062D\u0641\u0648\u0638 \u06A9\u0631 \u062F\u06CC\u062A\u0627 \u06C1\u06D2\u06D4 \u0631\u06CC\u06A9\u0627\u0631\u0688\u0646\u06AF \u0628\u0627\u0644\u06A9\u0644 \u0648\u06C1\u06CC \u06C1\u0648\u062A\u06CC \u06C1\u06D2 \u062C\u0648 \u062F\u06CC\u06A9\u06BE\u0646\u06D2 \u0648\u0627\u0644\u06D2 \u062F\u06CC\u06A9\u06BE\u062A\u06D2 \u0627\u0648\u0631 \u0633\u0646\u062A\u06D2 \u06C1\u06CC\u06BA\u06D4 BCW Jumbo Media Editor \u0645\u06CC\u06BA \u0641\u0627\u0626\u0644 \u0686\u0646\u0646\u06D2 \u067E\u0631 \u0627\u0628 \u067E\u06C1\u0644\u06D2 BCW File Manager \u06A9\u06BE\u0644\u062A\u0627 \u06C1\u06D2\u060C \u0635\u0631\u0641 \u0645\u0637\u0644\u0648\u0628\u06C1 \u0642\u0633\u0645\u060C \u062A\u0644\u0627\u0634\u060C \u062D\u0627\u0644\u06CC\u06C1 \u0641\u0627\u0626\u0644\u06CC\u06BA \u0627\u0648\u0631 \u0641\u0648\u0644\u0688\u0631\u0632 \u06A9\u06D2 \u0633\u0627\u062A\u06BE\u060C \u0627\u0648\u0631 Browse phone files \u0633\u06D2 \u0641\u0648\u0646 \u06A9\u0627 \u0627\u067E\u0646\u0627 \u0686\u0646\u0627\u0624 \u0628\u06BE\u06CC \u0645\u0648\u062C\u0648\u062F \u06C1\u06D2\u06D4 \u06A9\u0648\u0626\u06CC \u0622\u0648\u0627\u0632 \u0646\u06C1\u06CC\u06BA \u0628\u062F\u0644\u06CC\u06D4",
+        testerChanges: "Recording is now at the top of BCW Jumbo Media Editor: Record audio, Record video and Camera and selfie photo come first, then editing a file, Picture editor and the online library, in clear sections. The separate Voice Recorder tool is removed because recording now lives in BCW Jumbo Media Editor with advanced settings; your old recordings are not deleted, and a Voice Recorder favourite or shortcut now opens BCW Jumbo Media Editor. Update downloading is now part by part: if the internet is slow or stops, the download pauses and continues from the same place when it returns, instead of starting again, and a finished download is reused. BCW Live Studio now has one entry on Home only. Live recording can be switched on before live and then starts exactly when live starts; during live, Start recording from now records from that moment, and Stop live stops and saves it. The recording is exactly what viewers see and hear. Picking a file in BCW Jumbo Media Editor now opens BCW File Manager first, showing only the wanted type with search, recent files and folders, with Browse phone files for the system picker. No sound has changed. Please test: Tools has no separate Voice Recorder; Jumbo opens with Record audio, Record video and Camera and selfie photo first; advanced recording settings open; an old Voice Recorder favourite or shortcut opens Jumbo; old recordings still exist.",
+        testerChangesUr: "\u0631\u06CC\u06A9\u0627\u0631\u0688\u0646\u06AF \u0627\u0628 BCW Jumbo Media Editor \u06A9\u06D2 \u0633\u0628 \u0633\u06D2 \u0627\u0648\u067E\u0631 \u06C1\u06D2: \u067E\u06C1\u0644\u06D2 Record audio\u060C Record video \u0627\u0648\u0631 Camera and selfie photo \u0622\u062A\u06D2 \u06C1\u06CC\u06BA\u060C \u067E\u06BE\u0631 \u0641\u0627\u0626\u0644 \u06A9\u06CC \u0627\u06CC\u0688\u06CC\u0679\u0646\u06AF\u060C Picture editor \u0627\u0648\u0631 \u0622\u0646 \u0644\u0627\u0626\u0646 \u0644\u0627\u0626\u0628\u0631\u06CC\u0631\u06CC\u060C \u0648\u0627\u0636\u062D \u062D\u0635\u0648\u06BA \u0645\u06CC\u06BA\u06D4 \u0627\u0644\u06AF Voice Recorder \u0679\u0648\u0644 \u06C1\u0679\u0627 \u062F\u06CC\u0627 \u06AF\u06CC\u0627 \u06C1\u06D2 \u06A9\u06CC\u0648\u0646\u06A9\u06C1 \u0631\u06CC\u06A9\u0627\u0631\u0688\u0646\u06AF \u0627\u0628 \u062C\u062F\u06CC\u062F \u062A\u0631\u062A\u06CC\u0628\u0627\u062A \u06A9\u06D2 \u0633\u0627\u062A\u06BE BCW Jumbo Media Editor \u0645\u06CC\u06BA \u06C1\u06D2\u061B \u0622\u067E \u06A9\u06CC \u067E\u0631\u0627\u0646\u06CC \u0631\u06CC\u06A9\u0627\u0631\u0688\u0646\u06AF\u0632 \u062D\u0630\u0641 \u0646\u06C1\u06CC\u06BA \u06C1\u0648\u062A\u06CC\u06BA\u060C \u0627\u0648\u0631 Voice Recorder \u06A9\u0627 \u067E\u0633\u0646\u062F\u06CC\u062F\u06C1 \u06CC\u0627 \u0634\u0627\u0631\u0679 \u06A9\u0679 \u0627\u0628 BCW Jumbo Media Editor \u06A9\u06BE\u0648\u0644\u06D2 \u06AF\u0627\u06D4 \u0627\u067E\u0688\u06CC\u0679 \u0688\u0627\u0624\u0646 \u0644\u0648\u0688 \u0627\u0628 \u062D\u0635\u0648\u06BA \u0645\u06CC\u06BA \u06C1\u0648\u062A\u0627 \u06C1\u06D2: \u0627\u0646\u0679\u0631\u0646\u06CC\u0679 \u0633\u0633\u062A \u06C1\u0648 \u06CC\u0627 \u0631\u06A9 \u062C\u0627\u0626\u06D2 \u062A\u0648 \u0688\u0627\u0624\u0646 \u0644\u0648\u0688 \u0648\u06C1\u06CC\u06BA \u0631\u06A9 \u06A9\u0631 \u0627\u0646\u0679\u0631\u0646\u06CC\u0679 \u0648\u0627\u067E\u0633 \u0622\u0646\u06D2 \u067E\u0631 \u0648\u06C1\u06CC\u06BA \u0633\u06D2 \u062C\u0627\u0631\u06CC \u0631\u06C1\u062A\u0627 \u06C1\u06D2\u060C \u0634\u0631\u0648\u0639 \u0633\u06D2 \u0646\u06C1\u06CC\u06BA\u060C \u0627\u0648\u0631 \u0645\u06A9\u0645\u0644 \u0688\u0627\u0624\u0646 \u0644\u0648\u0688 \u062F\u0648\u0628\u0627\u0631\u06C1 \u0627\u0633\u062A\u0639\u0645\u0627\u0644 \u06C1\u0648\u062A\u0627 \u06C1\u06D2\u06D4 BCW Live Studio \u0627\u0628 \u0635\u0631\u0641 Home \u067E\u0631 \u0627\u06CC\u06A9 \u06C1\u06CC \u062C\u06AF\u06C1 \u06C1\u06D2\u06D4 Live \u0631\u06CC\u06A9\u0627\u0631\u0688\u0646\u06AF live \u0633\u06D2 \u067E\u06C1\u0644\u06D2 \u0622\u0646 \u06A9\u06CC \u062C\u0627 \u0633\u06A9\u062A\u06CC \u06C1\u06D2 \u0627\u0648\u0631 \u067E\u06BE\u0631 \u0628\u0627\u0644\u06A9\u0644 live \u0634\u0631\u0648\u0639 \u06C1\u0648\u062A\u06D2 \u06C1\u06CC \u0634\u0631\u0648\u0639 \u06C1\u0648\u062A\u06CC \u06C1\u06D2\u061B live \u06A9\u06D2 \u062F\u0648\u0631\u0627\u0646 Start recording from now \u0627\u0633\u06CC \u0644\u0645\u062D\u06D2 \u0633\u06D2 \u0631\u06CC\u06A9\u0627\u0631\u0688 \u06A9\u0631\u062A\u0627 \u06C1\u06D2\u060C \u0627\u0648\u0631 Stop live \u0627\u0633\u06D2 \u0631\u0648\u06A9 \u06A9\u0631 \u0645\u062D\u0641\u0648\u0638 \u06A9\u0631 \u062F\u06CC\u062A\u0627 \u06C1\u06D2\u06D4 \u0631\u06CC\u06A9\u0627\u0631\u0688\u0646\u06AF \u0628\u0627\u0644\u06A9\u0644 \u0648\u06C1\u06CC \u06C1\u0648\u062A\u06CC \u06C1\u06D2 \u062C\u0648 \u062F\u06CC\u06A9\u06BE\u0646\u06D2 \u0648\u0627\u0644\u06D2 \u062F\u06CC\u06A9\u06BE\u062A\u06D2 \u0627\u0648\u0631 \u0633\u0646\u062A\u06D2 \u06C1\u06CC\u06BA\u06D4 BCW Jumbo Media Editor \u0645\u06CC\u06BA \u0641\u0627\u0626\u0644 \u0686\u0646\u0646\u06D2 \u067E\u0631 \u0627\u0628 \u067E\u06C1\u0644\u06D2 BCW File Manager \u06A9\u06BE\u0644\u062A\u0627 \u06C1\u06D2\u060C \u0635\u0631\u0641 \u0645\u0637\u0644\u0648\u0628\u06C1 \u0642\u0633\u0645\u060C \u062A\u0644\u0627\u0634\u060C \u062D\u0627\u0644\u06CC\u06C1 \u0641\u0627\u0626\u0644\u06CC\u06BA \u0627\u0648\u0631 \u0641\u0648\u0644\u0688\u0631\u0632 \u06A9\u06D2 \u0633\u0627\u062A\u06BE\u060C \u0627\u0648\u0631 Browse phone files \u0633\u06D2 \u0641\u0648\u0646 \u06A9\u0627 \u0627\u067E\u0646\u0627 \u0686\u0646\u0627\u0624 \u0628\u06BE\u06CC \u0645\u0648\u062C\u0648\u062F \u06C1\u06D2\u06D4 \u06A9\u0648\u0626\u06CC \u0622\u0648\u0627\u0632 \u0646\u06C1\u06CC\u06BA \u0628\u062F\u0644\u06CC\u06D4 Please test: Tools has no separate Voice Recorder; Jumbo opens with Record audio, Record video and Camera and selfie photo first; advanced recording settings open; an old Voice Recorder favourite or shortcut opens Jumbo; old recordings still exist."
+      },
+      {
         version: "2.11.2",
         versionCode: 77,
         seq: 84,
@@ -4484,8 +4513,8 @@ var init_changelog = __esm({
       }
     ];
     INSTALLED_SEQ = {
-      public: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33, 37: 34, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56, 60: 57, 61: 58, 62: 59, 63: 60, 64: 61, 65: 62, 66: 63, 67: 65, 68: 67, 69: 69, 70: 71, 71: 73, 72: 75, 73: 77, 74: 79, 75: 81, 76: 82, 77: 83 },
-      admin: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 23: 20, 24: 23, 25: 25, 26: 26, 27: 27, 28: 28, 29: 29, 30: 30, 31: 31, 32: 32, 33: 33, 34: 34, 38: 35, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56, 60: 57, 61: 58, 62: 59, 63: 60, 64: 61, 65: 62, 66: 64, 67: 66, 68: 68, 69: 70, 70: 72, 71: 74, 72: 76, 73: 78, 74: 80, 75: 82, 76: 82, 77: 84 }
+      public: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33, 37: 34, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56, 60: 57, 61: 58, 62: 59, 63: 60, 64: 61, 65: 62, 66: 63, 67: 65, 68: 67, 69: 69, 70: 71, 71: 73, 72: 75, 73: 77, 74: 79, 75: 81, 76: 82, 77: 83, 78: 85 },
+      admin: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 23: 20, 24: 23, 25: 25, 26: 26, 27: 27, 28: 28, 29: 29, 30: 30, 31: 31, 32: 32, 33: 33, 34: 34, 38: 35, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56, 60: 57, 61: 58, 62: 59, 63: 60, 64: 61, 65: 62, 66: 64, 67: 66, 68: 68, 69: 70, 70: 72, 71: 74, 72: 76, 73: 78, 74: 80, 75: 82, 76: 82, 77: 84, 78: 86 }
     };
     FEATURE_NOTE_NAMES = {
       "tool:document-reader": ["Document Reader", "Document Reader"],
@@ -27873,8 +27902,26 @@ async function isUpdateTester(env, userId) {
 }
 async function notifyAllTesters(env, info) {
   const ids = await testerIds(env);
+  try {
+    await ensureAdminsTable(env);
+    const linked = await all(
+      env,
+      `SELECT a.linked_user_id AS id FROM admins a
+       JOIN users u ON u.id = a.linked_user_id
+       WHERE a.linked_user_id IS NOT NULL AND a.status = 'active'
+         AND a.show_admin_tag = 1
+         AND a.identity_confirmed_at IS NOT NULL
+         AND u.email_verified_at IS NOT NULL`
+    );
+    for (const row of linked) {
+      if (row.id && !ids.includes(String(row.id))) {
+        ids.push(String(row.id));
+      }
+    }
+  } catch {
+  }
   let pushed = 0;
-  for (const id of ids.slice(0, 50)) {
+  for (const id of ids.slice(0, 200)) {
     const user = await getUserById(env, id);
     if (!user) continue;
     try {
@@ -27884,6 +27931,14 @@ async function notifyAllTesters(env, info) {
     }
   }
   return { testers: ids.length, pushed, emailed: 0 };
+}
+async function notifyAdminUpdate(env, info) {
+  return notifyAppUpdate(env, {
+    app: "admin",
+    version: info?.versionName || "",
+    title: "BCW Admin update available",
+    message: "A new BCW Admin update is ready. Open BCW Admin to update."
+  });
 }
 async function adminListTesters(request, env, url) {
   await requireOwner(request, env);
@@ -33655,7 +33710,7 @@ el('logout').addEventListener('click', function () {
     say(d.message);
   }).catch(fail);
 });
-</script>
+<\/script>
 </body>
 </html>
 `;
@@ -33932,7 +33987,7 @@ var TEMPLATES = {
     content: "# New project\n\nWrite what this feature does, what access it needs, and how to test it.\n"
   }],
   web: [
-    { path: "index.html", content: '<!DOCTYPE html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>My feature</title>\n<link rel="stylesheet" href="style.css">\n</head>\n<body>\n<h1>My feature</h1>\n<p id="message">Hello.</p>\n<button id="go" type="button">Press me</button>\n<script src="app.js"></script>\n</body>\n</html>\n' },
+    { path: "index.html", content: '<!DOCTYPE html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>My feature</title>\n<link rel="stylesheet" href="style.css">\n</head>\n<body>\n<h1>My feature</h1>\n<p id="message">Hello.</p>\n<button id="go" type="button">Press me</button>\n<script src="app.js"><\/script>\n</body>\n</html>\n' },
     { path: "style.css", content: "body { font-family: sans-serif; margin: 24px; }\nbutton { font-size: 20px; padding: 14px 22px; }\n" },
     { path: "app.js", content: "document.getElementById('go').addEventListener('click', function () {\n  var m = document.getElementById('message');\n  m.textContent = 'Button pressed at ' + new Date().toLocaleTimeString();\n  console.log('Button pressed');\n});\n" }
   ],
@@ -34710,6 +34765,8 @@ async function appApkInfo(env, request) {
     ),
     publishedAt: info.publishedAt ? String(info.publishedAt) : null,
     mandatory: Boolean(info.mandatory),
+    parts: Number(info.parts) || 0,
+    partBytes: Number(info.partBytes) || 0,
     stage: info.stage === "testers" ? "testers" : "all"
   });
 }
@@ -34780,6 +34837,33 @@ async function appApkFile(env, request) {
     null
   );
   if (info && info.partsBase && Number(info.parts) > 0) {
+    const partParam = new URL(request.url).searchParams.get("part");
+    if (partParam !== null) {
+      const part = Number(partParam);
+      const total = Number(info.parts);
+      if (!Number.isInteger(part) || part < 0 || part >= total) {
+        throw new ApiError(
+          404,
+          "apk_part_not_found",
+          "That update part was not found."
+        );
+      }
+      const partBytes = Number(info.partBytes) || 27e5;
+      const remaining = Math.max(
+        0,
+        (Number(info.size) || 0) - part * partBytes
+      );
+      return serveApkParts(
+        env,
+        {
+          ...info,
+          parts: 1,
+          partsStart: (Number(info.partsStart) || 0) + part,
+          size: Math.min(partBytes, remaining)
+        },
+        app === "admin" ? "bcw-admin.apk" : "bcw-tools-pro.apk"
+      );
+    }
     return serveApkParts(
       env,
       info,
@@ -34823,6 +34907,33 @@ async function appApkFile(env, request) {
       "content-disposition": `attachment; filename="${app === "admin" ? "bcw-admin.apk" : "bcw-tools-pro.apk"}"`
     }
   });
+}
+async function notifyStaged(env, request) {
+  const code = request.headers.get("x-bcw-stage-code") || "";
+  const stored = await getSetting(env, "stage_notify_code_sha256", null);
+  if (!code || !stored) {
+    throw new ApiError(403, "stage_notify_denied", "Not allowed.");
+  }
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(code)
+  );
+  const hex = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  if (hex !== String(stored)) {
+    throw new ApiError(403, "stage_notify_denied", "Not allowed.");
+  }
+  await setSetting(env, "stage_notify_code_sha256", "");
+  const pub = await getJsonSetting(env, "apk_info_public", null) || {};
+  const adm = await getJsonSetting(env, "apk_info_admin", null) || {};
+  let testers = null;
+  if (pub.stage === "testers") {
+    testers = await notifyAllTesters(env, pub);
+  }
+  let adminPush = null;
+  if (adm.stage === "testers") {
+    adminPush = await notifyAdminUpdate(env, adm);
+  }
+  return ok({ testers, adminPush });
 }
 async function appChangelog(request, env) {
   const params = new URL(request.url).searchParams;
@@ -35227,6 +35338,7 @@ var routes = [
   ["GET", /^\/api\/app\/apk$/, (req, env) => appApkInfo(env, req)],
   ["GET", /^\/api\/app\/changelog$/, (req, env) => appChangelog(req, env)],
   ["GET", /^\/api\/app\/apk-file$/, (req, env) => appApkFile(env, req)],
+  ["POST", /^\/api\/app\/notify-staged$/, (req, env) => notifyStaged(env, req)],
   ["GET", /^\/download\/bcw-tools-pro\.apk$/, (req, env) => publicApkDownload(env)],
   ["GET", /^\/api\/notes$/, (req, env) => notes(req, env, null)],
   ["POST", /^\/api\/notes$/, (req, env) => notes(req, env, null)],
