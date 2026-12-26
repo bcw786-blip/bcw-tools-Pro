@@ -1,12 +1,7 @@
 var __defProp = Object.defineProperty;
 var __getOwnPropNames = Object.getOwnPropertyNames;
-var __esm = (fn, res, err) => function __init() {
-  if (err) throw err[0];
-  try {
-    return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
-  } catch (e) {
-    throw err = [e], e;
-  }
+var __esm = (fn, res) => function __init() {
+  return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
 };
 var __export = (target, all2) => {
   for (var name in all2)
@@ -926,6 +921,8 @@ __export(db_exports, {
   FEATURE_TESTER_DEFAULTS: () => FEATURE_TESTER_DEFAULTS,
   GENDER_URDU: () => GENDER_URDU,
   GENDER_VALUES: () => GENDER_VALUES,
+  JUMBO_MEDIA_EDITOR_KEY: () => JUMBO_MEDIA_EDITOR_KEY,
+  LEGACY_EDITOR_KEYS: () => LEGACY_EDITOR_KEYS,
   LEGACY_SPLIT_FEATURE_KEY: () => LEGACY_SPLIT_FEATURE_KEY,
   MANUAL_ACCOUNT_APPROVAL_KEY: () => MANUAL_ACCOUNT_APPROVAL_KEY,
   NEW_BUNDLE_FEATURE_KEYS: () => NEW_BUNDLE_FEATURE_KEYS,
@@ -978,6 +975,7 @@ __export(db_exports, {
   publicUser: () => publicUser,
   rateLimit: () => rateLimit,
   refreshSearchText: () => refreshSearchText,
+  restrictiveEditorState: () => restrictiveEditorState,
   run: () => run,
   setFeatureStates: () => setFeatureStates,
   setFeatureTesterAccess: () => setFeatureTesterAccess,
@@ -1422,6 +1420,13 @@ async function getCommunityModes(env) {
   }
   return modes;
 }
+function restrictiveEditorState(audio, video) {
+  const a = normalizeFeatureState(audio, "on");
+  const v = normalizeFeatureState(video, "on");
+  if (a === "hidden" || v === "hidden") return "hidden";
+  if (a === "off" || v === "off") return "off";
+  return "on";
+}
 function normalizeFeatureState(value, fallback = "on") {
   const v = String(value ?? "").trim().toLowerCase();
   return FEATURE_STATES.includes(v) ? v : fallback;
@@ -1453,6 +1458,14 @@ async function getFeatureStates(env) {
       states[LEGACY_SPLIT_FEATURE_KEY] = states["chat-files-public"];
     }
   }
+  if (!saved || saved[JUMBO_MEDIA_EDITOR_KEY] === void 0) {
+    states[JUMBO_MEDIA_EDITOR_KEY] = restrictiveEditorState(
+      states[LEGACY_EDITOR_KEYS[0]],
+      states[LEGACY_EDITOR_KEYS[1]]
+    );
+  }
+  states[LEGACY_EDITOR_KEYS[0]] = states[JUMBO_MEDIA_EDITOR_KEY];
+  states[LEGACY_EDITOR_KEYS[1]] = states[JUMBO_MEDIA_EDITOR_KEY];
   if (!saved || saved["community-whatsapp-groups"] === void 0) {
     states["community-whatsapp-groups"] = modes.whatsapp_group;
   }
@@ -1490,7 +1503,14 @@ async function getFeatureTesterAccess(env) {
     if (SPLIT_FEATURE_KEYS.some((k) => saved[k] !== void 0)) {
       out2[LEGACY_SPLIT_FEATURE_KEY] = out2["chat-files-public"];
     }
+    if (saved[JUMBO_MEDIA_EDITOR_KEY] === void 0) {
+      out2[JUMBO_MEDIA_EDITOR_KEY] = out2[LEGACY_EDITOR_KEYS[0]] && out2[LEGACY_EDITOR_KEYS[1]];
+    }
+  } else {
+    out2[JUMBO_MEDIA_EDITOR_KEY] = out2[LEGACY_EDITOR_KEYS[0]] && out2[LEGACY_EDITOR_KEYS[1]];
   }
+  out2[LEGACY_EDITOR_KEYS[0]] = out2[JUMBO_MEDIA_EDITOR_KEY];
+  out2[LEGACY_EDITOR_KEYS[1]] = out2[JUMBO_MEDIA_EDITOR_KEY];
   return out2;
 }
 async function setFeatureTesterAccess(env, partial) {
@@ -1506,6 +1526,19 @@ async function setFeatureTesterAccess(env, partial) {
     for (const key of SPLIT_FEATURE_KEYS) {
       next[key] = partial[LEGACY_SPLIT_FEATURE_KEY] === true;
     }
+  }
+  if (partial && partial[JUMBO_MEDIA_EDITOR_KEY] !== void 0) {
+    next[LEGACY_EDITOR_KEYS[0]] = next[JUMBO_MEDIA_EDITOR_KEY];
+    next[LEGACY_EDITOR_KEYS[1]] = next[JUMBO_MEDIA_EDITOR_KEY];
+  } else if (partial && LEGACY_EDITOR_KEYS.some(
+    (k) => partial[k] !== void 0
+  )) {
+    const current = await getFeatureTesterAccess(env);
+    const a = partial[LEGACY_EDITOR_KEYS[0]] !== void 0 ? partial[LEGACY_EDITOR_KEYS[0]] === true : current[LEGACY_EDITOR_KEYS[0]];
+    const v = partial[LEGACY_EDITOR_KEYS[1]] !== void 0 ? partial[LEGACY_EDITOR_KEYS[1]] === true : current[LEGACY_EDITOR_KEYS[1]];
+    next[JUMBO_MEDIA_EDITOR_KEY] = a && v;
+    next[LEGACY_EDITOR_KEYS[0]] = next[JUMBO_MEDIA_EDITOR_KEY];
+    next[LEGACY_EDITOR_KEYS[1]] = next[JUMBO_MEDIA_EDITOR_KEY];
   }
   await setSetting(env, "feature_tester_access", JSON.stringify(next));
   return getFeatureTesterAccess(env);
@@ -1527,6 +1560,19 @@ async function setFeatureStates(env, partial) {
         FEATURE_DEFAULTS[key]
       );
     }
+  }
+  if (partial && partial[JUMBO_MEDIA_EDITOR_KEY] !== void 0) {
+    next[LEGACY_EDITOR_KEYS[0]] = next[JUMBO_MEDIA_EDITOR_KEY];
+    next[LEGACY_EDITOR_KEYS[1]] = next[JUMBO_MEDIA_EDITOR_KEY];
+  } else if (partial && LEGACY_EDITOR_KEYS.some(
+    (k) => partial[k] !== void 0
+  )) {
+    const current = await getFeatureStates(env);
+    const a = partial[LEGACY_EDITOR_KEYS[0]] !== void 0 ? next[LEGACY_EDITOR_KEYS[0]] : current[LEGACY_EDITOR_KEYS[0]];
+    const v = partial[LEGACY_EDITOR_KEYS[1]] !== void 0 ? next[LEGACY_EDITOR_KEYS[1]] : current[LEGACY_EDITOR_KEYS[1]];
+    next[JUMBO_MEDIA_EDITOR_KEY] = restrictiveEditorState(a, v);
+    next[LEGACY_EDITOR_KEYS[0]] = next[JUMBO_MEDIA_EDITOR_KEY];
+    next[LEGACY_EDITOR_KEYS[1]] = next[JUMBO_MEDIA_EDITOR_KEY];
   }
   await setSetting(env, "feature_states", JSON.stringify(next));
   if (next["community-whatsapp-groups"] !== void 0) {
@@ -1671,7 +1717,7 @@ async function ensureCommunityTable(env) {
   await run(env, "CREATE INDEX IF NOT EXISTS idx_community_link ON community_submissions (link)");
   communityTableReady = true;
 }
-var ADMIN_USER_ID, SESSION_DAYS, ADMIN_SESSION_DAYS, GENDER_VALUES, GENDER_URDU, usersGenderReady, APPROVAL_BLOCKED_MESSAGE, usersEmailVerifiedReady, usersApprovalBlockedReady, PROFILE_VISIBILITY_KEYS, PROFILE_VISIBILITY_DEFAULTS, PROFILE_JSON_TEXT_FIELDS, PROFILE_YES_NO_FIELDS, PROFILE_JSON_FIELDS, PROFILE_YES_NO_VALUES, PROFILE_COLUMNS, usersProfileReady, COMMUNITY_TYPES, COMMUNITY_MODES, COMMUNITY_MODE_KEYS, FEATURE_STATES, FEATURE_KEYS, NEW_BUNDLE_FEATURE_KEYS, SPLIT_FEATURE_KEYS, LEGACY_SPLIT_FEATURE_KEY, FEATURE_DEFAULTS, FEATURE_TESTER_DEFAULTS, MANUAL_ACCOUNT_APPROVAL_KEY, COMMUNITY_COLUMNS, communityTableReady;
+var ADMIN_USER_ID, SESSION_DAYS, ADMIN_SESSION_DAYS, GENDER_VALUES, GENDER_URDU, usersGenderReady, APPROVAL_BLOCKED_MESSAGE, usersEmailVerifiedReady, usersApprovalBlockedReady, PROFILE_VISIBILITY_KEYS, PROFILE_VISIBILITY_DEFAULTS, PROFILE_JSON_TEXT_FIELDS, PROFILE_YES_NO_FIELDS, PROFILE_JSON_FIELDS, PROFILE_YES_NO_VALUES, PROFILE_COLUMNS, usersProfileReady, COMMUNITY_TYPES, COMMUNITY_MODES, COMMUNITY_MODE_KEYS, FEATURE_STATES, FEATURE_KEYS, NEW_BUNDLE_FEATURE_KEYS, SPLIT_FEATURE_KEYS, LEGACY_SPLIT_FEATURE_KEY, JUMBO_MEDIA_EDITOR_KEY, LEGACY_EDITOR_KEYS, FEATURE_DEFAULTS, FEATURE_TESTER_DEFAULTS, MANUAL_ACCOUNT_APPROVAL_KEY, COMMUNITY_COLUMNS, communityTableReady;
 var init_db = __esm({
   "src/db.js"() {
     init_util();
@@ -1776,6 +1822,9 @@ var init_db = __esm({
       "tool:notepad",
       "tool:file-manager",
       "tool:calculator",
+      "tool:jumbo-media-editor",
+      // Legacy editor keys: older clients only; new Admin shows
+      // the single Jumbo control above and mirrors it to these.
       "tool:audio-editor",
       "tool:video-editor",
       "tool:voice-recorder",
@@ -1924,6 +1973,11 @@ var init_db = __esm({
       "chat-files-personal"
     ];
     LEGACY_SPLIT_FEATURE_KEY = "chat-attachments";
+    JUMBO_MEDIA_EDITOR_KEY = "tool:jumbo-media-editor";
+    LEGACY_EDITOR_KEYS = [
+      "tool:audio-editor",
+      "tool:video-editor"
+    ];
     FEATURE_DEFAULTS = Object.fromEntries(
       FEATURE_KEYS.map((k) => [
         k,
@@ -3523,10 +3577,11 @@ function installedSeq(installedVersionCode, app) {
   }
   return best;
 }
-function changelogFor(audience, featureStates = null) {
+function changelogFor(audience, featureStates = null, app = "public") {
   const tester = audience === "tester";
   const out2 = [];
   for (const e of CHANGELOG) {
+    if (app !== "admin" && (e.app === "admin" || e.seq >= 62 && e.seq % 2 === 0)) continue;
     const { testerChanges, testerChangesUr, parts, ...pub } = e;
     if (tester) {
       out2.push({
@@ -3578,7 +3633,7 @@ function changesSince(installedVersionCode, app, targetVersionCode, audience, fe
   if (seq === null) return [];
   const targetSeq = targetVersionCode === void 0 ? null : installedSeq(targetVersionCode, app);
   const seen = /* @__PURE__ */ new Set();
-  return changelogFor(audience, featureStates).filter((e) => {
+  return changelogFor(audience, featureStates, app).filter((e) => {
     if (e.seq <= seq) return false;
     if (targetSeq !== null && e.seq > targetSeq) return false;
     if (seen.has(e.seq)) return false;
@@ -3590,6 +3645,28 @@ var CHANGELOG, INSTALLED_SEQ, FEATURE_NOTE_NAMES;
 var init_changelog = __esm({
   "src/changelog.js"() {
     CHANGELOG = [
+      {
+        version: "2.11.2",
+        versionCode: 77,
+        seq: 84,
+        date: "26 Dec 2026",
+        app: "admin",
+        changes: "Feature control now has one BCW Jumbo Media Editor control for the whole editor. Members by category shows the current public app version first, then older versions in descending order; a staged tester version is labelled separately. Hold to talk now has its own clear start and end sounds. BCW Live Studio now shows how long you have been live; focusing that line speaks the current live time once, without repeating. In BCW Phone, call time now starts when the other person answers, not while the call is still ringing. No existing sound has changed.",
+        changesUr: "Feature control \u0645\u06CC\u06BA \u0627\u0628 \u067E\u0648\u0631\u06D2 \u0627\u06CC\u0688\u06CC\u0679\u0631 \u06A9\u06D2 \u0644\u06CC\u06D2 \u0627\u06CC\u06A9 BCW Jumbo Media Editor \u06A9\u0646\u0679\u0631\u0648\u0644 \u06C1\u06D2\u06D4 Members by category \u0645\u06CC\u06BA \u0645\u0648\u062C\u0648\u062F\u06C1 \u0639\u0648\u0627\u0645\u06CC \u0627\u06CC\u067E \u0648\u0631\u0698\u0646 \u0633\u0628 \u0633\u06D2 \u067E\u06C1\u0644\u06D2\u060C \u067E\u06BE\u0631 \u067E\u0631\u0627\u0646\u06D2 \u0648\u0631\u0698\u0646 \u0646\u06CC\u0686\u06D2 \u06A9\u06CC \u062A\u0631\u062A\u06CC\u0628 \u0645\u06CC\u06BA \u0622\u062A\u06D2 \u06C1\u06CC\u06BA\u061B staged tester \u0648\u0631\u0698\u0646 \u0627\u0644\u06AF \u0646\u0627\u0645 \u0633\u06D2 \u062F\u06A9\u06BE\u062A\u0627 \u06C1\u06D2\u06D4 Hold to talk \u06A9\u06CC \u0627\u0628 \u0627\u067E\u0646\u06CC \u0648\u0627\u0636\u062D \u0634\u0631\u0648\u0639 \u0627\u0648\u0631 \u0627\u062E\u062A\u062A\u0627\u0645 \u06A9\u06CC \u0622\u0648\u0627\u0632\u06CC\u06BA \u06C1\u06CC\u06BA\u06D4 BCW Live Studio \u0627\u0628 \u062F\u06A9\u06BE\u0627\u062A\u0627 \u06C1\u06D2 \u06A9\u06C1 \u0622\u067E \u06A9\u062A\u0646\u06CC \u062F\u06CC\u0631 \u0633\u06D2 \u0644\u0627\u0626\u06CC\u0648 \u06C1\u06CC\u06BA\u061B \u0627\u0633 \u0644\u0627\u0626\u0646 \u067E\u0631 \u062A\u0648\u062C\u06C1 \u0644\u0627\u0646\u06D2 \u0633\u06D2 \u0645\u0648\u062C\u0648\u062F\u06C1 \u0644\u0627\u0626\u06CC\u0648 \u0648\u0642\u062A \u0627\u06CC\u06A9 \u0628\u0627\u0631 \u0628\u0648\u0644\u0627 \u062C\u0627\u062A\u0627 \u06C1\u06D2\u060C \u0628\u0627\u0631 \u0628\u0627\u0631 \u0646\u06C1\u06CC\u06BA\u06D4 BCW Phone \u0645\u06CC\u06BA \u06A9\u0627\u0644 \u06A9\u0627 \u0648\u0642\u062A \u0627\u0628 \u062F\u0648\u0633\u0631\u06D2 \u0634\u062E\u0635 \u06A9\u06D2 \u062C\u0648\u0627\u0628 \u062F\u06CC\u0646\u06D2 \u067E\u0631 \u0634\u0631\u0648\u0639 \u06C1\u0648\u062A\u0627 \u06C1\u06D2\u060C \u06AF\u06BE\u0646\u0679\u06CC \u0628\u062C\u062A\u06D2 \u0648\u0642\u062A \u0646\u06C1\u06CC\u06BA\u06D4 \u06A9\u0648\u0626\u06CC \u0645\u0648\u062C\u0648\u062F\u06C1 \u0622\u0648\u0627\u0632 \u0646\u06C1\u06CC\u06BA \u0628\u062F\u0644\u06CC\u06D4",
+        testerChanges: "Feature control now has one BCW Jumbo Media Editor control for the whole editor. Members by category shows the current public app version first, then older versions in descending order; a staged tester version is labelled separately. Hold to talk now has its own clear start and end sounds. BCW Live Studio now shows how long you have been live; focusing that line speaks the current live time once, without repeating. In BCW Phone, call time now starts when the other person answers, not while the call is still ringing. No existing sound has changed. Please test Feature control search for Jumbo, Audio and Video, and Members by category, Select app version. Also test the live duration line while live, and that an outgoing call shows Calling with no counting until answered.",
+        testerChangesUr: "Feature control \u0645\u06CC\u06BA \u0627\u0628 \u067E\u0648\u0631\u06D2 \u0627\u06CC\u0688\u06CC\u0679\u0631 \u06A9\u06D2 \u0644\u06CC\u06D2 \u0627\u06CC\u06A9 BCW Jumbo Media Editor \u06A9\u0646\u0679\u0631\u0648\u0644 \u06C1\u06D2\u06D4 Members by category \u0645\u06CC\u06BA \u0645\u0648\u062C\u0648\u062F\u06C1 \u0639\u0648\u0627\u0645\u06CC \u0627\u06CC\u067E \u0648\u0631\u0698\u0646 \u0633\u0628 \u0633\u06D2 \u067E\u06C1\u0644\u06D2\u060C \u067E\u06BE\u0631 \u067E\u0631\u0627\u0646\u06D2 \u0648\u0631\u0698\u0646 \u0646\u06CC\u0686\u06D2 \u06A9\u06CC \u062A\u0631\u062A\u06CC\u0628 \u0645\u06CC\u06BA \u0622\u062A\u06D2 \u06C1\u06CC\u06BA\u061B staged tester \u0648\u0631\u0698\u0646 \u0627\u0644\u06AF \u0646\u0627\u0645 \u0633\u06D2 \u062F\u06A9\u06BE\u062A\u0627 \u06C1\u06D2\u06D4 Hold to talk \u06A9\u06CC \u0627\u0628 \u0627\u067E\u0646\u06CC \u0648\u0627\u0636\u062D \u0634\u0631\u0648\u0639 \u0627\u0648\u0631 \u0627\u062E\u062A\u062A\u0627\u0645 \u06A9\u06CC \u0622\u0648\u0627\u0632\u06CC\u06BA \u06C1\u06CC\u06BA\u06D4 BCW Live Studio \u0627\u0628 \u062F\u06A9\u06BE\u0627\u062A\u0627 \u06C1\u06D2 \u06A9\u06C1 \u0622\u067E \u06A9\u062A\u0646\u06CC \u062F\u06CC\u0631 \u0633\u06D2 \u0644\u0627\u0626\u06CC\u0648 \u06C1\u06CC\u06BA\u061B \u0627\u0633 \u0644\u0627\u0626\u0646 \u067E\u0631 \u062A\u0648\u062C\u06C1 \u0644\u0627\u0646\u06D2 \u0633\u06D2 \u0645\u0648\u062C\u0648\u062F\u06C1 \u0644\u0627\u0626\u06CC\u0648 \u0648\u0642\u062A \u0627\u06CC\u06A9 \u0628\u0627\u0631 \u0628\u0648\u0644\u0627 \u062C\u0627\u062A\u0627 \u06C1\u06D2\u060C \u0628\u0627\u0631 \u0628\u0627\u0631 \u0646\u06C1\u06CC\u06BA\u06D4 BCW Phone \u0645\u06CC\u06BA \u06A9\u0627\u0644 \u06A9\u0627 \u0648\u0642\u062A \u0627\u0628 \u062F\u0648\u0633\u0631\u06D2 \u0634\u062E\u0635 \u06A9\u06D2 \u062C\u0648\u0627\u0628 \u062F\u06CC\u0646\u06D2 \u067E\u0631 \u0634\u0631\u0648\u0639 \u06C1\u0648\u062A\u0627 \u06C1\u06D2\u060C \u06AF\u06BE\u0646\u0679\u06CC \u0628\u062C\u062A\u06D2 \u0648\u0642\u062A \u0646\u06C1\u06CC\u06BA\u06D4 \u06A9\u0648\u0626\u06CC \u0645\u0648\u062C\u0648\u062F\u06C1 \u0622\u0648\u0627\u0632 \u0646\u06C1\u06CC\u06BA \u0628\u062F\u0644\u06CC\u06D4 \u0628\u0631\u0627\u06C1 \u06A9\u0631\u0645 Feature control \u0645\u06CC\u06BA Jumbo\u060C Audio \u0627\u0648\u0631 Video \u062A\u0644\u0627\u0634\u060C \u0627\u0648\u0631 Members by category\u060C Select app version \u0622\u0632\u0645\u0627\u0626\u06CC\u06BA\u06D4 \u0644\u0627\u0626\u06CC\u0648 \u06A9\u06D2 \u062F\u0648\u0631\u0627\u0646 live duration \u0644\u0627\u0626\u0646 \u0628\u06BE\u06CC \u0622\u0632\u0645\u0627\u0626\u06CC\u06BA\u060C \u0627\u0648\u0631 \u06CC\u06C1 \u06A9\u06C1 \u0628\u0627\u06C1\u0631 \u062C\u0627\u0646\u06D2 \u0648\u0627\u0644\u06CC \u06A9\u0627\u0644 \u062C\u0648\u0627\u0628 \u0645\u0644\u0646\u06D2 \u062A\u06A9 Calling \u062F\u06A9\u06BE\u0627\u0626\u06D2 \u0627\u0648\u0631 \u06AF\u0646\u062A\u06CC \u0634\u0631\u0648\u0639 \u0646\u06C1 \u06C1\u0648\u06D4"
+      },
+      {
+        version: "2.12.2",
+        versionCode: 77,
+        seq: 83,
+        date: "26 Dec 2026",
+        app: "public",
+        changes: "Hold to talk now has its own clear start and end sounds in the Live Voice Room and BCW Live Studio, and releasing it no longer makes a misleading click. What's new now shows only the updates that belong in this app, in clean order. BCW Live Studio now shows how long you have been live; focusing that line speaks the current live time once, without repeating. In BCW Phone, call time now starts when the other person answers, not while the call is still ringing. No existing sound has changed.",
+        changesUr: "Hold to talk \u06A9\u06CC \u0627\u0628 Live Voice Room \u0627\u0648\u0631 BCW Live Studio \u0645\u06CC\u06BA \u0627\u067E\u0646\u06CC \u0648\u0627\u0636\u062D \u0634\u0631\u0648\u0639 \u0627\u0648\u0631 \u0627\u062E\u062A\u062A\u0627\u0645 \u06A9\u06CC \u0622\u0648\u0627\u0632\u06CC\u06BA \u06C1\u06CC\u06BA\u060C \u0627\u0648\u0631 \u0686\u06BE\u0648\u0691\u0646\u06D2 \u067E\u0631 \u06AF\u0645\u0631\u0627\u06C1 \u06A9\u0646 click \u0646\u06C1\u06CC\u06BA \u0622\u062A\u0627\u06D4 What's new \u0645\u06CC\u06BA \u0627\u0628 \u0635\u0631\u0641 \u0627\u0633\u06CC \u0627\u06CC\u067E \u06A9\u06CC \u0627\u067E\u0688\u06CC\u0679\u0633 \u0635\u0627\u0641 \u062A\u0631\u062A\u06CC\u0628 \u0645\u06CC\u06BA \u0622\u062A\u06CC \u06C1\u06CC\u06BA\u06D4 BCW Live Studio \u0627\u0628 \u062F\u06A9\u06BE\u0627\u062A\u0627 \u06C1\u06D2 \u06A9\u06C1 \u0622\u067E \u06A9\u062A\u0646\u06CC \u062F\u06CC\u0631 \u0633\u06D2 \u0644\u0627\u0626\u06CC\u0648 \u06C1\u06CC\u06BA\u061B \u0627\u0633 \u0644\u0627\u0626\u0646 \u067E\u0631 \u062A\u0648\u062C\u06C1 \u0644\u0627\u0646\u06D2 \u0633\u06D2 \u0645\u0648\u062C\u0648\u062F\u06C1 \u0644\u0627\u0626\u06CC\u0648 \u0648\u0642\u062A \u0627\u06CC\u06A9 \u0628\u0627\u0631 \u0628\u0648\u0644\u0627 \u062C\u0627\u062A\u0627 \u06C1\u06D2\u060C \u0628\u0627\u0631 \u0628\u0627\u0631 \u0646\u06C1\u06CC\u06BA\u06D4 BCW Phone \u0645\u06CC\u06BA \u06A9\u0627\u0644 \u06A9\u0627 \u0648\u0642\u062A \u0627\u0628 \u062F\u0648\u0633\u0631\u06D2 \u0634\u062E\u0635 \u06A9\u06D2 \u062C\u0648\u0627\u0628 \u062F\u06CC\u0646\u06D2 \u067E\u0631 \u0634\u0631\u0648\u0639 \u06C1\u0648\u062A\u0627 \u06C1\u06D2\u060C \u06AF\u06BE\u0646\u0679\u06CC \u0628\u062C\u062A\u06D2 \u0648\u0642\u062A \u0646\u06C1\u06CC\u06BA\u06D4 \u06A9\u0648\u0626\u06CC \u0645\u0648\u062C\u0648\u062F\u06C1 \u0622\u0648\u0627\u0632 \u0646\u06C1\u06CC\u06BA \u0628\u062F\u0644\u06CC\u06D4",
+        testerChanges: "Hold to talk now has its own clear start and end sounds in the Live Voice Room and BCW Live Studio, and releasing it no longer makes a misleading click. What's new now shows only the updates that belong in this app, in clean order. BCW Live Studio now shows how long you have been live; focusing that line speaks the current live time once, without repeating. In BCW Phone, call time now starts when the other person answers, not while the call is still ringing. No existing sound has changed. Please test: Hold to talk in the Live Voice Room and in Live Studio, start and release, including a quick release; that the start sound is not heard by others; that no click follows release; What's new; and that no existing sound has changed. Also test the live duration line while live, and that an outgoing call shows Calling with no counting until answered.",
+        testerChangesUr: "Hold to talk \u06A9\u06CC \u0627\u0628 Live Voice Room \u0627\u0648\u0631 BCW Live Studio \u0645\u06CC\u06BA \u0627\u067E\u0646\u06CC \u0648\u0627\u0636\u062D \u0634\u0631\u0648\u0639 \u0627\u0648\u0631 \u0627\u062E\u062A\u062A\u0627\u0645 \u06A9\u06CC \u0622\u0648\u0627\u0632\u06CC\u06BA \u06C1\u06CC\u06BA\u060C \u0627\u0648\u0631 \u0686\u06BE\u0648\u0691\u0646\u06D2 \u067E\u0631 \u06AF\u0645\u0631\u0627\u06C1 \u06A9\u0646 click \u0646\u06C1\u06CC\u06BA \u0622\u062A\u0627\u06D4 What's new \u0645\u06CC\u06BA \u0627\u0628 \u0635\u0631\u0641 \u0627\u0633\u06CC \u0627\u06CC\u067E \u06A9\u06CC \u0627\u067E\u0688\u06CC\u0679\u0633 \u0635\u0627\u0641 \u062A\u0631\u062A\u06CC\u0628 \u0645\u06CC\u06BA \u0622\u062A\u06CC \u06C1\u06CC\u06BA\u06D4 BCW Live Studio \u0627\u0628 \u062F\u06A9\u06BE\u0627\u062A\u0627 \u06C1\u06D2 \u06A9\u06C1 \u0622\u067E \u06A9\u062A\u0646\u06CC \u062F\u06CC\u0631 \u0633\u06D2 \u0644\u0627\u0626\u06CC\u0648 \u06C1\u06CC\u06BA\u061B \u0627\u0633 \u0644\u0627\u0626\u0646 \u067E\u0631 \u062A\u0648\u062C\u06C1 \u0644\u0627\u0646\u06D2 \u0633\u06D2 \u0645\u0648\u062C\u0648\u062F\u06C1 \u0644\u0627\u0626\u06CC\u0648 \u0648\u0642\u062A \u0627\u06CC\u06A9 \u0628\u0627\u0631 \u0628\u0648\u0644\u0627 \u062C\u0627\u062A\u0627 \u06C1\u06D2\u060C \u0628\u0627\u0631 \u0628\u0627\u0631 \u0646\u06C1\u06CC\u06BA\u06D4 BCW Phone \u0645\u06CC\u06BA \u06A9\u0627\u0644 \u06A9\u0627 \u0648\u0642\u062A \u0627\u0628 \u062F\u0648\u0633\u0631\u06D2 \u0634\u062E\u0635 \u06A9\u06D2 \u062C\u0648\u0627\u0628 \u062F\u06CC\u0646\u06D2 \u067E\u0631 \u0634\u0631\u0648\u0639 \u06C1\u0648\u062A\u0627 \u06C1\u06D2\u060C \u06AF\u06BE\u0646\u0679\u06CC \u0628\u062C\u062A\u06D2 \u0648\u0642\u062A \u0646\u06C1\u06CC\u06BA\u06D4 \u06A9\u0648\u0626\u06CC \u0645\u0648\u062C\u0648\u062F\u06C1 \u0622\u0648\u0627\u0632 \u0646\u06C1\u06CC\u06BA \u0628\u062F\u0644\u06CC\u06D4 \u0628\u0631\u0627\u06C1 \u06A9\u0631\u0645 \u0622\u0632\u0645\u0627\u0626\u06CC\u06BA: Live Voice Room \u0627\u0648\u0631 Live Studio \u0645\u06CC\u06BA Hold to talk \u0634\u0631\u0648\u0639 \u0627\u0648\u0631 \u0686\u06BE\u0648\u0691\u0646\u0627\u060C \u062C\u0644\u062F\u06CC \u0686\u06BE\u0648\u0691\u0646\u0627 \u0633\u0645\u06CC\u062A\u061B \u0634\u0631\u0648\u0639 \u06A9\u06CC \u0622\u0648\u0627\u0632 \u062F\u0648\u0633\u0631\u0648\u06BA \u06A9\u0648 \u0646\u06C1 \u0633\u0646\u0627\u0626\u06CC \u062F\u06D2\u061B \u0686\u06BE\u0648\u0691\u0646\u06D2 \u06A9\u06D2 \u0628\u0639\u062F click \u0646\u06C1 \u0622\u0626\u06D2\u061B What's new\u061B \u0627\u0648\u0631 \u06A9\u0648\u0626\u06CC \u0645\u0648\u062C\u0648\u062F\u06C1 \u0622\u0648\u0627\u0632 \u0646\u06C1 \u0628\u062F\u0644\u06CC \u06C1\u0648\u06D4 \u0644\u0627\u0626\u06CC\u0648 \u06A9\u06D2 \u062F\u0648\u0631\u0627\u0646 live duration \u0644\u0627\u0626\u0646 \u0628\u06BE\u06CC \u0622\u0632\u0645\u0627\u0626\u06CC\u06BA\u060C \u0627\u0648\u0631 \u06CC\u06C1 \u06A9\u06C1 \u0628\u0627\u06C1\u0631 \u062C\u0627\u0646\u06D2 \u0648\u0627\u0644\u06CC \u06A9\u0627\u0644 \u062C\u0648\u0627\u0628 \u0645\u0644\u0646\u06D2 \u062A\u06A9 Calling \u062F\u06A9\u06BE\u0627\u0626\u06D2 \u0627\u0648\u0631 \u06AF\u0646\u062A\u06CC \u0634\u0631\u0648\u0639 \u0646\u06C1 \u06C1\u0648\u06D4"
+      },
       {
         version: "2.11.0",
         versionCode: 75,
@@ -4407,8 +4484,8 @@ var init_changelog = __esm({
       }
     ];
     INSTALLED_SEQ = {
-      public: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33, 37: 34, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56, 60: 57, 61: 58, 62: 59, 63: 60, 64: 61, 65: 62, 66: 63, 67: 65, 68: 67, 69: 69, 70: 71, 71: 73, 72: 75, 73: 77, 74: 79, 75: 81 },
-      admin: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 23: 20, 24: 23, 25: 25, 26: 26, 27: 27, 28: 28, 29: 29, 30: 30, 31: 31, 32: 32, 33: 33, 34: 34, 38: 35, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56, 60: 57, 61: 58, 62: 59, 63: 60, 64: 61, 65: 62, 66: 64, 67: 66, 68: 68, 69: 70, 70: 72, 71: 74, 72: 76, 73: 78, 74: 80, 75: 82 }
+      public: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33, 37: 34, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56, 60: 57, 61: 58, 62: 59, 63: 60, 64: 61, 65: 62, 66: 63, 67: 65, 68: 67, 69: 69, 70: 71, 71: 73, 72: 75, 73: 77, 74: 79, 75: 81, 76: 82, 77: 83 },
+      admin: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 23: 20, 24: 23, 25: 25, 26: 26, 27: 27, 28: 28, 29: 29, 30: 30, 31: 31, 32: 32, 33: 33, 34: 34, 38: 35, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56, 60: 57, 61: 58, 62: 59, 63: 60, 64: 61, 65: 62, 66: 64, 67: 66, 68: 68, 69: 70, 70: 72, 71: 74, 72: 76, 73: 78, 74: 80, 75: 82, 76: 82, 77: 84 }
     };
     FEATURE_NOTE_NAMES = {
       "tool:document-reader": ["Document Reader", "Document Reader"],
@@ -26593,7 +26670,7 @@ function memberCategoryValue(user, group, admin = null, nowMs = Date.now()) {
       return unknown("Not known");
   }
 }
-function buildMemberCategories(users, admin = null, nowMs = Date.now()) {
+function buildMemberCategories(users, admin = null, nowMs = Date.now(), versionContext = {}) {
   return MEMBER_CATEGORY_GROUPS.map((group) => {
     const byValue = /* @__PURE__ */ new Map();
     for (const user of users) {
@@ -26617,14 +26694,38 @@ function buildMemberCategories(users, admin = null, nowMs = Date.now()) {
       }
       return 0;
     };
-    const options = [...byValue.values()].sort((a, b) => {
+    let options = [...byValue.values()];
+    if (group.key === "appVersion") {
+      const current = cleanCatText(
+        versionContext.currentPublicVersion
+      );
+      const staged = cleanCatText(
+        versionContext.stagedVersion
+      );
+      for (const o of options) {
+        if (o.value === current) {
+          o.label = `App version ${o.value}, current public version`;
+          o.versionKind = "current-public";
+        } else if (o.value === staged && staged !== current) {
+          o.label = `App version ${o.value}, staged tester version, not public yet`;
+          o.versionKind = "staged-tester";
+        } else if (o.value !== "unknown") {
+          o.versionKind = "older";
+        }
+      }
+    }
+    options = options.sort((a, b) => {
       const rank = (o) => o.value === "unknown" ? 1 : 0;
       if (rank(a) !== rank(b)) return rank(a) - rank(b);
       if (a.value === "unknown") return 0;
       if (group.key === "joined") {
         return b.value.localeCompare(a.value);
       }
-      if (group.key === "appVersion" || group.key === "androidVersion") {
+      if (group.key === "appVersion") {
+        const kindRank = (o) => o.versionKind === "current-public" ? 0 : o.versionKind === "staged-tester" ? 1 : 2;
+        return kindRank(a) - kindRank(b) || compareVersionDesc(a, b) || b.count - a.count || a.label.localeCompare(b.label);
+      }
+      if (group.key === "androidVersion") {
         return compareVersionDesc(a, b) || b.count - a.count || a.label.localeCompare(b.label);
       }
       return b.count - a.count || a.label.localeCompare(b.label);
@@ -26656,13 +26757,22 @@ async function memberCategoryRows(env, admin = null) {
 async function adminMemberCategories(request, env) {
   const admin = await requireMemberSurvey(request, env);
   const users = await memberCategoryRows(env, admin);
+  const [snapshot, currentInfo] = await Promise.all([
+    getJsonSetting(env, PUBLIC_DOWNLOAD_KEY, null),
+    getJsonSetting(env, "apk_info_public", null)
+  ]);
+  const publicInfo = publicDownloadSnapshot(snapshot) || (currentInfo && currentInfo.stage !== "testers" ? currentInfo : null);
+  const versionContext = {
+    currentPublicVersion: publicInfo?.versionName || "",
+    stagedVersion: currentInfo?.stage === "testers" ? currentInfo.versionName || "" : ""
+  };
   return ok({
     totalMembers: users.length,
     registeredMembers: users.length,
     approvedMembers: users.filter(
       (u) => cleanCatText(u.status).toLowerCase() === "approved"
     ).length,
-    groups: buildMemberCategories(users, admin)
+    groups: buildMemberCategories(users, admin, Date.now(), versionContext)
   });
 }
 async function adminUsers(request, env, url) {
@@ -34554,7 +34664,8 @@ async function appApkInfo(env, request) {
         releaseNotesUr: "",
         changelog: changelogFor(
           "public",
-          await getFeatureStates(env)
+          await getFeatureStates(env),
+          app
         ),
         changesSince: [],
         publishedAt: null,
@@ -34586,7 +34697,8 @@ async function appApkInfo(env, request) {
     // the owner turns it On (owner 2026-12-21). Testers see all.
     changelog: changelogFor(
       audience,
-      audience === "public" ? await getFeatureStates(env) : null
+      audience === "public" ? await getFeatureStates(env) : null,
+      app
     ),
     changesSince: changesSince(
       new URL(request.url).searchParams.get("installed"),
@@ -34715,7 +34827,7 @@ async function appChangelog(request, env) {
   const app = otaApp(request);
   const audience = await notesAudience(env, request);
   const states = audience === "public" ? await getFeatureStates(env) : null;
-  const list = changelogFor(audience, states);
+  const list = changelogFor(audience, states, app);
   return ok({
     app,
     changelog: list,
