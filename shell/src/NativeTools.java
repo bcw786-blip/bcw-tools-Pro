@@ -338,19 +338,21 @@ public final class NativeTools {
                 nativeTool(new Ui.Factory() {
                     public Ui.Screen create() { return calculator(act); }
                 })),
-            new ToolEntry("tool:audio-editor", "Audio Editor", "Trim audio and export WAV",
-                "Files and media", android.R.drawable.ic_media_play,
-                nativeTool(new Ui.Factory() {
-                    public Ui.Screen create() {
-                        return MediaEditors.audioEditor(act);
-                    }
-                })),
-            new ToolEntry("tool:video-editor", "Video Editor",
-                "Trim video, clips and frames",
+            // One Media Editor entry (owner order 2026-12-26):
+            // picking a file opens the audio interface for
+            // audio and the video interface for video. The
+            // description keeps the old Audio Editor / Video
+            // Editor words so search still finds it by them.
+            // Feature state derives from the two old editor
+            // keys (FeatureStates.MEDIA_EDITOR).
+            new ToolEntry(FeatureStates.MEDIA_EDITOR, "BCW Jumbo Media Editor",
+                "Edit audio and video in one place, Audio Editor "
+                    + "and Video Editor together: trim, cut, join, "
+                    + "volume, speed, effects, convert and export",
                 "Files and media", android.R.drawable.ic_menu_slideshow,
                 nativeTool(new Ui.Factory() {
                     public Ui.Screen create() {
-                        return MediaEditors.videoEditor(act);
+                        return MediaEditors.mediaEditor(act);
                     }
                 })),
             new ToolEntry("tool:voice-recorder", "Voice Recorder",
@@ -513,7 +515,16 @@ public final class NativeTools {
         java.util.List<String> out = new java.util.ArrayList<String>();
         for (String id : ApiClient.pref(ctx, "bcw_favourite_tools")
                 .split(",")) {
-            if (!id.trim().isEmpty()) out.add(id.trim());
+            String clean = id.trim();
+            if (clean.isEmpty()) continue;
+            // Audio Editor / Video Editor favourites from
+            // before the one Media Editor entry (2026-12-26)
+            // become the Media Editor favourite, once.
+            if (FeatureStates.AUDIO_EDITOR.equals(clean)
+                    || FeatureStates.VIDEO_EDITOR.equals(clean)) {
+                clean = FeatureStates.MEDIA_EDITOR;
+            }
+            if (!out.contains(clean)) out.add(clean);
         }
         return out;
     }
@@ -666,6 +677,12 @@ public final class NativeTools {
         return screen;
     }
     public static boolean openToolById(MainActivity act, String id) {
+        // Home-screen shortcuts made for the old Audio Editor
+        // / Video Editor entries open the Media Editor now.
+        if (FeatureStates.AUDIO_EDITOR.equals(id)
+                || FeatureStates.VIDEO_EDITOR.equals(id)) {
+            id = FeatureStates.MEDIA_EDITOR;
+        }
         for (ToolEntry t : visibleTools(act)) {
             if (t.id.equals(id)) {
                 if (!FeatureStates.isOn(act, t.id)) return false;

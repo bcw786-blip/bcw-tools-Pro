@@ -3,6 +3,7 @@ package __PACKAGE__;
 import android.app.Activity;
 import android.app.PendingIntent;
 import android.content.Intent;
+import android.util.Log;
 import com.google.android.gms.auth.api.identity.AuthorizationClient;
 import com.google.android.gms.auth.api.identity.AuthorizationRequest;
 import com.google.android.gms.auth.api.identity.AuthorizationResult;
@@ -97,6 +98,62 @@ public final class LiveStudioYouTube {
             act.announceCurrent(message);
         }
     }
+
+    // No failure on the Connect YouTube path may throw the
+    // member out of the app (owner phone 2026-12-26: tapping
+    // Connect YouTube crashed with no chooser and no error).
+    // Every callback below is delivered through these guards:
+    // a fault in a callback itself falls back to announcing
+    // the same clear message in the app instead of crashing.
+    private static void safeError(MainActivity act,
+            ActionCallback cb, String message) {
+        String msg = message == null || message.isEmpty()
+            ? "YouTube connection did not finish. Tap Connect "
+                + "YouTube channel and try again, or use Add "
+                + "YouTube stream key instead."
+            : message;
+        try {
+            if (cb != null) { cb.onError(msg); return; }
+        } catch (Throwable t) {
+            Log.e("BCW", "YouTube error callback failed", t);
+        }
+        announce(act, msg);
+    }
+
+    private static void safeDone(MainActivity act,
+            ActionCallback cb, String message) {
+        try {
+            if (cb != null) { cb.onDone(message); return; }
+        } catch (Throwable t) {
+            Log.e("BCW", "YouTube done callback failed", t);
+            safeError(act, null,
+                "YouTube connection finished, but BCW could "
+                + "not show the result. Tap Refresh YouTube "
+                + "connection status to check.");
+            return;
+        }
+        announce(act, message);
+    }
+
+    private static void safePrepareError(MainActivity act,
+            PrepareCallback cb, String message) {
+        try {
+            if (cb != null) { cb.onError(message); return; }
+        } catch (Throwable t) {
+            Log.e("BCW", "YouTube prepare error failed", t);
+        }
+        announce(act, message);
+    }
+
+    private static void safeTokenError(MainActivity act,
+            TokenCallback cb, String message) {
+        try {
+            if (cb != null) { cb.onError(message); return; }
+        } catch (Throwable t) {
+            Log.e("BCW", "YouTube token error callback failed", t);
+        }
+        announce(act, message);
+    }
     private interface TokenCallback {
         void onToken(String accessToken);
         void onError(String message);
@@ -113,31 +170,90 @@ public final class LiveStudioYouTube {
     public static void fetchStatus(final MainActivity act,
             final StatusCallback cb) {
         remember(act);
-        ApiClient.get(act, "/api/live-studio/youtube/status", true,
-            new ApiClient.Callback() {
-                public void onOk(JSONObject data) {
-                    lastStatus = data;
-                    if (cb != null) cb.onStatus(data);
+        try {
+            ApiClient.get(act,
+                "/api/live-studio/youtube/status", true,
+                new ApiClient.Callback() {
+                    public void onOk(JSONObject data) {
+                        lastStatus = data;
+                        try {
+                            if (cb != null) cb.onStatus(data);
+                        } catch (Throwable t) {
+                            Log.e("BCW",
+                                "YouTube status callback failed",
+                                t);
+                            announce(act,
+                                "YouTube connection could not "
+                                + "open. Tap Connect YouTube "
+                                + "channel and try again, or "
+                                + "use Add YouTube stream key "
+                                + "instead.");
+                        }
+                    }
+                    public void onError(
+                            ApiClient.ApiException e) {
+                        try {
+                            if (cb != null) {
+                                cb.onError(e.getMessage());
+                            }
+                        } catch (Throwable t) {
+                            Log.e("BCW",
+                                "YouTube status error failed",
+                                t);
+                            announce(act, e.getMessage());
+                        }
+                    }
+                });
+        } catch (Throwable t) {
+            Log.e("BCW", "YouTube status request failed", t);
+            try {
+                if (cb != null) {
+                    cb.onError("YouTube connection could not "
+                        + "open. Check the internet and tap "
+                        + "Connect YouTube channel again.");
                 }
-                public void onError(ApiClient.ApiException e) {
-                    if (cb != null) cb.onError(e.getMessage());
-                }
-            });
+            } catch (Throwable ignored) {}
+        }
     }
 
     public static void fetchCategories(final MainActivity act,
             final StatusCallback cb) {
         remember(act);
-        ApiClient.get(act,
-            "/api/live-studio/youtube/categories?regionCode=PK",
-            true, new ApiClient.Callback() {
-                public void onOk(JSONObject data) {
-                    if (cb != null) cb.onStatus(data);
+        try {
+            ApiClient.get(act,
+                "/api/live-studio/youtube/categories?regionCode=PK",
+                true, new ApiClient.Callback() {
+                    public void onOk(JSONObject data) {
+                        try {
+                            if (cb != null) cb.onStatus(data);
+                        } catch (Throwable t) {
+                            Log.e("BCW",
+                                "YouTube categories failed", t);
+                            announce(act,
+                                "YouTube categories could not "
+                                + "load. Try again.");
+                        }
+                    }
+                    public void onError(
+                            ApiClient.ApiException e) {
+                        try {
+                            if (cb != null) {
+                                cb.onError(e.getMessage());
+                            }
+                        } catch (Throwable t) {
+                            announce(act, e.getMessage());
+                        }
+                    }
+                });
+        } catch (Throwable t) {
+            Log.e("BCW", "YouTube categories request failed", t);
+            try {
+                if (cb != null) {
+                    cb.onError("YouTube categories could not "
+                        + "load. Try again.");
                 }
-                public void onError(ApiClient.ApiException e) {
-                    if (cb != null) cb.onError(e.getMessage());
-                }
-            });
+            } catch (Throwable ignored) {}
+        }
     }
 
     /** Connect or reconnect. Google's account chooser lets a
@@ -147,28 +263,51 @@ public final class LiveStudioYouTube {
             final String destinationId,
             final ActionCallback cb) {
         remember(act);
-        fetchStatus(act, new StatusCallback() {
-            public void onStatus(JSONObject data) {
-                if (!ApiClient.b(data, "configured")) {
-                    cb.onError(ApiClient.s(data, "message"));
-                    return;
+        try {
+            fetchStatus(act, new StatusCallback() {
+                public void onStatus(JSONObject data) {
+                    try {
+                        if (!ApiClient.b(data, "configured")) {
+                            safeError(act, cb,
+                                ApiClient.s(data, "message"));
+                            return;
+                        }
+                        authorize(act,
+                            AuthorizationRequest.Prompt
+                                .SELECT_ACCOUNT,
+                            new TokenCallback() {
+                                public void onToken(
+                                        String accessToken) {
+                                    sendConnect(act,
+                                        destinationId,
+                                        accessToken, cb);
+                                }
+                                public void onError(
+                                        String message) {
+                                    safeError(act, cb, message);
+                                }
+                            });
+                    } catch (Throwable t) {
+                        Log.e("BCW",
+                            "Connect YouTube failed", t);
+                        safeError(act, cb,
+                            "Google account chooser could not "
+                            + "open. Tap Connect YouTube "
+                            + "channel and try again, or use "
+                            + "Add YouTube stream key instead.");
+                    }
                 }
-                authorize(act,
-                    AuthorizationRequest.Prompt.SELECT_ACCOUNT,
-                    new TokenCallback() {
-                        public void onToken(String accessToken) {
-                            sendConnect(act, destinationId,
-                                accessToken, cb);
-                        }
-                        public void onError(String message) {
-                            cb.onError(message);
-                        }
-                    });
-            }
-            public void onError(String message) {
-                cb.onError(message);
-            }
-        });
+                public void onError(String message) {
+                    safeError(act, cb, message);
+                }
+            });
+        } catch (Throwable t) {
+            Log.e("BCW", "Connect YouTube failed", t);
+            safeError(act, cb,
+                "Google account chooser could not open. Tap "
+                + "Connect YouTube channel and try again, or "
+                + "use Add YouTube stream key instead.");
+        }
     }
 
     /** Fresh short-lived token. With a valid grant this is
@@ -178,7 +317,8 @@ public final class LiveStudioYouTube {
             TokenCallback cb) {
         MainActivity current = currentActivity(act);
         if (current == null) {
-            cb.onError("YouTube needs a fresh Google "
+            safeTokenError(act, cb,
+                "YouTube needs a fresh Google "
                 + "permission. Open BCW and tap Reconnect "
                 + "YouTube channel.");
             return;
@@ -191,6 +331,23 @@ public final class LiveStudioYouTube {
             int prompt, final TokenCallback cb) {
         remember(act);
         try {
+            // Clear in-app error, never a crash, when Google
+            // Play services is missing, disabled or too old
+            // for the account chooser.
+            int gms = com.google.android.gms.common
+                .GoogleApiAvailability.getInstance()
+                .isGooglePlayServicesAvailable(act);
+            if (gms != com.google.android.gms.common
+                    .ConnectionResult.SUCCESS) {
+                safeTokenError(act, cb,
+                    "Google Play services is not ready on "
+                    + "this phone, so the Google account "
+                    + "chooser cannot open. Update or enable "
+                    + "Google Play services, then tap Connect "
+                    + "YouTube channel again, or use Add "
+                    + "YouTube stream key instead.");
+                return;
+            }
             AuthorizationRequest request =
                 new AuthorizationRequest.Builder()
                     .setRequestedScopes(Collections.singletonList(
@@ -204,16 +361,36 @@ public final class LiveStudioYouTube {
                     new OnSuccessListener<AuthorizationResult>() {
                         public void onSuccess(
                                 AuthorizationResult result) {
-                            handleResult(act, result, cb);
+                            // Listener faults must become an
+                            // in-app error, not a crash: this
+                            // callback runs outside the button
+                            // action guard.
+                            try {
+                                handleResult(act, result, cb);
+                            } catch (Throwable t) {
+                                Log.e("BCW",
+                                    "Google authorization "
+                                    + "result failed", t);
+                                safeTokenError(act, cb,
+                                    "Google account chooser "
+                                    + "could not open. Tap "
+                                    + "Connect YouTube channel "
+                                    + "and try again, or use "
+                                    + "Add YouTube stream key "
+                                    + "instead.");
+                            }
                         }
                     })
                 .addOnFailureListener(new OnFailureListener() {
                     public void onFailure(Exception e) {
-                        cb.onError(plainGoogleError(e));
+                        safeTokenError(act, cb,
+                            plainGoogleError(e));
                     }
                 });
         } catch (Throwable t) {
-            cb.onError("Google authorization could not open on "
+            Log.e("BCW", "Google authorization failed", t);
+            safeTokenError(act, cb,
+                "Google authorization could not open on "
                 + "this phone. Update Google Play services, then "
                 + "try again, or use a stream-key destination.");
         }
@@ -222,71 +399,134 @@ public final class LiveStudioYouTube {
     private static void handleResult(final MainActivity act,
             AuthorizationResult result,
             final TokenCallback cb) {
-        if (result == null) {
-            cb.onError("Google did not return a result. Tap "
-                + "Connect YouTube channel and try again.");
-            return;
-        }
-        if (result.hasResolution()) {
-            PendingIntent pending = result.getPendingIntent();
-            if (pending == null) {
-                cb.onError("Google could not open the account "
-                    + "chooser. Try again.");
+        try {
+            if (result == null) {
+                safeTokenError(act, cb,
+                    "Google did not return a result. Tap "
+                    + "Connect YouTube channel and try again.");
                 return;
             }
-            pendingTokenCallback = cb;
-            try {
-                act.startIntentSenderForResult(
-                    pending.getIntentSender(), REQ_AUTHORIZE,
-                    null, 0, 0, 0);
-            } catch (Exception e) {
-                pendingTokenCallback = null;
-                cb.onError("Google could not open the account "
-                    + "chooser. Try again.");
+            if (result.hasResolution()) {
+                PendingIntent pending =
+                    result.getPendingIntent();
+                if (pending == null
+                        || pending.getIntentSender() == null) {
+                    safeTokenError(act, cb,
+                        "Google could not open the account "
+                        + "chooser. Tap Connect YouTube "
+                        + "channel and try again.");
+                    return;
+                }
+                MainActivity current = currentActivity(act);
+                if (current == null || current.isFinishing()
+                        || current.isDestroyed()) {
+                    safeTokenError(act, cb,
+                        "Google account chooser could not "
+                        + "open because BCW was closing. "
+                        + "Open BCW and tap Connect YouTube "
+                        + "channel again.");
+                    return;
+                }
+                pendingTokenCallback = cb;
+                try {
+                    current.startIntentSenderForResult(
+                        pending.getIntentSender(), REQ_AUTHORIZE,
+                        null, 0, 0, 0);
+                } catch (Throwable t) {
+                    pendingTokenCallback = null;
+                    Log.e("BCW",
+                        "Google chooser launch failed", t);
+                    safeTokenError(act, cb,
+                        "Google could not open the account "
+                        + "chooser. Tap Connect YouTube "
+                        + "channel and try again, or use "
+                        + "Add YouTube stream key instead.");
+                }
+                return;
             }
-            return;
+            String accessToken = result.getAccessToken();
+            java.util.List<String> granted =
+                result.getGrantedScopes();
+            if (accessToken == null || accessToken.isEmpty()) {
+                safeTokenError(act, cb,
+                    "Google did not give BCW permission. "
+                    + "Tap Reconnect YouTube channel and allow "
+                    + "the YouTube permission.");
+                return;
+            }
+            if (granted != null && !granted.isEmpty()
+                    && !granted.contains(SCOPE)) {
+                safeTokenError(act, cb,
+                    "The YouTube permission BCW needs was "
+                    + "not allowed. Tap Reconnect YouTube "
+                    + "channel and allow the YouTube "
+                    + "permission.");
+                return;
+            }
+            try {
+                cb.onToken(accessToken);
+            } catch (Throwable t) {
+                Log.e("BCW", "YouTube token callback failed", t);
+                announce(act,
+                    "Google gave permission, but BCW could "
+                    + "not finish connecting. Tap Connect "
+                    + "YouTube channel and try again.");
+            }
+        } catch (Throwable t) {
+            Log.e("BCW", "Google result handling failed", t);
+            safeTokenError(act, cb,
+                "Google authorization did not finish. Tap "
+                + "Connect YouTube channel and try again, or "
+                + "use Add YouTube stream key instead.");
         }
-        String accessToken = result.getAccessToken();
-        java.util.List<String> granted =
-            result.getGrantedScopes();
-        if (accessToken == null || accessToken.isEmpty()) {
-            cb.onError("Google did not give BCW permission. "
-                + "Tap Reconnect YouTube channel and allow the "
-                + "YouTube permission.");
-            return;
-        }
-        if (granted != null && !granted.isEmpty()
-                && !granted.contains(SCOPE)) {
-            cb.onError("The YouTube permission BCW needs was "
-                + "not allowed. Tap Reconnect YouTube channel "
-                + "and allow the YouTube permission.");
-            return;
-        }
-        cb.onToken(accessToken);
     }
 
     private static void sendConnect(final MainActivity act,
             final String destinationId, String accessToken,
             final ActionCallback cb) {
-        ApiClient.post(act, "/api/live-studio/youtube/connect",
-            ApiClient.body("accessToken", accessToken),
-            new ApiClient.Callback() {
-                public void onOk(JSONObject data) {
-                    JSONObject connection =
-                        ApiClient.obj(data, "connection");
-                    applyConnection(act, destinationId,
-                        connection);
-                    fetchStatus(act, null);
-                    String message =
-                        ApiClient.s(data, "message");
-                    cb.onDone(message.isEmpty()
-                        ? "YouTube channel connected."
-                        : message);
-                }
-                public void onError(ApiClient.ApiException e) {
-                    cb.onError(e.getMessage());
-                }
-            });
+        try {
+            ApiClient.post(act,
+                "/api/live-studio/youtube/connect",
+                ApiClient.body("accessToken", accessToken),
+                new ApiClient.Callback() {
+                    public void onOk(JSONObject data) {
+                        try {
+                            JSONObject connection =
+                                ApiClient.obj(data,
+                                    "connection");
+                            applyConnection(act,
+                                destinationId, connection);
+                            fetchStatus(act, null);
+                            String message =
+                                ApiClient.s(data, "message");
+                            safeDone(act, cb, message.isEmpty()
+                                ? "YouTube channel connected."
+                                : message);
+                        } catch (Throwable t) {
+                            Log.e("BCW",
+                                "YouTube connect reply failed",
+                                t);
+                            safeError(act, cb,
+                                "Google gave permission, but "
+                                + "BCW could not finish "
+                                + "connecting. Tap Refresh "
+                                + "YouTube connection status, "
+                                + "or tap Connect YouTube "
+                                + "channel again.");
+                        }
+                    }
+                    public void onError(
+                            ApiClient.ApiException e) {
+                        safeError(act, cb, e.getMessage());
+                    }
+                });
+        } catch (Throwable t) {
+            Log.e("BCW", "YouTube connect request failed", t);
+            safeError(act, cb,
+                "Google gave permission, but BCW could not "
+                + "finish connecting. Check the internet and "
+                + "tap Connect YouTube channel again.");
+        }
     }
 
     /** Forwarded from LiveStudio.onActivityResult. */
@@ -296,9 +536,19 @@ public final class LiveStudioYouTube {
         remember(act);
         TokenCallback cb = pendingTokenCallback;
         pendingTokenCallback = null;
-        if (cb == null) return true;
+        if (cb == null) {
+            // The app process/activity was recreated while
+            // Google's chooser was open. Say so in the app
+            // instead of silently doing nothing.
+            announce(act,
+                "YouTube connection was interrupted before "
+                + "it finished. Nothing was connected. Tap "
+                + "Connect YouTube channel and try again.");
+            return true;
+        }
         if (resultCode != Activity.RESULT_OK || data == null) {
-            cb.onError("YouTube connection was cancelled. "
+            safeTokenError(act, cb,
+                "YouTube connection was cancelled. "
                 + "Nothing was connected.");
             return true;
         }
@@ -307,13 +557,14 @@ public final class LiveStudioYouTube {
                 .getAuthorizationClient(act)
                 .getAuthorizationResultFromIntent(data);
             handleResult(act, result, cb);
-        } catch (Exception e) {
-            cb.onError(plainGoogleError(e));
+        } catch (Throwable t) {
+            Log.e("BCW", "Google chooser result failed", t);
+            safeTokenError(act, cb, plainGoogleError(t));
         }
         return true;
     }
 
-    private static String plainGoogleError(Exception e) {
+    private static String plainGoogleError(Throwable e) {
         int code = e instanceof ApiException
             ? ((ApiException) e).getStatusCode() : -1;
         if (code == 12501) {
@@ -396,14 +647,14 @@ public final class LiveStudioYouTube {
                 String message = ApiClient.s(data, "message");
                 String warning =
                     ApiClient.s(data, "testingWarning");
-                cb.onDone((message.isEmpty()
+                safeDone(act, cb, (message.isEmpty()
                     ? "YouTube connection status refreshed."
                     : message)
                     + (warning.isEmpty() ? "" : " " + warning)
                     + channelsWords(data));
             }
             public void onError(String message) {
-                cb.onError(message);
+                safeError(act, cb, message);
             }
         });
     }
@@ -441,12 +692,12 @@ public final class LiveStudioYouTube {
                     fetchStatus(act, null);
                     String message =
                         ApiClient.s(data, "message");
-                    cb.onDone(message.isEmpty()
+                    safeDone(act, cb, message.isEmpty()
                         ? "YouTube channel disconnected."
                         : message);
                 }
                 public void onError(ApiClient.ApiException e) {
-                    cb.onError(e.getMessage());
+                    safeError(act, cb, e.getMessage());
                 }
             });
     }
@@ -464,7 +715,7 @@ public final class LiveStudioYouTube {
                     accessToken, cb);
             }
             public void onError(String message) {
-                cb.onError(message);
+                safePrepareError(act, cb, message);
             }
         });
     }
@@ -500,7 +751,8 @@ public final class LiveStudioYouTube {
                     if (broadcastId.isEmpty()
                             || address.isEmpty()
                             || streamName.isEmpty()) {
-                        cb.onError("YouTube did not give BCW a "
+                        safePrepareError(act, cb,
+                            "YouTube did not give BCW a "
                             + "place to send this live. Try "
                             + "again, or use a stream-key "
                             + "destination.");
@@ -508,14 +760,26 @@ public final class LiveStudioYouTube {
                     }
                     activeBroadcasts.put(d.id, broadcastId);
                     ensureStoppedHook(act);
-                    cb.onPrepared(
-                        new LiveStudioEngine.RuntimeOverride(
-                            address, streamName),
-                        broadcastId,
-                        ApiClient.s(data, "message"));
+                    try {
+                        cb.onPrepared(
+                            new LiveStudioEngine
+                                .RuntimeOverride(
+                                    address, streamName),
+                            broadcastId,
+                            ApiClient.s(data, "message"));
+                    } catch (Throwable t) {
+                        Log.e("BCW",
+                            "YouTube prepared callback failed",
+                            t);
+                        announce(act,
+                            "YouTube live was prepared, but "
+                            + "BCW could not start it. Stop "
+                            + "and try Go live again.");
+                    }
                 }
                 public void onError(ApiClient.ApiException e) {
-                    cb.onError(e.getMessage());
+                    safePrepareError(act, cb,
+                        e.getMessage());
                 }
             });
     }
@@ -633,11 +897,11 @@ public final class LiveStudioYouTube {
         final String broadcastId =
             activeBroadcasts.remove(destinationId);
         if (broadcastId == null) {
-            if (cb != null) cb.onDone("");
+            safeDone(act, cb, "");
             return;
         }
         if (!stoppingBroadcasts.add(broadcastId)) {
-            if (cb != null) cb.onDone("");
+            safeDone(act, cb, "");
             return;
         }
         freshToken(act, new TokenCallback() {
@@ -670,19 +934,11 @@ public final class LiveStudioYouTube {
                     stoppingBroadcasts.remove(broadcastId);
                     String message =
                         ApiClient.s(data, "message");
-                    if (cb != null) {
-                        cb.onDone(message);
-                    } else {
-                        announce(act, message);
-                    }
+                    safeDone(act, cb, message);
                 }
                 public void onError(ApiClient.ApiException e) {
                     stoppingBroadcasts.remove(broadcastId);
-                    if (cb != null) {
-                        cb.onError(e.getMessage());
-                    } else {
-                        announce(act, e.getMessage());
-                    }
+                    safeError(act, cb, e.getMessage());
                 }
             });
     }

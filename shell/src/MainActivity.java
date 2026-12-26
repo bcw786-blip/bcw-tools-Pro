@@ -187,6 +187,7 @@ public class MainActivity extends Activity {
     // the older admin-only extra is still honoured.
     private String pendingSection = "";
     private String pendingChat = "";
+    private long pendingJumboJob = -1;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -230,6 +231,7 @@ public class MainActivity extends Activity {
                 }, 2500);
             pendingSection = sectionOf(getIntent());
             pendingChat = chatOf(getIntent());
+            pendingJumboJob = jumboJobOf(getIntent());
             pendingShareIntent = ApiClient.isAdmin() ? null
                 : (ShareOpen.isShareOrViewIntent(getIntent())
                     ? getIntent() : null);
@@ -251,6 +253,12 @@ public class MainActivity extends Activity {
             return;
         }
         handleInstallIntent(intent);
+        long jumboJob = jumboJobOf(intent);
+        if (jumboJob >= 0) {
+            pendingJumboJob = jumboJob;
+            if (bootContinued) openPendingJumboJobLater();
+            return;
+        }
         // Notification tap while already running: cached
         // screen paints first, network refresh behind it
         // must not be held by the freshness window.
@@ -268,6 +276,30 @@ public class MainActivity extends Activity {
                 && ShareOpen.handleIntent(this, intent)) {
             return;
         }
+    }
+
+    private static long jumboJobOf(Intent intent) {
+        if (intent == null) return -1;
+        return intent.getLongExtra(
+            JumboJobs.EXTRA_JOB_ID, -1);
+    }
+
+    void openPendingJumboJobLater() {
+        if (pendingJumboJob < 0 || updateGate) return;
+        if (ApiClient.token(this).isEmpty()) return;
+        final long jobId = pendingJumboJob;
+        pendingJumboJob = -1;
+        handler.postDelayed(new Runnable() {
+            public void run() {
+                if (isFinishing() || updateGate) return;
+                navShow(new Ui.Factory() {
+                    public Ui.Screen create() {
+                        return MediaEditors.jumboJobScreen(
+                            MainActivity.this, jobId);
+                    }
+                });
+            }
+        }, 400);
     }
 
     private static String sectionOf(Intent intent) {
@@ -296,6 +328,7 @@ public class MainActivity extends Activity {
      * yet, or the forced-update gate is up: keep it pending.
      */
     void openPendingSectionLater() {
+        openPendingJumboJobLater();
         if (pendingSection.isEmpty() || updateGate) return;
         if (ApiClient.token(this).isEmpty()) return;
         final String section = pendingSection;
@@ -1639,8 +1672,25 @@ public class MainActivity extends Activity {
         super.onActivityResult(requestCode, resultCode, data);
         // BCW Live Studio pickers / screen consent
         // (request codes 24101-24105, no collision).
-        if (LiveStudio.onActivityResult(this, requestCode,
-                resultCode, data)) {
+        // A fault here (for example reading Google's
+        // AuthorizationResult after the account chooser)
+        // must show a clear in-app error, never crash the
+        // app (owner phone 2026-12-26).
+        try {
+            if (LiveStudio.onActivityResult(this, requestCode,
+                    resultCode, data)) {
+                return;
+            }
+        } catch (Throwable t) {
+            android.util.Log.e(TAG,
+                "Live Studio activity result failed", t);
+            announceCurrent(requestCode == 24111
+                ? "YouTube connection did not finish. "
+                    + "Nothing was connected. Tap Connect "
+                    + "YouTube channel and try again, or use "
+                    + "Add YouTube stream key instead."
+                : "That choice could not be completed. "
+                    + "Please try again.");
             return;
         }
         if (requestCode == 7711) {

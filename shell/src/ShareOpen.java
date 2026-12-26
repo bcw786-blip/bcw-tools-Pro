@@ -30,24 +30,30 @@ import java.util.Locale;
  *
  * Android shows ONE entry, "BCW Tools Pro", in the share sheet
  * for every supported file. In Open-with, audio/video/image show
- * as "BCW Player" and documents/packages/archives as
- * "BCW Tools Pro" (see AndroidManifest-public.xml). Either way
- * this one chooser screen opens and offers only the actions that
- * truly apply to the file and are currently On for this member:
- * an Off/Hidden facility never appears here (FeatureStates.isOn
- * is the only gate used, so Admin-tagged members and testers with
- * access still see facilities they may test).
+ * BOTH "BCW Player" (plays/views, unchanged) and
+ * "BCW Jumbo Media Editor" (edits; owner order 2026-12-26),
+ * and documents/packages/archives as "BCW Tools Pro" (see
+ * AndroidManifest-public.xml). The editor entry is an
+ * activity-alias targeting MainActivity; handleIntent tells it
+ * apart by the intent component, so the Player entry keeps
+ * opening the Player exactly as before. ACTION_EDIT (another
+ * app's Edit choice) also lands in the editor. The Share
+ * chooser offers only the actions that truly apply to the file
+ * and are currently On for this member: an Off/Hidden facility
+ * never appears here (FeatureStates.isOn is the only gate used,
+ * so Admin-tagged members and testers with access still see
+ * facilities they may test).
  *
  * File kind -> actions matrix (send = Send to Public Chat and
  * Send to Admin team, each gated by its chat + send-files
  * controls; share = Share with another app):
- *   audio    send, BCW Player, Audio Editor, share
- *   video    send, BCW Player, Video Editor,
- *            Audio Editor (trim its sound), share
- *   image    send, View image (details and share options in
- *            this file; BCW Player itself plays audio/video
- *            only), share. Open-with still labels the entry
- *            "BCW Player" for images, per owner order.
+ *   audio    send, BCW Player, BCW Jumbo Media Editor, share
+ *   video    send, BCW Player, BCW Jumbo Media Editor,
+ *            BCW Jumbo Media Editor (edit only its sound), share
+ *   image    send, BCW Jumbo Media Editor, View image (details
+ *            and share options in this file; BCW Player itself
+ *            plays audio/video only), share. Open-with offers
+ *            both "BCW Player" and "BCW Jumbo Media Editor".
  *   document send, Document Reader, Read aloud,
  *            Open text in Notepad (extracted text, never raw;
  *            a PDF is never opened raw in Notepad), share
@@ -76,8 +82,12 @@ import java.util.Locale;
  *   PackageInstaller.openDetail(MainActivity, Uri, String name,
  *       String pathOrNull)  (the signature FileManager already
  *       calls; path is null for a shared content Uri)
+ *   MediaEditors.mediaEditorWith(MainActivity, Uri) -> Ui.Screen
+ *     (the Jumbo entry for audio and video files)
+ *   PictureEditor.pictureEditorWith(MainActivity, Uri)
+ *     -> Ui.Screen (the Jumbo picture interface)
  *   MediaEditors.audioEditorWith(MainActivity, Uri) -> Ui.Screen
- *   MediaEditors.videoEditorWith(MainActivity, Uri) -> Ui.Screen
+ *     (edit only a video's sound)
  * Send-to-chat is wired by the parent through SendToChat below.
  * Incoming intents are gated by FeatureStates.SHARE_OPEN_WITH:
  * while it is Off for this member, tapping BCW in Share/Open-with
@@ -130,6 +140,7 @@ public final class ShareOpen {
         if (intent == null) return false;
         String action = intent.getAction();
         if (!Intent.ACTION_VIEW.equals(action)
+                && !Intent.ACTION_EDIT.equals(action)
                 && !Intent.ACTION_SEND.equals(action)
                 && !Intent.ACTION_SEND_MULTIPLE.equals(action)) {
             return false;
@@ -144,7 +155,8 @@ public final class ShareOpen {
         if (intent == null) return out;
         try {
             String action = intent.getAction();
-            if (Intent.ACTION_VIEW.equals(action)) {
+            if (Intent.ACTION_VIEW.equals(action)
+                    || Intent.ACTION_EDIT.equals(action)) {
                 if (intent.getData() != null) out.add(intent.getData());
             } else if (Intent.ACTION_SEND.equals(action)) {
                 Uri uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
@@ -214,16 +226,96 @@ public final class ShareOpen {
             act.navShowScreen(soon);
             return true;
         }
-        if (Intent.ACTION_VIEW.equals(intent.getAction())) {
+        if (Intent.ACTION_VIEW.equals(intent.getAction())
+                || Intent.ACTION_EDIT.equals(intent.getAction())) {
             // Open with (owner order 2026-12-22 night): open
             // directly in the BCW facility for this file.
             // No send actions here; those belong to Share.
+            // The "BCW Jumbo Media Editor" alias (and any
+            // ACTION_EDIT) goes straight to the editor; the
+            // "BCW Player" alias keeps opening the Player.
             java.util.List<Uri> uris = intentUris(intent);
-            if (!uris.isEmpty()) directOpen(act, uris.get(0));
+            if (!uris.isEmpty()) {
+                if (isEditorIntent(intent)) {
+                    openInJumboEditor(act, uris.get(0));
+                } else {
+                    directOpen(act, uris.get(0));
+                }
+            }
             return true;
         }
         open(act, intentUris(intent), intentText(intent));
         return true;
+    }
+
+    /** True when Android delivered this file to the
+     *  "BCW Jumbo Media Editor" Open-with entry, or another
+     *  app asked to Edit it. The alias has no class of its
+     *  own; the component name is how it is recognised. */
+    public static boolean isEditorIntent(Intent intent) {
+        if (intent == null) return false;
+        if (Intent.ACTION_EDIT.equals(intent.getAction())) {
+            return true;
+        }
+        try {
+            return intent.getComponent() != null
+                && intent.getComponent().getClassName() != null
+                && intent.getComponent().getClassName()
+                    .endsWith(".JumboMediaEditorAlias");
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** Feature key that gates editing this kind, or null when
+     *  the Jumbo editor does not edit that kind. The old
+     *  per-editor keys keep their exact meaning; a picture
+     *  follows the combined Media Editor state (open when
+     *  either old editor is open for this member). */
+    public static String editorKeyFor(Kind kind) {
+        switch (kind) {
+            case AUDIO: return FeatureStates.AUDIO_EDITOR;
+            case VIDEO: return FeatureStates.VIDEO_EDITOR;
+            case IMAGE: return FeatureStates.MEDIA_EDITOR;
+            default: return null;
+        }
+    }
+
+    /** Open-with "BCW Jumbo Media Editor": straight into the
+     *  editor for this audio/video/picture file. Feature
+     *  control is never bypassed: while the editor is Off
+     *  for this member, a plain Coming soon screen shows
+     *  instead of the editor interior. */
+    public static void openInJumboEditor(final MainActivity act,
+            final Uri uri) {
+        final String name = displayName(act, uri);
+        final String mime = mimeOf(act, uri);
+        final Kind kind = kindOf(name, mime);
+        String key = editorKeyFor(kind);
+        if (key == null || !on(act, key)) {
+            Ui.Screen soon = new Ui.Screen(act,
+                "BCW Jumbo Media Editor");
+            soon.line(name);
+            soon.line(FeatureStates.comingSoonNotice(
+                "BCW Jumbo Media Editor"));
+            soon.hint(key == null
+                ? "This file type cannot be edited in BCW yet. "
+                    + "Audio, video and picture files can."
+                : "Editing this file in BCW is not open for "
+                    + "you yet.");
+            soon.button("Back", new Ui.Action() {
+                public void run() { act.docBack(); }
+            });
+            act.navShowScreen(soon);
+            return;
+        }
+        act.navShow(new Ui.Factory() {
+            public Ui.Screen create() {
+                return kind == Kind.IMAGE
+                    ? PictureEditor.pictureEditorWith(act, uri)
+                    : MediaEditors.mediaEditorWith(act, uri);
+            }
+        });
     }
 
     public static void open(final MainActivity act, Uri uri) {
@@ -426,20 +518,28 @@ public final class ShareOpen {
         switch (kind) {
             case AUDIO:
                 if (on(act, KEY_MEDIA_PLAYER)) ids.add("play");
-                if (share && on(act, "tool:audio-editor")) {
-                    ids.add("audio-editor");
+                // One Media Editor entry (2026-12-26); gating
+                // stays on the old per-editor keys, so the
+                // owner's existing Feature control choices
+                // keep their exact meaning.
+                if (share && on(act, FeatureStates.AUDIO_EDITOR)) {
+                    ids.add("media-editor");
                 }
                 break;
             case VIDEO:
                 if (on(act, KEY_MEDIA_PLAYER)) ids.add("play");
-                if (share && on(act, "tool:video-editor")) {
-                    ids.add("video-editor");
+                if (share && on(act, FeatureStates.VIDEO_EDITOR)) {
+                    ids.add("media-editor");
                 }
-                if (share && on(act, "tool:audio-editor")) {
-                    ids.add("audio-editor");
+                if (share && on(act, FeatureStates.AUDIO_EDITOR)) {
+                    ids.add("media-editor-sound");
                 }
                 break;
             case IMAGE:
+                if (share && on(act,
+                        FeatureStates.MEDIA_EDITOR)) {
+                    ids.add("media-editor");
+                }
                 if (share) {
                     ids.add("image-details");
                 } else if (on(act, KEY_MEDIA_PLAYER)) {
@@ -660,12 +760,13 @@ public final class ShareOpen {
         if ("image-details".equals(id)) {
             return "View image, details and share options";
         }
-        if ("audio-editor".equals(id)) {
-            return kind == Kind.VIDEO
-                ? "Open in Audio Editor, trim its sound"
-                : "Open in Audio Editor";
+        if ("media-editor".equals(id)) {
+            return "Open in BCW Jumbo Media Editor";
         }
-        if ("video-editor".equals(id)) return "Open in Video Editor";
+        if ("media-editor-sound".equals(id)) {
+            return "Open in BCW Jumbo Media Editor, "
+                + "edit only its sound";
+        }
         if ("document-reader".equals(id)) {
             return "Open in Document Reader";
         }
@@ -703,16 +804,18 @@ public final class ShareOpen {
                     return imageScreen(act, uri, name, mime);
                 }
             });
-        } else if ("audio-editor".equals(id)) {
+        } else if ("media-editor".equals(id)) {
+            act.navShow(new Ui.Factory() {
+                public Ui.Screen create() {
+                    return kind == Kind.IMAGE
+                        ? PictureEditor.pictureEditorWith(act, uri)
+                        : MediaEditors.mediaEditorWith(act, uri);
+                }
+            });
+        } else if ("media-editor-sound".equals(id)) {
             act.navShow(new Ui.Factory() {
                 public Ui.Screen create() {
                     return MediaEditors.audioEditorWith(act, uri);
-                }
-            });
-        } else if ("video-editor".equals(id)) {
-            act.navShow(new Ui.Factory() {
-                public Ui.Screen create() {
-                    return MediaEditors.videoEditorWith(act, uri);
                 }
             });
         } else if ("document-reader".equals(id)) {

@@ -6,6 +6,7 @@ import com.google.android.gms.tasks.OnCompleteListener;
 import com.google.android.gms.tasks.Task;
 import com.google.firebase.FirebaseApp;
 import com.google.firebase.FirebaseOptions;
+import com.google.firebase.crashlytics.FirebaseCrashlytics;
 import com.google.firebase.messaging.FirebaseMessaging;
 import java.util.Map;
 import org.json.JSONObject;
@@ -43,6 +44,24 @@ import org.json.JSONObject;
  * registration failure all leave the flag off and the periodic
  * fallback running; registration retries on next boot, login,
  * or FID refresh.
+ *
+ * Crashlytics (owner order 2026-12-26) rides on this
+ * same manual init: the Crashlytics and Sessions
+ * components are eager in the default app, so the
+ * FirebaseApp.initializeApp below also starts automatic
+ * crash reporting to the owner's Firebase console --
+ * cause/stack, app version, device and Android version,
+ * with no member action and no notification to tap.
+ * No name, phone, email, message or file content is
+ * attached and no user ID is set. Collection is On by
+ * default; the member can turn it Off in Settings,
+ * Privacy (setCrashReports below). Until a config has
+ * been fetched and cached (first run, before login, or
+ * push config disabled on the backend) Firebase is not
+ * initialised at all, so a crash in that window cannot
+ * be reported; from the next process start after the
+ * config is cached, BcwApplication initialises Firebase
+ * in Application.onCreate and crashes are covered.
  *
  * Call sites: register(Context) on boot (MainActivity, boot
  * receiver) and on login (ApiClient.setToken with a real token);
@@ -157,10 +176,55 @@ public interface ChatPushHandler {
                 .build();
             FirebaseApp.initializeApp(
                 ctx.getApplicationContext(), options);
+            applyCrashReportsChoice(ctx);
             return true;
         } catch (Throwable t) {
             return false;
         }
+    }
+
+    // Crash reports choice (Settings, Privacy): On by
+    // default, member can turn Off. This saved choice is
+    // the single source of truth; it is re-applied to
+    // Crashlytics on every Firebase init and whenever
+    // the member changes it.
+    private static final String PREF_CRASH_REPORTS =
+        "bcw_crash_reports";
+
+    public static boolean crashReportsOn(Context ctx) {
+        return ApiClient.prefs(ctx)
+            .getBoolean(PREF_CRASH_REPORTS, true);
+    }
+
+    public static void setCrashReports(Context ctx,
+                                       boolean on) {
+        ApiClient.prefs(ctx).edit()
+            .putBoolean(PREF_CRASH_REPORTS, on).apply();
+        applyCrashReportsChoice(ctx);
+        if (!on) {
+            // Honour the opt-out for reports already
+            // stored on this phone but not yet sent.
+            try {
+                if (firebaseInitialised(ctx)) {
+                    FirebaseCrashlytics.getInstance()
+                        .deleteUnsentReports();
+                }
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private static void applyCrashReportsChoice(
+            Context ctx) {
+        // Never let Crashlytics setup break push or app
+        // start; the manifest default (collection On)
+        // stands if this fails.
+        try {
+            if (firebaseInitialised(ctx)) {
+                FirebaseCrashlytics.getInstance()
+                    .setCrashlyticsCollectionEnabled(
+                        crashReportsOn(ctx));
+            }
+        } catch (Throwable ignored) {}
     }
 
     /** A complete client config is cached on this phone. */
