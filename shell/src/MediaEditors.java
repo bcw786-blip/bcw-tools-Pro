@@ -1504,13 +1504,37 @@ public final class MediaEditors {
         return last == null || last.isEmpty() ? "media file" : last;
     }
 
+
+    /** Jumbo file choosing (owner order 2026-12-26): BCW
+     *  File Manager picker first, filtered to the wanted
+     *  type, with Browse phone files for the system picker. */
+    private static void pickJumbo(MainActivity act,
+            String[] mimes, final MainActivity.UriCallback cb) {
+        String title = "Pick a file";
+        if (mimes.length == 1 && mimes[0].startsWith("audio")) {
+            title = "Pick an audio file";
+        } else if (mimes.length == 1
+                && mimes[0].startsWith("video")) {
+            title = "Pick a video file";
+        } else if (mimes.length == 1
+                && mimes[0].startsWith("image")) {
+            title = "Pick a picture";
+        } else if (mimes.length == 2) {
+            title = "Pick an audio or video file";
+        }
+        FileManager.pick(act, title, mimes,
+            new FileManager.PickCallback() {
+                public void picked(Uri uri) { cb.run(uri); }
+            });
+    }
+
     private interface UriPick {
         void picked(Uri uri, String name);
     }
 
     private static void pickAudioFile(final MainActivity act,
             final UriPick pick) {
-        act.pickFile(new String[]{"audio/*", "video/*"},
+        pickJumbo(act, new String[]{"audio/*", "video/*"},
             new MainActivity.UriCallback() {
                 public void run(Uri uri) {
                     if (uri != null) {
@@ -1522,7 +1546,7 @@ public final class MediaEditors {
 
     private static void pickPictureFile(final MainActivity act,
             final UriPick pick) {
-        act.pickFile(new String[]{"image/*"},
+        pickJumbo(act, new String[]{"image/*"},
             new MainActivity.UriCallback() {
                 public void run(Uri uri) {
                     if (uri != null) {
@@ -2355,32 +2379,29 @@ public final class MediaEditors {
             final Uri initial) {
         final Ui.Screen screen = new Ui.Screen(act, "BCW Jumbo Media Editor");
         NativeTools.backButton(screen);
-        screen.hint("Edit audio and video in one place. Pick a "
-            + "file: an audio file opens the audio interface, a "
-            + "video file opens the video interface. Editing "
-            + "works on this phone. " + JumboCore.AUDIO_OUTPUT_WORDS
+        screen.hint("Record audio, record video, take a "
+            + "camera or selfie photo, or edit a file, all in "
+            + "one place. Recording is first below. To edit, "
+            + "pick an audio file, a video file or a picture "
+            + "separately below. Editing works on this "
+            + "phone. "
+            + JumboCore.AUDIO_OUTPUT_WORDS
             + " " + JumboCore.VIDEO_OUTPUT_WORDS);
         final TextView status = screen.line(initial == null
             ? "No file chosen yet."
             : "Opening your file, please wait");
         screen.placeStatus();
-        screen.button("Pick an audio or video file",
-            new Ui.Action() {
-                public void run() {
-                    act.pickFile(new String[]{"audio/*", "video/*"},
-                        new MainActivity.UriCallback() {
-                            public void run(Uri uri) {
-                                if (uri != null) {
-                                    openRouted(act, screen, uri,
-                                        false);
-                                }
-                            }
-                        });
-                }
-            });
+        screen.subheading("Record");
+        addJumboHookButton(act, screen, "Record audio",
+            "JumboCapture", "audio-record");
+        addJumboHookButton(act, screen, "Record video",
+            "JumboCapture", "video-record");
+        addJumboHookButton(act, screen, "Camera and selfie photo",
+            "JumboCapture", "camera-photo");
+        screen.subheading("Edit a file");
         screen.button("Pick an audio file", new Ui.Action() {
             public void run() {
-                act.pickFile(new String[]{"audio/*"},
+                pickJumbo(act, new String[]{"audio/*"},
                     new MainActivity.UriCallback() {
                         public void run(final Uri uri) {
                             if (uri == null) return;
@@ -2395,7 +2416,7 @@ public final class MediaEditors {
         });
         screen.button("Pick a video file", new Ui.Action() {
             public void run() {
-                act.pickFile(new String[]{"video/*"},
+                pickJumbo(act, new String[]{"video/*"},
                     new MainActivity.UriCallback() {
                         public void run(final Uri uri) {
                             if (uri == null) return;
@@ -2411,7 +2432,7 @@ public final class MediaEditors {
         screen.button("Edit only the sound of a video",
             new Ui.Action() {
                 public void run() {
-                    act.pickFile(new String[]{"video/*"},
+                    pickJumbo(act, new String[]{"video/*"},
                         new MainActivity.UriCallback() {
                             public void run(final Uri uri) {
                                 if (uri == null) return;
@@ -2424,6 +2445,22 @@ public final class MediaEditors {
                         });
                 }
             });
+        screen.button("Pick a picture", new Ui.Action() {
+            public void run() {
+                pickJumbo(act, new String[]{"image/*"},
+                    new MainActivity.UriCallback() {
+                        public void run(final Uri uri) {
+                            if (uri == null) return;
+                            act.navShow(new Ui.Factory() {
+                                public Ui.Screen create() {
+                                    return PictureEditor
+                                        .pictureEditorWith(act, uri);
+                                }
+                            });
+                        }
+                    });
+            }
+        });
         if (JumboJobs.latest() != null) {
             final JumboJobs.Job job = JumboJobs.latest();
             screen.button(job.running
@@ -2440,16 +2477,7 @@ public final class MediaEditors {
                     }
                 });
         }
-        // Separate-worker entry hooks: shown only when the
-        // real screen class exists in this build.
-        addJumboHookButton(act, screen, "Record audio",
-            "JumboCapture", "audio-record");
-        addJumboHookButton(act, screen, "Record video",
-            "JumboCapture", "video-record");
-        addJumboHookButton(act, screen, "Camera and selfie photo",
-            "JumboCapture", "camera-photo");
-        addJumboHookButton(act, screen, "Picture editor",
-            "JumboPicture", "picture-editor");
+        screen.subheading("Online library");
         addJumboHookButton(act, screen,
             "Online music and sound effects library",
             "JumboLibrary", "online-library");
@@ -4891,7 +4919,7 @@ public final class MediaEditors {
         fbtn(filter, "Pick an audio file", "open load choose",
             new Ui.Action() {
                 public void run() {
-                    act.pickFile(new String[]{"audio/*", "video/*"},
+                    pickJumbo(act, new String[]{"audio/*", "video/*"},
                         new MainActivity.UriCallback() {
                             public void run(Uri uri) {
                                 if (uri != null) {
@@ -5014,7 +5042,7 @@ public final class MediaEditors {
             "join merge add file combine",
             new Ui.Action() {
                 public void run() {
-                    act.pickFile(new String[]{"audio/*", "video/*"},
+                    pickJumbo(act, new String[]{"audio/*", "video/*"},
                         new MainActivity.UriCallback() {
                             public void run(Uri uri) {
                                 if (uri != null) {
@@ -5041,7 +5069,7 @@ public final class MediaEditors {
             "background music choose",
             new Ui.Action() {
                 public void run() {
-                    act.pickFile(new String[]{"audio/*", "video/*"},
+                    pickJumbo(act, new String[]{"audio/*", "video/*"},
                         new MainActivity.UriCallback() {
                             public void run(Uri uri) {
                                 if (uri != null) {
@@ -6734,7 +6762,7 @@ public final class MediaEditors {
                         st.joinItems.size(),
                         intNum(st.partNumber,
                             "Timeline part number") - 1));
-                    act.pickFile(new String[]{"audio/*", "video/*"},
+                    pickJumbo(act, new String[]{"audio/*", "video/*"},
                         new MainActivity.UriCallback() {
                             public void run(Uri uri) {
                                 if (uri == null) return;
@@ -9688,7 +9716,7 @@ public final class MediaEditors {
         fbtn(filter, "Pick a video file", "open load choose",
             new Ui.Action() {
                 public void run() {
-                    act.pickFile(new String[]{"video/*"},
+                    pickJumbo(act, new String[]{"video/*"},
                         new MainActivity.UriCallback() {
                             public void run(Uri uri) {
                                 if (uri != null) {
@@ -9805,7 +9833,7 @@ public final class MediaEditors {
             "clip add video join merge different",
             new Ui.Action() {
                 public void run() {
-                    act.pickFile(new String[]{"video/*"},
+                    pickJumbo(act, new String[]{"video/*"},
                         new MainActivity.UriCallback() {
                             public void run(Uri uri) {
                                 if (uri != null) {
@@ -9938,7 +9966,7 @@ public final class MediaEditors {
             "pick sound music audio choose",
             new Ui.Action() {
                 public void run() {
-                    act.pickFile(new String[]{"audio/*", "video/*"},
+                    pickJumbo(act, new String[]{"audio/*", "video/*"},
                         new MainActivity.UriCallback() {
                             public void run(Uri uri) {
                                 if (uri != null) {
@@ -10049,7 +10077,7 @@ public final class MediaEditors {
             "picture logo image overlay watermark pick",
             new Ui.Action() {
                 public void run() {
-                    act.pickFile(new String[]{"image/*"},
+                    pickJumbo(act, new String[]{"image/*"},
                         new MainActivity.UriCallback() {
                             public void run(Uri uri) {
                                 if (uri != null) {
@@ -11106,7 +11134,7 @@ public final class MediaEditors {
                     final int at = Math.max(0, Math.min(
                         st.clips.size(),
                         intNum(st.clipNumber, "Clip number") - 1));
-                    act.pickFile(new String[]{"video/*"},
+                    pickJumbo(act, new String[]{"video/*"},
                         new MainActivity.UriCallback() {
                             public void run(Uri uri) {
                                 if (uri != null) {

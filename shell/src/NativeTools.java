@@ -346,21 +346,15 @@ public final class NativeTools {
             // Feature state derives from the two old editor
             // keys (FeatureStates.MEDIA_EDITOR).
             new ToolEntry(FeatureStates.MEDIA_EDITOR, "BCW Jumbo Media Editor",
-                "Edit audio and video in one place, Audio Editor "
-                    + "and Video Editor together: trim, cut, join, "
+                "Record audio, record video, camera and selfie "
+                    + "photo, and edit audio, video and pictures "
+                    + "in one place, Audio Editor, Video Editor "
+                    + "and Voice Recorder together: trim, cut, join, "
                     + "volume, speed, effects, convert and export",
                 "Files and media", android.R.drawable.ic_menu_slideshow,
                 nativeTool(new Ui.Factory() {
                     public Ui.Screen create() {
                         return MediaEditors.mediaEditor(act);
-                    }
-                })),
-            new ToolEntry("tool:voice-recorder", "Voice Recorder",
-                "Record, play and download voice",
-                "Files and media", android.R.drawable.ic_btn_speak_now,
-                nativeTool(new Ui.Factory() {
-                    public Ui.Screen create() {
-                        return NativeTools2.voiceRecorder(act);
                     }
                 })),
             new ToolEntry("tool:permission-centre", "Permission Centre",
@@ -423,18 +417,6 @@ public final class NativeTools {
                         BcwPhone.open(a, BcwPhone.TAB_RECENTS, "", "");
                     }
                 }),
-            new ToolEntry(FeatureStates.LIVE_STUDIO,
-                "BCW Live Studio",
-                "Go live to YouTube, Facebook, Twitch and other "
-                    + "places with scenes, camera, screen, "
-                    + "pictures and sound",
-                "Files and media",
-                android.R.drawable.presence_video_online,
-                nativeTool(new Ui.Factory() {
-                    public Ui.Screen create() {
-                        return LiveStudio.screen(act);
-                    }
-                })),
             new ToolEntry("tool:stopwatch", "Stopwatch", "Timer with laps",
                 "Daily and Islamic", android.R.drawable.ic_lock_idle_alarm,
                 nativeTool(new Ui.Factory() {
@@ -520,9 +502,14 @@ public final class NativeTools {
             // Audio Editor / Video Editor favourites from
             // before the one Media Editor entry (2026-12-26)
             // become the Media Editor favourite, once.
+            // Live Studio lives on Home only (2026-12-26
+            // duplicate removed); an old Tools favourite for
+            // it is dropped, the Home entry remains.
+            if (FeatureStates.LIVE_STUDIO.equals(clean)) continue;
             if (FeatureStates.AUDIO_EDITOR.equals(clean)
                     || FeatureStates.VIDEO_EDITOR.equals(clean)
-                    || FeatureStates.LEGACY_MEDIA_EDITOR.equals(clean)) {
+                    || FeatureStates.LEGACY_MEDIA_EDITOR.equals(clean)
+                    || "tool:voice-recorder".equals(clean)) {
                 clean = FeatureStates.MEDIA_EDITOR;
             }
             if (!out.contains(clean)) out.add(clean);
@@ -682,8 +669,20 @@ public final class NativeTools {
         // / Video Editor entries open the Media Editor now.
         if (FeatureStates.AUDIO_EDITOR.equals(id)
                 || FeatureStates.VIDEO_EDITOR.equals(id)
-                || FeatureStates.LEGACY_MEDIA_EDITOR.equals(id)) {
+                || FeatureStates.LEGACY_MEDIA_EDITOR.equals(id)
+                || "tool:voice-recorder".equals(id)) {
             id = FeatureStates.MEDIA_EDITOR;
+        }
+        // Old Live Studio Tools shortcut opens the one Home
+        // Live Studio entry.
+        if (FeatureStates.LIVE_STUDIO.equals(id)) {
+            if (!FeatureStates.isOn(act, id)) return false;
+            act.navShow(new Ui.Factory() {
+                public Ui.Screen create() {
+                    return LiveStudio.screen(act);
+                }
+            });
+            return true;
         }
         for (ToolEntry t : visibleTools(act)) {
             if (t.id.equals(id)) {

@@ -204,9 +204,10 @@ public final class PictureEditor {
 
             screen.button("Pick a picture", new Ui.Action() {
                 public void run() {
-                    act.pickFile(new String[]{"image/*"},
-                        new MainActivity.UriCallback() {
-                            public void run(Uri uri) {
+                    FileManager.pick(act, "Pick a picture",
+                        new String[]{"image/*"},
+                        new FileManager.PickCallback() {
+                            public void picked(Uri uri) {
                                 if (uri != null) load(uri);
                             }});
                 }});
@@ -295,9 +296,10 @@ public final class PictureEditor {
             screen.subheading("Logo on the picture");
             screen.button("Pick a logo picture",
                 new Ui.Action() { public void run() {
-                    act.pickFile(new String[]{"image/*"},
-                        new MainActivity.UriCallback() {
-                            public void run(Uri uri) {
+                    FileManager.pick(act, "Pick a logo picture",
+                        new String[]{"image/*"},
+                        new FileManager.PickCallback() {
+                            public void picked(Uri uri) {
                                 if (uri != null) loadLogo(uri);
                             }});
                 }});

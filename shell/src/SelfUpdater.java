@@ -136,18 +136,53 @@ public final class SelfUpdater {
                     String url = ApiClient.s(update, "downloadUrl");
                     String expectedSha = ApiClient.s(update, "sha256");
                     long expectedSize = update.optLong("size", 0);
-                    status(act, listener, "Downloading update, please wait");
                     File apk = new File(act.getCacheDir(),
                         "bcw-update-" + ApiClient.APP_KIND + ".apk");
-                    String actualSha = download(url, apk, expectedSize, act, listener);
+                    // Reuse a complete verified download instead
+                    // of downloading again (owner report
+                    // 2026-12-26: at 100 percent it said check
+                    // your internet, then restarted from zero).
+                    String actualSha = null;
+                    if (apk.isFile() && expectedSize > 0
+                            && apk.length() == expectedSize) {
+                        String existing = sha256Of(apk);
+                        if (expectedSha.isEmpty()
+                                || existing.equalsIgnoreCase(expectedSha)) {
+                            actualSha = existing;
+                            progress(act, listener, 100);
+                            status(act, listener,
+                                "Update already downloaded and checked. "
+                                + "Opening the Android installer.");
+                        }
+                    }
+                    if (actualSha == null) {
+                        status(act, listener,
+                            "Downloading update, please wait. If the "
+                            + "internet stops, it continues from the "
+                            + "same place when it returns.");
+                        int parts = update.optInt("parts", 0);
+                        long partBytes = update.optLong("partBytes", 0);
+                        if (parts > 0 && partBytes > 0
+                                && expectedSize > 0) {
+                            actualSha = downloadParts(url, apk, parts,
+                                partBytes, expectedSize, expectedSha,
+                                act, listener);
+                        } else {
+                            actualSha = download(url, apk, expectedSize,
+                                act, listener);
+                        }
+                    }
                     if (!expectedSha.isEmpty()
                             && !actualSha.equalsIgnoreCase(expectedSha)) {
                         apk.delete();
+                        new File(apk.getPath() + ".part").delete();
+                        new File(apk.getPath() + ".progress").delete();
                         error(act, listener,
                             "The downloaded update did not match its safety check, "
                             + "so it was not installed. Please try again later.");
                         return;
                     }
+                    progress(act, listener, 100);
                     status(act, listener,
                         "Download finished. Opening the Android installer. "
                         + "Please tap Install when Android asks. If the "
@@ -162,8 +197,11 @@ public final class SelfUpdater {
                 } catch (final Exception e) {
                     Log.w(TAG, "update download/install failed", e);
                     error(act, listener,
-                        "The update could not be downloaded. Check your internet "
-                        + "and try again. The app will keep working as it is.");
+                        "The update download was interrupted, so it is "
+                        + "paused where it stopped. When your internet "
+                        + "is back, tap Update again and it will "
+                        + "continue from the same place, not from the "
+                        + "start. The app will keep working as it is.");
                 }
             }
         }, "bcw-apk-update").start();
@@ -196,7 +234,7 @@ public final class SelfUpdater {
                     // line (the old +25 step made it jump
                     // 24, 49, 74...). The line itself decides
                     // whether to speak (only when focused).
-                    int percent = (int) Math.min(100,
+                    int percent = (int) Math.min(99,
                         total * 100 / expectedSize);
                     if (percent != lastPercent) {
                         lastPercent = percent;
@@ -217,6 +255,167 @@ public final class SelfUpdater {
             StringBuilder sb = new StringBuilder();
             for (byte b : md.digest()) sb.append(String.format("%02x", b));
             return sb.toString();
+        } finally {
+            c.disconnect();
+        }
+    }
+
+
+    private static void progress(final MainActivity act,
+            final Listener listener, final int pct) {
+        act.runOnUiThread(new Runnable() {
+            public void run() {
+                if (!act.isFinishing()) listener.onProgress(pct);
+            }
+        });
+    }
+
+    private static String sha256Of(File f) throws Exception {
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        InputStream in = new FileInputStream(f);
+        byte[] buf = new byte[65536];
+        int n;
+        while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
+        in.close();
+        StringBuilder sb = new StringBuilder();
+        for (byte b : md.digest()) sb.append(String.format("%02x", b));
+        return sb.toString();
+    }
+
+    /**
+     * Part-by-part resumable download (owner order 2026-12-26):
+     * the APK is fetched in small parts; each finished part is
+     * kept on the phone, a failed part is retried by itself
+     * with waiting between tries (slow internet or a sudden
+     * disconnect only pauses that part), and reopening the
+     * update continues from the first unfinished part, never
+     * from zero. Progress reaches 100 only after the whole
+     * file is present; the caller then verifies SHA-256.
+     */
+    private static String downloadParts(String baseUrl, File apk,
+            int parts, long partBytes, long expectedSize,
+            String expectedSha, MainActivity act,
+            Listener listener) throws Exception {
+        File partial = new File(apk.getPath() + ".part");
+        File progressFile = new File(apk.getPath() + ".progress");
+        int doneParts = 0;
+        // Resume only a partial that belongs to this exact
+        // update (same size and safety check recorded).
+        try {
+            if (partial.isFile() && progressFile.isFile()) {
+                byte[] raw = new byte[(int) progressFile.length()];
+                InputStream pin = new FileInputStream(progressFile);
+                int read = pin.read(raw); pin.close();
+                String saved = new String(raw, 0,
+                    Math.max(0, read), "UTF-8").trim();
+                String[] bits = saved.split(":");
+                if (bits.length == 3
+                        && Long.parseLong(bits[0]) == expectedSize
+                        && bits[1].equalsIgnoreCase(expectedSha)) {
+                    doneParts = Integer.parseInt(bits[2]);
+                    long want = Math.min(expectedSize,
+                        doneParts * partBytes);
+                    if (partial.length() != want
+                            || doneParts < 0 || doneParts > parts) {
+                        doneParts = 0;
+                    }
+                }
+            }
+        } catch (Exception ignored) { doneParts = 0; }
+        if (doneParts == 0 && partial.exists()) partial.delete();
+        if (doneParts > 0) {
+            status(act, listener, "Continuing the update download "
+                + "from where it stopped.");
+            progress(act, listener, (int) Math.min(99,
+                doneParts * partBytes * 100 / expectedSize));
+        }
+        String sep = baseUrl.contains("?") ? "&" : "?";
+        for (int part = doneParts; part < parts; part++) {
+            long wantBytes = Math.min(partBytes,
+                expectedSize - part * partBytes);
+            byte[] data = null;
+            Exception last = null;
+            for (int attempt = 0; attempt < 40 && data == null;
+                    attempt++) {
+                try {
+                    data = fetchPart(baseUrl + sep + "part=" + part,
+                        wantBytes);
+                } catch (Exception e) {
+                    last = e;
+                    if (attempt == 2) {
+                        status(act, listener,
+                            "Internet is slow or stopped. The update "
+                            + "download is paused here and will "
+                            + "continue from the same place when the "
+                            + "internet returns.");
+                    }
+                    // Wait longer each time, up to a minute,
+                    // so a reconnect resumes by itself.
+                    long wait = Math.min(60000L,
+                        2000L << Math.min(attempt, 5));
+                    try { Thread.sleep(wait); }
+                    catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        throw ie;
+                    }
+                }
+            }
+            if (data == null) throw last != null ? last
+                : new Exception("part download failed");
+            OutputStream out = new FileOutputStream(partial, true);
+            out.write(data); out.flush(); out.close();
+            doneParts = part + 1;
+            OutputStream pout = new FileOutputStream(progressFile);
+            pout.write((expectedSize + ":" + expectedSha + ":"
+                + doneParts).getBytes("UTF-8"));
+            pout.flush(); pout.close();
+            progress(act, listener, (int) Math.min(99,
+                Math.min(expectedSize, doneParts * partBytes)
+                    * 100 / expectedSize));
+        }
+        if (partial.length() != expectedSize) {
+            throw new Exception("downloaded size mismatch");
+        }
+        if (apk.exists()) apk.delete();
+        if (!partial.renameTo(apk)) {
+            // Same-cache rename should work; fall back to copy.
+            InputStream in = new FileInputStream(partial);
+            OutputStream out = new FileOutputStream(apk);
+            byte[] buf = new byte[65536]; int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            in.close(); out.flush(); out.close();
+            partial.delete();
+        }
+        progressFile.delete();
+        return sha256Of(apk);
+    }
+
+    private static byte[] fetchPart(String url, long wantBytes)
+            throws Exception {
+        HttpURLConnection c =
+            (HttpURLConnection) new URL(url).openConnection();
+        c.setConnectTimeout(15000);
+        c.setReadTimeout(90000);
+        c.setRequestProperty("X-BCW-Client",
+            ApiClient.APP_KIND + "/" + ApiClient.VERSION_NAME);
+        try {
+            if (c.getResponseCode() != 200) {
+                throw new Exception("HTTP " + c.getResponseCode());
+            }
+            InputStream in = c.getInputStream();
+            java.io.ByteArrayOutputStream out =
+                new java.io.ByteArrayOutputStream(
+                    (int) Math.min(wantBytes, 3000000));
+            byte[] buf = new byte[32768];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            in.close();
+            byte[] data = out.toByteArray();
+            if (data.length != wantBytes) {
+                throw new Exception("part size " + data.length
+                    + " of " + wantBytes);
+            }
+            return data;
         } finally {
             c.disconnect();
         }

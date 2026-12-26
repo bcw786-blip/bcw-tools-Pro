@@ -125,6 +125,7 @@ public final class LiveStudioEngine {
     private volatile boolean previewWanted;
     private volatile boolean live;
     private volatile boolean recording;
+    private volatile boolean recordArmed;
     private volatile boolean encoding;
     private volatile String lastError = "";
     private volatile long liveStartedAtMs;
@@ -153,6 +154,8 @@ public final class LiveStudioEngine {
     public void updateState(LiveStudioStore.State s) { state = s; }
     public boolean isLive() { return live; }
     public boolean isRecording() { return recording; }
+    public boolean isRecordArmed() { return recordArmed; }
+    public void setRecordArmed(boolean armed) { recordArmed = armed && !live; }
     public boolean isEncoding() { return encoding; }
     public String lastError() { return lastError; }
     public long liveStartedAtMs() { return liveStartedAtMs; }
@@ -274,6 +277,19 @@ public final class LiveStudioEngine {
         requestKeyframe();
         startServiceIfNeeded();
         startReaderMuteIfNeeded();
+        // Armed recording starts exactly when live starts,
+        // never in preview (owner order 2026-12-26). The
+        // recording is the same composed encoded output the
+        // destinations receive (scene/sources/mixer), not a
+        // screen capture of the controls.
+        if (recordArmed) {
+            recordArmed = false;
+            String recErr = startRecording();
+            if (recErr != null) {
+                status("Live started, but recording could not "
+                    + "start: " + recErr);
+            }
+        }
         liveChanged();
         status("Going live on " + dests.size()
             + (dests.size() == 1 ? " destination." : " destinations."));
@@ -283,6 +299,8 @@ public final class LiveStudioEngine {
     public void stopLive() {
         if (!live) return;
         live = false;
+        recordArmed = false;
+        if (recording) stopRecording();
         for (DestRuntime dr : destRuntimes.values()) dr.stop();
         destRuntimes.clear();
         if (!recording) stopEncoding();
@@ -404,6 +422,7 @@ public final class LiveStudioEngine {
     public void stopAll(String reason) {
         holdTalkActive = false;
         if (live) stopLive();
+        recordArmed = false;
         if (recording) stopRecording();
         if (reason != null) status(reason);
     }
