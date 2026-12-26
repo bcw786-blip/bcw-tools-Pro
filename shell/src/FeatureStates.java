@@ -202,7 +202,6 @@ public final class FeatureStates {
         {"tool:file-manager", "File Manager", "Tools"},
         {"tool:calculator", "Calculator", "Tools"},
         {"tool:jumbo-media-editor", "BCW Jumbo Media Editor", "Tools"},
-        {"tool:voice-recorder", "Voice Recorder", "Tools"},
         {"tool:permission-centre", "Permission Centre", "Tools"},
         {"tool:reader", "Reader", "Tools"},
         {"tool:tasbih-counter", "Tasbih Counter", "Tools"},

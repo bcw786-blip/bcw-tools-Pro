@@ -177,9 +177,174 @@ public final class FileManager {
     private static TextView selectionCountLine;
 
     public static void open(final MainActivity act) {
+        pickCallback = null;
         act.navShow(new Ui.Factory() {
             public Ui.Screen create() { return home(act); }
         });
+    }
+
+    // ---- BCW File Manager picker (Jumbo, 2026-12-26) ----
+    // Picking a file for the editor opens this File Manager
+    // first, filtered to the wanted type only (audio pick
+    // shows audio only, video only videos, picture only
+    // pictures), with search, recent files and folders.
+    // Tapping a file selects it for the editor. Browse phone
+    // files keeps the system picker available.
+    public interface PickCallback { void picked(Uri uri); }
+    private static PickCallback pickCallback;
+    private static String[] pickMimes = new String[0];
+
+    public static void pick(final MainActivity act,
+            final String title, final String[] mimes,
+            final PickCallback cb) {
+        pickMimes = mimes == null ? new String[0] : mimes;
+        pickCallback = cb;
+        act.navShow(new Ui.Factory() {
+            public Ui.Screen create() {
+                return pickerScreen(act, title);
+            }
+        });
+    }
+
+    private static boolean pickMatches(Item item) {
+        if (item.folder) return true;
+        for (String mime : pickMimes) {
+            String prefix = mime.replace("/*", "/");
+            if (item.mime.startsWith(prefix)) return true;
+            if (prefix.equals("audio/")
+                    && MediaPlayer.isAudioName(item.name)) {
+                return true;
+            }
+            if (prefix.equals("video/")
+                    && MediaPlayer.isVideoName(item.name)) {
+                return true;
+            }
+            if (prefix.equals("image/")
+                    && isImageName(item.name)) {
+                return true;
+            }
+        }
+        return pickMimes.length == 0;
+    }
+
+    private static Ui.Screen pickerScreen(
+            final MainActivity act, final String title) {
+        final Ui.Screen screen = new Ui.Screen(act, title);
+        NativeTools.backButton(screen);
+        screen.hint("Choose from BCW File Manager below: "
+            + "recent files first, search by name, or open "
+            + "Internal storage for folders. Only files of "
+            + "the wanted type are shown. Tap a file to "
+            + "select it for the editor.");
+        screen.button("Browse phone files",
+            android.R.drawable.ic_menu_search, new Ui.Action() {
+                public void run() {
+                    final PickCallback cb = pickCallback;
+                    act.pickFile(pickMimes,
+                        new MainActivity.UriCallback() {
+                            public void run(Uri uri) {
+                                if (uri == null || cb == null) {
+                                    return;
+                                }
+                                pickCallback = null;
+                                act.navBack();
+                                cb.picked(uri);
+                            }
+                        });
+                }
+            });
+        final File internal = internalRoot();
+        if (internal != null && internal.canRead()) {
+            screen.button("Internal storage folders",
+                android.R.drawable.ic_menu_myplaces,
+                new Ui.Action() {
+                    public void run() {
+                        openFolder(act, internal,
+                            "Internal storage");
+                    }
+                });
+        }
+        final EditText search = screen.field(
+            "Search in " + title, Ui.INPUT_TEXT,
+            "Type part of a file name to narrow this list.");
+        screen.placeStatus();
+        final LinearLayout listBox = new LinearLayout(act);
+        listBox.setOrientation(LinearLayout.VERTICAL);
+        final TextView countLine = screen.line(
+            "Recent files, loading, please wait");
+        screen.add(listBox, 4);
+        final List<Item> items = new ArrayList<Item>();
+        final int[] shownLimit = {PAGE_SIZE};
+        final Runnable render = new Runnable() {
+            public void run() {
+                String query = NativeTools.textOf(search).trim()
+                    .toLowerCase(Locale.ENGLISH);
+                List<Item> shown = new ArrayList<Item>();
+                for (Item item : items) {
+                    if (pickMatches(item) && (query.isEmpty()
+                            || item.name.toLowerCase(
+                                Locale.ENGLISH).contains(query))) {
+                        shown.add(item);
+                    }
+                }
+                renderItems(act, screen, listBox, shown,
+                    shownLimit, countLine,
+                    "Recent, " + title);
+            }
+        };
+        search.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int a,
+                    int b, int c) {}
+            public void onTextChanged(CharSequence s, int a,
+                    int b, int c) {}
+            public void afterTextChanged(Editable s) {
+                shownLimit[0] = PAGE_SIZE;
+                render.run();
+            }
+        });
+        new Thread(new Runnable() {
+            public void run() {
+                // Recent of the wanted type: category query
+                // is newest first; mixed audio/video merges.
+                List<Item> loaded = new ArrayList<Item>();
+                boolean wantAudio = false, wantVideo = false,
+                    wantImage = false;
+                for (String mime : pickMimes) {
+                    if (mime.startsWith("audio")) wantAudio = true;
+                    if (mime.startsWith("video")) wantVideo = true;
+                    if (mime.startsWith("image")) wantImage = true;
+                }
+                if (wantAudio) {
+                    loaded.addAll(loadCategory(act, "audio"));
+                }
+                if (wantVideo) {
+                    loaded.addAll(loadCategory(act, "video"));
+                }
+                if (wantImage) {
+                    loaded.addAll(loadCategory(act, "images"));
+                }
+                if (loaded.isEmpty()) {
+                    loaded.addAll(loadCategory(act, "recent"));
+                }
+                Collections.sort(loaded,
+                    new Comparator<Item>() {
+                        public int compare(Item a, Item b) {
+                            return a.modified > b.modified
+                                ? -1 : 1;
+                        }
+                    });
+                final List<Item> done = loaded;
+                act.runOnUiThread(new Runnable() {
+                    public void run() {
+                        items.clear();
+                        items.addAll(done);
+                        render.run();
+                    }
+                });
+            }
+        }, "bcw-fm-picker").start();
+        NativeTools.backButton(screen);
+        return screen;
     }
 
     // ================= home =================
@@ -1203,11 +1368,19 @@ public final class FileManager {
 
     private static void renderItems(final MainActivity act,
             final Ui.Screen screen, final LinearLayout listBox,
-            final List<Item> shown, final int[] shownLimit,
+            List<Item> shown, final int[] shownLimit,
             TextView countLine, String title) {
+        if (pickCallback != null) {
+            List<Item> filtered = new ArrayList<Item>();
+            for (Item it : shown) {
+                if (pickMatches(it)) filtered.add(it);
+            }
+            shown = filtered;
+        }
+        final List<Item> shownFinal = shown;
         selectionRerender = new Runnable() {
             public void run() {
-                renderItems(act, screen, listBox, shown,
+                renderItems(act, screen, listBox, shownFinal,
                     shownLimit, countLine, title);
             }
         };
@@ -1241,11 +1414,21 @@ public final class FileManager {
                 (marked ? "Selected, " : "") + itemLabel(item),
                 itemIcon(item), new Ui.Action() {
                     public void run() {
-                        if (!selected.isEmpty()) {
+                        if (pickCallback != null
+                                && !item.folder) {
+                            PickCallback cb = pickCallback;
+                            pickCallback = null;
+                            Uri uri = playableUri(act, item);
+                            act.navBack();
+                            cb.picked(uri);
+                        } else if (pickCallback != null
+                                && item.folder) {
+                            openItem(act, screen, item, shownFinal);
+                        } else if (!selected.isEmpty()) {
                             // Marking mode: tap marks/unmarks.
                             toggleSelected(act, screen, item);
                         } else {
-                            openItem(act, screen, item, shown);
+                            openItem(act, screen, item, shownFinal);
                         }
                     }
                 }));
@@ -1253,9 +1436,10 @@ public final class FileManager {
             btn.setOnLongClickListener(
                 new View.OnLongClickListener() {
                     public boolean onLongClick(View v) {
+                        if (pickCallback != null) return true;
                         act.navShow(new Ui.Factory() {
                             public Ui.Screen create() {
-                                return optionsScreen(act, item, shown);
+                                return optionsScreen(act, item, shownFinal);
                             }
                         });
                         return true;
@@ -1270,8 +1454,9 @@ public final class FileManager {
                 new Ui.Action() {
                     public void run() {
                         shownLimit[0] += PAGE_SIZE;
-                        renderItems(act, screen, listBox, shown,
-                            shownLimit, countLine, title);
+                        renderItems(act, screen, listBox,
+                            shownFinal, shownLimit, countLine,
+                            title);
                     }
                 }));
         }

@@ -601,6 +601,8 @@ export const FEATURE_KEYS = [
   // Legacy editor keys: older clients only; new Admin shows
   // the single Jumbo control above and mirrors it to these.
   "tool:audio-editor", "tool:video-editor",
+  // Legacy Voice Recorder key: older clients only; recording
+  // now lives in Jumbo and new Admin does not show it.
   "tool:voice-recorder", "tool:permission-centre", "tool:reader",
   "tool:tasbih-counter", "tool:unit-currency-converter",
   "tool:zakat-percent-calculator", "tool:age-calculator",

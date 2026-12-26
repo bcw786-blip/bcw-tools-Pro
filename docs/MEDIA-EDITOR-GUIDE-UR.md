@@ -20,7 +20,7 @@
 
 ### کھولنے کے راستے
 
-1. **Tools سے:** Tools میں **Media Editor** کھولیں، پھر فائل چنیں۔ آڈیو چننے پر آڈیو انٹرفیس، ویڈیو پر ویڈیو انٹرفیس اور تصویر پر تصویر کا انٹرفیس کھلتا ہے۔ یہیں سے آڈیو ریکارڈنگ، ویڈیو ریکارڈنگ اور تصویر کھینچنے کے حصے بھی ملتے ہیں۔
+1. **Tools سے:** Tools میں **BCW Jumbo Media Editor** کھولیں۔ سب سے اوپر `Record` حصہ ہے: پہلے `Record audio`، `Record video` اور `Camera and selfie photo`، پھر `Edit a file` میں فائل چننا، پھر `Picture and online library`۔ الگ Voice Recorder ٹول نہیں رہا؛ ریکارڈنگ یہیں جدید settings/presets کے ساتھ ہے اور پرانی ریکارڈنگز حذف نہیں ہوتیں۔ آڈیو فائل چننے پر آڈیو انٹرفیس، ویڈیو پر ویڈیو انٹرفیس اور تصویر پر تصویر کا انٹرفیس کھلتا ہے۔
 2. **Share سے:** کسی اور ایپ میں فائل Share کریں اور **BCW Tools Pro** چنیں۔ اندر جو عمل اس فائل پر لاگو ہوتے ہیں وہی آتے ہیں:
    - آڈیو: `Open in BCW Jumbo Media Editor`
    - ویڈیو: `Open in BCW Jumbo Media Editor` اور `Open in BCW Jumbo Media Editor, edit only its sound`
@@ -248,3 +248,7 @@ Converter ہر عملی قسم کو ہر عملی format میں بدلنے کی 
 ---
 
 *یہ گائیڈ BCW کی تین گائیڈ بکس میں سے ایک ہے: مرکزی گائیڈ بک (`GUIDEBOOK-UR.md`)، Live Studio گائیڈ (`LIVE-STUDIO-GUIDE-UR.md`، جس کے اندر YouTube Connect شامل ہے) اور یہ Jumbo Media Editor گائیڈ۔ Jumbo Media Editor میں کوئی تبدیلی ہو تو یہ گائیڈ اور مرکزی گائیڈ بک دونوں اسی وقت تازہ کی جائیں۔*
+
+## فائل چننا (26 دسمبر 2026)
+
+**Jumbo میں فائل چننا (26 دسمبر 2026):** Pick an audio file پر صرف آڈیو، Pick a video file اور Edit only the sound of a video پر صرف ویڈیو، اور تصویر پر صرف تصویریں BCW File Manager میں آتی ہیں: حالیہ فائلیں پہلے، نام سے تلاش، Internal storage folders، فائل دبانے سے editor کے لیے منتخب۔ **Pick a picture** الگ ہے اور تصویر منتخب ہوتے ہی Picture editor کھلتا ہے؛ تصویریں video picker میں نہیں ملتیں۔ **Browse phone files** سے فون کا اپنا system picker بھی کھل سکتا ہے۔ یہی طریقہ insert، background music اور picture والی جگہوں پر بھی ہے۔

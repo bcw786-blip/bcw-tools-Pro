@@ -6,7 +6,7 @@ import {
   ApiError, ok, fail, readBody, cleanString, pick, nowIso, clientIp,
 } from "./util.js";
 import {
-  all, first, run, getSetting, getJsonSetting, getBoolSetting,
+  all, first, run, getSetting, setSetting, getJsonSetting, getBoolSetting,
   getCommunityModes, getFeatureStates, getFeatureStatesForClient,
   rateLimit, logSecurityEvent, adminTaggedRole,
 } from "./db.js";
@@ -477,6 +477,8 @@ async function appApkInfo(env, request) {
       audience === "public" ? await getFeatureStates(env) : null),
     publishedAt: info.publishedAt ? String(info.publishedAt) : null,
     mandatory: Boolean(info.mandatory),
+    parts: Number(info.parts) || 0,
+    partBytes: Number(info.partBytes) || 0,
     stage: info.stage === "testers" ? "testers" : "all",
   });
 }
@@ -555,6 +557,22 @@ async function appApkFile(env, request) {
   const info = await getJsonSetting(env,
     app === "admin" ? "apk_info_admin" : "apk_info_public", null);
   if (info && info.partsBase && Number(info.parts) > 0) {
+    const partParam = new URL(request.url).searchParams.get("part");
+    if (partParam !== null) {
+      const part = Number(partParam);
+      const total = Number(info.parts);
+      if (!Number.isInteger(part) || part < 0 || part >= total) {
+        throw new ApiError(404, "apk_part_not_found",
+          "That update part was not found.");
+      }
+      const partBytes = Number(info.partBytes) || 2700000;
+      const remaining = Math.max(0,
+        (Number(info.size) || 0) - part * partBytes);
+      return serveApkParts(env, { ...info, parts: 1,
+        partsStart: (Number(info.partsStart) || 0) + part,
+        size: Math.min(partBytes, remaining) },
+        app === "admin" ? "bcw-admin.apk" : "bcw-tools-pro.apk");
+    }
     return serveApkParts(env, info,
       app === "admin" ? "bcw-admin.apk" : "bcw-tools-pro.apk");
   }
@@ -593,6 +611,39 @@ async function appApkFile(env, request) {
         `attachment; filename="${app === "admin" ? "bcw-admin.apk" : "bcw-tools-pro.apk"}"`,
     },
   });
+}
+
+
+// One-time staged-update notification trigger: the publish step
+// stores only the SHA-256 of a random one-time code in settings;
+// presenting the code notifies Owner/Admin/Testers (public app)
+// and the Admin team (Admin app) once, then the code is deleted.
+// Ordinary members are never notified of a staged update here.
+async function notifyStaged(env, request) {
+  const code = request.headers.get("x-bcw-stage-code") || "";
+  const stored = await getSetting(env, "stage_notify_code_sha256", null);
+  if (!code || !stored) {
+    throw new ApiError(403, "stage_notify_denied", "Not allowed.");
+  }
+  const digest = await crypto.subtle.digest("SHA-256",
+    new TextEncoder().encode(code));
+  const hex = [...new Uint8Array(digest)]
+    .map((b) => b.toString(16).padStart(2, "0")).join("");
+  if (hex !== String(stored)) {
+    throw new ApiError(403, "stage_notify_denied", "Not allowed.");
+  }
+  await setSetting(env, "stage_notify_code_sha256", "");
+  const pub = await getJsonSetting(env, "apk_info_public", null) || {};
+  const adm = await getJsonSetting(env, "apk_info_admin", null) || {};
+  let testers = null;
+  if (pub.stage === "testers") {
+    testers = await admin.notifyAllTesters(env, pub);
+  }
+  let adminPush = null;
+  if (adm.stage === "testers") {
+    adminPush = await admin.notifyAdminUpdate(env, adm);
+  }
+  return ok({ testers, adminPush });
 }
 
 // Public changelog: full version history, newest first, for the
@@ -1005,6 +1056,7 @@ const routes = [
   ["GET", /^\/api\/app\/apk$/, (req, env) => appApkInfo(env, req)],
   ["GET", /^\/api\/app\/changelog$/, (req, env) => appChangelog(req, env)],
   ["GET", /^\/api\/app\/apk-file$/, (req, env) => appApkFile(env, req)],
+  ["POST", /^\/api\/app\/notify-staged$/, (req, env) => notifyStaged(env, req)],
   ["GET", /^\/download\/bcw-tools-pro\.apk$/, (req, env) => publicApkDownload(env)],
 
   ["GET", /^\/api\/notes$/, (req, env) => notes(req, env, null)],

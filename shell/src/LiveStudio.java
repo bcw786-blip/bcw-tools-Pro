@@ -273,8 +273,38 @@ public final class LiveStudio {
             final java.util.concurrent.Callable<Ui.Screen>
                 rebuild) {
         final LiveStudioEngine engine = LiveStudioEngine.get(act);
-        if (!engine.isRecording()) {
-            screen.button("Start recording", new Ui.Action() {
+        screen.line("Recording saves exactly what viewers see "
+            + "and hear: the scene, sources and mixer sound. "
+            + "It does not record these control screens or "
+            + "sounds outside the stream mixer.");
+        if (!engine.isLive() && !engine.isRecording()) {
+            // Before live: arm only. Nothing records in
+            // preview; recording starts exactly at Go live.
+            final boolean armed = engine.isRecordArmed();
+            screen.button("Record this live, "
+                    + (armed ? "On" : "Off")
+                    + ". Recording starts when live starts",
+                new Ui.Action() {
+                public void run() {
+                    if (!armed
+                            && !ensurePermissions(act, screen)) {
+                        return;
+                    }
+                    engine.setRecordArmed(!armed);
+                    act.announceCurrent(!armed
+                        ? "Recording is on for this live. It will "
+                            + "start exactly when live starts, "
+                            + "not before."
+                        : "Recording is off for this live.");
+                    try {
+                        act.replaceCurrentPreservingFocus(
+                            rebuild.call());
+                    } catch (Exception ignored) {}
+                }
+            });
+        } else if (!engine.isRecording()) {
+            screen.button("Start recording from now",
+                new Ui.Action() {
                 public void run() {
                     if (!ensurePermissions(act, screen)) return;
                     String err = engine.startRecording();
@@ -288,7 +318,8 @@ public final class LiveStudio {
                 }
             });
         } else {
-            screen.button("Stop recording", new Ui.Action() {
+            screen.button("Stop recording and save",
+                new Ui.Action() {
                 public void run() {
                     engine.stopRecording();
                     try {

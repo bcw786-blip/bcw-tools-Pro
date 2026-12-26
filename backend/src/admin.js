@@ -2876,16 +2876,41 @@ export async function isUpdateTester(env, userId) {
 
 // Tester notice is PUSH ONLY (owner order 2026-12-23). Email must
 // never carry APK/download/install links; that closed Brevo.
-async function notifyAllTesters(env, info) {
+export async function notifyAllTesters(env, info) {
   const ids = await testerIds(env);
+  // Owner/Admin-tagged linked member accounts are offered the
+  // staged update too, so they must be notified too (they were
+  // missing: only separate testers were notified).
+  try {
+    await ensureAdminsTable(env);
+    const linked = await all(env,
+      `SELECT a.linked_user_id AS id FROM admins a
+       JOIN users u ON u.id = a.linked_user_id
+       WHERE a.linked_user_id IS NOT NULL AND a.status = 'active'
+         AND a.show_admin_tag = 1
+         AND a.identity_confirmed_at IS NOT NULL
+         AND u.email_verified_at IS NOT NULL`);
+    for (const row of linked) {
+      if (row.id && !ids.includes(String(row.id))) {
+        ids.push(String(row.id));
+      }
+    }
+  } catch { /* tester notice stays best-effort */ }
   let pushed = 0;
-  for (const id of ids.slice(0, 50)) {
+  for (const id of ids.slice(0, 200)) {
     const user = await getUserById(env, id);
     if (!user) continue;
     try { await notifyTestUpdateToUser(env, { userId: id, version: info?.versionName || "" }); pushed++; }
     catch { /* push is best-effort */ }
   }
   return { testers: ids.length, pushed, emailed: 0 };
+}
+
+export async function notifyAdminUpdate(env, info) {
+  return notifyAppUpdate(env, { app: "admin",
+    version: info?.versionName || "",
+    title: "BCW Admin update available",
+    message: "A new BCW Admin update is ready. Open BCW Admin to update." });
 }
 
 export async function adminListTesters(request, env, url) {

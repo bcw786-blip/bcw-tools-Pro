@@ -928,3 +928,7 @@ usage guard پورا ہو سکتا ہے؛ وجہ بولی جاتی ہے۔ اس �
 7. `Pre-live checklist` میں سب ready۔
 8. `Go live`، تصدیق سن کر آگے بڑھیں، پھر `Stream health` ایک بار دیکھ لیں۔
 9. اختتام پر `Stop live`، ریکارڈنگ ہو تو `Stop recording`، مہمان ہوں تو `Close guest session`۔
+
+## ریکارڈنگ کا نیا طریقہ (26 دسمبر 2026)
+
+**Live Studio ایک ہی جگہ اور ریکارڈنگ (26 دسمبر 2026):** BCW Live Studio اب صرف Home پر ہے، Tools کے اندر دوبارہ نہیں۔ پرانا Tools shortcut بھی اسی Home والے Live Studio کو کھولتا ہے۔ Recording and health میں live سے پہلے **Record this live, On/Off. Recording starts when live starts** ہے: آن کرنے سے preview میں کچھ ریکارڈ نہیں ہوتا، ریکارڈنگ بالکل live شروع ہوتے ہی شروع ہوتی ہے۔ Live کے دوران **Start recording from now** اسی لمحے سے شروع کرتا ہے، **Stop recording and save** روک کر محفوظ کرتا ہے، اور Stop live بھی ریکارڈنگ روک کر محفوظ کر دیتا ہے۔ ریکارڈنگ بالکل وہی منظر، sources اور mixer آواز ہے جو دیکھنے والے دیکھتے اور سنتے ہیں؛ کنٹرول اسکرین یا stream سے باہر کی آوازیں ریکارڈ نہیں ہوتیں۔

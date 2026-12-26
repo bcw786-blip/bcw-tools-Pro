@@ -9050,8 +9050,6 @@ public final class AdminScreens {
             "live studio guests invite"},
         {"live-blind-cricket", "Voice, Live Studio and cricket",
             "live blind cricket matches score balls"},
-        {"tool:voice-recorder", "Voice, Live Studio and cricket",
-            "voice recorder record audio"},
         // Community and videos
         {"community-whatsapp-groups", "Community and videos",
             "whatsapp groups community join"},
@@ -9081,7 +9079,7 @@ public final class AdminScreens {
         {"tool:notepad", "Tools", "notepad notes write"},
         {"tool:calculator", "Tools", "calculator maths"},
         {FeatureStates.JUMBO_MEDIA_EDITOR, "Tools",
-            "jumbo media editor audio video picture photo record convert"},
+            "jumbo media editor audio video picture photo record convert voice recorder selfie camera"},
         {"tool:tasbih-counter", "Tools",
             "tasbih counter zikr"},
         {"tool:unit-currency-converter", "Tools",
