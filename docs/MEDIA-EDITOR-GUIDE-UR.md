@@ -34,7 +34,9 @@
 
 ### Feature Control کی حالت
 
-ایڈیٹر کی دستیابی مالک کے Feature Control کے مطابق ہے: Audio Editor اور Video Editor کے پرانے کنٹرول الگ الگ برقرار ہیں تاکہ محفوظ حالتیں نہ بدلیں۔ آڈیو ایڈیٹنگ Audio Editor کی حالت پر، ویڈیو ایڈیٹنگ Video Editor کی حالت پر، اور تصویر ایڈیٹنگ مجموعی Media Editor حالت پر چلتی ہے (دونوں میں سے کوئی ایک کھلا ہو تو تصویر کا ایڈیٹر کھلا سمجھا جاتا ہے)۔ Share اور Open with کا پورا راستہ بھی اپنے کنٹرول (`Share and Open with BCW`) کے تابع ہے۔ جو سہولت کسی ممبر کے لیے Off/Hidden ہو، اس کا بٹن Share اسکرین پر نہیں آتا اور Open with سے بھی اندر کا حصہ نہیں کھلتا؛ صاف Coming soon پیغام آتا ہے۔ Owner/Admin اور اجازت یافتہ Testers جانچ کے لیے کھول سکتے ہیں۔
+ایڈیٹر کی دستیابی مالک کے Feature Control کے مطابق ہے: پورے BCW Jumbo Media Editor کے لیے صرف ایک کنٹرول ہے، On، Off / Coming soon، Hidden اور الگ For testers کے ساتھ۔ آڈیو، ویڈیو، تصویر، ریکارڈنگ، converter اور Open/Share سب اسی ایک کنٹرول پر چلتے ہیں۔ Share اور Open with کا پورا راستہ بھی اپنے کنٹرول (`Share and Open with BCW`) کے تابع ہے۔ جو سہولت کسی ممبر کے لیے Off/Hidden ہو، اس کا بٹن Share اسکرین پر نہیں آتا اور Open with سے بھی اندر کا حصہ نہیں کھلتا؛ صاف Coming soon پیغام آتا ہے۔ Owner/Admin اور اجازت یافتہ Testers جانچ کے لیے کھول سکتے ہیں۔
+
+اس اپڈیٹ میں ایڈیٹر کے اندر کوئی تبدیلی نہیں: صرف یہی ایک BCW Jumbo Media Editor کنٹرول پورے ایڈیٹر کو چلاتا ہے، پرانے الگ Audio/Video Editor کنٹرول Feature Control میں نہیں آتے۔ Hold to talk کی مستقل شروع/اختتام آوازیں (مالک کی منظوری، 26 دسمبر 2026) Live Voice Room اور Live Studio کے لیے ہیں، ایڈیٹر کی کسی آواز یا export میں شامل نہیں ہوتیں، اور کوئی موجودہ آواز نہیں بدلی۔
 
 ---
 
