@@ -4576,6 +4576,7 @@ function publicDownloadSnapshot(info) {
     size: Number(info.size),
     partsBase: String(info.partsBase),
     parts: Number(info.parts),
+    partsStart: Number(info.partsStart) || 0,
     stage: "all",
     publicDownloadAt: (/* @__PURE__ */ new Date()).toISOString()
   };
@@ -34729,9 +34730,10 @@ async function publicApkDownload(env) {
 }
 function serveApkParts(env, info, filename) {
   const totalParts = Number(info.parts);
+  const start = Number(info.partsStart) || 0;
   const ranges = [];
   for (let a = 0; a < totalParts; a += 4) {
-    ranges.push([a, Math.min(totalParts, a + 4)]);
+    ranges.push([start + a, start + Math.min(totalParts, a + 4)]);
   }
   let rangeIndex = 0;
   let reader = null;
