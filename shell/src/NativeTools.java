@@ -280,13 +280,13 @@ public final class NativeTools {
     /** All tools, in the original Home order. */
     private static ToolEntry[] tools(final MainActivity act) {
         return new ToolEntry[] {
-            new ToolEntry("tool:document-reader", "Document Reader",
+            new ToolEntry("tool:document-reader", "BCW Document Reader",
                 "Read PDF, Word, Excel and text files page by page",
                 "Text and documents", android.R.drawable.ic_menu_view,
                 nativeTool(new Ui.Factory() {
                     public Ui.Screen create() { return DocReader.intro(act); }
                 })),
-            new ToolEntry("tool:cash-reader", "Cash Reader",
+            new ToolEntry("tool:cash-reader", "BCW Cash Reader",
                 "Pakistani and Indian banknote value by camera, "
                     + "front or back side, counting mode, every "
                     + "value free",
@@ -297,7 +297,7 @@ public final class NativeTools {
                         return CashReader.intro(act);
                     }
                 })),
-            new ToolEntry("tool:notepad", "Notepad",
+            new ToolEntry("tool:notepad", "BCW Notepad",
                 "Write assignments and large notes, text tools and export inside",
                 "Text and documents", android.R.drawable.ic_menu_edit,
                 nativeTool(new Ui.Factory() {
@@ -305,7 +305,7 @@ public final class NativeTools {
                         return NativeTools2.notepad(act);
                     }
                 })),
-            new ToolEntry("tool:file-manager", "File Manager",
+            new ToolEntry("tool:file-manager", "BCW File Manager",
                 "Browse this phone, open files and account files",
                 "Files and media", android.R.drawable.ic_menu_myplaces,
                 new Opener() {
@@ -321,7 +321,7 @@ public final class NativeTools {
                     }
                 }),
             new ToolEntry("tool:package-installer",
-                "Package Installer",
+                "BCW Package Installer",
                 "Install APK, XAPK, APKS and APKM app files "
                     + "from this phone",
                 "Files and media",
@@ -331,7 +331,7 @@ public final class NativeTools {
                         PackageInstaller.open(a);
                     }
                 }),
-            new ToolEntry("tool:calculator", "Calculator",
+            new ToolEntry("tool:calculator", "BCW Calculator",
                 "Labelled calculator with history",
                 "Calculator and converters",
                 android.R.drawable.ic_menu_sort_by_size,
@@ -357,7 +357,7 @@ public final class NativeTools {
                         return MediaEditors.mediaEditor(act);
                     }
                 })),
-            new ToolEntry("tool:permission-centre", "Permission Centre",
+            new ToolEntry("tool:permission-centre", "BCW Permission Centre",
                 "See and allow app permissions",
                 "Device, security and permissions",
                 android.R.drawable.ic_menu_preferences,
@@ -366,39 +366,39 @@ public final class NativeTools {
                         return NativeTools2.permissionCentre(act);
                     }
                 })),
-            new ToolEntry("tool:reader", "Reader", "Read text aloud with voices",
+            new ToolEntry("tool:reader", "BCW Reader", "Read text aloud with voices",
                 "Text and documents", android.R.drawable.ic_btn_speak_now,
                 nativeTool(new Ui.Factory() {
                     public Ui.Screen create() {
                         return NativeTools2.reader(act);
                     }
                 })),
-            new ToolEntry("tool:tasbih-counter", "Tasbih Counter",
+            new ToolEntry("tool:tasbih-counter", "BCW Tasbih Counter",
                 "Count one tasbih or a full session, with vibration",
                 "Daily and Islamic", android.R.drawable.ic_menu_today,
                 nativeTool(new Ui.Factory() {
                     public Ui.Screen create() { return tasbih(act); }
                 })),
-            new ToolEntry("tool:unit-currency-converter", "Unit and Currency Converter",
+            new ToolEntry("tool:unit-currency-converter", "BCW Unit and Currency Converter",
                 "Length, weight, temperature, currency",
                 "Calculator and converters",
                 android.R.drawable.ic_menu_directions,
                 nativeTool(new Ui.Factory() {
                     public Ui.Screen create() { return converter(act); }
                 })),
-            new ToolEntry("tool:zakat-percent-calculator", "Zakat and Percent Calculator",
+            new ToolEntry("tool:zakat-percent-calculator", "BCW Zakat and Percent Calculator",
                 "Zakat 2.5 percent and percent sums",
                 "Calculator and converters",
                 android.R.drawable.ic_menu_agenda,
                 nativeTool(new Ui.Factory() {
                     public Ui.Screen create() { return zakat(act); }
                 })),
-            new ToolEntry("tool:age-calculator", "Age Calculator", "Age and next birthday",
+            new ToolEntry("tool:age-calculator", "BCW Age Calculator", "Age and next birthday",
                 "Daily and Islamic", android.R.drawable.ic_menu_my_calendar,
                 nativeTool(new Ui.Factory() {
                     public Ui.Screen create() { return age(act); }
                 })),
-            new ToolEntry("tool:password-generator", "Password Generator",
+            new ToolEntry("tool:password-generator", "BCW Password Generator",
                 "Strong passwords on this device",
                 "Device, security and permissions",
                 android.R.drawable.ic_lock_idle_lock,
@@ -417,10 +417,28 @@ public final class NativeTools {
                         BcwPhone.open(a, BcwPhone.TAB_RECENTS, "", "");
                     }
                 }),
-            new ToolEntry("tool:stopwatch", "Stopwatch", "Timer with laps",
+            new ToolEntry("tool:stopwatch", "BCW Stopwatch", "Timer with laps",
                 "Daily and Islamic", android.R.drawable.ic_lock_idle_alarm,
                 nativeTool(new Ui.Factory() {
                     public Ui.Screen create() { return stopwatch(act); }
+                })),
+            new ToolEntry(FeatureStates.BCW_MAP, "BCW Map",
+                "Find places, saved places, where am I and spoken directions",
+                "Phone and messages", android.R.drawable.ic_menu_mapmode,
+                nativeTool(new Ui.Factory() {
+                    public Ui.Screen create() { return BcwMap.screen(act); }
+                })),
+            new ToolEntry(FeatureStates.SCREEN_RECORDER, "BCW Screen Recorder",
+                "Record screen with microphone or internal audio",
+                "Files and media", android.R.drawable.ic_menu_slideshow,
+                nativeTool(new Ui.Factory() {
+                    public Ui.Screen create() { return BcwScreenRecorder.screen(act); }
+                })),
+            new ToolEntry(FeatureStates.APP_MANAGER, "BCW App Manager",
+                "Installed and system apps, make and share APK files",
+                "Device, security and permissions", android.R.drawable.ic_menu_manage,
+                nativeTool(new Ui.Factory() {
+                    public Ui.Screen create() { return BcwAppManager.screen(act); }
                 })),
         };
     }

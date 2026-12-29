@@ -194,24 +194,26 @@ public final class VoiceEngine {
     }
 
     /**
-     * Apply the voice gate to the published track itself.
-     * The capture-processing tap (gateAndMix) is deliberately
-     * not wired into the audio module since the 2026-12-18
-     * native crash, so flags alone would not stop the audio:
-     * disabling the local track is what actually silences the
-     * mic for manual mute, reader mute, PTT release, seat
-     * release and admin/event block. Music mixing into the
-     * room rides the same track and is paused with that tap,
-     * so this cannot cut music that is really reaching the
-     * room today; when the tap returns, gateAndMix already
-     * zeroes only the voice and this must then keep the track
-     * enabled while music plays. Local music monitor playback
-     * is a separate AudioTrack and is never touched here.
+     * Apply the voice gate to the published track itself, and
+     * keep the track enabled while music plays (see below).
+     * Local music monitor playback is a separate AudioTrack
+     * and is never touched here.
      */
     private void applyVoiceGate() {
         try {
             if (localTrack != null) {
-                localTrack.setEnabled(isMicOpen());
+                // Music rides this track (capture tap mixes it
+                // after the voice gate), so the track stays
+                // enabled while music plays even with the mic
+                // muted: gateAndMix zeroes the voice itself
+                // whenever the mic is not open, and music is
+                // also cut there under an admin/event block or
+                // without a seat. This is the fix for music
+                // playing only on the host phone and never
+                // reaching the room.
+                localTrack.setEnabled(isMicOpen()
+                    || (joined && micSeat && !micBlocked
+                        && isMusicAudible()));
             }
         } catch (Throwable ignored) {}
         if (!isMicOpen()) vadSpeaking = false;
@@ -419,31 +421,59 @@ public final class VoiceEngine {
             // connection is recreated per join.
             return openPeerConnection(rtcData);
         }
-        // Safest native configuration (owner crash 2026-12-18,
-        // Admin join vanished after a short delay, twice, even
-        // with Java guards - so the fault is below Java). The
-        // custom external audio-processing tap and forced
-        // 48 kHz / hardware echo settings are REMOVED: the
-        // engine now uses the same plain defaults proven in
-        // other voice apps. Speaking detection and the admin
-        // recording tap use read-only sample copies instead,
-        // which cannot disturb the audio path. Music mixing
-        // into the room is paused until joining is proven on
-        // the owner's phone; it returns after that.
+        // Native configuration (owner crash 2026-12-18): the
+        // phone hardware echo/noise effects stay OFF (Samsung
+        // HAL effects were the native-abort suspect) and no
+        // forced sample rate/source is set. The external
+        // capture tap IS wired again (owner note: music must
+        // actually play to the room): without it gateAndMix
+        // never ran, so music was heard only on the host
+        // phone through the monitor and never reached anyone.
+        // The tap only rewrites the 10 ms capture buffer in
+        // place (voice gate + music mix) and the render buffer
+        // is read for the recording tap; both are guarded so a
+        // Java fault can never kill the audio thread. Joining
+        // and music still need the owner's phone test.
         diag(app, "join: building audio module");
-        // Plainest audio module + software echo/noise handling:
-        // no sample callbacks, no forced source/stereo, and the
-        // phone hardware echo/noise effects OFF (Samsung HAL
-        // effects are the native-abort suspect, owner crash
-        // 2026-12-18). Speaking/recording taps paused with music
-        // until joining is proven on the owner's phone.
         adm = JavaAudioDeviceModule.builder(app)
             .setUseHardwareAcousticEchoCanceler(false)
             .setUseHardwareNoiseSuppressor(false)
             .createAudioDeviceModule();
         diag(app, "join: audio module built, building factory");
+        externalApm = new ExternalAudioProcessingFactory();
+        externalApm.setCapturePostProcessing(
+            new ExternalAudioProcessingFactory.AudioProcessing() {
+                public void initialize(int sampleRateHz,
+                                       int numChannels) {
+                    captureRate = sampleRateHz;
+                    captureChannels = Math.max(1, numChannels);
+                }
+                public void reset(int newRate) {
+                    captureRate = newRate;
+                }
+                public void process(int numBands, int numFrames,
+                                    ByteBuffer buffer) {
+                    processCapture(numFrames, buffer);
+                }
+            });
+        externalApm.setRenderPreProcessing(
+            new ExternalAudioProcessingFactory.AudioProcessing() {
+                public void initialize(int sampleRateHz,
+                                       int numChannels) {
+                    renderRate = sampleRateHz;
+                    renderChannels = Math.max(1, numChannels);
+                }
+                public void reset(int newRate) {
+                    renderRate = newRate;
+                }
+                public void process(int numBands, int numFrames,
+                                    ByteBuffer buffer) {
+                    processRender(numFrames, buffer);
+                }
+            });
         factory = PeerConnectionFactory.builder()
             .setAudioDeviceModule(adm)
+            .setAudioProcessingFactory(externalApm)
             .createPeerConnectionFactory();
         diag(app, "join: factory built");
         return openPeerConnection(rtcData);
@@ -481,6 +511,12 @@ public final class VoiceEngine {
         pttHeld = false;
         vadSpeaking = false;
         pulledTracks.clear();
+        try {
+            if (adm != null) {
+                adm.setAudioRecordEnabled(true);
+                adm.setMicrophoneMute(false);
+            }
+        } catch (Throwable ignored) {}
         requestAudioFocus();
         diag(app, "join: starting room notification");
         VoiceRoomService.start(app, false,
@@ -495,6 +531,37 @@ public final class VoiceEngine {
             : "Connected to the voice room as a listener."
                 + (warning.isEmpty() ? "" : " " + warning));
         return "";
+    }
+
+    /** Fully release the microphone on leaving (owner
+     *  2026-12-29: WhatsApp recording was silent after
+     *  leaving the room). The audio module stays for the
+     *  process (disposing it is a native-abort path), but
+     *  its recording is stopped and disabled, mic muted,
+     *  audio mode back to normal and focus abandoned, so
+     *  other apps get the mic back at once. */
+    private void releaseMicrophoneFully() {
+        try {
+            if (adm != null) {
+                adm.setMicrophoneMute(true);
+                adm.requestStopRecording();
+                adm.setAudioRecordEnabled(false);
+            }
+        } catch (Throwable ignored) {}
+        abandonAudioFocus();
+        try {
+            if (audioManager != null) {
+                audioManager.setMode(
+                    AudioManager.MODE_NORMAL);
+                audioManager.setSpeakerphoneOn(false);
+                audioManager.setMicrophoneMute(false);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private volatile boolean iceFailed;
+    public boolean needsReconnect() {
+        return joined && iceFailed;
     }
 
     public synchronized void leave() {
@@ -514,6 +581,8 @@ public final class VoiceEngine {
             applyVoiceGate();
             stopMusic();
             stopRecording(false);
+            releaseMicrophoneFully();
+            VoiceRoomService.stop(app);
             return;
         }
         joined = false;
@@ -555,8 +624,9 @@ public final class VoiceEngine {
         catch (Throwable ignored) {}
         audioSource = null;
         // factory/adm/externalApm are process-lifetime (see
-        // joinInner): never disposed between joins.
-        abandonAudioFocus();
+        // joinInner): never disposed between joins, but the
+        // microphone itself is fully released (see above).
+        releaseMicrophoneFully();
         VoiceRoomService.stop(app);
     }
 
@@ -1262,6 +1332,7 @@ public final class VoiceEngine {
             if (state == PeerConnection.IceConnectionState.CONNECTED
                     || state
                         == PeerConnection.IceConnectionState.COMPLETED) {
+                iceFailed = false;
                 notifyConnection("Voice room sound is connected.");
             } else if (state
                     == PeerConnection.IceConnectionState.DISCONNECTED) {
@@ -1269,8 +1340,10 @@ public final class VoiceEngine {
                     + "Please wait.");
             } else if (state
                     == PeerConnection.IceConnectionState.FAILED) {
+                iceFailed = true;
                 notifyConnection("Voice room sound failed. "
-                    + "Leave and join again if it does not return.");
+                    + "It will reconnect by itself when the "
+                    + "internet returns.");
             }
         }
         public void onIceConnectionReceivingChange(boolean receiving) {}
@@ -1503,7 +1576,9 @@ public final class VoiceEngine {
         if (music.ducking && (speaking || remoteSpeaking)) {
             duckTarget = 0.25f; // quieter, never near-silent
         }
-        short[] musicFrame = music.playing && !music.paused
+        boolean musicToRoom = music.playing && !music.paused
+            && joined && micSeat && !micBlocked;
+        short[] musicFrame = musicToRoom
             ? music.readFrame(frames) : null;
         short[] out = new short[frames];
         // Ducking smoothness (owner order): short smooth fade,
@@ -1524,7 +1599,10 @@ public final class VoiceEngine {
             // release so word endings are not chopped.
             float rate = gateTarget > gateGain ? 0.35f : 0.02f;
             gateGain += (gateTarget - gateGain) * rate;
-            float v = mono[i] * gateGain;
+            // Hard zero outside an open mic: the track may be
+            // enabled for music alone, and no voice (or reader
+            // speech through the speaker) may ride with it.
+            float v = isMicOpen() ? mono[i] * gateGain : 0f;
             if (musicFrame != null) {
                 float duck = duckStart + (duckGain - duckStart)
                     * (frames <= 1 ? 1f : i / (float) (frames - 1));
@@ -1559,13 +1637,57 @@ public final class VoiceEngine {
         // Music mixes into the mic track after the voice gate, so
         // manual mic mute and reader auto-mute never stop it.
         music.start(uri, title);
+        applyVoiceGate();
     }
     public void pauseMusic(boolean pause) {
         music.paused = pause;
+        applyVoiceGate();
         notifyMusic(pause ? "Music paused."
             : "Music playing in the room.");
     }
-    public void stopMusic() { music.stop(); }
+    public void stopMusic() {
+        music.stop();
+        applyVoiceGate();
+    }
+
+    /** Spoken host music status: playing/paused, track, about
+     *  how much remains, volume, monitor and whether it is
+     *  actually being sent to the room. */
+    public String musicStatus() {
+        if (!music.playing) {
+            return "No music playing. Pick a music file and it "
+                + "will play to the whole room through your "
+                + "mic seat.";
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("Music ")
+          .append(music.paused ? "paused" : "playing")
+          .append(" in the room: ").append(music.title)
+          .append(". ");
+        if (music.durationMs > 0) {
+            long remain = Math.max(0,
+                music.durationMs - music.positionMs);
+            sb.append("About ").append(remain / 60000)
+              .append(" minutes ")
+              .append((remain / 1000) % 60)
+              .append(" seconds remaining. ");
+        }
+        sb.append("Volume ").append(musicVolumePercent())
+          .append(" percent. Monitor on this phone is ")
+          .append(music.monitorOn ? "on" : "off").append(". ");
+        sb.append(joined && micSeat && !micBlocked
+            && !music.paused
+            ? "It is being sent to the room now, even if your "
+                + "microphone is muted."
+            : "It is not being sent to the room right now: "
+                + (!joined ? "you are not joined."
+                    : !micSeat ? "take a mic seat first."
+                    : micBlocked
+                        ? "your mic is blocked by the admin "
+                            + "team or the event rule."
+                        : "it is paused."));
+        return sb.toString();
+    }
     public void setMusicVolumePercent(int percent) {
         music.volume = Math.max(0, Math.min(100, percent)) / 100f;
     }
@@ -2051,7 +2173,13 @@ public final class VoiceEngine {
                 try {
                     MediaFormat format = MediaFormat.createAudioFormat(
                         MediaFormat.MIMETYPE_AUDIO_AAC, SAMPLE_RATE, 1);
-                    format.setInteger(MediaFormat.KEY_BIT_RATE, 64000);
+                    // 48 kbps mono AAC: speech/music quality
+                    // preserved, recording file a quarter
+                    // smaller than 64 kbps (owner 2026-12-29:
+                    // minimise data/recording size, quality
+                    // preserved; Voice Room + Live Studio
+                    // share the same 1000 GB).
+                    format.setInteger(MediaFormat.KEY_BIT_RATE, 48000);
                     format.setInteger(MediaFormat.KEY_AAC_PROFILE,
                         android.media.MediaCodecInfo.CodecProfileLevel
                             .AACObjectLC);

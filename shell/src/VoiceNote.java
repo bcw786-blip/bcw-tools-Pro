@@ -231,6 +231,13 @@ public final class VoiceNote {
                 return voice.recordTouch(v, event);
             }
         });
+        // WhatsApp-style hold: no screen-reader long-press
+        // sound/announcement or repeated status (owner
+        // 2026-12-27); BCW start/release sounds unchanged.
+        HoldTalkSounds.makeSilentHold(voice.recordBtn,
+            new Runnable() {
+                public void run() { voice.startFlow(true); }
+            });
         // Cancel recording immediately BEFORE Send in swipe
         // order (owner order 2026-12-24): while recording,
         // focus lands on Send and one swipe back reaches
@@ -321,8 +328,20 @@ public final class VoiceNote {
         btn.setLongClickable(true);
         btn.setOnLongClickListener(new View.OnLongClickListener() {
             public boolean onLongClick(View v) {
-                if (!composeBusy()) startFlow(true);
+                // Hold records only while this button IS the
+                // Voice message button; with text typed it is
+                // Send message and a hold must not record.
+                if (!composeBusy() && composeIsVoiceButton()) {
+                    startFlow(true);
+                }
                 return true;
+            }
+        });
+        HoldTalkSounds.makeSilentHold(btn, new Runnable() {
+            public void run() {
+                if (!composeBusy() && composeIsVoiceButton()) {
+                    startFlow(true);
+                }
             }
         });
         btn.setOnTouchListener(new View.OnTouchListener() {
@@ -331,6 +350,15 @@ public final class VoiceNote {
             }
         });
     }
+    /** True while the compose button carries the Voice
+     *  message label (empty edit box), not Send message. */
+    private boolean composeIsVoiceButton() {
+        if (composeBtn == null) return true;
+        CharSequence desc = composeBtn.getContentDescription();
+        return desc != null && desc.toString()
+            .startsWith("Voice message");
+    }
+
     // Short label only (owner order 2026-12-23): full
     // instructions live in Help Centre. Holding to record
     // speaks nothing extra, only the sounds, focus stays.
@@ -558,16 +586,16 @@ public final class VoiceNote {
         handler.post(new Runnable() {
             public void run() {
                 if (btn.getVisibility() != View.VISIBLE) return;
+                // Already the screen-reader focus (press-and-
+                // hold, or just released): asking for focus
+                // again makes some readers repeat the button
+                // status (owner 2026-12-27). Leave it alone.
+                if (btn.isAccessibilityFocused()) return;
                 btn.requestFocus();
-                // Already the TalkBack focus (press-and-hold):
-                // re-asserting accessibility focus would make
-                // TalkBack speak the button again mid-hold.
-                if (!btn.isAccessibilityFocused()) {
-                    btn.performAccessibilityAction(
-                        AccessibilityNodeInfo
-                            .ACTION_ACCESSIBILITY_FOCUS,
-                        null);
-                }
+                btn.performAccessibilityAction(
+                    AccessibilityNodeInfo
+                        .ACTION_ACCESSIBILITY_FOCUS,
+                    null);
             }
         });
     }
@@ -584,8 +612,15 @@ public final class VoiceNote {
             // During a hold the button text is deliberately
             // left unchanged: changing the focused button's
             // label makes TalkBack speak during the hold.
-            recordBtn.setText("Record voice note. Tap to start, "
-                + "or press and hold and release to send");
+            // Re-setting the same text can also raise a
+            // text-changed accessibility event, so only a
+            // real change is written.
+            String recordLabel = "Record voice note. Tap to "
+                + "start, or press and hold and release to send";
+            if (!recordLabel.equals(
+                    recordBtn.getText().toString())) {
+                recordBtn.setText(recordLabel);
+            }
         }
         // While recording: Cancel, Send (focused), Stop-and-preview.
         // After stopping / a failed send: Send stays for retry.
@@ -643,6 +678,13 @@ public final class VoiceNote {
     private boolean recordTouch(View view, MotionEvent event) {
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
+            // A hold on the Send-message state of the compose
+            // button is not a voice hold: never arm it, so the
+            // release cannot send a recording by surprise.
+            if (view == composeBtn && !composeIsVoiceButton()
+                    && !holdMode) {
+                return false;
+            }
             holdTouchActive = true;
             holdCancelArmed = false;
             holdDownX = event.getRawX();
@@ -807,7 +849,10 @@ public final class VoiceNote {
                 + "then speak.");
         }
         paint();
-        focusButton(recordFocusButton());
+        // Hold: focus is already on the held button; asking
+        // for focus again makes some screen readers repeat
+        // the button status mid-hold (owner 2026-12-27).
+        if (!hold) focusButton(recordFocusButton());
         final int generation = ++startGeneration;
         // Exact start sound first, plus guard; microphone capture
         // begins only in beginCapture, so the cue is not recorded.
@@ -855,7 +900,7 @@ public final class VoiceNote {
                 + "to discard it.");
         }
         paint();
-        focusButton(hold ? recordFocusButton() : sendFocusButton());
+        if (!hold) focusButton(sendFocusButton());
         tick = new Runnable() {
             public void run() {
                 if (recorder == null) return;

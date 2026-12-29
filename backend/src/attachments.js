@@ -35,8 +35,8 @@
 //   delete paths; the report snapshot names the attachment.
 import { ApiError, cleanString, pakistanDate } from "./util.js";
 import {
-  all, first, run, getJsonSetting, getFeatureStates,
-  getFeatureTesterAccess, adminTaggedRole,
+  all, first, run, featureAllowedForUser, getFeatureStates,
+  adminTaggedRole, memberFeatureOverride,
 } from "./db.js";
 
 export const ATTACH_FEATURE_KEY = "chat-files-public";
@@ -289,16 +289,22 @@ export async function assertAttachmentsAllowed(env, userId,
     ? featureKey : ATTACH_FEATURE_KEY;
   if (adminActor && key !== ATTACH_FEATURE_KEYS.adminteam) return;
   if (adminActor && adminRole === "owner") return;
-  const states = await getFeatureStates(env);
-  if (states[key] === "on") return;
-  if (userId && await adminTaggedRole(env, userId)) return;
-  if (userId && !adminActor) {
-    const ids = await getJsonSetting(env, "update_testers", []);
-    const isTester = Array.isArray(ids)
-      && ids.map(String).includes(String(userId));
-    if (isTester) {
-      const access = await getFeatureTesterAccess(env);
-      if (access[key] === true) return;
+  // Central gate: global state, Owner/Admin-tag/tester access
+  // and this member's Member Permissions override (Always On
+  // opens for this one member, Always Off closes for them).
+  if (!adminActor) {
+    if (await featureAllowedForUser(env, key, userId)) return;
+  } else {
+    // Admin-app actor in Message Admin team: governed through
+    // their linked member account, but tester access alone
+    // never opened this place and still does not.
+    const override = await memberFeatureOverride(
+      env, key, userId);
+    if (override === "always-on") return;
+    if (override !== "always-off") {
+      const states = await getFeatureStates(env);
+      if (states[key] === "on") return;
+      if (userId && await adminTaggedRole(env, userId)) return;
     }
   }
   const polls = key === ATTACH_FEATURE_KEYS.polls;

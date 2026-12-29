@@ -136,7 +136,12 @@ public final class VoiceRoomAdmin {
             new Ui.Screen(act, "Live Voice Room, admin");
         final TextView status = screen.loading();
         screen.line(VoiceRoom.NOTICE);
-        screen.button("Join the voice room", new Ui.Action() {
+        screen.hint("Admin panel can view any room as a "
+            + "listener. No direct mic seat from Admin panel "
+            + "unless the Owner turns Admin default mic on; "
+            + "otherwise take a seat from the public app. "
+            + "The Owner has Take mic in every room.");
+        screen.button("View room as listener", new Ui.Action() {
             public void run() {
                 act.navShow(new Ui.Factory() {
                     public Ui.Screen create() {
@@ -145,8 +150,20 @@ public final class VoiceRoomAdmin {
                 });
             }
         });
+        if (ApiClient.isOwner(act)) {
+            screen.button("Take mic, Owner, every room",
+                new Ui.Action() {
+                    public void run() {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return VoiceRoom.room(act);
+                            }
+                        });
+                    }
+                });
+        }
         if (ApiClient.can(act, "voiceRoomEvent")) {
-            screen.button("Event status and end event",
+            screen.button("Official room, start and end",
                 new Ui.Action() {
                     public void run() {
                         act.navShow(new Ui.Factory() {
@@ -189,20 +206,8 @@ public final class VoiceRoomAdmin {
                     });
                 }
             });
-            // Reports hub in Admin Chat holds every category
-            // together (owner order 2026-12-24); no duplicate
-            // Room reports list here. Members still report
-            // from inside the room as before.
-            screen.button("Reports received, view reports",
-                new Ui.Action() {
-                public void run() {
-                    act.navShow(new Ui.Factory() {
-                        public Ui.Screen create() {
-                            return AdminScreens.reports(act);
-                        }
-                    });
-                }
-            });
+            // Reports live only in the existing Reports hub
+            // (Admin Chat); no duplicate entry here.
             screen.button("Room chat moderation", new Ui.Action() {
                 public void run() {
                     act.navShow(new Ui.Factory() {
@@ -358,17 +363,47 @@ public final class VoiceRoomAdmin {
 
     private static Ui.Screen eventMode(final MainActivity act) {
         final Ui.Screen screen = new Ui.Screen(act,
-            "Event status and end event");
+            "Official room, start and end");
         final TextView status = screen.loading();
-        screen.hint("Events are added only by approving a "
-            + "member event request in Approvals, Event "
-            + "requests. Direct event scheduling is off. "
+        screen.hint("The Official room is made only by the "
+            + "Owner here in the Admin panel, is named "
+            + "Official room, and the Owner can end it any "
+            + "time. Admins create normal public rooms like "
+            + "everyone. Member event requests are approved "
+            + "in Approvals, Event requests. "
             + "While an event is live, only granted hosts can "
             + "use the mic and music. Server auto-recording "
             + "is not available yet; recording stays on the "
             + "Admin phone as before, and ending the event "
             + "stops recording state.");
+        final android.widget.EditText eventTitle =
+            screen.field("Official room title, fixed",
+                Ui.INPUT_TEXT);
+        eventTitle.setText("Official room");
+        eventTitle.setEnabled(false);
         screen.placeStatus();
+        screen.button("Start Official room now",
+            new Ui.Action() {
+                public void run() {
+                    String title = "Official room";
+                    JSONObject body = new JSONObject();
+                    try {
+                        body.put("enabled", true);
+                        body.put("title", title);
+                    } catch (Exception ignored) {}
+                    post(act, screen,
+                        "/api/admin/voice-room/event", body,
+                        "Official room started: "
+                            + title + ". It is pinned at "
+                            + "the top of the rooms list "
+                            + "while running.",
+                        new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return eventMode(act);
+                            }
+                        });
+                }
+            });
         screen.button("Open event requests in Approvals",
             new Ui.Action() {
                 public void run() {
@@ -379,7 +414,7 @@ public final class VoiceRoomAdmin {
                     });
                 }
             });
-        screen.button("End event early, open the room to all",
+        screen.button("End Official room now, open the room to all",
             new Ui.Action() {
                 public void run() {
                     post(act, screen, "/api/admin/voice-room/event",
@@ -858,14 +893,14 @@ public final class VoiceRoomAdmin {
                             name + " can use the mic again.");
                     }
                 });
-            screen.button("Ban " + name + " from the voice room",
+            screen.button("Block " + name + " from all voice rooms, severe abuse",
                 new Ui.Action() {
                     public void run() {
                         ChatOptions.confirmTwice(act,
                             "Ban from the room",
-                            name + " will not be allowed in the "
-                                + "voice room until an admin "
-                                + "unbans them.",
+                            name + " will not be allowed in "
+                                + "any BCW voice room until "
+                                + "an admin unblocks them.",
                             "Ban " + name, new Ui.Action() {
                                 public void run() {
                                     post(act, screen,
@@ -1198,7 +1233,7 @@ public final class VoiceRoomAdmin {
         final EditText seats = screen.field("Mic seats",
             Ui.INPUT_NUMBER,
             "How many people can hold a mic at one time. "
-            + "The room design is 12 mic seats, 4 in a row. "
+            + "Default is 8 mic seats, 4 in a row. "
             + "Everyone after that listens.");
         final EditText idleMinutes = screen.field(
             "Idle mic minutes before the seat is freed",
@@ -1242,6 +1277,90 @@ public final class VoiceRoomAdmin {
         screen.hint("Owner, Admin team and event hosts can "
             + "always play music. This switch is only for "
             + "ordinary members. It starts off.");
+        final boolean[] adminSeatCounted = {false};
+        final android.widget.Button[] adminSeatBtn = {null};
+        adminSeatBtn[0] = screen.button(
+            "Count admin mic seat in seated total: off. "
+                + "Tap to turn on",
+            new Ui.Action() {
+                public void run() {
+                    adminSeatCounted[0] = !adminSeatCounted[0];
+                    Ui.relabel(adminSeatBtn[0],
+                        adminSeatCounted[0]
+                            ? "Count admin mic seat in seated "
+                                + "total: on. Tap to turn off"
+                            : "Count admin mic seat in seated "
+                                + "total: off. Tap to turn on");
+                    screen.info(adminSeatCounted[0]
+                        ? "Admin mic seats will be counted in "
+                            + "the seated total when you save. "
+                            + "They still never take a member "
+                            + "mic seat."
+                        : "Admin mic seats will not be counted "
+                            + "in the seated total when you "
+                            + "save. This is the normal setting.");
+                }
+            });
+        final boolean[] officialMicReq = {true};
+        final android.widget.Button[] officialMicBtn = {null};
+        officialMicBtn[0] = screen.button(
+            "Official room mic requests: on. Tap to turn off",
+            new Ui.Action() {
+                public void run() {
+                    officialMicReq[0] = !officialMicReq[0];
+                    Ui.relabel(officialMicBtn[0],
+                        officialMicReq[0]
+                            ? "Official room mic requests: on. "
+                                + "Tap to turn off"
+                            : "Official room mic requests: "
+                                + "off, listeners only. Tap "
+                                + "to turn on");
+                    screen.info(officialMicReq[0]
+                        ? "In the Official room, people can "
+                            + "request the mic when you save. "
+                            + "Public room hosts cannot "
+                            + "disable mic requests fully."
+                        : "In the Official room, mic "
+                            + "requests will be off and the "
+                            + "public will listen only, when "
+                            + "you save. Only the Owner can "
+                            + "change this.");
+                }
+            });
+        final boolean[] adminDefaultMic = {false};
+        final android.widget.Button[] adminMicBtn = {null};
+        adminMicBtn[0] = screen.button(
+            "Admin default mic, Take mic in Admin panel: off, "
+                + "listener only. Tap to turn on, Owner only",
+            new Ui.Action() {
+                public void run() {
+                    adminDefaultMic[0] = !adminDefaultMic[0];
+                    Ui.relabel(adminMicBtn[0],
+                        adminDefaultMic[0]
+                            ? "Admin default mic, Take mic in "
+                                + "Admin panel: on. Tap to "
+                                + "turn off, Owner only"
+                            : "Admin default mic, Take mic in "
+                                + "Admin panel: off, listener "
+                                + "only. Tap to turn on, "
+                                + "Owner only");
+                    screen.info(adminDefaultMic[0]
+                        ? "Admin panel will get Take mic when "
+                            + "you save. Only the Owner can "
+                            + "change this."
+                        : "Admin panel will be listener only "
+                            + "when you save; seat from the "
+                            + "public app. Owner always has "
+                            + "Take mic in every room.");
+                }
+            });
+        screen.hint("Official room customisation: mic seats, "
+            + "idle time, bitrate, member music, admin seat "
+            + "count and mic requests are all here. Only the "
+            + "Owner can change Official room mic requests.");
+        screen.hint("Admin team can enter any room and use an "
+            + "admin mic. That mic never takes a member seat; "
+            + "this switch only changes the seated count.");
         screen.placeStatus();
         screen.button("Save room settings", new Ui.Action() {
             public void run() {
@@ -1291,6 +1410,14 @@ public final class VoiceRoomAdmin {
                     body.put("audioBitrateKbps", kbps);
                     body.put("freeLimitWarningPercent", warnPct);
                     body.put("musicMembersAllowed", musicMembers[0]);
+                    body.put("adminSeatCounted",
+                        adminSeatCounted[0]);
+                    body.put("officialMicRequestsAllowed",
+                        officialMicReq[0]);
+                    if (ApiClient.isOwner(act)) {
+                        body.put("adminDefaultMic",
+                            adminDefaultMic[0]);
+                    }
                 } catch (Exception ignored) {}
                 post(act, screen,
                     "/api/admin/voice-room/settings", body,
@@ -1323,6 +1450,29 @@ public final class VoiceRoomAdmin {
                     settings.optInt("freeLimitWarningPercent", 80)));
                 musicMembers[0] = settings.optBoolean(
                     "musicMembersAllowed", false);
+                adminSeatCounted[0] = settings.optBoolean(
+                    "adminSeatCounted", false);
+                officialMicReq[0] = settings.optBoolean(
+                    "officialMicRequestsAllowed", true);
+                adminDefaultMic[0] = settings.optBoolean(
+                    "adminDefaultMic", false);
+                Ui.relabel(adminMicBtn[0], adminDefaultMic[0]
+                    ? "Admin default mic, Take mic in Admin "
+                        + "panel: on. Tap to turn off, "
+                        + "Owner only"
+                    : "Admin default mic, Take mic in Admin "
+                        + "panel: off, listener only. Tap "
+                        + "to turn on, Owner only");
+                Ui.relabel(officialMicBtn[0], officialMicReq[0]
+                    ? "Official room mic requests: on. Tap "
+                        + "to turn off"
+                    : "Official room mic requests: off, "
+                        + "listeners only. Tap to turn on");
+                Ui.relabel(adminSeatBtn[0], adminSeatCounted[0]
+                    ? "Count admin mic seat in seated total: "
+                        + "on. Tap to turn off"
+                    : "Count admin mic seat in seated total: "
+                        + "off. Tap to turn on");
                 Ui.relabel(musicBtn[0], musicMembers[0]
                     ? "Music for ordinary members: on. "
                         + "Tap to turn off"

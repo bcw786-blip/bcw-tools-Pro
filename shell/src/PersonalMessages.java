@@ -56,6 +56,30 @@ import org.json.JSONObject;
 public final class PersonalMessages {
     private PersonalMessages() {}
 
+    // Conversations read moments ago on this phone. The
+    // inbox paints first from a cached copy that still
+    // shows their old unread count; a row read within the
+    // last few seconds paints cleared at once, and a new
+    // message push for that chat cancels the marker so a
+    // genuinely new unread is never hidden (owner fault
+    // 2026-12-27).
+    private static final java.util.Map<String, Long>
+        recentlyReadChats =
+            new java.util.HashMap<String, Long>();
+
+    static void noteConversationRead(String otherId) {
+        if (otherId != null && !otherId.isEmpty()) {
+            recentlyReadChats.put(otherId,
+                System.currentTimeMillis());
+        }
+    }
+
+    private static boolean justRead(String otherId) {
+        Long at = recentlyReadChats.get(otherId);
+        return at != null && System.currentTimeMillis()
+            - at.longValue() < 20000L;
+    }
+
     private static String memberLabel(JSONObject m) {
         String label = ApiClient.s(m, "name")
             + ApiClient.tagSuffix(m) + Presence.suffix(m);
@@ -167,6 +191,88 @@ public final class PersonalMessages {
         return FeatureStates.findMemberVisible(act)
             || (data != null
                 && ApiClient.b(data, "findMemberAllowed"));
+    }
+
+    /**
+     * Send a friend request with the result spoken in place
+     * (owner report 2026-12-28: Send seemed to disable and
+     * re-enable with nothing announced).
+     *
+     * Proven in code: this button was never disabled and no
+     * "sending" was ever announced, the request body carried
+     * no source, and a server refusal (for example the member
+     * had gone offline since the profile opened, so the
+     * online-only rule refused it) went only to the screen
+     * status line, which on a profile sits after all the
+     * profile details at the page end. So the tap felt
+     * silent. Now: sending is announced, the button is never
+     * disabled (disabling the focused button throws
+     * screen-reader focus away), a guard stops a double tap,
+     * the real source is sent, and any error is announced
+     * and written in a line right under the Send button.
+     */
+    private static void sendFriendRequest(final MainActivity act,
+            final Ui.Screen screen, LinearLayout body,
+            final Button[] buttonHolder, final String userId,
+            final String name, final String source,
+            final Runnable after) {
+        final TextView[] resultHolder = {null};
+        final boolean[] sending = {false};
+        buttonHolder[0] = screen.buttonIn(body,
+            "Send friend request to " + name, 0, new Ui.Action() {
+            public void run() {
+                if (sending[0]) {
+                    screen.announce("Sending friend request to "
+                        + name + ", please wait.");
+                    return;
+                }
+                sending[0] = true;
+                resultHolder[0].setVisibility(View.GONE);
+                screen.announce("Sending friend request to "
+                    + name + ", please wait.");
+                JSONObject payload = source == null
+                        || source.isEmpty()
+                    ? new JSONObject()
+                    : ApiClient.body("source", source);
+                ApiClient.post(act,
+                    "/api/personal/friends/"
+                        + ApiClient.enc(userId) + "/request",
+                    payload, new ApiClient.Callback() {
+                    public void onOk(JSONObject data) {
+                        sending[0] = false;
+                        String msg = ApiClient.s(data, "message");
+                        if (after != null) after.run();
+                        act.announceCurrent(msg.isEmpty()
+                            ? "Friend request sent to " + name + "."
+                            : msg);
+                    }
+                    public void onError(
+                            ApiClient.ApiException e) {
+                        sending[0] = false;
+                        String msg = "Friend request not sent. "
+                            + (e.status == 0
+                                ? "Needs internet. You are "
+                                    + "offline now."
+                                : e.getMessage());
+                        resultHolder[0].setText(msg);
+                        resultHolder[0].setVisibility(
+                            View.VISIBLE);
+                        screen.announce(msg);
+                    }
+                });
+            }
+        });
+        // Result line right under Send in layout and swipe
+        // order, not after all the profile details.
+        final TextView result = Ui.lineText(act, "");
+        result.setVisibility(View.GONE);
+        LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT);
+        rp.topMargin = Ui.dp(act, 8);
+        body.addView(result, rp);
+        resultHolder[0] = result;
+        Ui.traversalAfter(result, buttonHolder[0]);
     }
 
     private static void postAction(final MainActivity act,
@@ -385,16 +491,9 @@ public final class PersonalMessages {
                 || ("find-member".equals(source)
                     && findMemberAllowed(act, relationship));
             if (mayRequest) {
-                screen.buttonIn(body,
-                    "Send friend request to " + name, 0,
-                    new Ui.Action() {
-                    public void run() {
-                        postAction(act, screen,
-                            "/api/personal/friends/"
-                                + ApiClient.enc(userId)
-                                + "/request", reloadProfile);
-                    }
-                });
+                sendFriendRequest(act, screen, body,
+                    new Button[1], userId, name, source,
+                    reloadProfile);
             }
         }
     }
@@ -404,22 +503,20 @@ public final class PersonalMessages {
     public static Ui.Screen inboxScreen(final MainActivity act) {
         final Ui.Screen screen =
             new Ui.Screen(act, "Personal messages");
-        screen.hint("Your private chats, newest first. Tap "
-            + "a chat to open it. Long press a chat for more "
-            + "options. Search chats searches your existing "
-            + "chats by name, message or file name."
-            + (FeatureStates.isOn(act,
-                    FeatureStates.PERSONAL_MESSAGES)
-                ? ""
-                : " Personal messages between ordinary "
-                    + "members are coming soon; messaging "
-                    + "the Owner by text is open."));
+        // One top line (owner order 2026-12-27): Back at
+        // the top left, Find a member and My friends beside
+        // the heading, Search at the far right corner, and
+        // the chats below. Friend requests settings moved
+        // to My profile; it is not in this list any more.
+        screen.headingView.setTextSize(19);
+        final LinearLayout topMiddle = new LinearLayout(act);
+        topMiddle.setOrientation(LinearLayout.HORIZONTAL);
         // Find a member: Owner-only until its control is
         // turned On. Created but gone for ordinary members
         // (never a swipe stop); the inbox response can
         // reveal it if the local Owner identity was stale.
-        final Button findBtn = screen.button("Find a member",
-            new Ui.Action() {
+        final Button findBtn = Ui.barButton(act,
+            "Find a member", new Ui.Action() {
             public void run() {
                 act.navShow(new Ui.Factory() {
                     public Ui.Screen create() {
@@ -428,23 +525,21 @@ public final class PersonalMessages {
                 });
             }
         });
+        findBtn.setText("Find");
+        findBtn.setContentDescription("Find a member");
         findBtn.setVisibility(
             FeatureStates.findMemberVisible(act)
                 ? View.VISIBLE : View.GONE);
-        screen.button("Search chats", new Ui.Action() {
-            public void run() {
-                act.navShow(new Ui.Factory() {
-                    public Ui.Screen create() {
-                        return searchChatsScreen(act);
-                    }
-                });
-            }
-        });
+        topMiddle.addView(findBtn, new LinearLayout
+            .LayoutParams(LinearLayout.LayoutParams
+                .WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT));
         if (!FeatureStates.isHidden(act,
                 FeatureStates.FRIEND_REQUESTS)) {
             final boolean friendsOff = !FeatureStates.isOn(act,
                 FeatureStates.FRIEND_REQUESTS);
-            screen.button(friendsOff
+            Button friendsBtn = Ui.barButton(act,
+                friendsOff
                     ? "My friends, coming soon" : "My friends",
                 new Ui.Action() {
                 public void run() {
@@ -460,17 +555,39 @@ public final class PersonalMessages {
                     });
                 }
             });
+            friendsBtn.setText("Friends");
+            friendsBtn.setContentDescription(friendsOff
+                ? "My friends, coming soon" : "My friends");
+            topMiddle.addView(friendsBtn, new LinearLayout
+                .LayoutParams(LinearLayout.LayoutParams
+                    .WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT));
         }
-        screen.button("Friend requests settings",
+        screen.setHeaderMiddle(topMiddle);
+        Button searchBtn = Ui.barButton(act, "Search chats",
             new Ui.Action() {
             public void run() {
                 act.navShow(new Ui.Factory() {
                     public Ui.Screen create() {
-                        return settingsScreen(act);
+                        return searchChatsScreen(act);
                     }
                 });
             }
         });
+        searchBtn.setText("Search");
+        searchBtn.setContentDescription("Search chats. "
+            + "Search your existing chats by name, message "
+            + "or file name.");
+        screen.setHeaderRight(searchBtn);
+        screen.hint("Your private chats, newest first. Tap "
+            + "a chat to open it. Long press a chat for more "
+            + "options."
+            + (FeatureStates.isOn(act,
+                    FeatureStates.PERSONAL_MESSAGES)
+                ? ""
+                : " Personal messages between ordinary "
+                    + "members are coming soon; messaging "
+                    + "the Owner by text is open."));
         final LinearLayout body = new LinearLayout(act);
         body.setOrientation(LinearLayout.VERTICAL);
         screen.add(body);
@@ -538,7 +655,8 @@ public final class PersonalMessages {
                                     "state"))) {
                                 observeFriendPresence(act, c);
                             }
-                            int unread = ApiClient.i(c, "unread");
+                            int unread = justRead(otherId)
+                                ? 0 : ApiClient.i(c, "unread");
                             String label = memberLabel(c);
                             if (unread > 0) {
                                 label += ", " + unread
@@ -598,6 +716,11 @@ public final class PersonalMessages {
                     String kind = data.get("kind");
                     if (!act.isCurrent(screen)
                             || !act.isForeground()) return false;
+                    if ("personal_message".equals(kind)) {
+                        recentlyReadChats.remove(
+                            data.get("conversationId"));
+                        PublicScreens.noteChatPushArrived(kind);
+                    }
                     if ("personal_message".equals(kind)
                             || "friend_request".equals(kind)
                             || "friend_accepted".equals(kind)
@@ -1056,10 +1179,13 @@ public final class PersonalMessages {
                 : " Personal messages between ordinary "
                     + "members are coming soon; messaging "
                     + "the Owner by text is open."));
-        // Find a member: Owner-only until turned On (gone,
-        // never a swipe stop, for ordinary members).
-        final Button findBtn = screen.button("Find a member",
-            new Ui.Action() {
+        // Find a member in the one top line, far right
+        // (owner order 2026-12-27): Owner-only until turned
+        // On (gone, never a swipe stop, for ordinary
+        // members). Friend requests settings lives in My
+        // profile now, not in this list.
+        final Button findBtn = Ui.barButton(act,
+            "Find a member", new Ui.Action() {
             public void run() {
                 act.navShow(new Ui.Factory() {
                     public Ui.Screen create() {
@@ -1068,19 +1194,12 @@ public final class PersonalMessages {
                 });
             }
         });
+        findBtn.setText("Find");
+        findBtn.setContentDescription("Find a member");
         findBtn.setVisibility(
             FeatureStates.findMemberVisible(act)
                 ? View.VISIBLE : View.GONE);
-        screen.button("Friend requests settings",
-            new Ui.Action() {
-            public void run() {
-                act.navShow(new Ui.Factory() {
-                    public Ui.Screen create() {
-                        return settingsScreen(act);
-                    }
-                });
-            }
-        });
+        screen.setHeaderRight(findBtn);
         final LinearLayout body = new LinearLayout(act);
         body.setOrientation(LinearLayout.VERTICAL);
         screen.add(body);
@@ -1824,6 +1943,12 @@ public final class PersonalMessages {
                         // messages stay behind unless cleared.
                         int unreadCount = ApiClient.i(data,
                             "unreadCount");
+                        // Opening this chat marked it read on
+                        // the server; clear the inbox row and
+                        // the Home/Chat counts immediately too.
+                        noteConversationRead(otherId);
+                        PublicScreens.notePersonalChatRead(
+                            unreadCount);
                         if (unreadCount > 0) {
                             screen.announce(unreadCount
                                 + (unreadCount == 1
@@ -1845,13 +1970,53 @@ public final class PersonalMessages {
                                     "Matching message.");
                             }
                         }
+                        // Server-named first unread wins when
+                        // it is in the loaded page.
+                        String firstUnreadId = ApiClient.s(data,
+                            "firstUnreadId");
+                        if (focusTarget == null
+                                && !firstUnreadId.isEmpty()) {
+                            for (View v : conv.messageViews) {
+                                if (firstUnreadId.equals(
+                                        v.getTag())) {
+                                    focusTarget = v;
+                                    break;
+                                }
+                            }
+                        }
                         if (focusTarget != null) {
-                            Ui.focusView(focusTarget);
+                            Ui.focusView(PublicScreens
+                                .firstMessageStop(focusTarget));
                         } else if (firstUnread != null) {
                             Ui.focusView(firstUnread);
+                        } else if (unreadCount > 0
+                                && !conv.messageViews.isEmpty()) {
+                            // Unread messages are older than
+                            // the loaded page: land on the
+                            // first loaded message, never the
+                            // edit box or the chat start.
+                            Ui.focusView(PublicScreens
+                                .firstMessageStop(
+                                    conv.messageViews.get(0)));
                         } else {
+                            // No unread: end of chat, last
+                            // message above the edit box,
+                            // focus in the edit box (or on
+                            // the last message when writing
+                            // is not open here).
                             act.scrollToBottom();
-                            Ui.focusView(compose);
+                            if (compose.isEnabled()) {
+                                Ui.focusView(compose);
+                            } else if (!conv.messageViews
+                                    .isEmpty()) {
+                                Ui.focusView(PublicScreens
+                                    .firstMessageStop(
+                                        conv.messageViews.get(
+                                            conv.messageViews
+                                                .size() - 1)));
+                            } else {
+                                Ui.focusView(compose);
+                            }
                         }
                     }
                     public void onError(ApiClient.ApiException e) {
@@ -1884,6 +2049,10 @@ public final class PersonalMessages {
                         appendMessages(act, screen, conv, otherId,
                             title, notice,
                             ApiClient.arr(data, "messages"), true);
+                        // Read in the open chat; keep the
+                        // inbox/Home clear markers fresh.
+                        noteConversationRead(otherId);
+                        PublicScreens.notePersonalChatRead(0);
                     }
                     public void onError(
                             ApiClient.ApiException e) {
@@ -1939,6 +2108,10 @@ public final class PersonalMessages {
                 handler.removeCallbacks(poll[0]);
                 PushClient.unregisterChatPush(pushHandler);
                 if (conv.voice != null) conv.voice.cleanup();
+                // Backing out: unread stays cleared on the
+                // inbox row and Home/Chat labels at once.
+                noteConversationRead(otherId);
+                PublicScreens.notePersonalChatRead(0);
             }
         };
         screen.onResume = new Runnable() {
@@ -2139,6 +2312,12 @@ public final class PersonalMessages {
         line.setContentDescription(label
             + ". Long press for message options.");
         block.addView(line);
+        // Links each get their own clickable swipe stop
+        // after the whole message, own messages included,
+        // before Play/Open (owner order 2026-12-27).
+        PublicScreens.addLinkStops(act, screen, block,
+            ApiClient.s(m, "body") + " "
+            + ApiClient.s(m, "replySnapshot"));
         if (VoiceNote.isVoice(m)) {
             VoiceNote.addMessageButtons(act, screen, block,
                 label,

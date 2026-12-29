@@ -21,6 +21,9 @@ import {
   getCommunityModes, normalizeCommunityMode, COMMUNITY_MODES,
   getFeatureStates, setFeatureStates, FEATURE_KEYS, FEATURE_STATES,
   getFeatureTesterAccess, setFeatureTesterAccess,
+  MEMBER_PERMISSION_KEYS, getMemberFeatureOverrides,
+  setMemberFeatureOverride, resetMemberFeatureOverrides,
+  ownerUserId,
   manualAccountApprovalOn, MANUAL_ACCOUNT_APPROVAL_KEY,
   ADMIN_USER_ID, ADMIN_SESSION_DAYS, userSearchFields,
 } from "./db.js";
@@ -1139,7 +1142,8 @@ const ACTIVITY_TYPES = [
   "profile_approval_approved", "profile_approval_rejected",
   "community_approved", "community_rejected", "community_removed",
   "community_members_set", "community_mode_changed",
-  "feature_states_changed", "allow_vpn_changed",
+  "feature_states_changed", "member_permissions_changed",
+  "allow_vpn_changed",
   "announcement_settings_changed", "extra_controls_changed",
   "email_key_saved",
   "email_sender_saved", "chat_admin_reply", "chat_admin_voice_reply",
@@ -1217,6 +1221,7 @@ const ACTIVITY_LABELS = {
   community_members_set: "Community member count set",
   community_mode_changed: "Community section setting changed",
   feature_states_changed: "Feature control changed",
+  member_permissions_changed: "Member Permissions changed",
   allow_vpn_changed: "VPN allowance changed",
   announcement_settings_changed: "Announcement settings changed",
   extra_controls_changed: "Extra controls changed",
@@ -1625,6 +1630,87 @@ export async function adminUserDetail(request, env, userId) {
     }));
   } catch { /* history is best-effort; detail still opens */ }
   return ok({ user: { ...full, blockHistory } });
+}
+
+// ---------- Member Permissions (Admin-only, per member) ----------
+// Inside each member's profile in BCW Admin (owner order
+// 2026-12-27): Default follows global Feature Control, Always
+// On opens that one facility for this one member, Always Off
+// closes it for them, reset returns everything to Default.
+// Server-enforced in db.js featureAllowedForUser /
+// assertFeatureOn / featureAllowedStrictForUser and the
+// attachment/poll/public-voice gates. Nothing here is ever
+// sent to other members; the member only receives their own
+// effective feature states. Right: manageFeatureControl
+// (Owner always). The Owner account can never be restricted:
+// overrides for it are refused outright.
+async function requireMemberPermissions(request, env, userId) {
+  const admin = await requirePermission(
+    request, env, "manageFeatureControl");
+  const user = await getUserById(env, userId);
+  if (!user) {
+    throw new ApiError(404, "user_not_found", "Member not found.");
+  }
+  const ownerId = await ownerUserId(env);
+  const isOwner = Boolean(ownerId)
+    && String(user.id) === String(ownerId);
+  return { admin, user, isOwner };
+}
+async function memberPermissionsOut(env, user, isOwner) {
+  const [overrides, featureStates] = await Promise.all([
+    getMemberFeatureOverrides(env, user.id),
+    getFeatureStates(env),
+  ]);
+  return {
+    userId: user.id, name: user.name || "", isOwner,
+    // Only facilities that can be set per member; the Admin
+    // screen labels them from FeatureStates.ITEMS.
+    keys: MEMBER_PERMISSION_KEYS,
+    overrides, featureStates,
+  };
+}
+export async function adminGetMemberPermissions(
+    request, env, userId) {
+  const { user, isOwner } = await requireMemberPermissions(
+    request, env, userId);
+  return ok(await memberPermissionsOut(env, user, isOwner));
+}
+export async function adminSetMemberPermissions(
+    request, env, userId) {
+  const { admin, user, isOwner } =
+    await requireMemberPermissions(request, env, userId);
+  if (isOwner) {
+    throw new ApiError(403, "owner_never_excluded",
+      "The Owner is never excluded from any facility, so "
+      + "Member Permissions cannot be set on the Owner account.");
+  }
+  const body = await readBody(request, 8192);
+  let detail;
+  if (body.resetAll === true || body.reset_all === true) {
+    await resetMemberFeatureOverrides(env, user.id);
+    detail = "all reset to Default";
+  } else {
+    const key = cleanString(
+      pick(body, "featureKey", "feature_key", "key"), 80);
+    const value = cleanString(pick(body, "value"), 20)
+      .toLowerCase();
+    // setMemberFeatureOverride validates key + value.
+    await setMemberFeatureOverride(env, user.id, key, value);
+    detail = `${key}=${value}`;
+  }
+  await logSecurityEvent(env, "member_permissions_changed",
+    `${user.email || user.id}: ${detail} by ${admin.email}`,
+    clientIp(request));
+  await alertOwnerOfAdminAction(env, admin,
+    `changed Member Permissions for ${user.name || user.email}`);
+  const out = await memberPermissionsOut(env, user, isOwner);
+  return ok({ ...out,
+    message: body.resetAll === true || body.reset_all === true
+      ? `Member Permissions for ${user.name || "this member"} `
+        + "are back to Default. Global Feature Control "
+        + "decides everything again."
+      : "Member Permission saved. It applies to this member "
+        + "only and is not shown to other members." });
 }
 
 // ---------- Members by category / survey ----------
@@ -2851,10 +2937,20 @@ export async function adminSetUpdateStage(request, env, ctx) {
       notifyFailed: true }; }
   }
   if (stage === "all") {
+    // Everyone is notified, and the Owner separately gets a
+    // gone-public confirmation with the What's new on both
+    // apps (preference ignored, own collapse key), even
+    // though his own app is already on this version.
+    const whatsNew = info.releaseNotes
+      || "A new BCW update is ready. Open the app to update.";
     push = await notifyAppUpdate(env, { app,
       version: info.versionName || "",
       title: "BCW update available",
-      message: info.releaseNotes || "A new BCW update is ready. Open the app to update." });
+      message: whatsNew },
+      { ownerConfirmation: true,
+        ownerMessage: `Version ${info.versionName || ""} `
+          + "is now public for everyone. What's new: "
+          + whatsNew });
   }
   void ctx;
   return ok({ app, stage, versionName: info.versionName || "", push,

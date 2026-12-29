@@ -143,6 +143,532 @@ public final class PictureEditor {
         "BCW app folder (private)"
     };
 
+
+    /**
+     * Feature tiles for the picture editor (owner order
+     * 2026-12-27): picture and preview stay at the top,
+     * feature tiles sit three in each row under categories,
+     * and tapping a tile opens only that feature with the
+     * preview and only its controls. Select rows replace
+     * spinners on screen; the hidden spinner keeps the
+     * value saving reads. Same model as MediaEditors.Panels.
+     */
+    private static final class PicturePanels {
+        static final int HOME = 0;
+        static final int FEATURE = 1;
+        static final int SELECT = 2;
+
+        final MainActivity act;
+        final Ui.Screen screen;
+        final Ui.Action preview;
+        final Ui.Action undo;
+        final Ui.Action snapshot;
+        final LinearLayout featureHeader;
+        final TextView featureTitle;
+        final Button featureBack;
+        final LinearLayout selectBox;
+        final LinearLayout tilesBox;
+        final EditText searchField;
+        final TextView searchCount;
+        final java.util.List<Feature> features =
+            new java.util.ArrayList<Feature>();
+        final java.util.List<SelectRow> selectRows =
+            new java.util.ArrayList<SelectRow>();
+        final java.util.List<View> categoryHeadings =
+            new java.util.ArrayList<View>();
+        final java.util.List<String> categoryNames =
+            new java.util.ArrayList<String>();
+        Feature current;
+        Feature open;
+        int mark;
+        int mode = HOME;
+        Button selectReturnButton;
+
+        static final class Feature {
+            final String category;
+            final String name;
+            final String keywords;
+            final java.util.List<View> views =
+                new java.util.ArrayList<View>();
+            Button tile;
+            Feature(String category, String name,
+                    String keywords) {
+                this.category = category;
+                this.name = name;
+                this.keywords = (category + " " + name + " "
+                    + keywords).toLowerCase(Locale.ENGLISH);
+            }
+        }
+
+        static final class SelectRow {
+            final Button button;
+            final String label;
+            final Spinner spinner;
+            SelectRow(Button button, String label,
+                    Spinner spinner) {
+                this.button = button;
+                this.label = label;
+                this.spinner = spinner;
+            }
+            void refresh() {
+                Object item = spinner.getSelectedItem();
+                String text = "Select " + label + ": "
+                    + (item == null ? "nothing chosen"
+                        : item.toString());
+                button.setText(text);
+                button.setContentDescription(text
+                    + ". Opens the list of choices.");
+            }
+        }
+
+        PicturePanels(final MainActivity act,
+                final Ui.Screen screen, Ui.Action preview,
+                Ui.Action undo, Ui.Action snapshot) {
+            this.act = act;
+            this.screen = screen;
+            this.preview = preview;
+            this.undo = undo;
+            this.snapshot = snapshot;
+            featureHeader = box();
+            featureBack = dynButton(featureHeader,
+                "Back to all features", new Ui.Action() {
+                    public void run() { goHome(); }
+                });
+            featureTitle = line(featureHeader, "");
+            featureTitle.setTypeface(Typeface.DEFAULT_BOLD);
+            featureTitle.setTextSize(20);
+            featureHeader.setVisibility(View.GONE);
+            selectBox = box();
+            selectBox.setVisibility(View.GONE);
+            tilesBox = box();
+            TextView searchLabel = line(tilesBox,
+                "Search picture features");
+            searchLabel.setTypeface(Typeface.DEFAULT_BOLD);
+            searchField = new EditText(act);
+            searchField.setInputType(Ui.INPUT_TEXT);
+            searchField.setTextSize(18);
+            searchField.setMinHeight(Ui.dp(act, 56));
+            searchField.setSingleLine(true);
+            searchField.setContentDescription(
+                "Search picture features. Type part of a "
+                + "feature name, for example size, words, "
+                + "logo or save");
+            searchField.setSoundEffectsEnabled(true);
+            addTo(tilesBox, searchField, 4);
+            searchCount = line(tilesBox,
+                "Showing all features.");
+            searchField.addTextChangedListener(
+                new android.text.TextWatcher() {
+                    public void beforeTextChanged(
+                            CharSequence s, int a, int b,
+                            int c) {}
+                    public void onTextChanged(CharSequence s,
+                            int a, int b, int c) {}
+                    public void afterTextChanged(
+                            android.text.Editable s) {
+                        applySearch(s == null ? ""
+                            : s.toString());
+                    }
+                });
+            dynButton(tilesBox,
+                "Clear feature search, show all features",
+                new Ui.Action() {
+                    public void run() {
+                        searchField.setText("");
+                        screen.announce("Search cleared. "
+                            + "Showing all features.");
+                    }
+                });
+        }
+
+        LinearLayout box() {
+            LinearLayout box = new LinearLayout(act);
+            box.setOrientation(LinearLayout.VERTICAL);
+            screen.add(box, 6);
+            return box;
+        }
+
+        void addTo(LinearLayout parent, View view, int topDp) {
+            LinearLayout.LayoutParams p =
+                new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+            p.topMargin = Ui.dp(act, topDp);
+            parent.addView(view, p);
+        }
+
+        TextView line(LinearLayout parent, String text) {
+            TextView line = Ui.lineText(act, text);
+            addTo(parent, line, 8);
+            return line;
+        }
+
+        Button dynButton(LinearLayout parent, String label,
+                final Ui.Action action) {
+            Button btn = new Button(act);
+            btn.setText(label);
+            btn.setAllCaps(false);
+            btn.setTextSize(18);
+            btn.setGravity(android.view.Gravity.START
+                | android.view.Gravity.CENTER_VERTICAL);
+            btn.setMinHeight(Ui.dp(act, 56));
+            int pad = Ui.dp(act, 16);
+            btn.setPadding(pad, Ui.dp(act, 10), pad,
+                Ui.dp(act, 10));
+            btn.setSoundEffectsEnabled(true);
+            btn.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    Ui.activate(v, action);
+                }
+            });
+            addTo(parent, btn, 12);
+            return btn;
+        }
+
+        void begin(String category, String name,
+                String keywords) {
+            closeCurrent();
+            Feature found = null;
+            for (Feature f : features) {
+                if (f.category.equals(category)
+                        && f.name.equals(name)) {
+                    found = f;
+                    break;
+                }
+            }
+            if (found == null) {
+                found = new Feature(category, name, keywords);
+                features.add(found);
+            }
+            current = found;
+            mark = screen.root.getChildCount();
+        }
+
+        void closeCurrent() {
+            if (current == null) return;
+            for (int i = mark;
+                    i < screen.root.getChildCount(); i++) {
+                View v = screen.root.getChildAt(i);
+                if (!current.views.contains(v)) {
+                    current.views.add(v);
+                }
+            }
+            current = null;
+        }
+
+        void finish() {
+            closeCurrent();
+            java.util.List<String> categories =
+                new java.util.ArrayList<String>();
+            for (Feature f : features) {
+                if (!categories.contains(f.category)) {
+                    categories.add(f.category);
+                }
+            }
+            for (String category : categories) {
+                TextView heading = Ui.lineText(act, category);
+                heading.setTypeface(Typeface.DEFAULT_BOLD);
+                heading.setTextSize(20);
+                addTo(tilesBox, heading, 22);
+                categoryHeadings.add(heading);
+                categoryNames.add(category);
+                java.util.List<Feature> inCategory =
+                    new java.util.ArrayList<Feature>();
+                for (Feature f : features) {
+                    if (f.category.equals(category)) {
+                        inCategory.add(f);
+                    }
+                }
+                for (int i = 0; i < inCategory.size(); i += 3) {
+                    LinearLayout row = new LinearLayout(act);
+                    row.setOrientation(
+                        LinearLayout.HORIZONTAL);
+                    addTo(tilesBox, row, 8);
+                    for (int j = i;
+                            j < Math.min(i + 3,
+                                inCategory.size()); j++) {
+                        final Feature f = inCategory.get(j);
+                        Button tile = new Button(act);
+                        tile.setText(f.name);
+                        tile.setAllCaps(false);
+                        tile.setTextSize(15);
+                        tile.setMinHeight(Ui.dp(act, 68));
+                        tile.setMaxLines(3);
+                        tile.setGravity(
+                            android.view.Gravity.CENTER);
+                        tile.setSoundEffectsEnabled(true);
+                        tile.setContentDescription(f.name + ", "
+                            + f.category + " feature");
+                        tile.setOnClickListener(
+                            new View.OnClickListener() {
+                                public void onClick(View v) {
+                                    Ui.activate(v,
+                                        new Ui.Action() {
+                                            public void run() {
+                                                openFeature(f);
+                                            }
+                                        });
+                                }
+                            });
+                        LinearLayout.LayoutParams p =
+                            new LinearLayout.LayoutParams(0,
+                                LinearLayout.LayoutParams
+                                    .WRAP_CONTENT, 1f);
+                        p.leftMargin = Ui.dp(act,
+                            j == i ? 0 : 6);
+                        row.addView(tile, p);
+                        f.tile = tile;
+                    }
+                }
+            }
+            for (Feature f : features) {
+                LinearLayout footer = box();
+                line(footer, f.name + ", finish and check");
+                dynButton(footer,
+                    "Preview and check warnings",
+                    new Ui.Action() {
+                        public void run() { preview.run(); }
+                    });
+                dynButton(footer,
+                    "Undo, back to settings before last action",
+                    new Ui.Action() {
+                        public void run() { undo.run(); }
+                    });
+                dynButton(footer, "Back to all features",
+                    new Ui.Action() {
+                        public void run() { goHome(); }
+                    });
+                f.views.add(footer);
+            }
+            for (Feature f : features) {
+                for (View v : f.views) {
+                    v.setVisibility(View.GONE);
+                }
+            }
+            featureHeader.setVisibility(View.GONE);
+            selectBox.setVisibility(View.GONE);
+            tilesBox.setVisibility(View.VISIBLE);
+            mode = HOME;
+            refreshSelectRows();
+            screen.onBack = new Runnable() {
+                public void run() {
+                    if (mode == SELECT) {
+                        closeSelect();
+                    } else if (mode == FEATURE) {
+                        goHome();
+                    } else {
+                        act.navBack();
+                    }
+                }
+            };
+        }
+
+        void openFeature(Feature f) {
+            open = f;
+            mode = FEATURE;
+            if (snapshot != null) snapshot.run();
+            tilesBox.setVisibility(View.GONE);
+            selectBox.setVisibility(View.GONE);
+            featureHeader.setVisibility(View.VISIBLE);
+            featureTitle.setText(f.name);
+            for (Feature each : features) {
+                int vis = each == f
+                    ? View.VISIBLE : View.GONE;
+                for (View v : each.views) v.setVisibility(vis);
+            }
+            refreshSelectRows();
+            screen.announce(f.name + " opened. Only this "
+                + "feature is shown below your picture. Back "
+                + "to all features is at the top of this "
+                + "feature and again at its end.");
+            Ui.focusView(featureBack);
+        }
+
+        void goHome() {
+            Feature was = open;
+            open = null;
+            mode = HOME;
+            for (Feature each : features) {
+                for (View v : each.views) {
+                    v.setVisibility(View.GONE);
+                }
+            }
+            featureHeader.setVisibility(View.GONE);
+            selectBox.setVisibility(View.GONE);
+            tilesBox.setVisibility(View.VISIBLE);
+            refreshSelectRows();
+            screen.announce("All features. Your picture is "
+                + "at the top. Swipe through the feature "
+                + "tiles, three in each row, and double tap "
+                + "one to open only that feature.");
+            if (was != null && was.tile != null) {
+                Ui.focusView(was.tile);
+            }
+        }
+
+        void applySearch(String raw) {
+            String query = raw == null ? ""
+                : raw.trim().toLowerCase(Locale.ENGLISH);
+            int shown = 0;
+            for (Feature f : features) {
+                boolean match = query.isEmpty()
+                    || f.keywords.contains(query);
+                if (f.tile != null) {
+                    f.tile.setVisibility(match
+                        ? View.VISIBLE : View.GONE);
+                }
+                if (match) shown++;
+            }
+            for (int i = 0; i < categoryHeadings.size(); i++) {
+                boolean any = false;
+                for (Feature f : features) {
+                    if (f.category.equals(categoryNames.get(i))
+                            && f.tile != null
+                            && f.tile.getVisibility()
+                                == View.VISIBLE) {
+                        any = true;
+                    }
+                }
+                categoryHeadings.get(i).setVisibility(any
+                    ? View.VISIBLE : View.GONE);
+            }
+            searchCount.setText(query.isEmpty()
+                ? "Showing all features."
+                : shown == 0
+                    ? "No feature matches " + query
+                        + ". Clear the search to show all "
+                        + "features."
+                    : "Showing " + shown
+                        + (shown == 1 ? " feature" : " features")
+                        + " matching " + query + ".");
+        }
+
+        void refreshSelectRows() {
+            for (SelectRow row : selectRows) row.refresh();
+        }
+
+        void makeSelectRow(String label, Spinner spinner) {
+            LinearLayout parent = screen.root;
+            int index = parent.indexOfChild(spinner);
+            if (index < 0) return;
+            spinner.setVisibility(View.GONE);
+            if (index > 0) {
+                View before = parent.getChildAt(index - 1);
+                if (before instanceof TextView) {
+                    before.setVisibility(View.GONE);
+                }
+            }
+            final Button button = new Button(act);
+            button.setAllCaps(false);
+            button.setTextSize(17);
+            button.setGravity(android.view.Gravity.START
+                | android.view.Gravity.CENTER_VERTICAL);
+            button.setMinHeight(Ui.dp(act, 56));
+            int pad = Ui.dp(act, 16);
+            button.setPadding(pad, Ui.dp(act, 10), pad,
+                Ui.dp(act, 10));
+            button.setSoundEffectsEnabled(true);
+            final String rowLabel = label;
+            final Spinner rowSpinner = spinner;
+            button.setOnClickListener(
+                new View.OnClickListener() {
+                    public void onClick(View v) {
+                        Ui.activate(v, new Ui.Action() {
+                            public void run() {
+                                openSelect(rowLabel, rowSpinner,
+                                    button);
+                            }
+                        });
+                    }
+                });
+            LinearLayout.LayoutParams p =
+                new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+            p.topMargin = Ui.dp(act, 12);
+            parent.addView(button, index + 1, p);
+            SelectRow row = new SelectRow(button, label,
+                spinner);
+            selectRows.add(row);
+            row.refresh();
+        }
+
+        void openSelect(final String label,
+                final Spinner spinner, final Button button) {
+            mode = SELECT;
+            selectReturnButton = button;
+            tilesBox.setVisibility(View.GONE);
+            featureHeader.setVisibility(View.GONE);
+            for (Feature each : features) {
+                for (View v : each.views) {
+                    v.setVisibility(View.GONE);
+                }
+            }
+            selectBox.removeAllViews();
+            TextView heading = line(selectBox,
+                "Select " + label);
+            heading.setTypeface(Typeface.DEFAULT_BOLD);
+            heading.setTextSize(20);
+            int count = spinner.getAdapter() == null ? 0
+                : spinner.getAdapter().getCount();
+            int selected = spinner.getSelectedItemPosition();
+            for (int i = 0; i < count; i++) {
+                final int index = i;
+                Object item = spinner.getAdapter().getItem(i);
+                String text = item == null ? ""
+                    : item.toString();
+                dynButton(selectBox,
+                    text + (i == selected
+                        ? ", selected now" : ""),
+                    new Ui.Action() {
+                        public void run() {
+                            spinner.setSelection(index);
+                            refreshSelectRows();
+                            Object chosen =
+                                spinner.getSelectedItem();
+                            closeSelect();
+                            screen.announce(label + ": "
+                                + (chosen == null ? ""
+                                    : chosen.toString())
+                                + " selected.");
+                        }
+                    });
+            }
+            dynButton(selectBox,
+                "Back without changing " + label,
+                new Ui.Action() {
+                    public void run() { closeSelect(); }
+                });
+            selectBox.setVisibility(View.VISIBLE);
+            screen.announce("Select " + label
+                + ". Swipe through the choices and double "
+                + "tap one.");
+            Ui.focusView(heading);
+        }
+
+        void closeSelect() {
+            selectBox.setVisibility(View.GONE);
+            if (open != null) {
+                mode = FEATURE;
+                featureHeader.setVisibility(View.VISIBLE);
+                for (Feature each : features) {
+                    int vis = each == open
+                        ? View.VISIBLE : View.GONE;
+                    for (View v : each.views) {
+                        v.setVisibility(vis);
+                    }
+                }
+            } else {
+                mode = HOME;
+                tilesBox.setVisibility(View.VISIBLE);
+            }
+            refreshSelectRows();
+            if (selectReturnButton != null) {
+                Ui.focusView(selectReturnButton);
+            }
+        }
+    }
+
     private static final class Editor {
         final MainActivity act;
         final Uri initial;
@@ -166,6 +692,9 @@ public final class PictureEditor {
         RectF renderedLogoBox;
         int rotateDegrees;
         boolean flipH, flipV;
+        PicturePanels panels;
+        final java.util.List<Object[]> undoStack =
+            new java.util.ArrayList<Object[]>();
         final SharedPreferences prefs;
 
         Editor(MainActivity act, Uri initial) {
@@ -178,11 +707,15 @@ public final class PictureEditor {
         Ui.Screen build() {
             screen = new Ui.Screen(act, "Picture Editor");
             NativeTools.backButton(screen);
-            screen.hint("Convert format, resize and crop a "
-                + "picture, make a YouTube banner, thumbnail, "
-                + "profile picture or logo, and place words "
-                + "and a logo with spoken warnings. Everything "
-                + "works offline on this phone.");
+            screen.hint("Your picture and its preview stay "
+                + "at the top. Below them, feature tiles sit "
+                + "three in each row under their categories. "
+                + "Double tap a tile to open only that "
+                + "feature, with the preview and only its "
+                + "controls: resize and crop for a YouTube "
+                + "banner, thumbnail, profile picture or "
+                + "logo, words, logo, and format and save. "
+                + "Everything works offline on this phone.");
             infoLine = screen.line(initial == null
                 ? "No picture chosen yet."
                 : "Opening your picture, please wait.");
@@ -202,6 +735,7 @@ public final class PictureEditor {
             preview.setLayoutParams(pp);
             screen.placeStatus();
 
+            screen.subheading("Your picture");
             screen.button("Pick a picture", new Ui.Action() {
                 public void run() {
                     FileManager.pick(act, "Pick a picture",
@@ -211,8 +745,19 @@ public final class PictureEditor {
                                 if (uri != null) load(uri);
                             }});
                 }});
+            panels = new PicturePanels(act, screen,
+                new Ui.Action() {
+                    public void run() { render(true); }
+                }, new Ui.Action() {
+                    public void run() { undoSettings(); }
+                }, new Ui.Action() {
+                    public void run() { snapshotSettings(); }
+                });
 
-            screen.subheading("Size");
+            panels.begin("Picture", "Resize and crop",
+                "size resize crop banner thumbnail profile "
+                + "rotate flip preset");
+            screen.subheading("Resize and crop");
             presetSpin = NativeTools.spinner(screen,
                 "Size preset", presetLabels(),
                 new android.widget.AdapterView
@@ -236,6 +781,7 @@ public final class PictureEditor {
                     && savedPreset < PRESETS.length) {
                 presetSpin.setSelection(savedPreset);
             }
+            panels.makeSelectRow("Size preset", presetSpin);
             widthField = screen.field("Width in pixels",
                 Ui.INPUT_NUMBER);
             heightField = screen.field("Height in pixels",
@@ -275,6 +821,8 @@ public final class PictureEditor {
                         : "Top to bottom flip removed.");
                 }});
 
+            panels.begin("Picture", "Words",
+                "words text write position colour size");
             screen.subheading("Words on the picture");
             textField = screen.field("Words to write, or leave "
                 + "empty", Ui.INPUT_TEXT);
@@ -293,6 +841,8 @@ public final class PictureEditor {
                 "Dark box behind the words, easier to read",
                 prefs.getBoolean("text_bg", true));
 
+            panels.begin("Picture", "Logo",
+                "logo picture position size");
             screen.subheading("Logo on the picture");
             screen.button("Pick a logo picture",
                 new Ui.Action() { public void run() {
@@ -318,7 +868,9 @@ public final class PictureEditor {
             logoSizeField.setText(String.valueOf(
                 prefs.getInt("logo_size", 20)));
 
-            screen.subheading("Save");
+            panels.begin("Make and save", "Format and save",
+                "format save jpeg png webp quality share");
+            screen.subheading("Format and save");
             formatSpin = spinner("File format", FORMATS,
                 prefs.getInt("format", 0));
             qualityField = screen.field(
@@ -350,6 +902,7 @@ public final class PictureEditor {
                     shareLast();
                 }});
             NativeTools.backButton(screen);
+            panels.finish();
             if (initial != null) {
                 screen.root.post(new Runnable() {
                     public void run() { load(initial); }
@@ -373,7 +926,107 @@ public final class PictureEditor {
             if (selected >= 0 && selected < options.length) {
                 sp.setSelection(selected);
             }
+            if (panels != null) {
+                panels.makeSelectRow(label, sp);
+            }
             return sp;
+        }
+
+        /** Undo: settings snapshot taken when a feature
+         *  opens, restored by the Undo button in every
+         *  feature footer after applying or previewing. */
+        void snapshotSettings() {
+            if (widthField == null) return;
+            Object[] snap = new Object[]{
+                textOf(widthField), textOf(heightField),
+                textOf(textField), textOf(textSizeField),
+                textOf(logoSizeField), textOf(qualityField),
+                textOf(nameField),
+                Integer.valueOf(presetSpin
+                    .getSelectedItemPosition()),
+                Integer.valueOf(fitSpin
+                    .getSelectedItemPosition()),
+                Integer.valueOf(cropSpin
+                    .getSelectedItemPosition()),
+                Integer.valueOf(formatSpin
+                    .getSelectedItemPosition()),
+                Integer.valueOf(textPosSpin
+                    .getSelectedItemPosition()),
+                Integer.valueOf(textColourSpin
+                    .getSelectedItemPosition()),
+                Integer.valueOf(bgColourSpin
+                    .getSelectedItemPosition()),
+                Integer.valueOf(logoPosSpin
+                    .getSelectedItemPosition()),
+                Integer.valueOf(placeSpin
+                    .getSelectedItemPosition()),
+                Boolean.valueOf(textBgBox.isChecked()),
+                Boolean.valueOf(safeGuideBox.isChecked()),
+                Integer.valueOf(rotateDegrees),
+                Boolean.valueOf(flipH), Boolean.valueOf(flipV)};
+            if (!undoStack.isEmpty()
+                    && java.util.Arrays.equals(
+                        undoStack.get(undoStack.size() - 1),
+                        snap)) {
+                return;
+            }
+            undoStack.add(snap);
+            while (undoStack.size() > 20) undoStack.remove(0);
+        }
+
+        String textOf(EditText field) {
+            return field == null || field.getText() == null
+                ? "" : field.getText().toString();
+        }
+
+        void undoSettings() {
+            if (undoStack.isEmpty()) {
+                screen.info("Nothing to undo yet. Undo works "
+                    + "after you open a feature and change "
+                    + "its settings.");
+                return;
+            }
+            Object[] snap = undoStack.remove(
+                undoStack.size() - 1);
+            widthField.setText((String) snap[0]);
+            heightField.setText((String) snap[1]);
+            textField.setText((String) snap[2]);
+            textSizeField.setText((String) snap[3]);
+            logoSizeField.setText((String) snap[4]);
+            qualityField.setText((String) snap[5]);
+            nameField.setText((String) snap[6]);
+            presetSpin.setSelection(
+                ((Integer) snap[7]).intValue());
+            fitSpin.setSelection(
+                ((Integer) snap[8]).intValue());
+            cropSpin.setSelection(
+                ((Integer) snap[9]).intValue());
+            formatSpin.setSelection(
+                ((Integer) snap[10]).intValue());
+            textPosSpin.setSelection(
+                ((Integer) snap[11]).intValue());
+            textColourSpin.setSelection(
+                ((Integer) snap[12]).intValue());
+            bgColourSpin.setSelection(
+                ((Integer) snap[13]).intValue());
+            logoPosSpin.setSelection(
+                ((Integer) snap[14]).intValue());
+            placeSpin.setSelection(
+                ((Integer) snap[15]).intValue());
+            textBgBox.setChecked(
+                ((Boolean) snap[16]).booleanValue());
+            safeGuideBox.setChecked(
+                ((Boolean) snap[17]).booleanValue());
+            rotateDegrees = ((Integer) snap[18]).intValue();
+            flipH = ((Boolean) snap[19]).booleanValue();
+            flipV = ((Boolean) snap[20]).booleanValue();
+            if (panels != null) panels.refreshSelectRows();
+            screen.ok("Settings restored to before the last "
+                + "action. Preview to check the picture. "
+                + "Total " + undoStack.size()
+                + (undoStack.size() == 1
+                    ? " undo step left."
+                    : " undo steps left."));
         }
 
         void load(final Uri uri) {
@@ -410,9 +1063,12 @@ public final class PictureEditor {
                                     + sourceName + ", "
                                     + source.getWidth() + " by "
                                     + source.getHeight()
-                                    + " pixels. Choose a size, "
-                                    + "then Preview and check "
-                                    + "warnings.");
+                                    + " pixels. It is at the top "
+                                    + "of the screen. Open a "
+                                    + "feature tile below it, for "
+                                    + "example Resize and crop, "
+                                    + "Words, Logo or Format "
+                                    + "and save.");
                             }});
                     } catch (Exception e) {
                         act.runOnUiThread(new Runnable() {

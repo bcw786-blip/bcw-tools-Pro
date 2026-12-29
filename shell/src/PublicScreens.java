@@ -53,6 +53,324 @@ public final class PublicScreens {
         + "Please contact the admin team. "
         + "\u0622\u067E \u0645\u0646\u0638\u0648\u0631\u06CC \u06A9\u06CC \u062F\u0631\u062E\u0648\u0627\u0633\u062A\u06CC\u06BA \u0646\u06C1\u06CC\u06BA \u0628\u06BE\u06CC\u062C \u0633\u06A9\u062A\u06D2\u06D4 \u0628\u0631\u0627\u06C1 \u06A9\u0631\u0645 \u0627\u06CC\u0688\u0645\u0646 \u0679\u06CC\u0645 \u0633\u06D2 \u0631\u0627\u0628\u0637\u06C1 \u06A9\u0631\u06CC\u06BA\u06D4";
 
+
+    // ---------- chat links (owner order 2026-12-27) ----------
+    // Every chat message is first read whole, links included,
+    // as one swipe stop; each link then gets its own swipe
+    // stop below the message, separately clickable, like
+    // WhatsApp. Own messages included.
+    private static final java.util.regex.Pattern LINK_PATTERN =
+        java.util.regex.Pattern.compile(
+            "(?i)\\b(?:https?://|www\\.)[^\\s<>\\[\\]{}'\"]+"
+            + "|(?<![A-Za-z0-9@])(?:[a-z0-9-]+\\.)+"
+            + "(?:com|org|net|pk|io|me|info|edu|gov|co|tv|"
+            + "app|site|online|xyz|link|be|gl|ly)"
+            + "(?:/[^\\s<>\\[\\]{}'\"]*)?");
+
+    static java.util.List<String> linksIn(String text) {
+        java.util.List<String> out = new ArrayList<String>();
+        if (text == null || text.isEmpty()) return out;
+        java.util.regex.Matcher matcher =
+            LINK_PATTERN.matcher(text);
+        while (matcher.find() && out.size() < 10) {
+            String link = matcher.group();
+            // Sentence punctuation after a link is not part
+            // of it; an unmatched closing bracket neither.
+            while (!link.isEmpty()
+                    && ".,;:!?".indexOf(
+                        link.charAt(link.length() - 1)) >= 0) {
+                link = link.substring(0, link.length() - 1);
+            }
+            while (link.endsWith(")")
+                    && link.replace("(", "").length()
+                        > link.replace(")", "").length()) {
+                link = link.substring(0, link.length() - 1);
+            }
+            if (link.isEmpty()) continue;
+            String url = link.toLowerCase(Locale.ENGLISH)
+                    .startsWith("http://")
+                || link.toLowerCase(Locale.ENGLISH)
+                    .startsWith("https://")
+                ? link : "https://" + link;
+            out.add(url);
+        }
+        return out;
+    }
+
+    /** One clickable swipe stop per link, in message order,
+     *  added to parent directly below the whole message. */
+    static int addLinkStops(final MainActivity act,
+            final Ui.Screen screen,
+            android.widget.LinearLayout parent, String text) {
+        java.util.List<String> links = linksIn(text);
+        for (int i = 0; i < links.size(); i++) {
+            final String url = links.get(i);
+            String label = links.size() > 1
+                ? "Open link " + (i + 1) + " of "
+                    + links.size() + ": " + url
+                : "Open link: " + url;
+            Button btn = Ui.makeButton(act, label, 0,
+                new Ui.Action() {
+                    public void run() {
+                        openExternal(act, url);
+                    }
+                });
+            parent.addView(btn, bodyLineParams(act));
+        }
+        return links.size();
+    }
+
+    /** Wrap a finished message view with its link stops.
+     *  No links: the view is returned exactly as built, so
+     *  settled message layout never changes. */
+    static View wrapWithLinks(final MainActivity act,
+            final Ui.Screen screen, View view, String text,
+            View[] holder) {
+        if (linksIn(text).isEmpty()) {
+            if (holder != null) holder[0] = view;
+            return view;
+        }
+        android.widget.LinearLayout block =
+            new android.widget.LinearLayout(act);
+        block.setOrientation(
+            android.widget.LinearLayout.VERTICAL);
+        block.addView(view, bodyLineParams(act));
+        addLinkStops(act, screen, block, text);
+        if (holder != null) holder[0] = block;
+        return block;
+    }
+
+    // ---------- unread clears immediately ----------
+    // Reading a chat marks it read on the server, but the
+    // Home Chat button and the Chat list paint first from a
+    // cached summary that still carries the old count, and
+    // focus returns to that button before the fresh summary
+    // lands (owner fault 2026-12-27: "2 unread" spoken after
+    // reading). Remember how many were just read, briefly,
+    // and subtract them from any summary paint in that
+    // window; a new message push cancels the subtraction at
+    // once, and the fresh server count takes over after it.
+    private static int adminUnreadJustRead;
+    private static long adminUnreadJustReadAt;
+    private static int personalUnreadJustRead;
+    private static long personalUnreadJustReadAt;
+    private static final long UNREAD_CLEAR_WINDOW_MS = 20000L;
+
+    static void noteAdminChatRead(int unreadCount) {
+        if (unreadCount > 0) {
+            adminUnreadJustRead = unreadCount;
+        }
+        adminUnreadJustReadAt = System.currentTimeMillis();
+    }
+
+    public static void notePersonalChatRead(int unreadCount) {
+        if (unreadCount > 0) {
+            personalUnreadJustRead += unreadCount;
+        }
+        personalUnreadJustReadAt = System.currentTimeMillis();
+    }
+
+    /** A genuinely new message cancels the just-read
+     *  subtraction for its section, so it is never hidden. */
+    static void noteChatPushArrived(String kind) {
+        if ("admin_reply".equals(kind)) {
+            adminUnreadJustRead = 0;
+            adminUnreadJustReadAt = 0;
+        } else if ("personal_message".equals(kind)) {
+            personalUnreadJustRead = 0;
+            personalUnreadJustReadAt = 0;
+        }
+    }
+
+    static int adjustedAdminUnread(int raw) {
+        if (adminUnreadJustRead > 0
+                && System.currentTimeMillis()
+                    - adminUnreadJustReadAt
+                    < UNREAD_CLEAR_WINDOW_MS) {
+            return Math.max(0, raw - adminUnreadJustRead);
+        }
+        return raw;
+    }
+
+    static int adjustedPersonalUnread(int raw) {
+        if (personalUnreadJustRead > 0
+                && System.currentTimeMillis()
+                    - personalUnreadJustReadAt
+                    < UNREAD_CLEAR_WINDOW_MS) {
+            return Math.max(0, raw - personalUnreadJustRead);
+        }
+        return raw;
+    }
+
+    // ---------- official message flash ----------
+    // Owner order 2026-12-29: a text official message flashes
+    // once on the first app open after it is sent (after any
+    // mandatory update screen, never before it), in its full
+    // message structure, with Copy below, links as their own
+    // swipe stops, and Tap to continue to dismiss it. Audio,
+    // video and file official messages never flash. The
+    // message itself stays in Message Admin team afterwards.
+    private static boolean officialFlashChecking;
+    private static boolean officialFlashDoneThisProcess;
+
+    static void checkOfficialFlash(final MainActivity act,
+            final Ui.Screen homeScreen, int unreadAdminReplies) {
+        if (officialFlashChecking
+                || officialFlashDoneThisProcess) return;
+        if (ApiClient.token(act).isEmpty()) return;
+        boolean neverChecked = ApiClient.pref(act,
+            "bcw_official_flash_checked").isEmpty();
+        if (!neverChecked && unreadAdminReplies <= 0) return;
+        officialFlashChecking = true;
+        ApiClient.get(act, "/api/chat/admin-thread", true,
+            new ApiClient.Callback() {
+            public void onOk(JSONObject data) {
+                officialFlashChecking = false;
+                // Home is no longer showing (update screen or
+                // the member moved on): do not yank them to
+                // the flash and do not mark it seen; the next
+                // Home open checks again.
+                if (!act.isCurrent(homeScreen)) return;
+                JSONArray messages =
+                    ApiClient.arr(data, "messages");
+                String seenSeqText = ApiClient.pref(act,
+                    "bcw_official_flash_seen_seq");
+                long seenSeq = -1;
+                try {
+                    seenSeq = Long.parseLong(seenSeqText);
+                } catch (Exception ignored) {}
+                JSONObject candidate = null;
+                for (int i = 0; i < messages.length(); i++) {
+                    JSONObject m = messages.optJSONObject(i);
+                    if (m == null
+                            || !ApiClient.b(m, "broadcast")
+                            || VoiceNote.isVoice(m)
+                            || Attachments.hasAttachment(m)
+                            || ApiClient.s(m, "body")
+                                .trim().isEmpty()) {
+                        continue;
+                    }
+                    long seq = m.optLong("seq", 0);
+                    if (seenSeq < 0) {
+                        // First check on this phone: only the
+                        // latest existing official message
+                        // flashes, never a backlog of old ones.
+                        candidate = m;
+                    } else if (seq > seenSeq) {
+                        candidate = m;
+                        break;
+                    }
+                }
+                if (candidate == null) {
+                    ApiClient.putPref(act,
+                        "bcw_official_flash_checked", "1");
+                    officialFlashDoneThisProcess = true;
+                    return;
+                }
+                // Fetching the thread marked its replies read
+                // on the server; clear the local labels too,
+                // immediately, like opening the chat does.
+                noteAdminChatRead(unreadAdminReplies);
+                long chatSeenSeq = data.optLong("seenSeq", 0);
+                int otherUnread = 0;
+                for (int i = 0; i < messages.length(); i++) {
+                    JSONObject m = messages.optJSONObject(i);
+                    if (m != null && m != candidate
+                            && "admin".equals(ApiClient.s(m,
+                                "senderType"))
+                            && m.optLong("seq", 0)
+                                > chatSeenSeq) {
+                        otherUnread++;
+                    }
+                }
+                final Ui.Screen flash = officialFlashScreen(
+                    act, candidate, otherUnread);
+                act.navShowScreen(flash);
+                // Blocked by the update gate: not shown, not
+                // seen; it flashes on the first open after
+                // the update instead.
+                officialFlashDoneThisProcess =
+                    act.isCurrent(flash);
+            }
+            public void onError(ApiClient.ApiException e) {
+                officialFlashChecking = false;
+            }
+        });
+    }
+
+    private static Ui.Screen officialFlashScreen(
+            final MainActivity act, final JSONObject m,
+            int otherUnread) {
+        final Ui.Screen screen = new Ui.Screen(act,
+            "Official message from BCW");
+        final String body = ApiClient.s(m, "body");
+        final long seq = m.optLong("seq", 0);
+        final boolean[] dismissed = {false};
+        final Ui.Action dismiss = new Ui.Action() {
+            public void run() {
+                if (dismissed[0]) return;
+                dismissed[0] = true;
+                ApiClient.putPref(act,
+                    "bcw_official_flash_seen_seq",
+                    String.valueOf(seq));
+                ApiClient.putPref(act,
+                    "bcw_official_flash_checked", "1");
+                // Clear onBack first, or navBack would run
+                // this dismiss again instead of popping.
+                screen.onBack = null;
+                act.navBack();
+            }
+        };
+        screen.onBack = new Runnable() {
+            public void run() { dismiss.run(); }
+        };
+        String when = ApiClient.fmtDate(
+            ApiClient.s(m, "createdAt"));
+        final TextView line = screen.line(
+            "Official message from BCW"
+            + (when.isEmpty() ? "" : ", " + when)
+            + ": " + body);
+        line.setContentDescription("Official message from BCW"
+            + (when.isEmpty() ? "" : ", " + when)
+            + ": " + body + ". Tap to continue.");
+        line.setClickable(true);
+        line.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                Ui.activate(v, dismiss);
+            }
+        });
+        screen.button("Copy message", new Ui.Action() {
+            public void run() {
+                ChatOptions.copy(act, screen, body);
+            }
+        });
+        android.widget.LinearLayout linksBox =
+            new android.widget.LinearLayout(act);
+        linksBox.setOrientation(
+            android.widget.LinearLayout.VERTICAL);
+        screen.add(linksBox);
+        addLinkStops(act, screen, linksBox, body);
+        if (otherUnread > 0) {
+            screen.line("There "
+                + (otherUnread == 1
+                    ? "is also 1 unread message"
+                    : "are also " + otherUnread
+                        + " unread messages")
+                + " in Message Admin team.");
+        }
+        screen.button("Tap to continue", dismiss);
+        screen.button("Back", dismiss);
+        new Handler(Looper.getMainLooper()).postDelayed(
+            new Runnable() {
+                public void run() {
+                    if (act.isCurrent(screen)) {
+                        Ui.focusView(line);
+                    }
+                }
+            }, 350);
+        return screen;
+    }
+
     // ---------- routing ----------
     static void saveUser(MainActivity act, JSONObject user) {
         if (user == null) return;
@@ -1791,6 +2109,25 @@ public final class PublicScreens {
                 }
             });
         guestInviteBtn.setVisibility(View.GONE);
+        // Last summary counts painted here, so returning to
+        // Home can repaint the Chat label at once with any
+        // just-read chats already cleared, before the fresh
+        // summary lands (owner fault 2026-12-27).
+        final int[] lastChatCounts = {-1, -1, -1};
+        final Runnable paintChatButton = new Runnable() {
+            public void run() {
+                if (chatBtn == null || chatComingSoon
+                        || lastChatCounts[0] < 0) return;
+                int chatUnread =
+                    adjustedAdminUnread(lastChatCounts[0])
+                    + adjustedPersonalUnread(lastChatCounts[1])
+                    + lastChatCounts[2];
+                chatBtn.setText(chatUnread > 0
+                    ? Lang.t(act, "chat") + ", "
+                        + Lang.unread(act, chatUnread)
+                    : Lang.t(act, "chat"));
+            }
+        };
         final Ui.Action refreshChat = new Ui.Action() {
             public void run() {
                 ApiClient.get(act, "/api/chat/summary", true,
@@ -1833,15 +2170,15 @@ public final class PublicScreens {
                                         View.GONE);
                                 }
                             }
-                            if (act.isCurrent(screen) && chatBtn != null
-                                    && !chatComingSoon) {
-                                int chatUnread = n
-                                    + personalUnread
-                                    + personalPending;
-                                chatBtn.setText(chatUnread > 0
-                                    ? Lang.t(act, "chat") + ", "
-                                        + Lang.unread(act, chatUnread)
-                                    : Lang.t(act, "chat"));
+                            lastChatCounts[0] = n;
+                            lastChatCounts[1] = personalUnread;
+                            lastChatCounts[2] = personalPending;
+                            if (act.isCurrent(screen)) {
+                                paintChatButton.run();
+                                // Official text flash, once, on
+                                // first Home open (after any
+                                // update screen).
+                                checkOfficialFlash(act, screen, n);
                             }
                         }
                         public void onError(ApiClient.ApiException e) {
@@ -1873,14 +2210,13 @@ public final class PublicScreens {
                     + " online, tap to see list");
                 onlineTotal.setVisibility(View.VISIBLE);
             }
-            int cachedUnread = ApiClient.i(cachedSummary,
+            lastChatCounts[0] = ApiClient.i(cachedSummary,
                 "unreadAdminReplies");
-            if (chatBtn != null && !chatComingSoon) {
-                chatBtn.setText(cachedUnread > 0
-                    ? Lang.t(act, "chat") + ", "
-                        + Lang.unread(act, cachedUnread)
-                    : Lang.t(act, "chat"));
-            }
+            lastChatCounts[1] = ApiClient.i(cachedSummary,
+                "personalUnread");
+            lastChatCounts[2] = ApiClient.i(cachedSummary,
+                "personalPendingRequests");
+            paintChatButton.run();
         }
         refreshChat.run();
         // Server push refreshes Home counts in place (no polling,
@@ -1890,6 +2226,7 @@ public final class PublicScreens {
             new PushClient.ChatPushHandler() {
                 public boolean apply(
                         java.util.Map<String, String> data) {
+                    noteChatPushArrived(data.get("kind"));
                     if (act.isCurrent(screen)
                             && act.isForeground()) {
                         refreshChat.run();
@@ -1906,6 +2243,9 @@ public final class PublicScreens {
         screen.onResume = new Runnable() {
             public void run() {
                 PushClient.registerChatPush(homePush);
+                // Cleared unread shows cleared at once, not
+                // when the fresh summary returns.
+                paintChatButton.run();
                 refreshChat.run();
             }
         };
@@ -2556,6 +2896,23 @@ public final class PublicScreens {
                         public Ui.Screen create() {
                             return PersonalMessages
                                 .friendsScreen(act);
+                        }
+                    });
+                }
+            });
+        }
+        // Friend requests settings live in my own profile
+        // (owner order 2026-12-27), not in the personal
+        // chat list. Same visibility rule as My friends.
+        if (!FeatureStates.isHidden(act,
+                FeatureStates.FRIEND_REQUESTS)) {
+            screen.button("Friend requests settings",
+                new Ui.Action() {
+                public void run() {
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return PersonalMessages
+                                .settingsScreen(act);
                         }
                     });
                 }
@@ -4241,47 +4598,104 @@ public final class PublicScreens {
             });
         }
         screen.placeStatus();
-        ApiClient.get(act, "/api/chat/summary", true, new ApiClient.Callback() {
-            public void onOk(JSONObject data) {
-                int pu = ApiClient.i(data, "personalUnread");
-                int pp = ApiClient.i(data,
-                    "personalPendingRequests");
-                if (myFriendsBtn != null && act.isCurrent(screen)
-                        && FeatureStates.isOn(act,
-                            FeatureStates.FRIEND_REQUESTS)
-                        && pp > 0) {
-                    myFriendsBtn.setText("My friends, " + pp
-                        + (pp == 1
-                            ? " friend request waiting"
-                            : " friend requests waiting"));
+        // Unread labels repaint on every summary, including
+        // zero, and again on return to this list: reading a
+        // chat clears its count here at once, never leaving
+        // the old "2 unread" spoken on the way back (owner
+        // fault 2026-12-27). Previously the labels were only
+        // ever set when a count was above zero and this
+        // screen never refreshed on resume.
+        final int[] lastCounts = {-1, -1, -1};
+        final Runnable paintCounts = new Runnable() {
+            public void run() {
+                if (lastCounts[0] < 0) return;
+                int pu = adjustedPersonalUnread(lastCounts[0]);
+                int pp = lastCounts[1];
+                int n = adjustedAdminUnread(lastCounts[2]);
+                if (myFriendsBtn != null) {
+                    boolean friendsOn = FeatureStates.isOn(act,
+                        FeatureStates.FRIEND_REQUESTS);
+                    myFriendsBtn.setText(!friendsOn
+                        ? "My friends, coming soon"
+                        : pp > 0
+                            ? "My friends, " + pp
+                                + (pp == 1
+                                    ? " friend request waiting"
+                                    : " friend requests waiting")
+                            : "My friends");
                 }
-                if (act.isCurrent(screen)
-                        && (pu > 0 || pp > 0)) {
-                    String label = "Personal messages";
-                    if (pu > 0) {
-                        label += ", " + Lang.unread(act, pu);
-                    }
-                    if (pp > 0) {
-                        label += ", " + pp + (pp == 1
-                            ? " friend request waiting"
-                            : " friend requests waiting");
-                    }
-                    personalBtn.setText(label);
+                String label = "Personal messages";
+                if (pu > 0) {
+                    label += ", " + Lang.unread(act, pu);
                 }
-                int n = ApiClient.i(data, "unreadAdminReplies");
-                if (n > 0 && act.isCurrent(screen) && adminBtn != null
-                        && FeatureStates.isOn(act, "message-admin-team")) {
-                    adminBtn.setText(Lang.t(act, "messageAdminTeam")
-                        + ", " + Lang.unread(act, n));
+                if (pp > 0) {
+                    label += ", " + pp + (pp == 1
+                        ? " friend request waiting"
+                        : " friend requests waiting");
+                }
+                personalBtn.setText(label);
+                if (adminBtn != null && FeatureStates.isOn(act,
+                        "message-admin-team")) {
+                    adminBtn.setText(n > 0
+                        ? Lang.t(act, "messageAdminTeam")
+                            + ", " + Lang.unread(act, n)
+                        : Lang.t(act, "messageAdminTeam"));
                 }
             }
-            public void onError(ApiClient.ApiException e) {
-                if (e.status == 0 && act.isCurrent(screen)) {
-                    screen.err("Chat needs internet. You are offline "
-                        + "now; tools and File Manager still work.");
-                }
+        };
+        final Runnable refreshCounts = new Runnable() {
+            public void run() {
+                ApiClient.get(act, "/api/chat/summary", true,
+                    new ApiClient.Callback() {
+                    public void onOk(JSONObject data) {
+                        lastCounts[0] = ApiClient.i(data,
+                            "personalUnread");
+                        lastCounts[1] = ApiClient.i(data,
+                            "personalPendingRequests");
+                        lastCounts[2] = ApiClient.i(data,
+                            "unreadAdminReplies");
+                        if (act.isCurrent(screen)) {
+                            paintCounts.run();
+                        }
+                    }
+                    public void onError(
+                            ApiClient.ApiException e) {
+                        if (e.status == 0
+                                && act.isCurrent(screen)) {
+                            screen.err("Chat needs internet. "
+                                + "You are offline now; tools "
+                                + "and File Manager still work.");
+                        }
+                    }
+                });
             }
-        });
+        };
+        refreshCounts.run();
+        final PushClient.ChatPushHandler hubPush =
+            new PushClient.ChatPushHandler() {
+                public boolean apply(
+                        java.util.Map<String, String> data) {
+                    noteChatPushArrived(data.get("kind"));
+                    if (act.isCurrent(screen)
+                            && act.isForeground()) {
+                        refreshCounts.run();
+                    }
+                    return false;
+                }
+            };
+        PushClient.registerChatPush(hubPush);
+        screen.onHide = new Runnable() {
+            public void run() {
+                PushClient.unregisterChatPush(hubPush);
+            }
+        };
+        screen.onResume = new Runnable() {
+            public void run() {
+                PushClient.registerChatPush(hubPush);
+                paintCounts.run();
+                refreshCounts.run();
+            }
+        };
         screen.button(Lang.t(act, "back"), new Ui.Action() {
             public void run() { act.navBack(); }
         });
@@ -5028,6 +5442,7 @@ public final class PublicScreens {
                 // so the other app agrees (owner order
                 // 2026-12-22). Fire and forget, no UI.
                 postChatSeen(act, publicRoom, state.lastSeq);
+                if (!publicRoom) noteAdminChatRead(1000000);
                 state.stopped = true;
                 handler.removeCallbacks(poll[0]);
                 PushClient.unregisterChatPush(pushHandler);
@@ -5073,6 +5488,19 @@ public final class PublicScreens {
             });
     }
 
+    /** The swipe stop that speaks a message view: the
+     *  message line itself, inside any voice/file/link
+     *  block wrapping it. */
+    static View firstMessageStop(View view) {
+        View v = view;
+        while (v instanceof android.widget.LinearLayout
+                && ((android.widget.LinearLayout) v)
+                    .getChildCount() > 0) {
+            v = ((android.widget.LinearLayout) v).getChildAt(0);
+        }
+        return v;
+    }
+
     /** Chat open focus (owner 2026-12-20): first unread message
      *  if any, otherwise the edit box at the bottom. Unread
      *  is measured from the later of the server seenSeq
@@ -5088,21 +5516,45 @@ public final class PublicScreens {
         } catch (Exception ignored) {}
         long seenSeq = Math.max(localSeenSeq, serverSeenSeq);
         View target = null;
-        if (seenSeq > 0) {
-            for (java.util.Map.Entry<Long, View> e
-                    : state.otherSeqViews.entrySet()) {
-                if (e.getKey() > seenSeq) {
-                    target = e.getValue();
-                    break;
-                }
+        // seenSeq 0 means nothing was ever marked seen on
+        // this phone or the server: the first other message
+        // IS the first unread. Skipping it landed focus on
+        // the edit box at the start of the chat instead
+        // (owner fault 2026-12-27).
+        for (java.util.Map.Entry<Long, View> e
+                : state.otherSeqViews.entrySet()) {
+            if (e.getKey() > seenSeq) {
+                target = e.getValue();
+                break;
             }
         }
         long mark = Math.max(state.lastSeq, seenSeq);
         if (mark > localSeenSeq) {
             ApiClient.putPref(act, key, String.valueOf(mark));
         }
-        if (target == null) act.scrollToBottom();
-        Ui.focusView(target != null ? target : compose);
+        if (!publicRoom) {
+            // Opening Message Admin team marks every admin
+            // reply read on the server; clear the Home/Chat
+            // labels immediately too.
+            noteAdminChatRead(1000000);
+        }
+        if (target != null) {
+            Ui.focusView(firstMessageStop(target));
+            return;
+        }
+        // No unread: end of chat, last message just above
+        // the edit box, focus in the edit box. A disabled
+        // edit box (muted/blocked) focuses the last message
+        // instead, never the top of the chat.
+        act.scrollToBottom();
+        if (compose.isEnabled()) {
+            Ui.focusView(compose);
+        } else if (!state.messageViews.isEmpty()) {
+            Ui.focusView(firstMessageStop(state.messageViews
+                .get(state.messageViews.size() - 1)));
+        } else {
+            Ui.focusView(compose);
+        }
     }
 
     private static void sendOptimistic(final MainActivity act,
@@ -5538,6 +5990,12 @@ public final class PublicScreens {
                                                 publicRoom);
                                         }
                                     });
+                                // Links in a found message are
+                                // their own swipe stops too.
+                                addLinkStops(act, screen, results,
+                                    ApiClient.s(m, "body") + " "
+                                    + ApiClient.s(m,
+                                        "replyToBody"));
                             }
                         }
                         public void onError(
@@ -5593,6 +6051,11 @@ public final class PublicScreens {
             final Ui.Screen screen, final JSONObject m, boolean publicRoom) {
         final String messageId = ApiClient.s(m, "id");
         final String body = ApiClient.s(m, "body");
+        // Links in the message (and in a quoted reply) each
+        // get their own clickable swipe stop after the whole
+        // message, own messages included (owner 2026-12-27).
+        final String linkText = body + " "
+            + ApiClient.s(m, "replyToBody");
         if (!publicRoom) {
             final boolean mine = !"admin".equals(
                 ApiClient.s(m, "senderType"));
@@ -5699,15 +6162,15 @@ public final class PublicScreens {
                         "/api/chat/admin-thread/messages/"
                             + ApiClient.enc(messageId)
                             + "/attachment");
-                    viewHolder[0] = mediaBlock;
-                    return mediaBlock;
+                    return wrapWithLinks(act, screen, mediaBlock, linkText,
+                        viewHolder);
                 }
-                viewHolder[0] = line;
-                return line;
+                return wrapWithLinks(act, screen, line, linkText,
+                    viewHolder);
             }
             if (!voice) {
-                viewHolder[0] = line;
-                return line;
+                return wrapWithLinks(act, screen, line, linkText,
+                    viewHolder);
             }
             final android.widget.LinearLayout block =
                 new android.widget.LinearLayout(act);
@@ -5725,8 +6188,8 @@ public final class PublicScreens {
                 m.optLong("audioSizeBytes",
                     m.optLong("sizeBytes", 0)),
                 line, messageLabel(m, false), null);
-            viewHolder[0] = block;
-            return block;
+            return wrapWithLinks(act, screen, block, linkText,
+                viewHolder);
         }
         final String userId = ApiClient.s(m, "userId");
         String rawName = ApiClient.s(m, "name");
@@ -5912,11 +6375,11 @@ public final class PublicScreens {
                     "/api/chat/public/messages/"
                         + ApiClient.enc(messageId)
                         + "/attachment");
-                viewHolder[0] = mediaBlock;
-                return mediaBlock;
+                return wrapWithLinks(act, screen, mediaBlock, linkText,
+                    viewHolder);
             }
-            viewHolder[0] = line;
-            return line;
+            return wrapWithLinks(act, screen, line, linkText,
+                viewHolder);
         }
         if (VoiceNote.isVoice(m)) {
             final android.widget.LinearLayout block =
@@ -5941,11 +6404,11 @@ public final class PublicScreens {
                         sendReceipt(act, messageId, "played");
                     }
                 });
-            viewHolder[0] = block;
-            return block;
+            return wrapWithLinks(act, screen, block, linkText,
+                viewHolder);
         }
-        viewHolder[0] = line;
-        return line;
+        return wrapWithLinks(act, screen, line, linkText,
+            viewHolder);
     }
 
     /**

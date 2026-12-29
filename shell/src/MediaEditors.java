@@ -76,7 +76,8 @@ import org.json.JSONObject;
  * labels, fast-copy exports, clip list, Share/Open routes and
  * feature-control keys are preserved.
  *
- * Audio interface (sections + search on one screen): trim,
+ * Audio interface (media at top, feature tiles in rows
+ * of three under categories, one feature open at a time): trim,
  * cut out the selected part, split at a point, join several
  * files, volume, fade in/out, normalize, speed with the voice
  * pitch kept (WSOLA time-stretch), pitch shift in semitones,
@@ -92,7 +93,8 @@ import org.json.JSONObject;
  * Android phones have no MP3 encoder, and no fake button is
  * shown for it.
  *
- * Video interface (sections + search): preview, trim, clip
+ * Video interface (preview at top, feature tiles, one
+ * feature open at a time): preview, trim, clip
  * list (now also clips from different videos, with move
  * up/down), frame capture, fast-copy MP4 trim/join exactly as
  * before, plus a re-encode export through AndroidX Media3
@@ -195,6 +197,9 @@ public final class MediaEditors {
         JumboCore.Part clipboardPart;
         JumboCore.MusicTrack clipboardTrack;
         JumboCore.EffectRegion clipboardEffect;
+        /** Every H/M/S/ms time box group, for duration shape. */
+        final List<TimeFields> allTimeFields =
+            new ArrayList<TimeFields>();
     }
 
     /**
@@ -419,32 +424,6 @@ public final class MediaEditors {
         }
     }
 
-    /** Search field + count line at the top of an editor. */
-    private static void addSearch(final Filter filter,
-            String label, String hint) {
-        final Ui.Screen screen = filter.screen;
-        final EditText search = screen.field(label,
-            Ui.INPUT_TEXT, hint);
-        filter.countLine = screen.line("Showing all controls.");
-        search.addTextChangedListener(new TextWatcher() {
-            public void beforeTextChanged(CharSequence s, int a,
-                    int b, int c) {}
-            public void onTextChanged(CharSequence s, int a,
-                    int b, int c) {}
-            public void afterTextChanged(Editable s) {
-                filter.apply(s == null ? "" : s.toString());
-            }
-        });
-        screen.button("Clear search, show all controls",
-            new Ui.Action() {
-                public void run() {
-                    search.setText("");
-                    screen.announce("Search cleared. "
-                        + "Showing all controls.");
-                }
-            });
-    }
-
     private static Button fbtn(Filter filter, String label,
             String keywords, Ui.Action action) {
         int from = filter.screen.root.getChildCount();
@@ -474,6 +453,8 @@ public final class MediaEditors {
         int from = filter.screen.root.getChildCount();
         Spinner spinner = NativeTools.spinner(filter.screen, label,
             options);
+        makeSelectRow(filter.screen.act, filter.screen.root,
+            label, spinner);
         filter.registerFrom(from, label + " " + keywords);
         return spinner;
     }
@@ -491,6 +472,633 @@ public final class MediaEditors {
         int from = filter.screen.root.getChildCount();
         filter.screen.hint(text);
         filter.registerFrom(from, keywords);
+    }
+
+
+    // ================= feature tiles / panels (2026-12-27) =================
+    /**
+     * Owner interface order 2026-12-27 (AudioLab-style layout,
+     * BCW flow): the chosen media stays at the top, below it
+     * feature tiles in rows of three under category headings,
+     * one swipe per feature. Tapping a tile opens ONLY that
+     * feature: tiles hide, the media header stays, and only
+     * that feature's controls are shown, with Preview/listen,
+     * Undo, Reset markers and Back to all features at its end.
+     * Controls are still built once, in their old order, with
+     * the same fields and export code; Panels only captures
+     * which root views belong to which feature and toggles
+     * visibility (GONE, so TalkBack swipes skip hidden work).
+     * Select rows replace spinners on screen: one row speaks
+     * "Select label: current choice" and opens a list; the
+     * hidden spinner keeps the value every export reads.
+     */
+    private static Panels activePanels;
+
+    private static final class SelectRow {
+        final Button button;
+        final String label;
+        final Spinner spinner;
+        SelectRow(Button button, String label, Spinner spinner) {
+            this.button = button;
+            this.label = label;
+            this.spinner = spinner;
+        }
+        void refresh() {
+            Object item = spinner.getSelectedItem();
+            String text = "Select " + label + ": "
+                + (item == null ? "nothing chosen"
+                    : item.toString());
+            button.setText(text);
+            button.setContentDescription(text
+                + ". Opens the list of choices.");
+        }
+    }
+
+    private static final class Panels {
+        static final int HOME = 0;
+        static final int FEATURE = 1;
+        static final int SELECT = 2;
+
+        final MainActivity act;
+        final Ui.Screen screen;
+        final EditorState st;
+        final Ui.Action defaultPreview;
+        final Ui.Action resetMarkers;
+        final JumboCore.Markers markers;
+        final LinearLayout featureHeader;
+        final TextView featureTitle;
+        final Button featureBack;
+        final LinearLayout selectBox;
+        final LinearLayout tilesBox;
+        final EditText searchField;
+        final TextView searchCount;
+        final List<Feature> features = new ArrayList<Feature>();
+        final List<SelectRow> selectRows =
+            new ArrayList<SelectRow>();
+        final List<TextView> markerLines =
+            new ArrayList<TextView>();
+        final List<View> categoryHeadings =
+            new ArrayList<View>();
+        final List<String> categoryNames =
+            new ArrayList<String>();
+        Feature current;
+        Feature open;
+        int mark;
+        int mode = HOME;
+        Button selectReturnButton;
+
+        static final class Feature {
+            final String category;
+            final String name;
+            final String keywords;
+            final List<View> views = new ArrayList<View>();
+            Ui.Action preview;
+            Button tile;
+            Feature(String category, String name,
+                    String keywords) {
+                this.category = category;
+                this.name = name;
+                this.keywords = (category + " " + name + " "
+                    + keywords).toLowerCase(Locale.ENGLISH);
+            }
+        }
+
+        Panels(final MainActivity act, final Ui.Screen screen,
+                EditorState st, JumboCore.Markers markers,
+                Ui.Action defaultPreview,
+                Ui.Action resetMarkers, String searchLabel) {
+            this.act = act;
+            this.screen = screen;
+            this.st = st;
+            this.markers = markers;
+            this.defaultPreview = defaultPreview;
+            this.resetMarkers = resetMarkers;
+            featureHeader = container(screen);
+            featureBack = dynButton(act, featureHeader,
+                "Back to all features", new Ui.Action() {
+                    public void run() { goHome(); }
+                });
+            featureTitle = boxLine(act, featureHeader, "");
+            featureTitle.setTypeface(Typeface.DEFAULT_BOLD);
+            featureTitle.setTextSize(20);
+            featureHeader.setVisibility(View.GONE);
+            selectBox = container(screen);
+            selectBox.setVisibility(View.GONE);
+            tilesBox = container(screen);
+            searchField = boxField(act, tilesBox, null,
+                searchLabel, Ui.INPUT_TEXT,
+                "Type part of a feature name, for example "
+                + "trim, mix or convert", "");
+            searchCount = boxLine(act, tilesBox,
+                "Showing all features.");
+            searchField.addTextChangedListener(
+                new TextWatcher() {
+                    public void beforeTextChanged(
+                            CharSequence s, int a, int b,
+                            int c) {}
+                    public void onTextChanged(CharSequence s,
+                            int a, int b, int c) {}
+                    public void afterTextChanged(Editable s) {
+                        applySearch(s == null ? ""
+                            : s.toString());
+                    }
+                });
+            dynButton(act, tilesBox,
+                "Clear feature search, show all features",
+                new Ui.Action() {
+                    public void run() {
+                        searchField.setText("");
+                        screen.announce("Search cleared. "
+                            + "Showing all features.");
+                    }
+                });
+            activePanels = this;
+        }
+
+        void begin(String category, String name,
+                String keywords) {
+            begin(category, name, keywords, null);
+        }
+
+        void begin(String category, String name,
+                String keywords, Ui.Action preview) {
+            closeCurrent();
+            Feature found = null;
+            for (Feature f : features) {
+                if (f.category.equals(category)
+                        && f.name.equals(name)) {
+                    found = f;
+                    break;
+                }
+            }
+            if (found == null) {
+                found = new Feature(category, name, keywords);
+                features.add(found);
+            }
+            if (preview != null) found.preview = preview;
+            current = found;
+            mark = screen.root.getChildCount();
+        }
+
+        void closeCurrent() {
+            if (current == null) return;
+            for (int i = mark;
+                    i < screen.root.getChildCount(); i++) {
+                View v = screen.root.getChildAt(i);
+                if (!current.views.contains(v)) {
+                    current.views.add(v);
+                }
+            }
+            current = null;
+        }
+
+        /** Tile rows of three; each tile is one swipe stop. */
+        void finish() {
+            closeCurrent();
+            List<String> categories = new ArrayList<String>();
+            for (Feature f : features) {
+                if (!categories.contains(f.category)) {
+                    categories.add(f.category);
+                }
+            }
+            for (String category : categories) {
+                TextView heading = Ui.lineText(act, category);
+                heading.setTypeface(Typeface.DEFAULT_BOLD);
+                heading.setTextSize(20);
+                addToBox(act, tilesBox, heading, 22);
+                categoryHeadings.add(heading);
+                categoryNames.add(category);
+                List<Feature> inCategory =
+                    new ArrayList<Feature>();
+                for (Feature f : features) {
+                    if (f.category.equals(category)) {
+                        inCategory.add(f);
+                    }
+                }
+                for (int i = 0; i < inCategory.size(); i += 3) {
+                    LinearLayout row = new LinearLayout(act);
+                    row.setOrientation(LinearLayout.HORIZONTAL);
+                    addToBox(act, tilesBox, row, 8);
+                    for (int j = i;
+                            j < Math.min(i + 3,
+                                inCategory.size()); j++) {
+                        final Feature f = inCategory.get(j);
+                        Button tile = new Button(act);
+                        tile.setText(f.name);
+                        tile.setAllCaps(false);
+                        tile.setTextSize(15);
+                        tile.setMinHeight(dp(act, 68));
+                        tile.setMaxLines(3);
+                        tile.setGravity(Gravity.CENTER);
+                        tile.setSoundEffectsEnabled(true);
+                        tile.setContentDescription(f.name + ", "
+                            + f.category + " feature");
+                        tile.setOnClickListener(
+                            new View.OnClickListener() {
+                                public void onClick(View v) {
+                                    Ui.activate(v,
+                                        new Ui.Action() {
+                                            public void run() {
+                                                openFeature(f);
+                                            }
+                                        });
+                                }
+                            });
+                        LinearLayout.LayoutParams p =
+                            new LinearLayout.LayoutParams(0,
+                                ViewGroup.LayoutParams
+                                    .WRAP_CONTENT, 1f);
+                        p.leftMargin = dp(act, j == i ? 0 : 6);
+                        row.addView(tile, p);
+                        f.tile = tile;
+                    }
+                }
+            }
+            // Footer for every feature: preview/listen, Undo
+            // after applying, reset markers, back to tiles.
+            for (final Feature f : features) {
+                LinearLayout footer = container(screen);
+                boxLine(act, footer, f.name
+                    + ", finish and check");
+                final Ui.Action preview = f.preview != null
+                    ? f.preview : defaultPreview;
+                if (preview != null) {
+                    dynButton(act, footer,
+                        "Preview or listen to selected part",
+                        new Ui.Action() {
+                            public void run() { preview.run(); }
+                        });
+                }
+                dynButton(act, footer,
+                    "Undo, back to settings before last action",
+                    new Ui.Action() {
+                        public void run() {
+                            if (st != null) undoSettings(st);
+                        }
+                    });
+                if (resetMarkers != null) {
+                    dynButton(act, footer,
+                        "Reset markers to whole file",
+                        new Ui.Action() {
+                            public void run() {
+                                resetMarkers.run();
+                                refreshMarkerLines();
+                            }
+                        });
+                }
+                dynButton(act, footer,
+                    "Share last exported file",
+                    new Ui.Action() {
+                        public void run() {
+                            if (st != null) shareLast(act, st);
+                        }
+                    });
+                dynButton(act, footer, "Back to all features",
+                    new Ui.Action() {
+                        public void run() { goHome(); }
+                    });
+                f.views.add(footer);
+            }
+            for (Feature f : features) {
+                for (View v : f.views) {
+                    v.setVisibility(View.GONE);
+                }
+            }
+            featureHeader.setVisibility(View.GONE);
+            selectBox.setVisibility(View.GONE);
+            tilesBox.setVisibility(View.VISIBLE);
+            mode = HOME;
+            refreshSelectRows();
+            if (activePanels == this) activePanels = null;
+            screen.onBack = new Runnable() {
+                public void run() {
+                    if (mode == SELECT) {
+                        closeSelect();
+                    } else if (mode == FEATURE) {
+                        goHome();
+                    } else {
+                        act.navBack();
+                    }
+                }
+            };
+        }
+
+        void openByName(String name) {
+            for (Feature f : features) {
+                if (f.name.equals(name)) {
+                    openFeature(f);
+                    return;
+                }
+            }
+        }
+
+        void openFeature(Feature f) {
+            open = f;
+            mode = FEATURE;
+            if (st != null) snapshotSettings(st);
+            tilesBox.setVisibility(View.GONE);
+            selectBox.setVisibility(View.GONE);
+            featureHeader.setVisibility(View.VISIBLE);
+            featureTitle.setText(f.name);
+            for (Feature each : features) {
+                int vis = each == f
+                    ? View.VISIBLE : View.GONE;
+                for (View v : each.views) v.setVisibility(vis);
+            }
+            refreshSelectRows();
+            refreshMarkerLines();
+            screen.announce(f.name + " opened. Only this "
+                + "feature is shown below your file. Back to "
+                + "all features is at the top of this feature "
+                + "and again at its end.");
+            Ui.focusView(featureBack);
+        }
+
+        void goHome() {
+            Feature was = open;
+            open = null;
+            mode = HOME;
+            for (Feature each : features) {
+                for (View v : each.views) {
+                    v.setVisibility(View.GONE);
+                }
+            }
+            featureHeader.setVisibility(View.GONE);
+            selectBox.setVisibility(View.GONE);
+            tilesBox.setVisibility(View.VISIBLE);
+            refreshSelectRows();
+            screen.announce("All features. Your file is at "
+                + "the top. Swipe through the feature tiles, "
+                + "three in each row, and double tap one to "
+                + "open only that feature.");
+            if (was != null && was.tile != null) {
+                Ui.focusView(was.tile);
+            }
+        }
+
+        void applySearch(String raw) {
+            String query = raw == null ? ""
+                : raw.trim().toLowerCase(Locale.ENGLISH);
+            int shown = 0;
+            for (Feature f : features) {
+                boolean match = query.isEmpty()
+                    || f.keywords.contains(query);
+                if (f.tile != null) {
+                    f.tile.setVisibility(match
+                        ? View.VISIBLE : View.GONE);
+                }
+                if (match) shown++;
+            }
+            for (int i = 0; i < categoryHeadings.size(); i++) {
+                boolean any = false;
+                for (Feature f : features) {
+                    if (f.category.equals(categoryNames.get(i))
+                            && f.tile != null
+                            && f.tile.getVisibility()
+                                == View.VISIBLE) {
+                        any = true;
+                    }
+                }
+                categoryHeadings.get(i).setVisibility(any
+                    ? View.VISIBLE : View.GONE);
+            }
+            searchCount.setText(query.isEmpty()
+                ? "Showing all features."
+                : shown == 0
+                    ? "No feature matches " + query
+                        + ". Clear the search to show all "
+                        + "features."
+                    : "Showing " + shown
+                        + (shown == 1 ? " feature" : " features")
+                        + " matching " + query + ".");
+        }
+
+        void refreshSelectRows() {
+            for (SelectRow row : selectRows) row.refresh();
+        }
+
+        void refreshMarkerLines() {
+            if (markers == null) return;
+            for (TextView line : markerLines) {
+                line.setText(markers.words());
+            }
+        }
+
+        void openSelect(final String label,
+                final Spinner spinner, final Button button) {
+            mode = SELECT;
+            selectReturnButton = button;
+            tilesBox.setVisibility(View.GONE);
+            featureHeader.setVisibility(View.GONE);
+            for (Feature each : features) {
+                for (View v : each.views) {
+                    v.setVisibility(View.GONE);
+                }
+            }
+            selectBox.removeAllViews();
+            TextView heading = boxLine(act, selectBox,
+                "Select " + label);
+            heading.setTypeface(Typeface.DEFAULT_BOLD);
+            heading.setTextSize(20);
+            int count = spinner.getAdapter() == null ? 0
+                : spinner.getAdapter().getCount();
+            int selected = spinner.getSelectedItemPosition();
+            for (int i = 0; i < count; i++) {
+                final int index = i;
+                Object item = spinner.getAdapter().getItem(i);
+                String text = item == null ? ""
+                    : item.toString();
+                dynButton(act, selectBox,
+                    text + (i == selected
+                        ? ", selected now" : ""),
+                    new Ui.Action() {
+                        public void run() {
+                            spinner.setSelection(index);
+                            refreshSelectRows();
+                            Object chosen =
+                                spinner.getSelectedItem();
+                            closeSelect();
+                            screen.announce(label + ": "
+                                + (chosen == null ? ""
+                                    : chosen.toString())
+                                + " selected.");
+                        }
+                    });
+            }
+            dynButton(act, selectBox,
+                "Back without changing " + label,
+                new Ui.Action() {
+                    public void run() { closeSelect(); }
+                });
+            selectBox.setVisibility(View.VISIBLE);
+            screen.announce("Select " + label
+                + ". Swipe through the choices and double "
+                + "tap one.");
+            Ui.focusView(heading);
+        }
+
+        void closeSelect() {
+            selectBox.setVisibility(View.GONE);
+            if (open != null) {
+                mode = FEATURE;
+                featureHeader.setVisibility(View.VISIBLE);
+                for (Feature each : features) {
+                    int vis = each == open
+                        ? View.VISIBLE : View.GONE;
+                    for (View v : each.views) {
+                        v.setVisibility(vis);
+                    }
+                }
+            } else {
+                mode = HOME;
+                tilesBox.setVisibility(View.VISIBLE);
+            }
+            refreshSelectRows();
+            if (selectReturnButton != null) {
+                Ui.focusView(selectReturnButton);
+            }
+        }
+    }
+
+    /**
+     * Turn a just-created spinner into a Select row: hide the
+     * spinner and its label line, put one button in their
+     * place. The spinner object stays alive for every export
+     * and project save that reads it.
+     */
+    private static void makeSelectRow(final MainActivity act,
+            LinearLayout parent, final String label,
+            final Spinner spinner) {
+        if (activePanels == null || parent == null) return;
+        final Panels panels = activePanels;
+        int index = parent.indexOfChild(spinner);
+        if (index < 0) return;
+        spinner.setVisibility(View.GONE);
+        if (index > 0) {
+            View before = parent.getChildAt(index - 1);
+            if (before instanceof TextView) {
+                before.setVisibility(View.GONE);
+            }
+        }
+        final Button button = new Button(act);
+        button.setAllCaps(false);
+        button.setTextSize(17);
+        button.setGravity(Gravity.START
+            | Gravity.CENTER_VERTICAL);
+        button.setMinHeight(dp(act, 56));
+        int pad = dp(act, 16);
+        button.setPadding(pad, dp(act, 10), pad, dp(act, 10));
+        button.setSoundEffectsEnabled(true);
+        button.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                Ui.activate(v, new Ui.Action() {
+                    public void run() {
+                        panels.openSelect(label, spinner, button);
+                    }
+                });
+            }
+        });
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT);
+        p.topMargin = dp(act, 12);
+        parent.addView(button, index + 1, p);
+        SelectRow row = new SelectRow(button, label, spinner);
+        panels.selectRows.add(row);
+        row.refresh();
+    }
+
+    /** Compact locked-marker strip for features that work on
+     *  the selected part but are not Trim itself (Mix,
+     *  Effects, Silence, Split, Merge, Convert and similar),
+     *  so markers are present wherever they are needed. */
+    private static void addMarkerStrip(final MainActivity act,
+            Ui.Screen screen, Filter filter,
+            final Panels panels, final EditorState st,
+            final JumboCore.Markers markers,
+            final Transport transport) {
+        LinearLayout box = container(screen);
+        filter.register(box, "marker selected part playhead "
+            + "start end locked");
+        TextView line = boxLine(act, box, markers.words());
+        panels.markerLines.add(line);
+        dynButton(act, box, "Play selected part",
+            new Ui.Action() {
+                public void run() {
+                    transport.playRange(markers.startMs,
+                        markers.endMs, false);
+                }
+            });
+        dynButton(act, box,
+            "Set start marker at playhead and lock it",
+            new Ui.Action() {
+                public void run() {
+                    markers.setPlayhead(transport.positionMs());
+                    if (!markers.setStart(markers.playheadMs)) {
+                        screen.err("Start marker was not "
+                            + "moved. It cannot reach or pass "
+                            + "the end marker.");
+                    } else {
+                        transport.selectionChanged(
+                            markers.startMs, markers.endMs);
+                        if (st instanceof AudioState
+                                && ((AudioState) st)
+                                    .markerControls != null) {
+                            ((AudioState) st).markerControls
+                                .refresh();
+                        }
+                        if (st instanceof VideoState
+                                && ((VideoState) st)
+                                    .markerControls != null) {
+                            ((VideoState) st).markerControls
+                                .refresh();
+                        }
+                        screen.announce("Start marker locked "
+                            + "at " + JumboCore.timeWords(
+                                markers.startMs) + ".");
+                    }
+                    panels.refreshMarkerLines();
+                }
+            });
+        dynButton(act, box,
+            "Set end marker at playhead and lock it",
+            new Ui.Action() {
+                public void run() {
+                    markers.setPlayhead(transport.positionMs());
+                    if (!markers.setEnd(markers.playheadMs)) {
+                        screen.err("End marker was not moved. "
+                            + "It cannot reach or go before "
+                            + "the start marker.");
+                    } else {
+                        transport.selectionChanged(
+                            markers.startMs, markers.endMs);
+                        if (st instanceof AudioState
+                                && ((AudioState) st)
+                                    .markerControls != null) {
+                            ((AudioState) st).markerControls
+                                .refresh();
+                        }
+                        if (st instanceof VideoState
+                                && ((VideoState) st)
+                                    .markerControls != null) {
+                            ((VideoState) st).markerControls
+                                .refresh();
+                        }
+                        screen.announce("End marker locked "
+                            + "at " + JumboCore.timeWords(
+                                markers.endMs) + ".");
+                    }
+                    panels.refreshMarkerLines();
+                }
+            });
+        dynButton(act, box, "Hear playhead and markers",
+            new Ui.Action() {
+                public void run() {
+                    markers.setPlayhead(transport.positionMs());
+                    panels.refreshMarkerLines();
+                    screen.announce(markers.words());
+                }
+            });
     }
 
     private static final class ExportException extends Exception {
@@ -2383,8 +2991,12 @@ public final class MediaEditors {
             + "camera or selfie photo, or edit a file, all in "
             + "one place. Recording is first below. To edit, "
             + "pick an audio file, a video file or a picture "
-            + "separately below. Editing works on this "
-            + "phone. "
+            + "separately below. After picking, your file "
+            + "stays at the top and feature tiles appear "
+            + "below it; open one feature at a time. A "
+            + "video's sound, background music and effects "
+            + "are inside the video editor, in its Mix "
+            + "feature. Editing works on this phone. "
             + JumboCore.AUDIO_OUTPUT_WORDS
             + " " + JumboCore.VIDEO_OUTPUT_WORDS);
         final TextView status = screen.line(initial == null
@@ -2429,22 +3041,6 @@ public final class MediaEditors {
                     });
             }
         });
-        screen.button("Edit only the sound of a video",
-            new Ui.Action() {
-                public void run() {
-                    pickJumbo(act, new String[]{"video/*"},
-                        new MainActivity.UriCallback() {
-                            public void run(final Uri uri) {
-                                if (uri == null) return;
-                                act.navShow(new Ui.Factory() {
-                                    public Ui.Screen create() {
-                                        return audioEditor(act, uri);
-                                    }
-                                });
-                            }
-                        });
-                }
-            });
         screen.button("Pick a picture", new Ui.Action() {
             public void run() {
                 pickJumbo(act, new String[]{"image/*"},
@@ -2707,6 +3303,7 @@ public final class MediaEditors {
             });
         addToBox(act, box, spinner, 4);
         if (st != null) regSpin(st, label, spinner);
+        makeSelectRow(act, box, label, spinner);
         return spinner;
     }
 
@@ -2741,6 +3338,8 @@ public final class MediaEditors {
         final List<View> hourViews = new ArrayList<View>();
         final List<View> minuteViews = new ArrayList<View>();
         final String label;
+        boolean showAllUnits;
+        boolean secondsMillisOnly;
 
         TimeFields(MainActivity act, LinearLayout parent,
                 EditorState st, String label, long initialMs) {
@@ -2759,6 +3358,20 @@ public final class MediaEditors {
             millis = unit(act, st, label + ", milliseconds", null);
             setMs(initialMs);
             setDuration(0);
+            if (st != null) st.allTimeFields.add(this);
+        }
+
+        /** Duration-type times (fades, gaps) always show
+         *  hours, minutes, seconds and milliseconds boxes,
+         *  even when the file itself is short. */
+        void setShowAllUnits() {
+            showAllUnits = true;
+            for (View view : hourViews) {
+                view.setVisibility(View.VISIBLE);
+            }
+            for (View view : minuteViews) {
+                view.setVisibility(View.VISIBLE);
+            }
         }
 
         private EditText unit(MainActivity act, EditorState st,
@@ -2774,7 +3387,23 @@ public final class MediaEditors {
             return field;
         }
 
+        /** Sub-second parameters (echo delay, attack and
+         *  similar): separate seconds and milliseconds
+         *  boxes only, whatever the file length. */
+        void setSecondsMillisOnly() {
+            secondsMillisOnly = true;
+            for (View view : hourViews) {
+                view.setVisibility(View.GONE);
+            }
+            for (View view : minuteViews) {
+                view.setVisibility(View.GONE);
+            }
+            hours.setText("0");
+            minutes.setText("0");
+        }
+
         void setDuration(long durationMs) {
+            if (showAllUnits || secondsMillisOnly) return;
             JumboCore.TimeShape shape =
                 JumboCore.timeShape(durationMs);
             for (View view : hourViews) {
@@ -2809,6 +3438,150 @@ public final class MediaEditors {
                     label + ": " + e.getMessage());
             }
         }
+    }
+
+
+    /** Refresh H/M/S/ms box shapes after a file loads. */
+    private static void refreshTimeFieldShapes(EditorState st,
+            long durationMs) {
+        for (TimeFields fields : st.allTimeFields) {
+            fields.setDuration(durationMs);
+        }
+    }
+
+    private static int quietInt(EditText field) {
+        try {
+            String raw = field.getText() == null ? ""
+                : field.getText().toString().trim();
+            if (raw.isEmpty()) return 0;
+            return Integer.parseInt(raw);
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    /**
+     * A typed time as separate hours, minutes, seconds and
+     * milliseconds boxes (owner order 2026-12-27), synced
+     * both ways with the old single seconds field that every
+     * export, project save and undo already reads. The old
+     * field is kept off screen; only the unit boxes show.
+     */
+    private static EditText syncedTimeField(MainActivity act,
+            LinearLayout parent, EditorState st, String label,
+            String legacyLabel, double initialSec,
+            boolean showAllUnits) {
+        final EditText legacy = new EditText(act);
+        legacy.setContentDescription(legacyLabel);
+        legacy.setText(trimNumText(initialSec));
+        if (st != null) regField(st, legacy);
+        final TimeFields fields = new TimeFields(act, parent,
+            st, label, Math.round(initialSec * 1000));
+        if (showAllUnits) fields.setShowAllUnits();
+        final boolean[] syncing = new boolean[]{false};
+        TextWatcher unitWatcher = new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int a,
+                    int b, int c) {}
+            public void onTextChanged(CharSequence s, int a,
+                    int b, int c) {}
+            public void afterTextChanged(Editable s) {
+                if (syncing[0]) return;
+                // No range refusal while typing: 75 in the
+                // seconds box simply means 75 seconds here;
+                // exports still validate the final selection.
+                long ms = ((Math.max(0,
+                        quietInt(fields.hours)) * 60
+                    + Math.max(0, quietInt(fields.minutes)))
+                    * 60 + Math.max(0,
+                        quietInt(fields.seconds))) * 1000
+                    + Math.max(0, quietInt(fields.millis));
+                syncing[0] = true;
+                legacy.setText(trimNumText(ms / 1000.0));
+                syncing[0] = false;
+            }
+        };
+        fields.hours.addTextChangedListener(unitWatcher);
+        fields.minutes.addTextChangedListener(unitWatcher);
+        fields.seconds.addTextChangedListener(unitWatcher);
+        fields.millis.addTextChangedListener(unitWatcher);
+        legacy.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int a,
+                    int b, int c) {}
+            public void onTextChanged(CharSequence s, int a,
+                    int b, int c) {}
+            public void afterTextChanged(Editable s) {
+                if (syncing[0]) return;
+                double sec = fieldNumQuiet(legacy);
+                syncing[0] = true;
+                fields.setMs(Math.round(sec * 1000));
+                syncing[0] = false;
+            }
+        });
+        return legacy;
+    }
+
+
+    /** syncedTimeField for a parameter whose old field
+     *  holds milliseconds (echo delay, ducking attack and
+     *  similar): separate seconds and milliseconds boxes,
+     *  synced with the old milliseconds field. */
+    private static EditText syncedMsField(MainActivity act,
+            LinearLayout parent, EditorState st, String label,
+            String legacyLabel, long initialMs) {
+        final EditText legacy = new EditText(act);
+        legacy.setContentDescription(legacyLabel);
+        legacy.setText(trimNumText(initialMs));
+        if (st != null) regField(st, legacy);
+        final TimeFields fields = new TimeFields(act, parent,
+            st, label, initialMs);
+        fields.setSecondsMillisOnly();
+        final boolean[] syncing = new boolean[]{false};
+        TextWatcher unitWatcher = new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int a,
+                    int b, int c) {}
+            public void onTextChanged(CharSequence s, int a,
+                    int b, int c) {}
+            public void afterTextChanged(Editable s) {
+                if (syncing[0]) return;
+                long ms = Math.max(0,
+                        quietInt(fields.seconds)) * 1000
+                    + Math.max(0, quietInt(fields.millis));
+                syncing[0] = true;
+                legacy.setText(trimNumText(ms));
+                syncing[0] = false;
+            }
+        };
+        fields.seconds.addTextChangedListener(unitWatcher);
+        fields.millis.addTextChangedListener(unitWatcher);
+        legacy.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int a,
+                    int b, int c) {}
+            public void onTextChanged(CharSequence s, int a,
+                    int b, int c) {}
+            public void afterTextChanged(Editable s) {
+                if (syncing[0]) return;
+                double ms = fieldNumQuiet(legacy);
+                syncing[0] = true;
+                fields.setMs(Math.round(ms));
+                syncing[0] = false;
+            }
+        });
+        return legacy;
+    }
+
+    /** syncedTimeField on an editor screen (own container). */
+    private static EditText screenTimeField(MainActivity act,
+            Ui.Screen screen, Filter filter, EditorState st,
+            String label, String legacyLabel,
+            double initialSec, String hint, String keywords,
+            boolean showAllUnits) {
+        LinearLayout box = container(screen);
+        filter.register(box, label + " " + keywords);
+        if (hint != null && !hint.isEmpty()) {
+            boxHint(act, box, hint);
+        }
+        return syncedTimeField(act, box, st, label,
+            legacyLabel, initialSec, showAllUnits);
     }
 
     /** Playback surface shared by audio and video markers. */
@@ -3249,24 +4022,30 @@ public final class MediaEditors {
 
         SoundDesignControls(final MainActivity act,
                 final Ui.Screen screen, Filter filter,
-                final EditorState st, final SoundHost host) {
+                final EditorState st, final SoundHost host,
+                final Panels panels,
+                final JumboCore.Markers markers,
+                final Transport transport) {
             this.act = act;
             this.screen = screen;
             this.st = st;
             this.host = host;
 
-            filter.heading("Music, effects, noise and silence",
-                "music background ducking automation echo reverb "
-                + "effects noise silence region");
+            filter.heading(
+                "Mix: music, background sound and ducking",
+                "music background ducking automation region");
+            addMarkerStrip(act, screen, filter, panels, st,
+                markers, transport);
             LinearLayout box = container(screen);
-            filter.register(box, "music ducking automation echo "
-                + "reverb effect noise silence");
-            boxHint(act, box, "Add as many music tracks and "
-                + "effects as you need. Each one can cover the "
-                + "whole file or only its chosen region. Settings "
-                + "apply only inside that region. These lists are "
-                + "applied by the Jumbo export buttons below; the "
-                + "older export buttons keep their old behaviour.");
+            filter.register(box, "music ducking automation");
+            boxHint(act, box, "Add as many music tracks as "
+                + "you need. Each one can cover the whole file "
+                + "or only its chosen region. Settings apply "
+                + "only inside that region. Effects and silence "
+                + "have their own features. These lists are "
+                + "applied by the Jumbo export button in this "
+                + "Mix feature; the older export buttons keep "
+                + "their old behaviour.");
 
             // ---------- Music tracks ----------
             boxLine(act, box, "Music and sound tracks");
@@ -3358,12 +4137,12 @@ public final class MediaEditors {
             musicVolume = boxField(act, box, st,
                 "Music volume percent", NativeTools.INPUT_DECIMAL,
                 "30 is gentle background. 100 is full.", "30");
-            musicFadeIn = boxField(act, box, st,
-                "Music fade in seconds",
-                NativeTools.INPUT_DECIMAL, null, "1");
-            musicFadeOut = boxField(act, box, st,
-                "Music fade out seconds",
-                NativeTools.INPUT_DECIMAL, null, "1");
+            musicFadeIn = syncedTimeField(act, box, st,
+                "Music fade in time", "Music fade in seconds",
+                1, true);
+            musicFadeOut = syncedTimeField(act, box, st,
+                "Music fade out time", "Music fade out seconds",
+                1, true);
             musicRepeat = boxCheck(act, box, st,
                 "Repeat music until region ends", true);
             musicDuck = boxCheck(act, box, st,
@@ -3379,12 +4158,12 @@ public final class MediaEditors {
                 NativeTools.INPUT_DECIMAL,
                 "Minus 32 suits most voices. Lower number "
                 + "reacts to quieter voice.", "-32");
-            duckAttack = boxField(act, box, st,
-                "Ducking attack milliseconds",
-                NativeTools.INPUT_DECIMAL, null, "80");
-            duckRelease = boxField(act, box, st,
-                "Ducking release milliseconds",
-                NativeTools.INPUT_DECIMAL, null, "450");
+            duckAttack = syncedMsField(act, box, st,
+                "Ducking attack time",
+                "Ducking attack milliseconds", 80);
+            duckRelease = syncedMsField(act, box, st,
+                "Ducking release time",
+                "Ducking release milliseconds", 450);
             dynButton(act, box, "Add music track",
                 new Ui.Action() {
                     public void run() {
@@ -3603,7 +4382,37 @@ public final class MediaEditors {
                     }
                 });
 
-            // ---------- Effects ----------
+            // ---------- Effects (own feature) ----------
+            panels.begin("Sound", "Effects",
+                "echo reverb chorus flanger tremolo distortion "
+                + "bass treble compressor noise de-esser region",
+                new Ui.Action() {
+                    public void run() {
+                        try {
+                            JumboCore.EffectRegion effect =
+                                draftEffect();
+                            long from = JumboCore
+                                    .effectWholeFile(effect)
+                                ? host.selectionStartMs()
+                                : effect.startMs;
+                            long to = JumboCore
+                                        .effectWholeFile(effect)
+                                    || effect.endMs <= 0
+                                ? host.selectionEndMs()
+                                : effect.endMs;
+                            host.previewDraft(null, effect,
+                                false, from, to);
+                        } catch (Exception e) {
+                            host.error(e.getMessage());
+                        }
+                    }
+                });
+            filter.heading("Effects on chosen regions",
+                "echo reverb effect region");
+            addMarkerStrip(act, screen, filter, panels, st,
+                markers, transport);
+            box = container(screen);
+            filter.register(box, "echo reverb effect noise");
             boxLine(act, box, "Effects on chosen regions");
             presetSpinner = boxSpinner(act, box, st,
                 "Effect preset", JumboCore.presetNames());
@@ -3648,8 +4457,9 @@ public final class MediaEditors {
                 "35");
             effectDry = pctField(act, box, st,
                 "Original dry percent kept with effect", "100");
-            effectDelay = pctField(act, box, st,
-                "Echo delay milliseconds", "280");
+            effectDelay = syncedMsField(act, box, st,
+                "Echo delay time", "Echo delay milliseconds",
+                280);
             effectFeedback = pctField(act, box, st,
                 "Echo or reverb feedback percent", "45");
             effectRepeats = pctField(act, box, st,
@@ -3659,8 +4469,9 @@ public final class MediaEditors {
                 + "darker", "35");
             effectRoom = pctField(act, box, st,
                 "Reverb room size percent", "55");
-            effectPreDelay = pctField(act, box, st,
-                "Reverb pre-delay milliseconds", "25");
+            effectPreDelay = syncedMsField(act, box, st,
+                "Reverb pre-delay time",
+                "Reverb pre-delay milliseconds", 25);
             effectRate = pctField(act, box, st,
                 "Chorus, flanger or tremolo rate in Hz", "0.8");
             effectDepth = pctField(act, box, st,
@@ -3677,10 +4488,12 @@ public final class MediaEditors {
                 "-18");
             effectRatio = pctField(act, box, st,
                 "Compressor ratio", "3");
-            effectAttack = pctField(act, box, st,
-                "Dynamics attack milliseconds", "10");
-            effectRelease = pctField(act, box, st,
-                "Dynamics release milliseconds", "180");
+            effectAttack = syncedMsField(act, box, st,
+                "Dynamics attack time",
+                "Dynamics attack milliseconds", 10);
+            effectRelease = syncedMsField(act, box, st,
+                "Dynamics release time",
+                "Dynamics release milliseconds", 180);
             effectMakeup = pctField(act, box, st,
                 "Compressor makeup gain in dB", "0");
             effectStrength = pctField(act, box, st,
@@ -3701,8 +4514,9 @@ public final class MediaEditors {
             effectTail = boxCheck(act, box, st,
                 "Echo or reverb tail continues after region ends",
                 true);
-            effectEdge = pctField(act, box, st,
-                "Effect edge fade milliseconds", "12");
+            effectEdge = syncedMsField(act, box, st,
+                "Effect edge fade time",
+                "Effect edge fade milliseconds", 12);
             fillEffect(JumboCore.preset("Naat echo, gentle")); // Naat echo, gentle
             presetSpinner.setSelection(4);
             dynButton(act, box, "Add effect",
@@ -3834,7 +4648,22 @@ public final class MediaEditors {
             effectListBox.setOrientation(LinearLayout.VERTICAL);
             addToBox(act, box, effectListBox, 6);
 
-            // ---------- Silence ----------
+            // ---------- Silence (own feature) ----------
+            panels.begin("Sound", "Silence and noise",
+                "silence remove skip quiet gaps noise reduction",
+                new Ui.Action() {
+                    public void run() {
+                        host.previewDraft(null, null, true,
+                            host.selectionStartMs(),
+                            host.selectionEndMs());
+                    }
+                });
+            filter.heading("Silence skipping and removal",
+                "silence quiet gaps noise");
+            addMarkerStrip(act, screen, filter, panels, st,
+                markers, transport);
+            box = container(screen);
+            filter.register(box, "silence quiet noise");
             boxLine(act, box, "Silence skipping and removal");
             silenceMode = boxSpinner(act, box, st, "Silence mode",
                 new String[]{
@@ -3845,12 +4674,13 @@ public final class MediaEditors {
                 NativeTools.INPUT_DECIMAL,
                 "Minus 45 suits most recordings. Minus 35 "
                 + "removes more quiet sound.", "-45");
-            silenceGap = boxField(act, box, st,
+            silenceGap = syncedTimeField(act, box, st,
+                "Minimum silence gap time to remove",
                 "Minimum silence gap seconds to remove",
-                NativeTools.INPUT_DECIMAL, null, "0.8");
-            silencePad = boxField(act, box, st,
-                "Keep pad seconds around speech",
-                NativeTools.INPUT_DECIMAL, null, "0.15");
+                0.8, true);
+            silencePad = syncedTimeField(act, box, st,
+                "Keep pad time around speech",
+                "Keep pad seconds around speech", 0.15, true);
             silenceInfo = boxLine(act, box,
                 "Silence has not been analyzed yet.");
             dynButton(act, box,
@@ -4242,13 +5072,17 @@ public final class MediaEditors {
         PictureControls(final MainActivity act, Ui.Screen screen,
                 Filter filter, final EditorState st,
                 final SoundHost host,
-                final AudioState audioState) {
+                final AudioState audioState,
+                final Panels panels,
+                final Transport transport) {
             this.act = act;
             this.st = st;
             this.host = host;
             filter.heading("Make video from audio and pictures",
                 "audio to video picture image movement youtube "
                 + "slideshow");
+            addMarkerStrip(act, screen, filter, panels, st,
+                audioState.markers, transport);
             LinearLayout box = container(screen);
             filter.register(box, "audio video picture image "
                 + "movement slideshow youtube");
@@ -4905,17 +5739,16 @@ public final class MediaEditors {
         st.screen = screen;
         final Filter filter = new Filter(screen);
         NativeTools.backButton(screen);
-        screen.hint("BCW Jumbo Media Editor, audio. Pick a "
-            + "file, set locked markers, then export. Controls "
-            + "are in sections; use search to jump to one, for "
-            + "example marker, echo, ducking or convert. "
+        screen.hint("BCW Jumbo Media Editor, audio. Your "
+            + "file stays at the top. Below it, feature tiles "
+            + "sit three in each row under their categories. "
+            + "Double tap a tile to open only that feature, "
+            + "with its preview and only its controls. "
             + JumboCore.AUDIO_INPUT_WORDS + " "
             + JumboCore.AUDIO_OUTPUT_WORDS);
-        addSearch(filter, "Search audio controls",
-            "Type part of a control name, for example fade");
         screen.placeStatus();
-
-        filter.heading("File and trim", "open pick load cut");
+        final Transport transport = audioTransport(act, st);
+        screen.subheading("Your audio file");
         fbtn(filter, "Pick an audio file", "open load choose",
             new Ui.Action() {
                 public void run() {
@@ -4931,14 +5764,37 @@ public final class MediaEditors {
             });
         st.info = fline(filter, "No audio file loaded.",
             "file name duration information");
-        st.startField = regField(st, ffld(filter,
-            "Trim start, seconds", NativeTools.INPUT_DECIMAL,
-            null, "cut begin from"));
-        st.startField.setText("0");
-        st.endField = regField(st, ffld(filter,
-            "Trim end, seconds", NativeTools.INPUT_DECIMAL,
-            null, "cut finish to"));
-        st.endField.setText("0");
+        final Panels panels = new Panels(act, screen, st,
+            st.markers, new Ui.Action() {
+                public void run() { playAudio(act, st); }
+            }, new Ui.Action() {
+                public void run() {
+                    st.markers.resetStart();
+                    st.markers.resetEnd();
+                    transport.selectionChanged(
+                        st.markers.startMs, st.markers.endMs);
+                    if (st.markerControls != null) {
+                        st.markerControls.refresh();
+                    }
+                    screen.announce("Markers reset. The "
+                        + "whole file is selected again.");
+                }
+            }, "Search audio features");
+
+        panels.begin("Edit", "Trim",
+            "cut keep delete copy paste markers start end");
+        filter.heading("Trim", "cut keep delete copy paste");
+        fhint(filter, "Set start and end with the separate "
+            + "hours, minutes, seconds and milliseconds "
+            + "boxes, or lock markers while listening below. "
+            + "Then keep, delete, copy or paste the selected "
+            + "part.", "trim markers");
+        st.startField = screenTimeField(act, screen, filter,
+            st, "Trim start time", "Trim start, seconds", 0,
+            null, "cut begin from", false);
+        st.endField = screenTimeField(act, screen, filter,
+            st, "Trim end time", "Trim end, seconds", 0,
+            null, "cut finish to", false);
         fbtn(filter, "Play selected part", "listen hear preview",
             new Ui.Action() {
                 public void run() { playAudio(act, st); }
@@ -4957,36 +5813,112 @@ public final class MediaEditors {
         st.speedField = regField(st, ffld(filter,
             "Playback speed, percent", NativeTools.INPUT_DECIMAL,
             "50 to 200. 100 is normal speed. Playback only; "
-            + "export speed is in the Speed and pitch section.",
+            + "export speed is in the Speed and pitch feature.",
             "listen fast slow preview"));
         st.speedField.setText("100");
         st.markerControls = new MarkerControls(act, screen,
-            filter, st, st.markers, audioTransport(act, st));
+            filter, st, st.markers, transport);
+        // Related actions row inside Trim (AudioLab-style):
+        // keep, delete, copy, paste, loop, all on the
+        // selected part, without leaving this feature.
+        filter.heading("Trim actions on selected part",
+            "keep delete cut copy paste loop");
+        fbtn(filter, "Keep selected part only and export it",
+            "trim keep export selected",
+            new Ui.Action() {
+                public void run() {
+                    exportAudioWithSettings(act, st, -1);
+                }
+            });
+        fbtn(filter,
+            "Delete selected part and export the rest",
+            "cut delete middle join rest",
+            new Ui.Action() {
+                public void run() { exportAudioCut(act, st); }
+            });
+        fbtn(filter, "Copy selected part",
+            "copy selected part clipboard",
+            new Ui.Action() {
+                public void run() {
+                    try {
+                        double[] sel = audioSelection(st);
+                        JoinItem item = new JoinItem();
+                        item.uri = st.uri;
+                        item.name = st.name;
+                        item.start = sel[0];
+                        item.end = sel[1];
+                        item.durationSec = st.durationSec;
+                        st.clipboardPart = item;
+                        screen.ok("Selected part copied, from "
+                            + fmtSec(sel[0]) + " to "
+                            + fmtSec(sel[1]) + " seconds. "
+                            + "Paste it into the Merge list "
+                            + "here, or at any position in "
+                            + "the Timeline feature.");
+                    } catch (IllegalArgumentException e) {
+                        screen.err(e.getMessage());
+                    }
+                }
+            });
+        fbtn(filter, "Paste copied part into Merge list",
+            "paste copied part merge join",
+            new Ui.Action() {
+                public void run() {
+                    if (st.clipboardPart == null) {
+                        screen.err("Copy a selected part "
+                            + "first.");
+                        return;
+                    }
+                    st.joinItems.add(
+                        copyJoin(st.clipboardPart));
+                    renderJoinList(act, st);
+                    screen.ok("Copied part pasted into the "
+                        + "Merge list at position "
+                        + st.joinItems.size() + " of "
+                        + st.joinItems.size() + ". Open the "
+                        + "Merge feature to order the parts "
+                        + "and export them together.");
+                }
+            });
+        fbtn(filter, "Loop selected part",
+            "loop repeat listen preview",
+            new Ui.Action() {
+                public void run() {
+                    transport.playRange(st.markers.startMs,
+                        st.markers.endMs, true);
+                }
+            });
 
+        panels.begin("Sound", "Volume and fades",
+            "volume loud quiet gain fade normalize level");
         filter.heading("Volume, fades and normalize",
             "loud quiet gain fade normalize level");
+        addMarkerStrip(act, screen, filter, panels, st,
+            st.markers, transport);
         st.volumeField = regField(st, ffld(filter,
             "Volume, percent", NativeTools.INPUT_DECIMAL,
             "0 to 200. 100 is the original volume. Playback "
             + "is at most full volume.",
             "loud quiet gain"));
         st.volumeField.setText("100");
-        st.fadeInField = regField(st, ffld(filter,
-            "Fade in, seconds", NativeTools.INPUT_DECIMAL,
-            "0 is no fade. The sound rises slowly at the start.",
-            "fade start rise"));
-        st.fadeInField.setText("0");
-        st.fadeOutField = regField(st, ffld(filter,
-            "Fade out, seconds", NativeTools.INPUT_DECIMAL,
-            "0 is no fade. The sound falls slowly at the end.",
-            "fade end fall"));
-        st.fadeOutField.setText("0");
+        st.fadeInField = screenTimeField(act, screen, filter,
+            st, "Fade in time", "Fade in, seconds", 0,
+            "Zero is no fade. The sound rises slowly at the "
+            + "start.", "fade start rise", true);
+        st.fadeOutField = screenTimeField(act, screen, filter,
+            st, "Fade out time", "Fade out, seconds", 0,
+            "Zero is no fade. The sound falls slowly at the "
+            + "end.", "fade end fall", true);
         st.normalizeCheck = regCheck(st, fchk(filter,
             "Normalize volume, make the loudest part full",
             false, "loud level peak automatic"));
 
-        filter.heading("Speed, pitch, reverse and silence",
-            "fast slow voice pitch reverse backwards silence quiet");
+        panels.begin("Sound", "Speed and pitch",
+            "speed fast slow pitch voice reverse backwards");
+        filter.heading("Speed, pitch and reverse",
+            "fast slow voice pitch reverse backwards");
+        addMarkerStrip(act, screen, filter, panels, st,
+            st.markers, transport);
         st.exportSpeedField = regField(st, ffld(filter,
             "Export speed, percent", NativeTools.INPUT_DECIMAL,
             "50 to 200. 100 is normal. The voice pitch stays "
@@ -5003,6 +5935,10 @@ public final class MediaEditors {
         st.reverseCheck = regCheck(st, fchk(filter,
             "Reverse the sound, play it backwards", false,
             "backwards upside down"));
+        panels.begin("Sound", "Silence and noise",
+            "silence remove skip quiet gaps noise");
+        filter.heading("Silence removal on export",
+            "silence quiet gaps");
         st.silenceSpinner = regSpin(st, "Silence removal",
             fspin(filter, "Silence removal", new String[]{
                 "No silence removal",
@@ -5013,32 +5949,57 @@ public final class MediaEditors {
             + "moment at each kept edge so words are not cut.",
             "silence quiet");
 
-        filter.heading("Cut, split and join",
-            "cut remove split divide join merge combine parts");
-        fbtn(filter,
-            "Remove selected part and export the rest",
-            "cut delete middle join rest",
-            new Ui.Action() {
-                public void run() { exportAudioCut(act, st); }
-            });
-        st.splitField = regField(st, ffld(filter,
-            "Split point, seconds", NativeTools.INPUT_DECIMAL,
+        panels.begin("Edit", "Split",
+            "split divide two parts point");
+        filter.heading("Split into two files",
+            "split divide two parts");
+        addMarkerStrip(act, screen, filter, panels, st,
+            st.markers, transport);
+        st.splitField = screenTimeField(act, screen, filter,
+            st, "Split point time", "Split point, seconds", 0,
             "The file is exported as two files, before and "
-            + "after this second. Volume and fades apply; "
+            + "after this time. Volume and fades apply; "
             + "speed, pitch and reverse do not.",
-            "split divide two parts"));
-        st.splitField.setText("0");
+            "split divide two parts", false);
+        fbtn(filter, "Use playhead time as split point",
+            "split playhead marker time",
+            new Ui.Action() {
+                public void run() {
+                    st.markers.setPlayhead(
+                        transport.positionMs());
+                    st.splitField.setText(String.format(
+                        Locale.ENGLISH, "%.3f",
+                        st.markers.playheadMs / 1000.0));
+                    panels.refreshMarkerLines();
+                    screen.announce("Split point set to the "
+                        + "playhead at " + JumboCore.timeWords(
+                            st.markers.playheadMs) + ".");
+                }
+            });
         fbtn(filter, "Split into two files at split point",
             "split divide two parts",
             new Ui.Action() {
                 public void run() { exportAudioSplit(act, st); }
             });
-        fbtn(filter, "Add selected part to join list",
+        panels.begin("Edit", "Merge",
+            "merge join combine many files order parts");
+        filter.heading("Merge: choose parts in order",
+            "merge join combine order");
+        fhint(filter, "Add as many parts or whole files as "
+            + "you need, in the order they should play. Move "
+            + "each part up or down in the list, then export "
+            + "them together. Format and quality settings "
+            + "are in the Convert feature; gap, crossfade, "
+            + "volume and fade for each part are in the "
+            + "Timeline feature.", "merge order settings");
+        addMarkerStrip(act, screen, filter, panels, st,
+            st.markers, transport);
+        fbtn(filter, "Add selected part to Merge list",
             "join merge add part",
             new Ui.Action() {
                 public void run() { addJoinSelected(act, st); }
             });
-        fbtn(filter, "Add another audio file to join list",
+        fbtn(filter, "Add another audio file to Merge list",
             "join merge add file combine",
             new Ui.Action() {
                 public void run() {
@@ -5052,18 +6013,37 @@ public final class MediaEditors {
                         });
                 }
             });
-        st.joinCount = fline(filter, "Join list, total 0 items",
+        st.joinCount = fline(filter, "Merge list, total 0 items",
             "join merge list count");
         st.joinBox = container(screen);
         filter.register(st.joinBox, "join list items delete move");
-        fbtn(filter, "Export joined audio",
+        fbtn(filter, "Export merged audio in this order",
             "join merge combine export",
             new Ui.Action() {
                 public void run() { exportAudioJoined(act, st); }
             });
-        addAudioTimelineControls(act, screen, filter, st);
+        fbtn(filter, "Open Convert feature for merge settings",
+            "merge settings format quality convert",
+            new Ui.Action() {
+                public void run() {
+                    panels.openByName("Convert and export");
+                }
+            });
+        panels.begin("Edit", "Timeline",
+            "timeline parts insert copy paste move gap crossfade");
+        addAudioTimelineControls(act, screen, filter, st,
+            panels, transport);
 
-        filter.heading("Background sound mix",
+        panels.begin("Sound", "Mix",
+            "mix background music sound ducking overlay",
+            new Ui.Action() {
+                public void run() {
+                    previewAudioDraft(act, st, null, null,
+                        false, st.markers.startMs,
+                        st.markers.endMs);
+                }
+            });
+        filter.heading("Mix: background sound",
             "background music mix overlay duck lower");
         fbtn(filter, "Pick background sound file",
             "background music choose",
@@ -5096,11 +6076,10 @@ public final class MediaEditors {
             "0 to 200. 30 is a quiet background under speech.",
             "background music loud quiet"));
         st.backgroundVolumeField.setText("30");
-        st.backgroundOffsetField = regField(st, ffld(filter,
-            "Background starts at, seconds",
-            NativeTools.INPUT_DECIMAL, null,
-            "background music delay offset"));
-        st.backgroundOffsetField.setText("0");
+        st.backgroundOffsetField = screenTimeField(act, screen,
+            filter, st, "Background starts at time",
+            "Background starts at, seconds", 0, null,
+            "background music delay offset", false);
         st.backgroundRepeatCheck = regCheck(st, fchk(filter,
             "Repeat background sound to fill the whole file",
             true, "background music loop repeat"));
@@ -5117,7 +6096,11 @@ public final class MediaEditors {
                 public void run() { exportAudioMix(act, st); }
             });
         st.soundControls = new SoundDesignControls(act, screen,
-            filter, st, audioSoundHost(act, st));
+            filter, st, audioSoundHost(act, st), panels,
+            st.markers, transport);
+        // SoundDesign ends in Silence and noise; its export
+        // buttons belong there, then Mix reopens for the
+        // Jumbo export that applies music and effects.
         fbtn(filter, "Analyze silence in selected part",
             "silence analyze gaps quiet",
             new Ui.Action() {
@@ -5131,6 +6114,10 @@ public final class MediaEditors {
                     exportAudioSilenceRemoved(act, st);
                 }
             });
+        panels.begin("Sound", "Mix",
+            "mix background music sound ducking overlay");
+        filter.heading("Mix export",
+            "jumbo music effects export");
         fbtn(filter,
             "Export Jumbo timeline, music and effects",
             "jumbo timeline music effects ducking export",
@@ -5146,13 +6133,20 @@ public final class MediaEditors {
                     screen.announce("Preview stopped.");
                 }
             });
+        panels.begin("Make and save", "Audio to video",
+            "audio video picture youtube make");
         st.pictureControls = new PictureControls(act, screen,
-            filter, st, audioSoundHost(act, st), st);
+            filter, st, audioSoundHost(act, st), st, panels,
+            transport);
         addAudioToVideoControls(act, screen, filter, st);
 
+        panels.begin("Make and save", "Convert and export",
+            "convert export format quality bitrate sample rate");
         filter.heading("Convert and export",
             "convert export format m4a wav ogg opus aac amr "
             + "bitrate sample rate channels mono stereo quality");
+        addMarkerStrip(act, screen, filter, panels, st,
+            st.markers, transport);
         st.formatSpinner = regSpin(st, "Export format",
             fspin(filter, "Export format", new String[]{
                 "M4A, AAC sound, small file",
@@ -5243,9 +6237,12 @@ public final class MediaEditors {
                 public void run() { hideProcessing(act, st); }
             });
 
-        filter.heading("Sound levels, tags and project",
-            "levels waveform loud peak tags title artist album "
-            + "project save undo information");
+        panels.begin("Make and save", "Levels and tags",
+            "levels loud peak tags title artist album");
+        filter.heading("Sound levels and tags",
+            "levels waveform loud peak tags title artist album");
+        addMarkerStrip(act, screen, filter, panels, st,
+            st.markers, transport);
         fbtn(filter, "Hear sound levels of selected part",
             "levels waveform loud peak decibels silence",
             new Ui.Action() {
@@ -5262,6 +6259,10 @@ public final class MediaEditors {
         fhint(filter, "Tags are written into WAV and M4A "
             + "exports. They are not written by fast copy.",
             "tags metadata");
+        panels.begin("Make and save", "Project",
+            "project save open undo settings");
+        filter.heading("Project and undo",
+            "project save open undo settings");
         fbtn(filter, "Undo, back to settings before last action",
             "undo restore settings",
             new Ui.Action() {
@@ -5285,6 +6286,7 @@ public final class MediaEditors {
                 }
             });
         NativeTools.backButton(screen);
+        panels.finish();
         screen.onHide = new Runnable() {
             public void run() {
                 // Leaving stops sound only. Export keeps
@@ -5491,6 +6493,8 @@ public final class MediaEditors {
                             st.pictureControls.setDuration(
                                 Math.round(dur * 1000));
                         }
+                        refreshTimeFieldShapes(st,
+                            Math.round(dur * 1000));
                         if (st.conversionInfo != null) {
                             try {
                                 st.conversionInfo.setText(
@@ -5498,8 +6502,10 @@ public final class MediaEditors {
                             } catch (Exception ignored) {}
                         }
                         st.screen.ok("Audio loaded. " + info
-                            + ". Set trim start and end, then play "
-                            + "or export.");
+                            + ". It is at the top of the screen. "
+                            + "Open a feature tile below it, for "
+                            + "example Trim, Merge, Mix or "
+                            + "Convert and export.");
                     }
                 });
             }
@@ -6221,7 +7227,7 @@ public final class MediaEditors {
         item.durationSec = st.durationSec;
         st.joinItems.add(item);
         renderJoinList(act, st);
-        st.screen.ok("Join item " + st.joinItems.size()
+        st.screen.ok("Merge item " + st.joinItems.size()
             + " added, from " + fmtSec(sel[0]) + " to "
             + fmtSec(sel[1]) + " seconds of " + st.name
             + ". Total " + st.joinItems.size()
@@ -6250,7 +7256,7 @@ public final class MediaEditors {
                         item.durationSec = probe.durationSec;
                         st.joinItems.add(item);
                         renderJoinList(act, st);
-                        st.screen.ok("Join item "
+                        st.screen.ok("Merge item "
                             + st.joinItems.size() + " added, "
                             + "whole file " + probe.name
                             + ". Total " + st.joinItems.size()
@@ -6265,11 +7271,11 @@ public final class MediaEditors {
     private static void renderJoinList(final MainActivity act,
             final AudioState st) {
         st.joinBox.removeAllViews();
-        st.joinCount.setText("Join list, total "
+        st.joinCount.setText("Merge list, total "
             + st.joinItems.size()
             + (st.joinItems.size() == 1 ? " item" : " items"));
         if (st.joinItems.isEmpty()) {
-            TextView none = Ui.lineText(act, "No join items yet.");
+            TextView none = Ui.lineText(act, "No Merge items yet.");
             LinearLayout.LayoutParams p =
                 new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -6290,18 +7296,18 @@ public final class MediaEditors {
             p.topMargin = dp(act, 10);
             st.joinBox.addView(line, p);
             dynButton(act, st.joinBox,
-                "Load join item " + (i + 1)
+                "Load Merge item " + (i + 1)
                 + " into timeline form",
                 new Ui.Action() {
                     public void run() {
                         loadJoinForm(st, index);
-                        st.screen.announce("Join item "
+                        st.screen.announce("Merge item "
                             + (index + 1)
                             + " loaded into the timeline form.");
                     }
                 });
             dynButton(act, st.joinBox,
-                "Play join item " + (i + 1),
+                "Play Merge item " + (i + 1),
                 new Ui.Action() {
                     public void run() {
                         JoinItem each = st.joinItems.get(index);
@@ -6324,14 +7330,14 @@ public final class MediaEditors {
                 });
             if (i > 0) {
                 dynButton(act, st.joinBox,
-                    "Move join item " + (i + 1) + " up",
+                    "Move Merge item " + (i + 1) + " up",
                     new Ui.Action() {
                         public void run() {
                             JoinItem moved =
                                 st.joinItems.remove(index);
                             st.joinItems.add(index - 1, moved);
                             renderJoinList(act, st);
-                            st.screen.announce("Join item "
+                            st.screen.announce("Merge item "
                                 + (index + 1) + " moved up. "
                                 + "It is now item " + index
                                 + " of " + st.joinItems.size()
@@ -6341,14 +7347,14 @@ public final class MediaEditors {
             }
             if (i < st.joinItems.size() - 1) {
                 dynButton(act, st.joinBox,
-                    "Move join item " + (i + 1) + " down",
+                    "Move Merge item " + (i + 1) + " down",
                     new Ui.Action() {
                         public void run() {
                             JoinItem moved =
                                 st.joinItems.remove(index);
                             st.joinItems.add(index + 1, moved);
                             renderJoinList(act, st);
-                            st.screen.announce("Join item "
+                            st.screen.announce("Merge item "
                                 + (index + 1) + " moved down. "
                                 + "It is now item " + (index + 2)
                                 + " of " + st.joinItems.size()
@@ -6357,13 +7363,13 @@ public final class MediaEditors {
                     });
             }
             dynButton(act, st.joinBox,
-                "Delete join item " + (i + 1) + ", " + item.name,
+                "Delete Merge item " + (i + 1) + ", " + item.name,
                 new Ui.Action() {
                     public void run() {
                         if (index < st.joinItems.size()) {
                             st.joinItems.remove(index);
                             renderJoinList(act, st);
-                            st.screen.announce("Join item "
+                            st.screen.announce("Merge item "
                                 + (index + 1) + " deleted. "
                                 + "Total " + st.joinItems.size()
                                 + (st.joinItems.size() == 1
@@ -6372,12 +7378,12 @@ public final class MediaEditors {
                     }
                 });
         }
-        dynButton(act, st.joinBox, "Delete all join items",
+        dynButton(act, st.joinBox, "Delete all Merge items",
             new Ui.Action() {
                 public void run() {
                     st.joinItems.clear();
                     renderJoinList(act, st);
-                    st.screen.announce("All join items deleted.");
+                    st.screen.announce("All Merge items deleted.");
                 }
             });
     }
@@ -6385,7 +7391,7 @@ public final class MediaEditors {
     private static void exportAudioJoined(final MainActivity act,
             final AudioState st) {
         if (st.joinItems.size() < 2) {
-            st.screen.err("Add at least 2 join items first. "
+            st.screen.err("Add at least 2 Merge items first. "
                 + "Total " + st.joinItems.size()
                 + (st.joinItems.size() == 1
                     ? " item now." : " items now."));
@@ -6635,14 +7641,17 @@ public final class MediaEditors {
 
     private static void addAudioTimelineControls(
             final MainActivity act, final Ui.Screen screen,
-            Filter filter, final AudioState st) {
+            Filter filter, final AudioState st,
+            final Panels panels, final Transport transport) {
         filter.heading("Timeline parts",
             "timeline part insert copy paste move split merge "
             + "gap crossfade volume fade speed");
+        addMarkerStrip(act, screen, filter, panels, st,
+            st.markers, transport);
         LinearLayout box = container(screen);
         filter.register(box, "timeline part insert copy paste "
             + "split merge gap crossfade");
-        boxHint(act, box, "The join list above is the timeline. "
+        boxHint(act, box, "The Merge list is the timeline. "
             + "Insert a part at any position without cutting "
             + "files by hand. Copy a part from this file or "
             + "another file and paste it anywhere. Gap is "
@@ -6657,21 +7666,21 @@ public final class MediaEditors {
             "Part source start time", 0);
         st.partEnd = new TimeFields(act, box, st,
             "Part source end time, zero means file end", 0);
-        st.partGap = boxField(act, box, st,
-            "Gap before part, seconds",
-            NativeTools.INPUT_DECIMAL, null, "0");
-        st.partCrossfade = boxField(act, box, st,
-            "Crossfade with previous part, seconds",
-            NativeTools.INPUT_DECIMAL, null, "0");
+        st.partGap = syncedTimeField(act, box, st,
+            "Gap before part time", "Gap before part, seconds",
+            0, true);
+        st.partCrossfade = syncedTimeField(act, box, st,
+            "Crossfade with previous part time",
+            "Crossfade with previous part, seconds", 0, true);
         st.partVolume = boxField(act, box, st,
             "Part volume percent", NativeTools.INPUT_DECIMAL,
             null, "100");
-        st.partFadeIn = boxField(act, box, st,
-            "Part fade in seconds", NativeTools.INPUT_DECIMAL,
-            null, "0");
-        st.partFadeOut = boxField(act, box, st,
-            "Part fade out seconds", NativeTools.INPUT_DECIMAL,
-            null, "0");
+        st.partFadeIn = syncedTimeField(act, box, st,
+            "Part fade in time", "Part fade in seconds", 0,
+            true);
+        st.partFadeOut = syncedTimeField(act, box, st,
+            "Part fade out time", "Part fade out seconds", 0,
+            true);
         st.partSpeed = boxField(act, box, st,
             "Part speed percent, pitch kept",
             NativeTools.INPUT_DECIMAL, "50 to 200.", "100");
@@ -7814,7 +8823,7 @@ public final class MediaEditors {
                 root.toString());
             st.screen.ok("Audio project saved: " + st.name
                 + ", with all settings and total "
-                + st.joinItems.size() + " join items.");
+                + st.joinItems.size() + " Merge items.");
         } catch (Exception e) {
             st.screen.err("The project could not be saved.");
         }
@@ -7878,7 +8887,7 @@ public final class MediaEditors {
             }
             st.screen.ok("Saved audio project opened: "
                 + root.optString("name", "audio")
-                + ". Settings and join list restored.");
+                + ". Settings and Merge list restored.");
         } catch (Exception e) {
             st.screen.err("The saved project could not be "
                 + "opened. It may be damaged; save a new one.");
@@ -9658,6 +10667,7 @@ public final class MediaEditors {
         EditText frameAtField;
         Spinner gifFpsSpinner;
         Spinner gifWidthSpinner;
+        Spinner extractFormatSpinner;
         // Jumbo state
         final JumboCore.Markers markers = new JumboCore.Markers(0);
         MarkerControls markerControls;
@@ -9702,17 +10712,18 @@ public final class MediaEditors {
         st.screen = screen;
         final Filter filter = new Filter(screen);
         NativeTools.backButton(screen);
-        screen.hint("BCW Jumbo Media Editor, video. Pick a "
-            + "file, set locked markers, then export. Controls "
-            + "are in sections; use search to jump to one, for "
-            + "example marker, echo, ducking or crop. "
+        screen.hint("BCW Jumbo Media Editor, video. Your "
+            + "video and its preview stay at the top. Below "
+            + "them, feature tiles sit three in each row "
+            + "under their categories. Double tap a tile to "
+            + "open only that feature, with the preview and "
+            + "only its controls. Sound, background music "
+            + "and effects are inside the Mix feature. "
             + JumboCore.VIDEO_INPUT_WORDS + " "
             + JumboCore.VIDEO_OUTPUT_WORDS);
-        addSearch(filter, "Search video controls",
-            "Type part of a control name, for example crop");
         screen.placeStatus();
-
-        filter.heading("File and trim", "open pick load cut preview");
+        final Transport transport = videoTransport(act, st);
+        screen.subheading("Your video file");
         fbtn(filter, "Pick a video file", "open load choose",
             new Ui.Action() {
                 public void run() {
@@ -9741,14 +10752,40 @@ public final class MediaEditors {
         st.videoView.setLayoutParams(vp);
         filter.register(st.videoView, "video preview picture");
         setupVideoListeners(act, st);
-        st.startField = regField(st, ffld(filter,
-            "Trim start, seconds", NativeTools.INPUT_DECIMAL,
-            null, "cut begin from"));
-        st.startField.setText("0");
-        st.endField = regField(st, ffld(filter,
-            "Trim end, seconds", NativeTools.INPUT_DECIMAL,
-            null, "cut finish to"));
-        st.endField.setText("0");
+        final Panels panels = new Panels(act, screen, st,
+            st.markers, new Ui.Action() {
+                public void run() {
+                    playVideoSelection(act, st);
+                }
+            }, new Ui.Action() {
+                public void run() {
+                    st.markers.resetStart();
+                    st.markers.resetEnd();
+                    transport.selectionChanged(
+                        st.markers.startMs, st.markers.endMs);
+                    if (st.markerControls != null) {
+                        st.markerControls.refresh();
+                    }
+                    screen.announce("Markers reset. The "
+                        + "whole video is selected again.");
+                }
+            }, "Search video features");
+
+        panels.begin("Edit", "Trim",
+            "cut keep delete copy paste markers start end");
+        filter.heading("Trim", "cut keep delete copy paste");
+        fhint(filter, "The video preview stays at the top "
+            + "of the screen. Set start and end with the "
+            + "separate hours, minutes, seconds and "
+            + "milliseconds boxes, or lock markers while "
+            + "watching below. Then keep, delete, copy or "
+            + "paste the selected part.", "trim markers");
+        st.startField = screenTimeField(act, screen, filter,
+            st, "Trim start time", "Trim start, seconds", 0,
+            null, "cut begin from", false);
+        st.endField = screenTimeField(act, screen, filter,
+            st, "Trim end time", "Trim end, seconds", 0,
+            null, "cut finish to", false);
         fbtn(filter, "Play selected part", "listen watch preview",
             new Ui.Action() {
                 public void run() { playVideoSelection(act, st); }
@@ -9762,74 +10799,126 @@ public final class MediaEditors {
                 public void run() { stopVideo(st, true); }
             });
         st.markerControls = new MarkerControls(act, screen,
-            filter, st, st.markers, videoTransport(act, st));
-        fbtn(filter, "Edit only its sound",
-            "audio sound extract edit",
+            filter, st, st.markers, transport);
+        filter.heading("Trim actions on selected part",
+            "keep delete cut copy paste loop");
+        fbtn(filter, "Keep selected part only and export it",
+            "trim keep export selected mp4",
+            new Ui.Action() {
+                public void run() { exportVideoTrim(act, st); }
+            });
+        fbtn(filter,
+            "Delete selected part and export the rest",
+            "cut delete middle join rest",
             new Ui.Action() {
                 public void run() {
-                    if (st.uri == null) {
-                        screen.err("Pick a video file first.");
+                    exportVideoDeleteSelected(act, st);
+                }
+            });
+        fbtn(filter, "Copy selected part",
+            "copy selected part clipboard clip",
+            new Ui.Action() {
+                public void run() {
+                    try {
+                        double[] sel = videoSelection(st);
+                        Clip clip = new Clip();
+                        clip.uri = st.uri.toString();
+                        clip.name = st.name;
+                        clip.start = sel[0];
+                        clip.end = sel[1];
+                        clip.durationSec = st.durationSec;
+                        st.clipboardClip = clip;
+                        screen.ok("Selected part copied, from "
+                            + fmtSec(sel[0]) + " to "
+                            + fmtSec(sel[1]) + " seconds. "
+                            + "Paste it into the Merge list "
+                            + "here, or at any position in "
+                            + "the Timeline feature.");
+                    } catch (IllegalArgumentException e) {
+                        screen.err(e.getMessage());
+                    }
+                }
+            });
+        fbtn(filter, "Paste copied part into Merge list",
+            "paste copied part merge clips",
+            new Ui.Action() {
+                public void run() {
+                    if (st.clipboardClip == null) {
+                        screen.err("Copy a selected part "
+                            + "first.");
                         return;
                     }
-                    final Uri uri = st.uri;
-                    act.navShow(new Ui.Factory() {
-                        public Ui.Screen create() {
-                            return audioEditor(act, uri);
-                        }
-                    });
+                    st.clips.add(copyClip(st.clipboardClip));
+                    saveClips(act, st);
+                    renderClips(act, st);
+                    screen.ok("Copied part pasted into the "
+                        + "Merge list at position "
+                        + st.clips.size() + " of "
+                        + st.clips.size() + ". Open the "
+                        + "Merge feature to order the clips "
+                        + "and export them together.");
                 }
             });
-        fbtn(filter, "Extract sound as M4A",
-            "extract audio sound save m4a",
+        fbtn(filter, "Loop selected part",
+            "loop repeat watch preview",
             new Ui.Action() {
                 public void run() {
-                    exportVideoSound(act, st, 0);
+                    transport.playRange(st.markers.startMs,
+                        st.markers.endMs, true);
                 }
             });
-        fbtn(filter, "Extract sound as WAV",
-            "extract audio sound save wav",
+        panels.begin("Make and save", "Extract sound",
+            "extract sound audio save m4a wav ogg aac amr");
+        filter.heading("Extract sound from video",
+            "extract audio sound save");
+        addMarkerStrip(act, screen, filter, panels, st,
+            st.markers, transport);
+        fhint(filter, "The sound of the selected part is "
+            + "saved as its own audio file. To change the "
+            + "sound, add background music or effects, use "
+            + "the Mix feature inside this video editor.",
+            "extract sound mix");
+        st.extractFormatSpinner = regSpin(st,
+            "Extract sound format",
+            fspin(filter, "Extract sound format",
+                new String[]{
+                    "M4A, AAC sound, small file",
+                    "WAV, large file, best quality",
+                    "OGG Opus, small file",
+                    "AAC, raw AAC sound file",
+                    "AMR-NB, voice only",
+                    "AMR-WB, voice only"},
+                "extract format type"));
+        fbtn(filter, "Extract sound in chosen format",
+            "extract audio sound save export",
             new Ui.Action() {
                 public void run() {
-                    exportVideoSound(act, st, 1);
-                }
-            });
-        fbtn(filter, "Extract sound as OGG Opus",
-            "extract audio sound save ogg opus",
-            new Ui.Action() {
-                public void run() {
-                    exportVideoSound(act, st, 2);
-                }
-            });
-        fbtn(filter, "Extract sound as AAC",
-            "extract audio sound save aac",
-            new Ui.Action() {
-                public void run() {
-                    exportVideoSound(act, st, 3);
-                }
-            });
-        fbtn(filter, "Extract sound as AMR-NB, voice only",
-            "extract audio sound save amr voice",
-            new Ui.Action() {
-                public void run() {
-                    exportVideoSound(act, st, 4);
-                }
-            });
-        fbtn(filter, "Extract sound as AMR-WB, voice only",
-            "extract audio sound save amr wb voice",
-            new Ui.Action() {
-                public void run() {
-                    exportVideoSound(act, st, 5);
+                    exportVideoSound(act, st,
+                        st.extractFormatSpinner
+                            .getSelectedItemPosition());
                 }
             });
 
-        filter.heading("Clips, join and split",
-            "clips join merge combine split divide parts");
-        fbtn(filter, "Add selected part as a clip",
+        panels.begin("Edit", "Merge",
+            "merge join combine many videos clips order");
+        filter.heading("Merge: choose clips in order",
+            "merge join combine clips order");
+        fhint(filter, "Add as many clips or whole videos "
+            + "as you need, in the order they should play. "
+            + "Move each clip up or down in the list, then "
+            + "export them together. Size and quality "
+            + "settings are in the Size and crop and Convert "
+            + "features; gap, volume and fade for each clip "
+            + "are in the Timeline feature.",
+            "merge order settings");
+        addMarkerStrip(act, screen, filter, panels, st,
+            st.markers, transport);
+        fbtn(filter, "Add selected part to Merge list",
             "clip add part join",
             new Ui.Action() {
                 public void run() { addClip(act, st); }
             });
-        fbtn(filter, "Add another video file as a clip",
+        fbtn(filter, "Add another video file to Merge list",
             "clip add video join merge different",
             new Ui.Action() {
                 public void run() {
@@ -9843,36 +10932,73 @@ public final class MediaEditors {
                         });
                 }
             });
-        st.clipsCount = fline(filter, "Clips, total 0 clips",
+        st.clipsCount = fline(filter,
+            "Merge list, total 0 clips",
             "clips list count join");
         st.clipsBox = container(screen);
         filter.register(st.clipsBox, "clips list delete move join");
         fhint(filter, "Clips from the same video with no "
             + "settings changed join by fast copy. Clips from "
             + "different videos, or any setting changed, join "
-            + "by re-encoding with the settings below.",
+            + "by re-encoding with your Size, Sound and "
+            + "Convert settings.",
             "join clips fast copy");
-        fbtn(filter, "Export joined clips as MP4",
+        fbtn(filter, "Export merged clips as MP4 in this order",
             "join merge combine export clips",
             new Ui.Action() {
                 public void run() { exportJoinedClips(act, st); }
             });
-        st.splitField = regField(st, ffld(filter,
-            "Split point, seconds", NativeTools.INPUT_DECIMAL,
+        fbtn(filter, "Open Convert feature for merge settings",
+            "merge settings quality convert",
+            new Ui.Action() {
+                public void run() {
+                    panels.openByName("Convert and export");
+                }
+            });
+
+        panels.begin("Edit", "Split",
+            "split divide two videos point");
+        filter.heading("Split into two videos",
+            "split divide two parts");
+        addMarkerStrip(act, screen, filter, panels, st,
+            st.markers, transport);
+        st.splitField = screenTimeField(act, screen, filter,
+            st, "Split point time", "Split point, seconds", 0,
             "The video is exported as two files, before and "
-            + "after this second, with the settings below.",
-            "split divide two parts"));
-        st.splitField.setText("0");
+            + "after this time, with your other settings.",
+            "split divide two parts", false);
+        fbtn(filter, "Use playhead time as split point",
+            "split playhead marker time",
+            new Ui.Action() {
+                public void run() {
+                    st.markers.setPlayhead(
+                        transport.positionMs());
+                    st.splitField.setText(String.format(
+                        Locale.ENGLISH, "%.3f",
+                        st.markers.playheadMs / 1000.0));
+                    panels.refreshMarkerLines();
+                    screen.announce("Split point set to the "
+                        + "playhead at " + JumboCore.timeWords(
+                            st.markers.playheadMs) + ".");
+                }
+            });
         fbtn(filter, "Split into two videos at split point",
             "split divide two parts",
             new Ui.Action() {
                 public void run() { exportVideoSplit(act, st); }
             });
-        addVideoTimelineControls(act, screen, filter, st);
+        panels.begin("Edit", "Timeline",
+            "timeline clips insert copy paste move gap fade");
+        addVideoTimelineControls(act, screen, filter, st,
+            panels, transport);
 
+        panels.begin("Picture", "Size and crop",
+            "size resize crop rotate flip background");
         filter.heading("Size, crop, rotate and background",
             "size resize resolution crop rotate flip background "
             + "pad blur bars width height");
+        addMarkerStrip(act, screen, filter, panels, st,
+            st.markers, transport);
         st.sizeSpinner = regSpin(st, "Video size",
             fspin(filter, "Video size", new String[]{
                 "Original size", "1920 by 1080, full HD",
@@ -9932,14 +11058,35 @@ public final class MediaEditors {
         st.flipVerticalCheck = regCheck(st, fchk(filter,
             "Flip top and bottom", false, "flip vertical"));
 
-        filter.heading("Speed, sound and fades",
-            "speed fast slow mute volume fade sound music "
-            + "replace add background");
+        panels.begin("Sound", "Speed",
+            "speed fast slow tempo");
+        filter.heading("Video speed",
+            "speed fast slow tempo");
+        addMarkerStrip(act, screen, filter, panels, st,
+            st.markers, transport);
         st.speedField = regField(st, ffld(filter,
             "Video speed, percent", NativeTools.INPUT_DECIMAL,
             "50 to 200. 100 is normal. Sound pitch stays "
             + "the same.", "speed fast slow tempo"));
         st.speedField.setText("100");
+        panels.begin("Sound", "Mix",
+            "mix sound music background effects ducking "
+            + "replace add volume fade mute",
+            new Ui.Action() {
+                public void run() {
+                    previewVideoDraft(act, st, null, null,
+                        st.markers.startMs, st.markers.endMs);
+                }
+            });
+        filter.heading(
+            "Mix: video sound, music and effects",
+            "sound music background mix volume fade mute");
+        fhint(filter, "Everything for this video's sound "
+            + "is here inside the video editor: volume, "
+            + "fades, mute, replacing or adding a sound "
+            + "file, background music tracks with ducking, "
+            + "and effects in their own feature.",
+            "mix sound music effects");
         st.muteCheck = regCheck(st, fchk(filter,
             "Mute, remove the original sound", false,
             "mute silent remove sound"));
@@ -9948,14 +11095,13 @@ public final class MediaEditors {
             "0 to 200. 100 is the original volume.",
             "volume loud quiet gain"));
         st.volumeField.setText("100");
-        st.fadeInField = regField(st, ffld(filter,
-            "Sound fade in, seconds", NativeTools.INPUT_DECIMAL,
-            "0 is no fade.", "fade in start"));
-        st.fadeInField.setText("0");
-        st.fadeOutField = regField(st, ffld(filter,
-            "Sound fade out, seconds", NativeTools.INPUT_DECIMAL,
-            "0 is no fade.", "fade out end"));
-        st.fadeOutField.setText("0");
+        st.fadeInField = screenTimeField(act, screen, filter,
+            st, "Sound fade in time", "Sound fade in, seconds",
+            0, "Zero is no fade.", "fade in start", true);
+        st.fadeOutField = screenTimeField(act, screen, filter,
+            st, "Sound fade out time",
+            "Sound fade out, seconds", 0, "Zero is no fade.",
+            "fade out end", true);
         st.soundModeSpinner = regSpin(st, "Chosen sound file use",
             fspin(filter, "Chosen sound file use", new String[]{
                 "Do not use a chosen sound file",
@@ -9986,8 +11132,29 @@ public final class MediaEditors {
         st.soundRepeatCheck = regCheck(st, fchk(filter,
             "Repeat chosen sound to fill the video", true,
             "sound music loop repeat"));
+        fbtn(filter,
+            "Open this video's sound in the audio editor "
+            + "for detailed sound editing",
+            "audio editor sound detailed edit",
+            new Ui.Action() {
+                public void run() {
+                    if (st.uri == null) {
+                        screen.err("Pick a video file first.");
+                        return;
+                    }
+                    final Uri uri = st.uri;
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return audioEditor(act, uri);
+                        }
+                    });
+                }
+            });
         st.soundControls = new SoundDesignControls(act, screen,
-            filter, st, videoSoundHost(act, st));
+            filter, st, videoSoundHost(act, st), panels,
+            st.markers, transport);
+        // SoundDesign ends in Silence and noise; then Mix
+        // reopens for the Jumbo export.
         fbtn(filter, "Analyze silence in selected part",
             "silence analyze gaps quiet",
             new Ui.Action() {
@@ -10001,6 +11168,10 @@ public final class MediaEditors {
                     exportVideoJumbo(act, st, true);
                 }
             });
+        panels.begin("Sound", "Mix",
+            "mix sound music background effects ducking");
+        filter.heading("Mix export",
+            "jumbo music effects export");
         fbtn(filter,
             "Export Jumbo video, music and effects",
             "jumbo music effects ducking export video",
@@ -10019,9 +11190,13 @@ public final class MediaEditors {
                 }
             });
 
+        panels.begin("Picture", "Text and overlay",
+            "text title subtitle logo picture overlay");
         filter.heading("Text, subtitles and picture overlay",
             "text title subtitle captions logo picture overlay "
             + "watermark");
+        addMarkerStrip(act, screen, filter, panels, st,
+            st.markers, transport);
         st.titleField = regField(st, ffld(filter,
             "Title text on the video", Ui.INPUT_TEXT,
             "Leave empty for no title.",
@@ -10124,9 +11299,13 @@ public final class MediaEditors {
                 }
             });
 
+        panels.begin("Picture", "Colours",
+            "colour filter brightness contrast blur sepia");
         filter.heading("Colours and effects",
             "colour color filter effects brightness contrast "
             + "saturation hue grayscale sepia blur");
+        addMarkerStrip(act, screen, filter, panels, st,
+            st.markers, transport);
         st.filterSpinner = regSpin(st, "Colour filter",
             fspin(filter, "Colour filter", new String[]{
                 "No filter", "Grayscale, black and white",
@@ -10158,9 +11337,13 @@ public final class MediaEditors {
         st.blurCheck = regCheck(st, fchk(filter,
             "Blur the whole video", false, "blur soft"));
 
-        filter.heading("Export, GIF and frame picture",
-            "export save convert mp4 gif frame picture photo "
-            + "bitrate frames per second quality reverse");
+        panels.begin("Make and save", "Convert and export",
+            "convert export mp4 quality bitrate reverse");
+        filter.heading("Convert and export",
+            "export save convert mp4 bitrate frames per "
+            + "second quality reverse");
+        addMarkerStrip(act, screen, filter, panels, st,
+            st.markers, transport);
         st.fpsSpinner = regSpin(st, "Frames per second",
             fspin(filter, "Frames per second", new String[]{
                 "Original frames per second", "60", "30",
@@ -10220,6 +11403,26 @@ public final class MediaEditors {
             + "to 15 seconds and makes a smaller video, "
             + "because every frame is turned around.",
             "reverse limit");
+        fbtn(filter, "Cancel export", "stop cancel",
+            new Ui.Action() {
+                public void run() { cancelExport(st); }
+            });
+        st.shareBtn = fbtn(filter, "Share last exported file",
+            "share send", new Ui.Action() {
+                public void run() { shareLast(act, st); }
+            });
+        fbtn(filter, "Hide processing and use rest of app",
+            "hide background processing notification",
+            new Ui.Action() {
+                public void run() { hideProcessing(act, st); }
+            });
+
+        panels.begin("Make and save", "GIF and frame",
+            "gif frame picture photo capture");
+        filter.heading("GIF and frame picture",
+            "gif frame picture photo capture");
+        addMarkerStrip(act, screen, filter, panels, st,
+            st.markers, transport);
         st.gifFpsSpinner = regSpin(st, "GIF frames per second",
             fspin(filter, "GIF frames per second", new String[]{
                 "5", "10", "15"}, "gif frames fps"));
@@ -10243,12 +11446,11 @@ public final class MediaEditors {
             new Ui.Action() {
                 public void run() { captureFrame(act, st); }
             });
-        st.frameAtField = regField(st, ffld(filter,
-            "Frame picture at, seconds",
-            NativeTools.INPUT_DECIMAL, null,
-            "frame picture second capture"));
-        st.frameAtField.setText("0");
-        fbtn(filter, "Capture frame picture at that second",
+        st.frameAtField = screenTimeField(act, screen, filter,
+            st, "Frame picture at time",
+            "Frame picture at, seconds", 0, null,
+            "frame picture second capture", false);
+        fbtn(filter, "Capture frame picture at that time",
             "frame picture photo capture second",
             new Ui.Action() {
                 public void run() {
@@ -10257,20 +11459,8 @@ public final class MediaEditors {
                         Math.max(0, Math.round(at * 1000)));
                 }
             });
-        fbtn(filter, "Cancel export", "stop cancel",
-            new Ui.Action() {
-                public void run() { cancelExport(st); }
-            });
-        st.shareBtn = fbtn(filter, "Share last exported file",
-            "share send", new Ui.Action() {
-                public void run() { shareLast(act, st); }
-            });
-        fbtn(filter, "Hide processing and use rest of app",
-            "hide background processing notification",
-            new Ui.Action() {
-                public void run() { hideProcessing(act, st); }
-            });
-
+        panels.begin("Make and save", "Project",
+            "project save open undo settings");
         filter.heading("Project and undo",
             "project save open undo settings");
         fbtn(filter, "Undo, back to settings before last action",
@@ -10297,6 +11487,7 @@ public final class MediaEditors {
                 }
             });
         NativeTools.backButton(screen);
+        panels.finish();
         screen.onHide = new Runnable() {
             public void run() {
                 // Leaving stops picture/sound only. Export
@@ -10539,6 +11730,8 @@ public final class MediaEditors {
                             st.soundControls.setDurations(
                                 Math.round(dur * 1000));
                         }
+                        refreshTimeFieldShapes(st,
+                            Math.round(dur * 1000));
                         if (st.conversionInfo != null) {
                             try {
                                 st.conversionInfo.setText(
@@ -10558,8 +11751,11 @@ public final class MediaEditors {
                                 }
                             }
                             st.screen.ok("Video loaded. " + info
-                                + ". Set trim start and end, then "
-                                + "play, add clips or export.");
+                                + ". It and its preview are at "
+                                + "the top of the screen. Open a "
+                                + "feature tile below them, for "
+                                + "example Trim, Merge, Mix or "
+                                + "Convert and export.");
                         }
                     }
                 });
@@ -10819,7 +12015,7 @@ public final class MediaEditors {
     private static void renderClips(final MainActivity act,
             final VideoState st) {
         st.clipsBox.removeAllViews();
-        st.clipsCount.setText("Clips, total " + st.clips.size()
+        st.clipsCount.setText("Merge list, total " + st.clips.size()
             + (st.clips.size() == 1 ? " clip" : " clips"));
         if (st.clips.isEmpty()) {
             TextView none = Ui.lineText(act, "No clips yet.");
@@ -11013,14 +12209,17 @@ public final class MediaEditors {
 
     private static void addVideoTimelineControls(
             final MainActivity act, final Ui.Screen screen,
-            Filter filter, final VideoState st) {
+            Filter filter, final VideoState st,
+            final Panels panels, final Transport transport) {
         filter.heading("Timeline clips",
             "timeline clip insert copy paste move split merge "
             + "gap volume fade speed delete selected join");
+        addMarkerStrip(act, screen, filter, panels, st,
+            st.markers, transport);
         LinearLayout box = container(screen);
         filter.register(box, "timeline clip insert copy paste "
             + "split merge gap");
-        boxHint(act, box, "The clip list above is the timeline. "
+        boxHint(act, box, "The Merge list is the timeline. "
             + "Insert a clip at any position, copy and paste "
             + "clips, split at the playhead, and merge truly "
             + "contiguous clips from the same video. Gap is "
@@ -11035,18 +12234,18 @@ public final class MediaEditors {
             "Clip source start time", 0);
         st.clipEnd = new TimeFields(act, box, st,
             "Clip source end time, zero means video end", 0);
-        st.clipGap = boxField(act, box, st,
-            "Gap before clip, seconds",
-            NativeTools.INPUT_DECIMAL, null, "0");
+        st.clipGap = syncedTimeField(act, box, st,
+            "Gap before clip time", "Gap before clip, seconds",
+            0, true);
         st.clipVolume = boxField(act, box, st,
             "Clip sound volume percent",
             NativeTools.INPUT_DECIMAL, null, "100");
-        st.clipFadeIn = boxField(act, box, st,
-            "Clip sound fade in seconds",
-            NativeTools.INPUT_DECIMAL, null, "0");
-        st.clipFadeOut = boxField(act, box, st,
-            "Clip sound fade out seconds",
-            NativeTools.INPUT_DECIMAL, null, "0");
+        st.clipFadeIn = syncedTimeField(act, box, st,
+            "Clip sound fade in time",
+            "Clip sound fade in seconds", 0, true);
+        st.clipFadeOut = syncedTimeField(act, box, st,
+            "Clip sound fade out time",
+            "Clip sound fade out seconds", 0, true);
         st.clipSpeed = boxField(act, box, st,
             "Clip speed percent", NativeTools.INPUT_DECIMAL,
             "50 to 200. Sound pitch stays the same.", "100");

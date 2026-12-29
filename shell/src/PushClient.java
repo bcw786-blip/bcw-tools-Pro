@@ -704,7 +704,7 @@ public interface ChatPushHandler {
                 BcwNotifications.CHANNEL_GENERAL,
                 BcwNotifications.notificationId(
                     "cricket/" + chat),
-                title.isEmpty() ? "Live Blind Cricket Matches" : title,
+                title.isEmpty() ? "Live Cricket Matches" : title,
                 body, "cricket", chat);
             return;
         }
