@@ -481,6 +481,15 @@ public final class LiveStudioStore {
         public boolean videoMuted = false;
         public int musicVolume = 100;
         public boolean musicMuted = false;
+        // Internal (other-app) audio via AudioPlaybackCapture:
+        // off by default, Android consent every session, only
+        // apps that allow capture are heard (owner note).
+        public boolean internalAudioOn = false;
+        public int internalVolume = 80;
+        public boolean internalMuted = false;
+        // Hear background music on this phone (monitor). Off by
+        // default so existing behaviour/sound never changes.
+        public boolean bgMusicMonitorOn = false;
         public boolean confirmBeforeLive = true;
         public boolean previewOn = true;
         /** Auto step-down of preview/effects/bitrate when the
@@ -520,6 +529,10 @@ public final class LiveStudioStore {
             o.put("videoMuted", videoMuted);
             o.put("musicVolume", musicVolume);
             o.put("musicMuted", musicMuted);
+            o.put("internalAudioOn", internalAudioOn);
+            o.put("internalVolume", internalVolume);
+            o.put("internalMuted", internalMuted);
+            o.put("bgMusicMonitorOn", bgMusicMonitorOn);
             o.put("confirmBeforeLive", confirmBeforeLive);
             o.put("previewOn", previewOn);
             o.put("batterySaver", batterySaver);
@@ -566,6 +579,13 @@ public final class LiveStudioStore {
             s.videoMuted = o.optBoolean("videoMuted", false);
             s.musicVolume = o.optInt("musicVolume", 100);
             s.musicMuted = o.optBoolean("musicMuted", false);
+            s.internalAudioOn =
+                o.optBoolean("internalAudioOn", false);
+            s.internalVolume = o.optInt("internalVolume", 80);
+            s.internalMuted =
+                o.optBoolean("internalMuted", false);
+            s.bgMusicMonitorOn =
+                o.optBoolean("bgMusicMonitorOn", false);
             s.confirmBeforeLive =
                 o.optBoolean("confirmBeforeLive", true);
             s.previewOn = o.optBoolean("previewOn", true);

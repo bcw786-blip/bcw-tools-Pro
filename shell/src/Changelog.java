@@ -88,14 +88,14 @@ public final class Changelog {
         {18, 15}, {19, 16}, {20, 17}, {21, 18}, {22, 19}, {23, 20},
         {24, 21}, {25, 22}, {26, 23}, {27, 24}, {28, 25}, {29, 26},
         {30, 27}, {31, 28}, {32, 29}, {33, 30}, {34, 31}, {35, 32},
-        {36, 33}, {37, 34}, {39, 36}, {40, 37}, {41, 38}, {42, 39}, {43, 40}, {44, 41}, {45, 42}, {46, 43}, {47, 44}, {48, 45}, {49, 46}, {50, 47}, {51, 48}, {52, 49}, {53, 50}, {54, 51}, {55, 52}, {56, 53}, {57, 54}, {58, 55}, {59, 56}, {60, 57}, {61, 58}, {62, 59}, {63, 60}, {64, 61}, {65, 62}, {66, 63}, {67, 65}, {68, 67}, {69, 69}, {70, 71}, {71, 73}, {72, 75}, {73, 77}, {74, 79}, {75, 81}, {76, 82}, {77, 83}, {78, 85},
+        {36, 33}, {37, 34}, {39, 36}, {40, 37}, {41, 38}, {42, 39}, {43, 40}, {44, 41}, {45, 42}, {46, 43}, {47, 44}, {48, 45}, {49, 46}, {50, 47}, {51, 48}, {52, 49}, {53, 50}, {54, 51}, {55, 52}, {56, 53}, {57, 54}, {58, 55}, {59, 56}, {60, 57}, {61, 58}, {62, 59}, {63, 60}, {64, 61}, {65, 62}, {66, 63}, {67, 65}, {68, 67}, {69, 69}, {70, 71}, {71, 73}, {72, 75}, {73, 77}, {74, 79}, {75, 81}, {76, 82}, {77, 83}, {78, 85}, {79, 87},
     };
     private static final int[][] ADMIN_SEQ = {
         {5, 1}, {6, 1}, {7, 4}, {8, 5}, {9, 6}, {10, 7}, {11, 8},
         {12, 9}, {13, 10}, {14, 11}, {15, 12}, {16, 13}, {17, 14},
         {18, 15}, {19, 16}, {20, 17}, {21, 18}, {23, 20}, {24, 23},
         {25, 25}, {26, 26}, {27, 27}, {28, 28}, {29, 29}, {30, 30},
-        {31, 31}, {32, 32}, {33, 33}, {34, 34}, {38, 35}, {39, 36}, {40, 37}, {41, 38}, {42, 39}, {43, 40}, {44, 41}, {45, 42}, {46, 43}, {47, 44}, {48, 45}, {49, 46}, {50, 47}, {51, 48}, {52, 49}, {53, 50}, {54, 51}, {55, 52}, {56, 53}, {57, 54}, {58, 55}, {59, 56}, {60, 57}, {61, 58}, {62, 59}, {63, 60}, {64, 61}, {65, 62}, {66, 64}, {67, 66}, {68, 68}, {69, 70}, {70, 72}, {71, 74}, {72, 76}, {73, 78}, {74, 80}, {75, 82}, {76, 82}, {77, 84}, {78, 86},
+        {31, 31}, {32, 32}, {33, 33}, {34, 34}, {38, 35}, {39, 36}, {40, 37}, {41, 38}, {42, 39}, {43, 40}, {44, 41}, {45, 42}, {46, 43}, {47, 44}, {48, 45}, {49, 46}, {50, 47}, {51, 48}, {52, 49}, {53, 50}, {54, 51}, {55, 52}, {56, 53}, {57, 54}, {58, 55}, {59, 56}, {60, 57}, {61, 58}, {62, 59}, {63, 60}, {64, 61}, {65, 62}, {66, 64}, {67, 66}, {68, 68}, {69, 70}, {70, 72}, {71, 74}, {72, 76}, {73, 78}, {74, 80}, {75, 82}, {76, 82}, {77, 84}, {78, 86}, {79, 88},
     };
 
     /**
@@ -268,6 +268,12 @@ public final class Changelog {
     static JSONArray bundled(MainActivity act) {
         JSONArray a = new JSONArray();
         try {
+            a.put(entry("2.12.0", 88, "29 Dec 2026",
+                "Member Permissions are added in each member profile: Default, Always On or Always Off for each facility, with Reset all to Default. Feature control has BCW Map, BCW Screen Recorder and BCW App Manager, Coming soon for ordinary members, and tool names carry the BCW name. Voice Room settings include whether an Admin seat is counted. No sound has changed.",
+                "ہر ممبر پروفائل میں Member Permissions شامل ہیں: ہر سہولت کے لیے Default، Always On یا Always Off، اور Reset all to Default۔ Feature control میں BCW Map، BCW Screen Recorder اور BCW App Manager ہیں، عام ممبران کے لیے Coming soon، اور ٹول ناموں کے ساتھ BCW نام ہے۔ Voice Room settings میں یہ بھی ہے کہ Admin seat گنی جائے یا نہیں۔ کوئی آواز نہیں بدلی۔"));
+            a.put(entry("2.13.0", 87, "29 Dec 2026",
+                "BCW Jumbo Media Editor is redesigned: your file stays at the top and features are in clear rows below; tapping one feature opens only that feature, with markers, separate hours, minutes, seconds and milliseconds boxes, Select rows for choices, Preview and Undo. Video sound, background music and effects are inside the video editor. Chat opens at the first unread message or at the end, unread counts clear at once, links in messages can be reached one by one and opened, and holding the voice button no longer repeats its name. Personal messages controls are in one top line, and Friend requests settings are in My profile. Live Cricket Matches has Blind Cricket and Sighted Cricket inside, upcoming and live matches in clear order, and request mistakes are told at the same place. Everyone can create a voice room; rooms are listed newest first. Official text messages from BCW show once when the app opens, with Copy and Tap to continue. No sound has changed.",
+                "BCW Jumbo Media Editor نیا ڈیزائن ہے: آپ کی فائل اوپر رہتی ہے اور features نیچے واضح قطاروں میں ہیں؛ کسی ایک feature کو دبانے سے صرف وہی کھلتا ہے، markers، الگ hours، minutes، seconds اور milliseconds خانے، انتخاب کے لیے Select قطاریں، Preview اور Undo کے ساتھ۔ ویڈیو کی آواز، پس منظر موسیقی اور effects ویڈیو ایڈیٹر کے اندر ہیں۔ Chat پہلے نہ پڑھے پیغام یا آخر سے کھلتا ہے، نہ پڑھے کی تعداد فوراً صاف ہوتی ہے، پیغامات کے links ایک ایک کر کے ملتے اور کھلتے ہیں، اور وائس بٹن دبائے رکھنے پر اس کا نام بار بار نہیں بولا جاتا۔ Personal messages کے کنٹرول ایک اوپر والی لائن میں ہیں، اور Friend requests settings My profile میں ہیں۔ Live Cricket Matches میں Blind Cricket اور Sighted Cricket اندر ہیں، آنے والے اور لائیو میچ واضح ترتیب میں ہیں، اور درخواست کی غلطی وہیں بتائی جاتی ہے۔ ہر کوئی وائس روم بنا سکتا ہے؛ روم نئے سے پرانے کی ترتیب میں ہیں۔ BCW کے سرکاری تحریری پیغامات ایپ کھلنے پر ایک بار دکھتے ہیں، Copy اور Tap to continue کے ساتھ۔ کوئی آواز نہیں بدلی۔"));
             a.put(entry("2.11.3", 86, "26 Dec 2026",
                 "Feature control no longer shows the separate Voice Recorder control, because recording now lives in BCW Jumbo Media Editor under its one control. No sound has changed.",
                 "Feature control میں اب الگ Voice Recorder کنٹرول نہیں دکھتا، کیونکہ ریکارڈنگ اب BCW Jumbo Media Editor میں اس کے ایک کنٹرول کے تحت ہے۔ کوئی آواز نہیں بدلی۔"));

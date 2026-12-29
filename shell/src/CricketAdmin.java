@@ -7,7 +7,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * BCW Admin side of Live Blind Cricket Matches.
+ * BCW Admin side of Live Cricket Matches.
  * Only the Owner and admins with the cricketApprove right can
  * see requests, record call verification and decide; without
  * the right the section, count and notifications do not show
@@ -19,7 +19,7 @@ public final class CricketAdmin {
 
     public static Ui.Screen requests(final MainActivity act) {
         final Ui.Screen screen = new Ui.Screen(act,
-            "Live Blind Cricket Matches requests");
+            "Live Cricket Matches requests");
         final LinearLayout body = Cricket.box(act, screen);
         body.addView(Ui.loadingText(act));
         Cricket.backButton(act, screen);
@@ -178,11 +178,8 @@ public final class CricketAdmin {
         screen.subheading("Matches");
         if (matches.length() == 0) {
             screen.line("No matches in this request yet. "
-                + "A manager can add matches later.");
-        }
-        if (matches.length() == 0) {
-            screen.line("No match schedule given yet. Managers can "
-                + "add matches after approval.");
+                + "A manager can add matches later, after "
+                + "approval.");
         }
         for (int idx = 0; idx < matches.length(); idx++) {
             JSONObject m = matches.optJSONObject(idx);

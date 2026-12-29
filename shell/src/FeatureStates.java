@@ -48,6 +48,8 @@ public final class FeatureStates {
         "chat-files-public";
     public static final String CHAT_FILES_VOICEROOM =
         "chat-files-voiceroom";
+    public static final String CHAT_VOICE_VOICEROOM =
+        "chat-voice-voiceroom";
     public static final String CHAT_FILES_ADMINTEAM =
         "chat-files-adminteam";
     public static final String PUBLIC_CHAT_POLLS =
@@ -170,6 +172,14 @@ public final class FeatureStates {
      *  staged testers by default. */
     public static final String BCW_PHONE = "tool:bcw-phone";
     public static final String HELP_CENTRE = "tool:help-centre";
+    /** BCW Map, BCW Screen Recorder, BCW App Manager (owner
+     *  notes 2026-12-27/28): new-bundle rule -- Off / Coming
+     *  soon for ordinary members, open for Owner/Admin-tagged
+     *  testing, For testers default On. */
+    public static final String BCW_MAP = "tool:bcw-map";
+    public static final String SCREEN_RECORDER =
+        "tool:screen-recorder";
+    public static final String APP_MANAGER = "tool:app-manager";
 
     /** True for the new-bundle keys that start Off for ordinary
      *  members but On for update testers by default. */
@@ -179,6 +189,9 @@ public final class FeatureStates {
             || SHARE_OPEN_WITH.equals(key)
             || BCW_PHONE.equals(key)
             || HELP_CENTRE.equals(key)
+            || BCW_MAP.equals(key)
+            || SCREEN_RECORDER.equals(key)
+            || APP_MANAGER.equals(key)
             // WhatsApp Channels list (owner order 2026-12-24):
             // new section, tester default On like the bundle.
             || "community-whatsapp-channels".equals(key)
@@ -196,24 +209,27 @@ public final class FeatureStates {
 
     /** All controllable items: {key, label, group}. Tools first. */
     public static final String[][] ITEMS = {
-        {"tool:document-reader", "Document Reader", "Tools"},
-        {"tool:cash-reader", "Cash Reader", "Tools"},
-        {"tool:notepad", "Notepad", "Tools"},
-        {"tool:file-manager", "File Manager", "Tools"},
-        {"tool:calculator", "Calculator", "Tools"},
+        {"tool:document-reader", "BCW Document Reader", "Tools"},
+        {"tool:cash-reader", "BCW Cash Reader", "Tools"},
+        {"tool:notepad", "BCW Notepad", "Tools"},
+        {"tool:file-manager", "BCW File Manager", "Tools"},
+        {"tool:calculator", "BCW Calculator", "Tools"},
         {"tool:jumbo-media-editor", "BCW Jumbo Media Editor", "Tools"},
-        {"tool:permission-centre", "Permission Centre", "Tools"},
-        {"tool:reader", "Reader", "Tools"},
-        {"tool:tasbih-counter", "Tasbih Counter", "Tools"},
-        {"tool:unit-currency-converter", "Unit and Currency Converter", "Tools"},
-        {"tool:zakat-percent-calculator", "Zakat and Percent Calculator", "Tools"},
-        {"tool:age-calculator", "Age Calculator", "Tools"},
-        {"tool:password-generator", "Password Generator", "Tools"},
-        {"tool:stopwatch", "Stopwatch", "Tools"},
+        {"tool:permission-centre", "BCW Permission Centre", "Tools"},
+        {"tool:reader", "BCW Reader", "Tools"},
+        {"tool:tasbih-counter", "BCW Tasbih Counter", "Tools"},
+        {"tool:unit-currency-converter", "BCW Unit and Currency Converter", "Tools"},
+        {"tool:zakat-percent-calculator", "BCW Zakat and Percent Calculator", "Tools"},
+        {"tool:age-calculator", "BCW Age Calculator", "Tools"},
+        {"tool:password-generator", "BCW Password Generator", "Tools"},
+        {"tool:stopwatch", "BCW Stopwatch", "Tools"},
         {MEDIA_PLAYER, "BCW Player", "Tools"},
-        {PACKAGE_INSTALLER, "Package Installer", "Tools"},
+        {PACKAGE_INSTALLER, "BCW Package Installer", "Tools"},
         {BCW_PHONE, "BCW Phone", "Tools"},
-        {HELP_CENTRE, "Help Centre", "Tools"},
+        {HELP_CENTRE, "BCW Help Centre", "Tools"},
+        {BCW_MAP, "BCW Map", "Tools"},
+        {SCREEN_RECORDER, "BCW Screen Recorder", "Tools"},
+        {APP_MANAGER, "BCW App Manager", "Tools"},
         {"public-chat", "Public chat", "App features"},
         {SHARE_OPEN_WITH, "Share and Open with BCW",
             "App features"},
@@ -225,9 +241,11 @@ public final class FeatureStates {
         {PUBLIC_CHAT_POLLS, "Polls in Public chat",
             "App features"},
         {"live-voice-room", "Live Voice Room", "App features"},
-        {CHAT_FILES_VOICEROOM, "Send files in Live Voice Room",
+        {CHAT_FILES_VOICEROOM, "Send files in Voice Rooms",
             "App features"},
-        {"live-blind-cricket", "Live Blind Cricket Matches",
+        {CHAT_VOICE_VOICEROOM,
+            "Voice messages in Voice Rooms", "App features"},
+        {"live-blind-cricket", "Live Cricket Matches",
             "App features"},
         {"message-admin-team", "Message Admin team", "App features"},
         {CHAT_FILES_ADMINTEAM,
@@ -257,7 +275,7 @@ public final class FeatureStates {
             "App features"},
         {MANUAL_ACCOUNT_APPROVAL, "Manual account approval",
             "App features"},
-        {BETTER_READING, "Better reading in Document Reader",
+        {BETTER_READING, "Better reading in BCW Document Reader",
             "App features"},
     };
 
@@ -382,16 +400,45 @@ public final class FeatureStates {
             || isNewBundleKey(key);
     }
 
+    /** Member Permissions override for THIS member, delivered
+     *  only to them in /api/settings (memberFeatureOverrides)
+     *  and cached: "always-on", "always-off" or "" (Default).
+     *  Set in BCW Admin inside the member's profile; never
+     *  shown to other members. */
+    public static String memberOverride(Context act, String key) {
+        if (ApiClient.isAdmin()) return "";
+        String value = ApiClient.pref(act,
+            "bcw_member_override_"
+                + key.replace(':', '_').replace('-', '_'));
+        return "always-on".equals(value)
+            || "always-off".equals(value) ? value : "";
+    }
+
     public static boolean isOn(Context act, String key) {
         // The linked Owner account is never excluded from
         // any feature, even a Hidden one (Live Studio).
-        return publicOwner(act) || adminTagged(act)
+        if (publicOwner(act)) return true;
+        // Member Permissions: Always On opens this facility
+        // for this member alone; Always Off closes it for
+        // them even if Admin-tag/tester access would open it.
+        String override = memberOverride(act, key);
+        if ("always-on".equals(override)) return true;
+        if ("always-off".equals(override)) return false;
+        return adminTagged(act)
             || ON.equals(state(act, key))
             || testerAccess(act, key);
     }
 
     public static boolean isHidden(Context act, String key) {
-        return !publicOwner(act) && !adminTagged(act)
+        if (publicOwner(act)) return false;
+        String override = memberOverride(act, key);
+        if ("always-on".equals(override)) return false;
+        if ("always-off".equals(override)) {
+            // Closed for this member: Coming soon, unless the
+            // global state already hides it from everyone.
+            return HIDDEN.equals(state(act, key));
+        }
+        return !adminTagged(act)
             && !testerAccess(act, key)
             && HIDDEN.equals(state(act, key));
     }
@@ -457,6 +504,13 @@ public final class FeatureStates {
             sb.append(item[0]).append('=')
               .append(state(act, item[0])).append('\n');
         }
+        for (String[] item : ITEMS) {
+            String override = memberOverride(act, item[0]);
+            if (!override.isEmpty()) {
+                sb.append("override:").append(item[0])
+                  .append('=').append(override).append('\n');
+            }
+        }
         sb.append("announcement=")
           .append(ApiClient.pref(act, "bcw_announcement"))
           .append('\n');
@@ -471,10 +525,34 @@ public final class FeatureStates {
      */
     public static void refresh(final MainActivity act,
             final Runnable onChanged) {
-        ApiClient.get(act, "/api/settings", false, new ApiClient.Callback() {
+        // Authenticated when signed in: the server then sends
+        // this member's own effective states + Member
+        // Permissions overrides; signed out it stays global.
+        ApiClient.get(act, "/api/settings", true, new ApiClient.Callback() {
             public void onOk(JSONObject data) {
                 JSONObject states = ApiClient.obj(data, "featureStates");
                 boolean changed = false;
+                if (data.has("memberFeatureOverrides")
+                        && !ApiClient.isAdmin()) {
+                    JSONObject overrides = ApiClient.obj(data,
+                        "memberFeatureOverrides");
+                    for (String[] item : ITEMS) {
+                        String value = ApiClient.s(overrides,
+                            item[0]);
+                        if (!"always-on".equals(value)
+                                && !"always-off".equals(value)) {
+                            value = "";
+                        }
+                        String pref = "bcw_member_override_"
+                            + item[0].replace(':', '_')
+                                .replace('-', '_');
+                        if (!value.equals(
+                                ApiClient.pref(act, pref))) {
+                            changed = true;
+                            ApiClient.putPref(act, pref, value);
+                        }
+                    }
+                }
                 // Extra controls / interface: cache the new copy
                 // so it replaces the old interface now and stays
                 // offline. Announcement is cached the same way.

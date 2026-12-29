@@ -33,7 +33,7 @@ import java.util.List;
  * and direct categories, never a forced wizard. While live, a
  * short Live now screen keeps Hold to talk / Mic / Scenes and
  * Volume / Guests-or-Mixer / More fixed at the bottom; Stop
- * live is protected inside More. Source edit, Mixer, Guests
+ * live is at the top of Live now and first in More. Source edit, Mixer, Guests
  * and Settings are hubs with section screens.
  *
  * Entry point for the parent integration:
@@ -58,6 +58,8 @@ public final class LiveStudio {
     static final int REQ_AUDIO = 24103;
     static final int REQ_IMPORT = 24104;
     static final int REQ_SCREEN = 24105;
+    static final int REQ_INTERNAL = 24106;
+    static final int REQ_SHOW_SCREEN = 24107;
     static final int REQ_PERMISSIONS = 24110;
 
     private static String pendingSourceId;
@@ -331,13 +333,438 @@ public final class LiveStudio {
         }
     }
 
+
+    // --------------------------------- stop / hide / comments
+    private static void confirmStopLive(final MainActivity act,
+            final Ui.Screen screen) {
+        Ui.confirm(act,
+            "Stop the live stream for all destinations?",
+            new Ui.Action() {
+                public void run() {
+                    LiveStudioService.hideFloating(act);
+                    LiveStudioEngine.get(act).stopLive();
+                    act.replaceCurrentPreservingFocus(
+                        screen(act));
+                }
+            });
+    }
+
+    /** Hide/background (owner mandatory): the stream keeps
+     *  running in the foreground service, the phone is usable
+     *  elsewhere, the notification shade returns to the full
+     *  interface, and one top floating line (Hold/Mute/Screen/
+     *  Comments/Stop/Open, essential only)
+     *  stays over other apps when Android overlay permission
+     *  has been granted. Without that grant Hide still works;
+     *  only the floating line is missing, and we say so. */
+    private static void hideLive(final MainActivity act,
+            final Ui.Screen screen) {
+        final boolean canFloat = LiveStudioService.canFloat(act);
+        Ui.confirm(act,
+            "Hide Live Studio and keep streaming in the "
+            + "background? You can use the phone elsewhere. "
+            + "Return any time from the BCW Live Studio "
+            + "notification in the shade."
+            + (canFloat
+                ? " One top floating line will stay on "
+                    + "screen: Hold, Mute, Screen, Comments, "
+                    + "Stop and Open."
+                : " Floating controls need Android permission "
+                    + "to display over other apps, which is not "
+                    + "granted yet, so no floating line will "
+                    + "show. The notification still has Mute "
+                    + "and Stop, and tapping it returns here."),
+            new Ui.Action() {
+                public void run() {
+                    if (canFloat) {
+                        LiveStudioService.showFloating(act);
+                    }
+                    screen.ok("Live Studio hidden. The stream "
+                        + "keeps running. Return from the "
+                        + "notification shade"
+                        + (canFloat
+                            ? ", or the floating Open button."
+                            : "."));
+                    act.moveTaskToBack(true);
+                }
+            });
+    }
+
+    private static void allowFloatingButton(
+            final MainActivity act, Ui.Screen screen) {
+        if (LiveStudioService.canFloat(act)) return;
+        screen.button("Allow floating controls over other apps",
+            new Ui.Action() {
+                public void run() {
+                    try {
+                        Intent intent = new Intent(
+                            android.provider.Settings
+                                .ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:"
+                                + act.getPackageName()));
+                        act.startActivity(intent);
+                        screen.info("Android settings opened. "
+                            + "Allow display over other apps "
+                            + "for BCW, then come back. Hide "
+                            + "will then show the top line: "
+                            + "Hold, Mute, Screen, Comments, "
+                            + "Stop and Open.");
+                    } catch (Throwable t) {
+                        screen.err("Android overlay settings "
+                            + "could not open on this phone. "
+                            + "Hide still works through the "
+                            + "notification shade.");
+                    }
+                }
+            });
+    }
+
+    // Live comments state survives leaving/returning to the
+    // comments screen during one broadcast; a new broadcast
+    // resets it. Oldest at top, newest at the bottom.
+    private static final java.util.List<String> commentLines =
+        new ArrayList<String>();
+    private static final java.util.Set<String> commentIds =
+        new java.util.HashSet<String>();
+    private static String commentPageToken = "";
+    private static String commentBroadcastId = "";
+
+    private static boolean pendingCommentsOpen;
+
+    /** Floating Comments button: return to BCW with the
+     *  comments section open inside the live screen. */
+    public static void openCommentsOnReturn() {
+        pendingCommentsOpen = true;
+    }
+
+    /** Show phone screen in the stream / remove it (returns
+     *  the selected scene). Asks Android capture consent when
+     *  it has not been granted this session. */
+    private static void toggleShowScreen(
+            final MainActivity act, final Ui.Screen screen) {
+        final LiveStudioEngine engine =
+            LiveStudioEngine.get(act);
+        if (engine.isPhoneScreenShown()) {
+            engine.setPhoneScreenShown(false);
+            screen.ok("Phone screen removed. Back to your "
+                + "selected scene.");
+            act.replaceCurrentPreservingFocus(screen(act));
+            return;
+        }
+        if (!engine.isScreenConsentReady()) {
+            screen.info("Android will ask permission to "
+                + "capture your screen. Allow it and your "
+                + "phone screen will show in the stream. "
+                + "Warning: viewers will see everything on "
+                + "your screen, including notifications. Turn "
+                + "on Do Not Disturb first if you can.");
+            MediaProjectionManager mpm =
+                (MediaProjectionManager) act.getSystemService(
+                    Activity.MEDIA_PROJECTION_SERVICE);
+            if (mpm != null) {
+                act.startActivityForResult(
+                    mpm.createScreenCaptureIntent(),
+                    REQ_SHOW_SCREEN);
+            }
+            return;
+        }
+        engine.setPhoneScreenShown(true);
+        screen.ok("Phone screen showing in the stream. "
+            + "Everything on your screen is visible to "
+            + "viewers. Remove it any time to return to your "
+            + "selected scene.");
+        act.replaceCurrentPreservingFocus(screen(act));
+    }
+
+    private static Ui.Screen commentsScreen(
+            final MainActivity act) {
+        final Ui.Screen screen = new Ui.Screen(act,
+            "Live comments");
+        final String broadcastId =
+            LiveStudioYouTube.activeBroadcastId();
+        if (broadcastId.isEmpty()) {
+            screen.line("No connected YouTube live is running, "
+                + "so there are no comments to read here.");
+            screen.hint("Live comments work only with a "
+                + "connected YouTube channel. A stream key "
+                + "alone cannot read comments: YouTube gives "
+                + "comment access only to the connected channel "
+                + "account. Connect YouTube in Destinations, go "
+                + "live, then comments appear here, oldest at "
+                + "the top and newest at the bottom.");
+            screen.button("Destinations", new Ui.Action() {
+                public void run() {
+                    act.navShowScreen(destinationsScreen(act));
+                }
+            });
+            return screen;
+        }
+        if (!broadcastId.equals(commentBroadcastId)) {
+            commentBroadcastId = broadcastId;
+            commentLines.clear();
+            commentIds.clear();
+            commentPageToken = "";
+        }
+        screen.hint("YouTube live comments, oldest at the top, "
+            + "newest at the bottom. Swipe down through them, "
+            + "swipe back up to the controls. New comments are "
+            + "added at the bottom without moving your place.");
+        final android.widget.TextView countLine = screen.line(
+            commentLines.size() + " comments loaded.");
+        final LinearLayout box = new LinearLayout(act);
+        box.setOrientation(LinearLayout.VERTICAL);
+        screen.add(box);
+        for (String line : commentLines) {
+            box.addView(Ui.lineText(act, line),
+                Ui.matchWrapParams(act, 6));
+        }
+        if (commentLines.isEmpty()) {
+            box.addView(Ui.lineText(act,
+                "No comments yet. They will appear here."),
+                Ui.matchWrapParams(act, 6));
+        }
+        final boolean[] loading = {false};
+        final Runnable[] refresh = new Runnable[1];
+        refresh[0] = new Runnable() {
+            public void run() {
+                if (loading[0]) return;
+                loading[0] = true;
+                LiveStudioYouTube.fetchLiveComments(act,
+                    commentPageToken,
+                    new LiveStudioYouTube.CommentsCallback() {
+                        public void onComments(
+                                org.json.JSONObject data) {
+                            loading[0] = false;
+                            if (!act.isCurrent(screen)) return;
+                            String token = ApiClient.s(data,
+                                "nextPageToken");
+                            if (!token.isEmpty()) {
+                                commentPageToken = token;
+                            }
+                            org.json.JSONArray arr =
+                                ApiClient.arr(data, "comments");
+                            int added = 0;
+                            for (int i = 0; i < arr.length();
+                                    i++) {
+                                org.json.JSONObject c =
+                                    arr.optJSONObject(i);
+                                if (c == null) continue;
+                                String id = ApiClient.s(c, "id");
+                                if (!id.isEmpty()
+                                        && !commentIds.add(id)) {
+                                    continue;
+                                }
+                                String line = ApiClient.s(c,
+                                        "author")
+                                    + ": " + ApiClient.s(c,
+                                        "message");
+                                commentLines.add(line);
+                                box.addView(Ui.lineText(act,
+                                    line),
+                                    Ui.matchWrapParams(act, 6));
+                                added++;
+                            }
+                            countLine.setText(commentLines.size()
+                                + " comments loaded."
+                                + (added > 0
+                                    ? " " + added
+                                        + " new at the bottom."
+                                    : ""));
+                            long wait = Math.max(5000,
+                                data.optLong(
+                                    "pollingIntervalMillis",
+                                    8000));
+                            mainHandler.postDelayed(
+                                new Runnable() {
+                                    public void run() {
+                                        if (act.isCurrent(screen)
+                                                && act
+                                                    .isForeground()) {
+                                            refresh[0].run();
+                                        }
+                                    }
+                                }, wait);
+                        }
+                        public void onError(String message) {
+                            loading[0] = false;
+                            if (act.isCurrent(screen)) {
+                                screen.err(message);
+                            }
+                        }
+                    });
+            }
+        };
+        screen.placeStatus();
+        screen.button("Refresh comments now", new Ui.Action() {
+            public void run() { refresh[0].run(); }
+        });
+        screen.button("Back to live controls", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        refresh[0].run();
+        return screen;
+    }
+
+    /** Internal audio controls (also in Audio mixer). */
+    private static Ui.Screen internalAudioScreen(
+            final MainActivity act) {
+        final LiveStudioStore.State st = state(act);
+        final LiveStudioStore.Settings s = st.settings;
+        final LiveStudioEngine engine = LiveStudioEngine.get(act);
+        final Ui.Screen screen = new Ui.Screen(act,
+            "Internal audio");
+        if (!engine.isInternalAudioSupported()) {
+            screen.line("Internal audio is not possible on this "
+                + "phone. It needs Android 10 or newer.");
+            return screen;
+        }
+        screen.hint("Internal audio sends sound from other apps "
+            + "on this phone into your stream. Android asks "
+            + "your permission each session. Honest limits: "
+            + "only apps that allow capture are heard; many "
+            + "music and video apps, calls and some players "
+            + "block it, so silence from one app does not mean "
+            + "BCW is broken. Your screen reader is normally "
+            + "not captured. Mute your microphone and viewers "
+            + "hear internal audio only; Hold to talk still "
+            + "opens your mic while held and lowers it.");
+        screen.line("Internal audio is "
+            + (s.internalAudioOn ? "on" : "off")
+            + (engine.isInternalAudioRunning()
+                ? " and capturing now."
+                : s.internalAudioOn
+                    ? ". It captures while live or recording, "
+                        + "after Android permission."
+                    : ".")
+            + " Microphone is "
+            + (s.micMuted ? "muted, so viewers hear internal "
+                + "audio only." : "open."));
+        screen.button("Internal audio: "
+                + (s.internalAudioOn ? "on" : "off")
+                + ". Tap to change", new Ui.Action() {
+            public void run() {
+                if (s.internalAudioOn) {
+                    s.internalAudioOn = false;
+                    save(act);
+                    engine.refreshInternalAudio();
+                    screen.ok("Internal audio off.");
+                    act.replaceCurrentPreservingFocus(
+                        internalAudioScreen(act));
+                    return;
+                }
+                if (!engine.isScreenConsentReady()) {
+                    screen.info("Android will ask permission to "
+                        + "capture. Allow it, then internal "
+                        + "audio turns on. Nothing is captured "
+                        + "until you go live or record.");
+                    MediaProjectionManager mpm =
+                        (MediaProjectionManager) act
+                            .getSystemService(Activity
+                                .MEDIA_PROJECTION_SERVICE);
+                    if (mpm != null) {
+                        act.startActivityForResult(
+                            mpm.createScreenCaptureIntent(),
+                            REQ_INTERNAL);
+                    }
+                    return;
+                }
+                s.internalAudioOn = true;
+                save(act);
+                engine.refreshInternalAudio();
+                screen.ok("Internal audio on. Volume "
+                    + s.internalVolume + " percent"
+                    + (s.internalMuted ? ", muted." : "."));
+                act.replaceCurrentPreservingFocus(
+                    internalAudioScreen(act));
+            }
+        });
+        stepper(act, screen, "Internal audio volume", "percent",
+            0, 150, 5,
+            new IntGetter() {
+                public int get() { return s.internalVolume; }
+            }, new IntSetter() {
+                public void set(int v) { s.internalVolume = v; }
+            });
+        toggle(act, screen, "Internal audio muted",
+            new BoolGetter() {
+                public boolean get() { return s.internalMuted; }
+            }, new BoolSetter() {
+                public void set(boolean v) {
+                    s.internalMuted = v;
+                }
+            }, "Internal audio muted. Your microphone is not "
+                + "affected.",
+            "Internal audio sound on.");
+        return screen;
+    }
+
+    /** Background music monitor + spoken status. */
+    private static Ui.Screen backgroundMusicScreen(
+            final MainActivity act) {
+        final LiveStudioStore.State st = state(act);
+        final LiveStudioStore.Settings s = st.settings;
+        final LiveStudioEngine engine = LiveStudioEngine.get(act);
+        final Ui.Screen screen = new Ui.Screen(act,
+            "Background music");
+        screen.line(engine.backgroundMusicStatus());
+        screen.button("Hear background music status",
+            new Ui.Action() {
+                public void run() {
+                    screen.ok(engine.backgroundMusicStatus());
+                }
+            });
+        toggle(act, screen,
+            "Hear background music on this phone, monitor",
+            new BoolGetter() {
+                public boolean get() {
+                    return s.bgMusicMonitorOn;
+                }
+            }, new BoolSetter() {
+                public void set(boolean v) {
+                    s.bgMusicMonitorOn = v;
+                    save(act);
+                    engine.refreshBgMonitor();
+                }
+            }, "Monitor on. You will hear the background "
+                + "music on this phone at the volume viewers "
+                + "hear. Headphones are best, so your "
+                + "microphone does not pick it up again.",
+            "Monitor off. Background music still plays in "
+                + "the stream; you just do not hear it here.");
+        screen.hint("Music volume and mute are in Audio mixer, "
+            + "Volume and microphone. The track, its pause and "
+            + "loop are in Sources.");
+        screen.button("Audio mixer", new Ui.Action() {
+            public void run() {
+                act.navShowScreen(mixerScreen(act));
+            }
+        });
+        return screen;
+    }
+
+    /** Switch scene and speak the full summary of the new
+     *  on-air scene (owner note), keeping focus in place. */
+    private static void switchSceneSpoken(
+            final MainActivity act, final Ui.Screen screen,
+            final String sceneId,
+            final java.util.concurrent.Callable<Ui.Screen>
+                rebuild) {
+        LiveStudioEngine.get(act).switchScene(sceneId);
+        save(act);
+        try {
+            act.replaceCurrentPreservingFocus(rebuild.call());
+        } catch (Exception ignored) {}
+        act.announceCurrent("On air now. "
+            + sceneSummary(act, sceneId));
+    }
+
     // ---------------------------------------------------- entry
     /**
      * Entry: setup home when not live (Prepare stream step by
      * step, Search, direct categories, quick controls), and a
      * short Live now screen with fixed bottom quick controls
-     * while live. Stop live is deliberately not on Live now;
-     * it lives in More behind its confirmation.
+     * while live. Stop live is at the top of Live now and
+     * first in More, always with confirmation.
      */
     public static Ui.Screen screen(final MainActivity act) {
         final LiveStudioStore.State st = state(act);
@@ -388,6 +815,16 @@ public final class LiveStudio {
         };
         if (live) buildLiveNow(act, screen, st);
         else buildSetupHome(act, screen, st);
+        if (live && pendingCommentsOpen) {
+            pendingCommentsOpen = false;
+            mainHandler.post(new Runnable() {
+                public void run() {
+                    if (act.isCurrent(screen)) {
+                        act.navShowScreen(commentsScreen(act));
+                    }
+                }
+            });
+        }
         return screen;
     }
 
@@ -456,8 +893,70 @@ public final class LiveStudio {
         screen.hint("Hold to talk, microphone and scenes are "
             + "fixed at the bottom, with volume, "
             + (guestsEnabled(act) ? "guests" : "mixer")
-            + " and More. Stop live is inside More, with a "
-            + "confirmation, so it cannot be tapped by mistake.");
+            + " and More. Stop live is right here and first "
+            + "in More, always with a confirmation.");
+        screen.button("Stop live", new Ui.Action() {
+            public void run() { confirmStopLive(act, screen); }
+        });
+        screen.button("Hide Live Studio, keep streaming in "
+                + "the background", new Ui.Action() {
+            public void run() { hideLive(act, screen); }
+        });
+        allowFloatingButton(act, screen);
+        screen.button("Live comments", new Ui.Action() {
+            public void run() {
+                act.navShowScreen(commentsScreen(act));
+            }
+        });
+        final LiveStudioEngine liveEngine =
+            LiveStudioEngine.get(act);
+        screen.button(liveEngine.isPhoneScreenShown()
+                ? "Remove phone screen, return to selected "
+                    + "scene"
+                : "Show phone screen in the stream",
+            new Ui.Action() {
+                public void run() {
+                    toggleShowScreen(act, screen);
+                }
+            });
+        // Comments readable inside the live screen itself:
+        // latest comments here, full list in Live comments.
+        screen.subheading("Live comments");
+        if (LiveStudioYouTube.activeBroadcastId().isEmpty()) {
+            screen.line("No connected YouTube live running. "
+                + "Comments work only with a connected "
+                + "YouTube channel; a stream key alone cannot "
+                + "read them.");
+        } else if (commentLines.isEmpty()) {
+            screen.line("No comments loaded yet. Open Live "
+                + "comments or tap Refresh comments.");
+        } else {
+            int from = Math.max(0, commentLines.size() - 10);
+            for (int i = from; i < commentLines.size(); i++) {
+                screen.line(commentLines.get(i));
+            }
+            screen.line(commentLines.size()
+                + " comments loaded, newest at the bottom.");
+        }
+        screen.button("Refresh comments", new Ui.Action() {
+            public void run() {
+                act.navShowScreen(commentsScreen(act));
+            }
+        });
+        screen.button("Internal audio: "
+                + (s.internalAudioOn ? "on" : "off"),
+            new Ui.Action() {
+                public void run() {
+                    act.navShowScreen(internalAudioScreen(act));
+                }
+            });
+        screen.button("Background music status and monitor",
+            new Ui.Action() {
+                public void run() {
+                    act.navShowScreen(
+                        backgroundMusicScreen(act));
+                }
+            });
 
         LinearLayout bar = new LinearLayout(act);
         bar.setOrientation(LinearLayout.VERTICAL);
@@ -552,8 +1051,8 @@ public final class LiveStudio {
         screen.bottomBar = bar;
     }
 
-    /** More: every category, Search, and the protected
-     *  Stop live (confirmation) while live. */
+    /** More: Stop live first while live, then Hide, comments,
+     *  internal audio, background music, Search, categories. */
     private static Ui.Screen moreScreen(final MainActivity act) {
         final LiveStudioEngine engine = LiveStudioEngine.get(act);
         final boolean live = engine.isLive();
@@ -571,6 +1070,35 @@ public final class LiveStudio {
             }
         };
         addStatusLine(act, screen);
+        if (live) {
+            screen.button("Stop live", new Ui.Action() {
+                public void run() {
+                    confirmStopLive(act, screen);
+                }
+            });
+            screen.button("Hide Live Studio, keep streaming "
+                    + "in the background", new Ui.Action() {
+                public void run() { hideLive(act, screen); }
+            });
+            allowFloatingButton(act, screen);
+            screen.button("Live comments", new Ui.Action() {
+                public void run() {
+                    act.navShowScreen(commentsScreen(act));
+                }
+            });
+        }
+        screen.button("Internal audio", new Ui.Action() {
+            public void run() {
+                act.navShowScreen(internalAudioScreen(act));
+            }
+        });
+        screen.button("Background music status and monitor",
+            new Ui.Action() {
+                public void run() {
+                    act.navShowScreen(
+                        backgroundMusicScreen(act));
+                }
+            });
         addSearchButton(act, screen);
         screen.subheading("Categories");
         categoryButtons(act, screen);
@@ -584,21 +1112,6 @@ public final class LiveStudio {
             screen.button("Go live", new Ui.Action() {
                 public void run() {
                     confirmGoLive(act, screen);
-                }
-            });
-        } else {
-            screen.button("Stop live", new Ui.Action() {
-                public void run() {
-                    Ui.confirm(act,
-                        "Stop the live stream for all "
-                        + "destinations?",
-                        new Ui.Action() {
-                            public void run() {
-                                engine.stopLive();
-                                act.replaceCurrentPreservingFocus(
-                                    screen(act));
-                            }
-                        });
                 }
             });
         }
@@ -664,10 +1177,14 @@ public final class LiveStudio {
                     + (active ? "" : ". Tap to switch"),
                 new Ui.Action() {
                     public void run() {
-                        engine.switchScene(scene.id);
-                        save(act);
-                        act.replaceCurrentPreservingFocus(
-                            scenesSourcesScreen(act));
+                        switchSceneSpoken(act, screen, scene.id,
+                            new java.util.concurrent
+                                .Callable<Ui.Screen>() {
+                                public Ui.Screen call() {
+                                    return scenesSourcesScreen(
+                                        act);
+                                }
+                            });
                     }
                 });
             Ui.setStableKey(sceneBtn, "live-scene:" + scene.id);
@@ -789,10 +1306,14 @@ public final class LiveStudio {
                         + (active ? "" : ". Tap to switch"),
                     new Ui.Action() {
                         public void run() {
-                            engine.switchScene(scene.id);
-                            save(act);
-                            act.replaceCurrentPreservingFocus(
-                                prepareScreen(act));
+                            switchSceneSpoken(act, screen,
+                                scene.id,
+                                new java.util.concurrent
+                                    .Callable<Ui.Screen>() {
+                                    public Ui.Screen call() {
+                                        return prepareScreen(act);
+                                    }
+                                });
                         }
                     });
                 Ui.setStableKey(sceneBtn,
@@ -1021,6 +1542,31 @@ public final class LiveStudio {
                     return scenesSourcesScreen(act);
                 }
             }));
+        out.add(searchEntry("Internal audio, other-app sound",
+            "internal audio other app capture phone sound "
+                + "screen reader", true, act,
+            new java.util.concurrent.Callable<Ui.Screen>() {
+                public Ui.Screen call() {
+                    return internalAudioScreen(act);
+                }
+            }));
+        out.add(searchEntry("Live comments",
+            "live comments youtube chat viewers messages",
+            true, act,
+            new java.util.concurrent.Callable<Ui.Screen>() {
+                public Ui.Screen call() {
+                    return commentsScreen(act);
+                }
+            }));
+        out.add(searchEntry(
+            "Background music status and monitor",
+            "background music monitor hear track remaining "
+                + "volume status", true, act,
+            new java.util.concurrent.Callable<Ui.Screen>() {
+                public Ui.Screen call() {
+                    return backgroundMusicScreen(act);
+                }
+            }));
         out.add(searchEntry("Audio mixer",
             "audio mixer volume microphone mic music video "
                 + "ducking reader mute levels", true, act,
@@ -1152,7 +1698,7 @@ public final class LiveStudio {
             }));
         if (engine.isLive()) {
             out.add(searchEntry(
-                "Stop live, in More, with confirmation",
+                "Stop live, with confirmation",
                 "stop live end stream finish", false, act,
                 new java.util.concurrent.Callable<Ui.Screen>() {
                     public Ui.Screen call() {
@@ -1554,6 +2100,7 @@ public final class LiveStudio {
                 return true;
             }
         });
+        HoldTalkSounds.makeSilentHold(btn, begin);
         btn.setOnTouchListener(new View.OnTouchListener() {
             public boolean onTouch(View v, MotionEvent event) {
                 int action = event.getActionMasked();
@@ -1691,6 +2238,23 @@ public final class LiveStudio {
         final LiveStudioStore.State st = state(act);
         final LiveStudioEngine engine = LiveStudioEngine.get(act);
         if (!ensurePermissions(act, screen)) return;
+        if (st.settings.internalAudioOn
+                && !engine.isScreenConsentReady()
+                && engine.isInternalAudioSupported()) {
+            screen.info("Internal audio is on. Android will "
+                + "ask permission to capture other-app sound. "
+                + "Allow it, then tap Go live again. Only apps "
+                + "that allow capture will be heard.");
+            MediaProjectionManager mpm =
+                (MediaProjectionManager) act.getSystemService(
+                    Activity.MEDIA_PROJECTION_SERVICE);
+            if (mpm != null) {
+                act.startActivityForResult(
+                    mpm.createScreenCaptureIntent(),
+                    REQ_INTERNAL);
+            }
+            return;
+        }
         if (screenConsentNeeded(act)) {
             screen.info("Your scene shows the phone screen. "
                 + "Android will ask permission to capture it. "
@@ -2103,9 +2667,14 @@ public final class LiveStudio {
         screen.line(sceneSummary(act, sceneId));
         screen.button("Put this scene on air", new Ui.Action() {
             public void run() {
-                engine.switchScene(scene.id);
+                switchSceneSpoken(act, screen, scene.id,
+                    new java.util.concurrent
+                        .Callable<Ui.Screen>() {
+                        public Ui.Screen call() {
+                            return sceneEditScreen(act, sceneId);
+                        }
+                    });
                 save(act);
-                screen.ok(scene.name + " is on air.");
             }
         });
         final EditText nameField = screen.field("Scene name",
@@ -3226,7 +3795,9 @@ public final class LiveStudio {
             + s.videoMuted + "/" + s.musicVolume + "/"
             + s.musicMuted + "/" + s.readerMute + "/"
             + s.musicDuck.on + s.videoDuck.on
-            + s.backgroundDuck.on + "/" + s.holdDuckPct;
+            + s.backgroundDuck.on + "/" + s.holdDuckPct
+            + "/" + s.internalAudioOn + s.internalVolume
+            + s.internalMuted + s.bgMusicMonitorOn;
     }
 
     /**
@@ -3304,10 +3875,25 @@ public final class LiveStudio {
                     mixerSectionScreen(act, "guests"));
             }
         });
-        screen.hint("Sound from other apps cannot be separated "
-            + "on Android. Only sound inside BCW Live Studio "
-            + "can be mixed. Headphones keep your screen reader "
-            + "out of the microphone.");
+        screen.button("Internal audio, other-app sound: "
+                + (s.internalAudioOn ? "on" : "off"),
+            new Ui.Action() {
+                public void run() {
+                    act.navShowScreen(internalAudioScreen(act));
+                }
+            });
+        screen.button("Background music status and monitor",
+            new Ui.Action() {
+                public void run() {
+                    act.navShowScreen(
+                        backgroundMusicScreen(act));
+                }
+            });
+        screen.hint("Internal audio can bring in other-app "
+            + "sound that Android and that app allow to "
+            + "capture; it cannot separate or capture apps "
+            + "that block it. Headphones keep your screen "
+            + "reader out of the microphone.");
         return screen;
     }
 
@@ -3729,7 +4315,12 @@ public final class LiveStudio {
         screen.hint("Your stream key is like a password. It is "
             + "stored encrypted on this phone, never shown in "
             + "the preview, and never sent anywhere except to "
-            + "this destination when you go live. Never share it.");
+            + "this destination when you go live. Never share it. "
+            + "Honest limit: a stream key alone cannot read "
+            + "live comments, title or privacy on the platform; "
+            + "those stay on the platform page. Live comments "
+            + "in BCW work only with a connected YouTube "
+            + "channel.");
         final EditText titleField = screen.field(
             "Stream title, for your record", Ui.INPUT_TEXT);
         titleField.setText(d.title);
@@ -5094,6 +5685,44 @@ public final class LiveStudio {
         if (requestCode == REQ_SCREEN) {
             LiveStudioEngine.get(act)
                 .onScreenConsent(resultCode, data);
+            return true;
+        }
+        if (requestCode == REQ_SHOW_SCREEN) {
+            LiveStudioEngine.get(act)
+                .onScreenConsent(resultCode, data);
+            if (resultCode == Activity.RESULT_OK) {
+                LiveStudioEngine.get(act)
+                    .setPhoneScreenShown(true);
+                act.announceCurrent("Phone screen showing in "
+                    + "the stream. Everything on your screen "
+                    + "is visible to viewers.");
+            } else {
+                act.announceCurrent("Screen capture permission "
+                    + "was not allowed, so your selected scene "
+                    + "keeps showing.");
+            }
+            act.replaceCurrentPreservingFocus(screen(act));
+            return true;
+        }
+        if (requestCode == REQ_INTERNAL) {
+            LiveStudioEngine.get(act)
+                .onScreenConsent(resultCode, data);
+            if (resultCode == Activity.RESULT_OK) {
+                LiveStudioStore.State st = state(act);
+                st.settings.internalAudioOn = true;
+                save(act);
+                LiveStudioEngine.get(act)
+                    .refreshInternalAudio();
+                act.announceCurrent("Internal audio on. It "
+                    + "captures while live or recording. Only "
+                    + "apps that allow capture are heard.");
+                act.replaceCurrentPreservingFocus(
+                    internalAudioScreen(act));
+            } else {
+                act.announceCurrent("Internal audio permission "
+                    + "was not allowed, so it stays off. Your "
+                    + "microphone and scene sound still work.");
+            }
             return true;
         }
         if (requestCode == REQ_IMAGE || requestCode == REQ_VIDEO

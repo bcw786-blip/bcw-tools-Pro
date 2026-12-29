@@ -13,8 +13,11 @@ import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CaptureRequest;
+import android.media.AudioAttributes;
 import android.media.AudioFormat;
+import android.media.AudioPlaybackCaptureConfiguration;
 import android.media.AudioRecord;
+import android.media.AudioTrack;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaExtractor;
@@ -299,6 +302,7 @@ public final class LiveStudioEngine {
     public void stopLive() {
         if (!live) return;
         live = false;
+        phoneScreenShown = false;
         recordArmed = false;
         if (recording) stopRecording();
         for (DestRuntime dr : destRuntimes.values()) dr.stop();
@@ -442,6 +446,9 @@ public final class LiveStudioEngine {
         if (target.id.equals(currentSceneId)) return;
         previousSceneId = currentSceneId;
         currentSceneId = target.id;
+        if (phoneScreenShown) {
+            sceneBeforePhoneScreen = target.id;
+        }
         transitionMs = "fade".equals(target.transition)
             && !saverEffectsOff ? target.transitionMs : 0;
         transitionStartMs = System.currentTimeMillis();
@@ -458,6 +465,43 @@ public final class LiveStudioEngine {
             public void run() { refreshRunningSources(); }
         });
         status("Scene: " + target.name);
+    }
+
+    // Show phone screen override (owner addition): while on,
+    // the stream picture is the phone screen full-frame,
+    // whatever scene is selected; the selected scene and its
+    // audio are untouched, and removing it returns exactly
+    // that selected scene. Needs the same Android capture
+    // consent as a screen source / internal audio.
+    private volatile boolean phoneScreenShown;
+    private volatile String sceneBeforePhoneScreen = "";
+
+    public boolean isPhoneScreenShown() {
+        return phoneScreenShown;
+    }
+
+    public void setPhoneScreenShown(boolean shown) {
+        if (shown == phoneScreenShown) return;
+        if (shown) {
+            sceneBeforePhoneScreen = currentSceneId();
+            phoneScreenShown = true;
+            status("Phone screen is now showing in the "
+                + "stream. Everything on your screen is "
+                + "visible to viewers, including notifications "
+                + "and the floating controls.");
+        } else {
+            phoneScreenShown = false;
+            LiveStudioStore.State st = state;
+            LiveStudioStore.Scene scene = st == null ? null
+                : st.sceneById(currentSceneId());
+            status("Phone screen removed. Back to scene: "
+                + (scene == null ? "selected scene"
+                    : scene.name) + ".");
+        }
+        ensureRenderThread();
+        postRender(new Runnable() {
+            public void run() { refreshRunningSources(); }
+        });
     }
 
     public String currentSceneId() {
@@ -550,6 +594,7 @@ public final class LiveStudioEngine {
         postRender(new Runnable() {
             public void run() { refreshRunningSources(); }
         });
+        refreshInternalAudio();
     }
 
     public boolean isScreenConsentReady() {
@@ -784,7 +829,8 @@ public final class LiveStudioEngine {
 
     // ------------------------------------------ foreground svc
     private void startServiceIfNeeded() {
-        boolean screenOnAir = false;
+        boolean screenOnAir = state != null
+            && state.settings.internalAudioOn;
         LiveStudioStore.State st = state;
         if (st != null && st.activeScene() != null) {
             for (LiveStudioStore.Source s
@@ -898,6 +944,8 @@ public final class LiveStudioEngine {
         mixerThread.setDaemon(true);
         mixerThread.start();
         startSaverWatcher();
+        refreshInternalAudio();
+        refreshBgMonitor();
         return null;
     }
 
@@ -905,6 +953,8 @@ public final class LiveStudioEngine {
         if (!encoding) return;
         encoding = false;
         drainRunning = false;
+        stopInternalCapture();
+        stopBgMonitor();
         stopSaverWatcher();
         postRender(new Runnable() {
             public void run() {
@@ -1253,6 +1303,12 @@ public final class LiveStudioEngine {
         new ConcurrentHashMap<String, Thread>();
     private final Map<String, Boolean> mediaDecoderStop =
         new ConcurrentHashMap<String, Boolean>();
+    // Approximate decode position/duration per media source,
+    // for the spoken background-music status (remaining time).
+    private final Map<String, Long> mediaPositionMs =
+        new ConcurrentHashMap<String, Long>();
+    private final Map<String, Long> mediaDurationMs =
+        new ConcurrentHashMap<String, Long>();
 
     private void startMediaDecoder(
             final LiveStudioStore.Source src) {
@@ -1297,6 +1353,11 @@ public final class LiveStudioEngine {
                 }
                 if (track < 0) return; // picture only, no sound
                 extractor.selectTrack(track);
+                if (format.containsKey(MediaFormat.KEY_DURATION)) {
+                    mediaDurationMs.put(src.id,
+                        format.getLong(MediaFormat.KEY_DURATION)
+                            / 1000);
+                }
                 if (src.trimStartSec > 0) {
                     extractor.seekTo(src.trimStartSec * 1000000L,
                         MediaExtractor.SEEK_TO_CLOSEST_SYNC);
@@ -1326,6 +1387,10 @@ public final class LiveStudioEngine {
                                 decoder.getInputBuffer(idx);
                             int n = extractor.readSampleData(buf, 0);
                             long pts = extractor.getSampleTime();
+                            if (pts >= 0) {
+                                mediaPositionMs.put(src.id,
+                                    pts / 1000);
+                            }
                             boolean pastTrim = src.trimEndSec > 0
                                 && pts > src.trimEndSec * 1000000L;
                             if (n < 0 || pastTrim) {
@@ -1447,6 +1512,227 @@ public final class LiveStudioEngine {
         return out;
     }
 
+    // ------------------------------------------------ internal audio
+    // Other-app sound via AudioPlaybackCapture (Android 10+).
+    // Honest limits, also told in the UI: Android consent is
+    // needed, only apps that allow playback capture are heard
+    // (many music/video apps and all calls opt out), and the
+    // screen reader is accessibility audio, not media, so it is
+    // normally NOT captured. Captured PCM joins the same mixer,
+    // so muting the mic leaves internal audio only.
+    private final PcmRing internalPcm = new PcmRing();
+    private volatile boolean internalRunning;
+    private Thread internalThread;
+    private volatile String internalError = "";
+
+    public boolean isInternalAudioSupported() {
+        return Build.VERSION.SDK_INT >= 29;
+    }
+    public boolean isInternalAudioRunning() {
+        return internalRunning;
+    }
+    public String internalAudioError() { return internalError; }
+
+    /** Start/stop capture to match settings + consent + encoding.
+     *  Safe to call on every toggle; never throws to the UI. */
+    public synchronized void refreshInternalAudio() {
+        LiveStudioStore.State st = state;
+        boolean want = encoding && st != null
+            && st.settings.internalAudioOn
+            && isInternalAudioSupported()
+            && projection != null && screenConsentReady;
+        if (want && !internalRunning) startInternalCapture();
+        else if (!want && internalRunning) stopInternalCapture();
+    }
+
+    private void startInternalCapture() {
+        internalRunning = true;
+        internalError = "";
+        internalPcm.clear();
+        internalThread = new Thread(new Runnable() {
+            public void run() { internalCaptureLoop(); }
+        }, "bcw-live-internal");
+        internalThread.setDaemon(true);
+        internalThread.start();
+    }
+
+    private synchronized void stopInternalCapture() {
+        internalRunning = false;
+        internalPcm.clear();
+    }
+
+    private void internalCaptureLoop() {
+        AudioRecord rec = null;
+        try {
+            AudioPlaybackCaptureConfiguration config =
+                new AudioPlaybackCaptureConfiguration.Builder(
+                        projection)
+                    .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+                    .addMatchingUsage(AudioAttributes.USAGE_GAME)
+                    .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+                    .build();
+            AudioFormat format = new AudioFormat.Builder()
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(SAMPLE_RATE)
+                .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
+                .build();
+            int minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_STEREO,
+                AudioFormat.ENCODING_PCM_16BIT);
+            rec = new AudioRecord.Builder()
+                .setAudioFormat(format)
+                .setBufferSizeInBytes(
+                    Math.max(minBuf, SAMPLE_RATE * 4))
+                .setAudioPlaybackCaptureConfig(config)
+                .build();
+            if (rec.getState() != AudioRecord.STATE_INITIALIZED) {
+                throw new IllegalStateException(
+                    "capture not initialised");
+            }
+            rec.startRecording();
+            short[] buf = new short[MIX_FRAMES * 2];
+            while (internalRunning && drainRunning) {
+                int n = rec.read(buf, 0, buf.length);
+                if (n > 0) internalPcm.write(buf, 0, n);
+                else if (n < 0) break;
+            }
+        } catch (Throwable t) {
+            internalError = "Internal audio could not start on "
+                + "this phone. Other apps may block capture, or "
+                + "Android refused it. Your microphone and scene "
+                + "sound are not affected.";
+            Log.w(TAG, "internal audio failed", t);
+            error(internalError);
+        } finally {
+            internalRunning = false;
+            try {
+                if (rec != null) { rec.stop(); rec.release(); }
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    // --------------------------------------- background music monitor
+    // The mixer copies the background-music channel (exactly the
+    // gain viewers hear) here; a small AudioTrack plays it on
+    // this phone when the monitor is on. Headphones advised in
+    // the UI so the mic does not pick it up again.
+    private final java.util.concurrent.ArrayBlockingQueue<short[]>
+        bgMonitorBlocks =
+            new java.util.concurrent.ArrayBlockingQueue<short[]>(8);
+    private volatile boolean bgMonitorRunning;
+    private Thread bgMonitorThread;
+
+    public synchronized void refreshBgMonitor() {
+        LiveStudioStore.State st = state;
+        boolean want = encoding && st != null
+            && st.settings.bgMusicMonitorOn;
+        if (want && !bgMonitorRunning) {
+            bgMonitorRunning = true;
+            bgMonitorThread = new Thread(new Runnable() {
+                public void run() { bgMonitorLoop(); }
+            }, "bcw-live-bgmonitor");
+            bgMonitorThread.setDaemon(true);
+            bgMonitorThread.start();
+        } else if (!want) {
+            stopBgMonitor();
+        }
+    }
+
+    private synchronized void stopBgMonitor() {
+        bgMonitorRunning = false;
+        bgMonitorBlocks.clear();
+    }
+
+    private void bgMonitorLoop() {
+        AudioTrack track = null;
+        try {
+            int minBuf = AudioTrack.getMinBufferSize(SAMPLE_RATE,
+                AudioFormat.CHANNEL_OUT_STEREO,
+                AudioFormat.ENCODING_PCM_16BIT);
+            AudioAttributes attrs = new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                .build();
+            AudioFormat format = new AudioFormat.Builder()
+                .setSampleRate(SAMPLE_RATE)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .build();
+            track = new AudioTrack(attrs, format,
+                Math.max(minBuf, SAMPLE_RATE * 4),
+                AudioTrack.MODE_STREAM,
+                android.media.AudioManager
+                    .AUDIO_SESSION_ID_GENERATE);
+            track.play();
+            while (bgMonitorRunning && drainRunning) {
+                short[] block = bgMonitorBlocks.poll(100,
+                    java.util.concurrent.TimeUnit.MILLISECONDS);
+                if (block != null) {
+                    track.write(block, 0, block.length);
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "background monitor failed", t);
+        } finally {
+            bgMonitorRunning = false;
+            try {
+                if (track != null) { track.stop(); track.release(); }
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    /** Spoken background-music status: playing or not, track,
+     *  about how much remains, and the mixer volume. */
+    public String backgroundMusicStatus() {
+        LiveStudioStore.State st = state;
+        if (st == null) return "Background music: not ready.";
+        LiveStudioStore.Scene scene =
+            st.sceneById(currentSceneId());
+        LiveStudioStore.Source bg = null;
+        if (scene != null) {
+            for (LiveStudioStore.Source src : scene.sources) {
+                if (src.backgroundAudio) { bg = src; break; }
+            }
+        }
+        if (bg == null) {
+            return "No background music in this scene. Add an "
+                + "audio file source and mark it background "
+                + "music, or switch to a scene that has one.";
+        }
+        StringBuilder sb = new StringBuilder();
+        boolean audible = bg.visible && bg.playing && !bg.muted
+            && !st.settings.musicMuted && encoding;
+        sb.append("Background music ")
+          .append(audible ? "playing" : "not playing")
+          .append(": ").append(bg.name).append(". ");
+        if (!encoding) {
+            sb.append("It starts when you go live or record. ");
+        } else if (!bg.playing) {
+            sb.append("It is paused in Sources. ");
+        } else if (bg.muted || st.settings.musicMuted) {
+            sb.append("It is muted in the mixer. ");
+        }
+        Long dur = mediaDurationMs.get(bg.id);
+        Long pos = mediaPositionMs.get(bg.id);
+        if (dur != null && dur > 0) {
+            long remain = Math.max(0, dur
+                - (pos == null ? 0 : pos));
+            sb.append("About ").append(remain / 60)
+              .append(" minutes ").append(remain % 60)
+              .append(" seconds remaining")
+              .append(bg.loop ? ", then it loops" : "")
+              .append(". ");
+        }
+        sb.append("Music volume ")
+          .append(st.settings.musicVolume)
+          .append(" percent, track volume ")
+          .append(bg.volume).append(" percent. Monitor on "
+              + "this phone is ")
+          .append(st.settings.bgMusicMonitorOn ? "on" : "off")
+          .append(".");
+        return sb.toString();
+    }
+
     private void mixerLoop() {
         AudioRecord mic = null;
         try {
@@ -1475,7 +1761,9 @@ public final class LiveStudioEngine {
         }
         short[] micBuf = new short[MIX_FRAMES];
         short[] mediaBuf = new short[MIX_FRAMES * 2];
+        short[] internalBuf = new short[MIX_FRAMES * 2];
         float[] mix = new float[MIX_FRAMES * 2];
+        float[] monitorMix = new float[MIX_FRAMES * 2];
         long samplesWritten = 0;
         // Per-target ducking gains: 0 Music, 1 Video,
         // 2 Background. Each fades down/up at its own times.
@@ -1570,7 +1858,10 @@ public final class LiveStudioEngine {
                     }
                 }
                 // --- mix ---
-                for (int i = 0; i < mix.length; i++) mix[i] = 0f;
+                for (int i = 0; i < mix.length; i++) {
+                    mix[i] = 0f;
+                    monitorMix[i] = 0f;
+                }
                 for (int i = 0; i < micRead; i++) {
                     float v = (float) (micBuf[i] * micGain);
                     mix[i * 2] += v;
@@ -1614,8 +1905,40 @@ public final class LiveStudioEngine {
                         double g = src.volume / 100.0 * channel
                             * duckGain[duckTarget];
                         for (int i = 0; i < n; i++) {
-                            mix[i] += (float) (mediaBuf[i] * g);
+                            float v = (float) (mediaBuf[i] * g);
+                            mix[i] += v;
+                            if (src.backgroundAudio) {
+                                monitorMix[i] += v;
+                            }
                         }
+                    }
+                }
+                // --- internal (other-app) audio ---
+                // Independent of the mic: mic muted + internal
+                // on = viewers hear internal audio only. Hold
+                // to talk ducks it like background music.
+                if (s.internalAudioOn && !s.internalMuted
+                        && internalRunning) {
+                    int n = internalPcm.read(internalBuf, 0,
+                        MIX_FRAMES * 2);
+                    double g = s.internalVolume / 100.0
+                        * duckGain[2];
+                    for (int i = 0; i < n; i++) {
+                        mix[i] += (float) (internalBuf[i] * g);
+                    }
+                }
+                if (s.bgMusicMonitorOn && bgMonitorRunning) {
+                    short[] mon = new short[MIX_FRAMES * 2];
+                    double masterMon = s.masterVolume / 100.0;
+                    for (int i = 0; i < mon.length; i++) {
+                        double v = monitorMix[i] * masterMon;
+                        if (v > 32767) v = 32767;
+                        if (v < -32768) v = -32768;
+                        mon[i] = (short) v;
+                    }
+                    if (!bgMonitorBlocks.offer(mon)) {
+                        bgMonitorBlocks.poll();
+                        bgMonitorBlocks.offer(mon);
                     }
                 }
                 // --- admitted guests (Live Studio guests) ---
@@ -2031,7 +2354,28 @@ public final class LiveStudioEngine {
                 drawScene(prev, 1f);
             }
         }
-        if (scene != null) drawScene(scene, fade);
+        if (phoneScreenShown) {
+            // Full-frame phone screen instead of the scene
+            // picture; scene audio/mixer keep running.
+            LiveStudioStore.Source screenSrc =
+                new LiveStudioStore.Source();
+            screenSrc.id = "__phone_screen__";
+            screenSrc.type = LiveStudioStore.SRC_SCREEN;
+            screenSrc.name = "Phone screen";
+            screenSrc.visible = true;
+            screenSrc.x = 0; screenSrc.y = 0;
+            screenSrc.w = 100; screenSrc.h = 100;
+            screenSrc.opacity = 100;
+            RuntimeSource rt = runtimeFor(screenSrc);
+            if (rt != null) {
+                rt.updateTexture(screenSrc, canvasW, canvasH);
+                if (rt.textureId != 0) {
+                    drawSourceQuad(screenSrc, rt, 1f);
+                }
+            }
+        } else if (scene != null) {
+            drawScene(scene, fade);
+        }
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
 
         long ptsNs = System.nanoTime() - streamBaseNano;
@@ -2528,6 +2872,7 @@ public final class LiveStudioEngine {
             st.sceneById(currentSceneId());
         java.util.Set<String> wanted =
             new java.util.HashSet<String>();
+        if (phoneScreenShown) wanted.add("__phone_screen__");
         if (scene != null) {
             for (LiveStudioStore.Source src : scene.sources) {
                 if (!src.visible) continue;
@@ -2552,8 +2897,9 @@ public final class LiveStudioEngine {
                 if (rt != null) rt.release();
             }
         }
+        if (phoneScreenShown) wanted.add("__phone_screen__");
         boolean cameraWanted = false;
-        boolean screenWanted = false;
+        boolean screenWanted = phoneScreenShown;
         if (scene != null) {
             for (LiveStudioStore.Source src : scene.sources) {
                 if (!src.visible) continue;

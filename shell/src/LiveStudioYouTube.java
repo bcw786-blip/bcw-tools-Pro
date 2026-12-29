@@ -948,6 +948,67 @@ public final class LiveStudioYouTube {
         return activeBroadcasts.containsKey(destinationId);
     }
 
+    /** Broadcast id of a connected YouTube live started from
+     *  this phone, or "" (stream-key-only / not live). */
+    public static String activeBroadcastId() {
+        for (String id : activeBroadcasts.values()) {
+            if (id != null && !id.isEmpty()) return id;
+        }
+        return "";
+    }
+
+    public interface CommentsCallback {
+        void onComments(JSONObject data);
+        void onError(String message);
+    }
+
+    /** One page of live comments for the connected broadcast.
+     *  Stream-key-only destinations have no comments path; the
+     *  caller says that honestly instead of calling this. */
+    public static void fetchLiveComments(final MainActivity act,
+            final String pageToken,
+            final CommentsCallback cb) {
+        remember(act);
+        final String broadcastId = activeBroadcastId();
+        if (broadcastId.isEmpty()) {
+            if (cb != null) cb.onError(
+                "Live comments work only with a connected "
+                + "YouTube channel that is live now. A stream "
+                + "key alone cannot read comments.");
+            return;
+        }
+        freshToken(act, new TokenCallback() {
+            public void onToken(String accessToken) {
+                fetchCommentsWithToken(act, broadcastId,
+                    pageToken, accessToken, cb);
+            }
+            public void onError(String message) {
+                // Stored token may still work.
+                fetchCommentsWithToken(act, broadcastId,
+                    pageToken, "", cb);
+            }
+        });
+    }
+
+    private static void fetchCommentsWithToken(
+            final MainActivity act, String broadcastId,
+            String pageToken, String accessToken,
+            final CommentsCallback cb) {
+        ApiClient.post(act,
+            "/api/live-studio/youtube/comments",
+            ApiClient.body("broadcastId", broadcastId,
+                "pageToken", pageToken == null ? "" : pageToken,
+                "accessToken", accessToken),
+            new ApiClient.Callback() {
+                public void onOk(JSONObject data) {
+                    if (cb != null) cb.onComments(data);
+                }
+                public void onError(ApiClient.ApiException e) {
+                    if (cb != null) cb.onError(e.getMessage());
+                }
+            });
+    }
+
     public static String channelsWords(JSONObject status) {
         JSONObject connection = status == null ? null
             : ApiClient.obj(status, "connection");

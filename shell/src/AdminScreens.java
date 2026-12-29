@@ -86,7 +86,7 @@ public final class AdminScreens {
         {"voiceRoomSettings",
             "Live Voice Room: seats and room settings", "0"},
         {"cricketApprove",
-            "Live Blind Cricket Matches: see requests, record call verification, and approve, reject or ask for changes", "0"},
+            "Live Cricket Matches: see requests, record call verification, and approve, reject or ask for changes", "0"},
         {"submitDevelopment",
             "Submit your development: submit a feature or code package for Owner review only. Approval never makes it live (only Owner can give or take this right)", "0"},
         {"passwordHelp",
@@ -112,8 +112,8 @@ public final class AdminScreens {
         {"adminTeamVoiceNotesOpen", "Chat: Voice notes to Admin team"},
         {"voiceNotesDailyLimit", "Chat: Member voice notes per day"},
         {"voiceNotesDailyMb", "Chat: Member voice note size per day"},
-        {"cricketMatchRequestsOpen", "Live Blind Cricket Matches: New cricket event requests"},
-        {"cricketScoringOpen", "Live Blind Cricket Matches: Cricket scoring changes"},
+        {"cricketMatchRequestsOpen", "Live Cricket Matches: New cricket event requests"},
+        {"cricketScoringOpen", "Live Cricket Matches: Cricket scoring changes"},
         {"announcementVisible", "Announcement: Show announcement to members"},
         {"homeSectionOrder", "Interface: Home section order"},
         {"announcementPosition", "Interface: Announcement position on Home"},
@@ -1621,7 +1621,7 @@ public final class AdminScreens {
                 if (ApiClient.can(act, "cricketApprove")) {
                     any = true;
                     addButton(act, body,
-                        "Live Blind Cricket Matches requests, "
+                        "Live Cricket Matches requests, "
                         + Math.max(0, stats.optInt(
                             "pendingCricketRequests", 0))
                         + " waiting",
@@ -3431,10 +3431,241 @@ public final class AdminScreens {
             addApprovalBlockButton(act, screen, userId, name,
                 ApiClient.b(user, "approvalBlocked"));
         }
+        // Member Permissions (Admin-only): one closed section
+        // inside this member's profile, so the profile itself
+        // does not grow. Server enforces manageFeatureControl.
+        if (ApiClient.can(act, "manageFeatureControl")) {
+            screen.button("Member Permissions, " + name
+                    + ". Open or close one facility for this "
+                    + "member only",
+                new Ui.Action() {
+                    public void run() {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return memberPermissions(
+                                    act, userId, name);
+                            }
+                        });
+                    }
+                });
+        }
         screen.button("Back", new Ui.Action() {
             public void run() { act.navBack(); }
         });
         return screen;
+    }
+
+    /**
+     * Member Permissions for one member: every tool/feature
+     * from FeatureStates.ITEMS (BCW-prefixed labels) with
+     * Default / Always On / Always Off. Default follows
+     * global Feature Control; Always On opens it for this
+     * member alone; Always Off closes it for them. Reset
+     * returns all to Default. The Owner can never be
+     * restricted, so for the Owner account this only says so.
+     * Nothing here is shown to other members.
+     */
+    private static Ui.Screen memberPermissions(
+            final MainActivity act, final String userId,
+            final String name) {
+        final Ui.Screen screen = new Ui.Screen(act,
+            "Member Permissions, " + name);
+        screen.line("These choices apply to " + name
+            + " only. Default follows Feature control for "
+            + "everyone. Always On opens that facility for "
+            + "this member even while it is closed for others. "
+            + "Always Off closes it for this member even while "
+            + "it is open for others. Other members never see "
+            + "this.");
+        final android.widget.LinearLayout box =
+            new android.widget.LinearLayout(act);
+        box.setOrientation(
+            android.widget.LinearLayout.VERTICAL);
+        screen.add(box);
+        box.addView(Ui.loadingText(act));
+        screen.placeStatus();
+        screen.button("Back", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        ApiClient.get(act, "/api/admin/users/"
+                + ApiClient.enc(userId) + "/member-permissions",
+            true, new ApiClient.Callback() {
+                public void onOk(JSONObject data) {
+                    if (!act.isCurrent(screen)) return;
+                    paintMemberPermissions(act, screen, box,
+                        userId, name, data);
+                }
+                public void onError(ApiClient.ApiException e) {
+                    if (!act.isCurrent(screen)) return;
+                    if (handle401(act, e)) return;
+                    box.removeAllViews();
+                    screen.err(e.getMessage());
+                }
+            });
+        return screen;
+    }
+
+    private static void paintMemberPermissions(
+            final MainActivity act, final Ui.Screen screen,
+            final android.widget.LinearLayout box,
+            final String userId, final String name,
+            final JSONObject data) {
+        box.removeAllViews();
+        if (ApiClient.b(data, "isOwner")) {
+            box.addView(Ui.lineText(act,
+                "This is the Owner account. The Owner is never "
+                + "excluded from any facility, so Member "
+                + "Permissions cannot be set here."));
+            return;
+        }
+        final JSONObject overrides =
+            ApiClient.obj(data, "overrides");
+        final JSONObject global =
+            ApiClient.obj(data, "featureStates");
+        JSONArray keys = ApiClient.arr(data, "keys");
+        final java.util.Set<String> allowed =
+            new java.util.HashSet<String>();
+        for (int i = 0; i < keys.length(); i++) {
+            allowed.add(keys.optString(i));
+        }
+        String group = "";
+        for (final String[] item : FeatureStates.ITEMS) {
+            if (!allowed.contains(item[0])) continue;
+            if (!item[2].equals(group)) {
+                group = item[2];
+                box.addView(Ui.lineText(act, group));
+            }
+            final String value = ApiClient.s(overrides, item[0]);
+            final String globalState =
+                ApiClient.s(global, item[0]);
+            String choice = "always-on".equals(value)
+                ? "Always On"
+                : "always-off".equals(value) ? "Always Off"
+                : "Default, Feature control: "
+                    + FeatureStates.stateWords(
+                        globalState.isEmpty()
+                            ? FeatureStates.defaultState(item[0])
+                            : globalState);
+            Button btn = Ui.barButton(act,
+                item[1] + ": " + choice, new Ui.Action() {
+                    public void run() {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return memberPermissionChoice(
+                                    act, userId, name, item,
+                                    value, globalState);
+                            }
+                        });
+                    }
+                });
+            box.addView(btn);
+        }
+        Button reset = Ui.barButton(act,
+            "Reset all to Default, " + name, new Ui.Action() {
+                public void run() {
+                    saveMemberPermission(act, screen, box,
+                        userId, name, null, null);
+                }
+            });
+        box.addView(reset);
+    }
+
+    private static Ui.Screen memberPermissionChoice(
+            final MainActivity act, final String userId,
+            final String name, final String[] item,
+            final String current, final String globalState) {
+        final Ui.Screen screen = new Ui.Screen(act,
+            item[1] + ", " + name);
+        screen.line("Feature control for everyone: "
+            + FeatureStates.stateWords(globalState.isEmpty()
+                ? FeatureStates.defaultState(item[0])
+                : globalState)
+            + ". Choose for " + name + " only.");
+        screen.placeStatus();
+        final String[][] choices = {
+            {"default", "Default. Follow Feature control"},
+            {"always-on", "Always On for " + name
+                + ", even while closed for others"},
+            {"always-off", "Always Off for " + name
+                + ", even while open for others"},
+        };
+        for (final String[] choice : choices) {
+            boolean selected = choice[0].equals(
+                current.isEmpty() ? "default" : current);
+            screen.button(choice[1]
+                    + (selected ? ", selected" : ""),
+                new Ui.Action() {
+                    public void run() {
+                        JSONObject body = new JSONObject();
+                        try {
+                            body.put("featureKey", item[0]);
+                            body.put("value", choice[0]);
+                        } catch (Exception ignored) {}
+                        screen.info("Please wait");
+                        ApiClient.post(act,
+                            "/api/admin/users/"
+                                + ApiClient.enc(userId)
+                                + "/member-permissions",
+                            body, new ApiClient.Callback() {
+                                public void onOk(
+                                        JSONObject data) {
+                                    String msg = ApiClient.s(
+                                        data, "message");
+                                    act.navBack();
+                                    act.announceCurrent(
+                                        item[1] + ": "
+                                        + choice[1] + ". "
+                                        + (msg.isEmpty()
+                                            ? "Saved." : msg));
+                                }
+                                public void onError(
+                                        ApiClient.ApiException e) {
+                                    if (!handle401(act, e)) {
+                                        screen.err(
+                                            e.getMessage());
+                                    }
+                                }
+                            });
+                    }
+                });
+        }
+        screen.button("Back", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        return screen;
+    }
+
+    private static void saveMemberPermission(
+            final MainActivity act, final Ui.Screen screen,
+            final android.widget.LinearLayout box,
+            final String userId, final String name,
+            String key, String value) {
+        JSONObject body = new JSONObject();
+        try {
+            if (key == null) body.put("resetAll", true);
+            else {
+                body.put("featureKey", key);
+                body.put("value", value);
+            }
+        } catch (Exception ignored) {}
+        screen.info("Please wait");
+        ApiClient.post(act, "/api/admin/users/"
+                + ApiClient.enc(userId) + "/member-permissions",
+            body, new ApiClient.Callback() {
+                public void onOk(JSONObject data) {
+                    if (!act.isCurrent(screen)) return;
+                    paintMemberPermissions(act, screen, box,
+                        userId, name, data);
+                    String msg = ApiClient.s(data, "message");
+                    screen.ok(msg.isEmpty() ? "Saved." : msg);
+                }
+                public void onError(ApiClient.ApiException e) {
+                    if (!act.isCurrent(screen)) return;
+                    if (!handle401(act, e)) {
+                        screen.err(e.getMessage());
+                    }
+                }
+            });
     }
     private static void paintThreadBlock(Button btn, boolean blocked,
                                          String userName) {

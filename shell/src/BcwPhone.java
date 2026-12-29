@@ -81,7 +81,7 @@ public final class BcwPhone {
     // the UI thread (owner phone test 2026-12-24: Call records
     // and dialpad digits froze the screen and TalkBack).
     static final java.util.concurrent.ExecutorService BG =
-        java.util.concurrent.Executors.newSingleThreadExecutor();
+        java.util.concurrent.Executors.newFixedThreadPool(3);
 
     // Last loaded phone lists (owner freeze report 2026-12-24):
     // Contacts/Recents/Messages paint from these at once and
@@ -2829,7 +2829,7 @@ public final class BcwPhone {
                     Telephony.Sms.TYPE},
                 null, null, Telephony.Sms.DATE + " DESC");
             int scanned = 0;
-            while (c != null && c.moveToNext() && scanned < 3000) {
+            while (c != null && c.moveToNext() && scanned < 1500) {
                 scanned++;
                 String address = c.getString(0) == null ? "" : c.getString(0);
                 if (address.isEmpty()) continue;

@@ -22,10 +22,15 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * Live Blind Cricket Matches (owner order 2026-12-19).
- * Layout: live matches first at the top; below them each
- * tournament/event. Upcoming and completed matches live inside
- * their event, and completed history stays readable.
+ * Live Cricket Matches (renamed owner order 2026-12-28: inside
+ * there are two kinds, Blind Cricket and Sighted Cricket, so
+ * Blind is not in the section name).
+ * Layout: live matches first at the top, then upcoming
+ * (scheduled) matches, each one separate; below them Blind
+ * Cricket events, then Sighted Cricket events. Inside an
+ * event: live, upcoming and completed matches first, then
+ * manager controls; Start is inside the match, at its top.
+ * Completed history stays readable.
  * Standing rule: a new feature starts Off / coming soon for the
  * public. Admin-tagged admins may open it in the public app for
  * testing; the Owner turns it On in BCW Admin after testing.
@@ -36,7 +41,7 @@ public final class Cricket {
     private Cricket() {}
 
     public static final String FEATURE = "live-blind-cricket";
-    public static final String LABEL = "Live Blind Cricket Matches";
+    public static final String LABEL = "Live Cricket Matches";
 
     // Push-triggered refresh registry: the currently showing
     // cricket screen registers itself; PushClient calls onPush.
@@ -347,8 +352,8 @@ public final class Cricket {
                             if (signature[0].isEmpty()) {
                                 body.removeAllViews();
                                 addLine(act, body,
-                                    "Live Blind Cricket Matches could "
-                                    + "not load. " + e.getMessage());
+                                    LABEL + " could not load. "
+                                    + e.getMessage());
                             }
                         }
                     });
@@ -369,36 +374,64 @@ public final class Cricket {
         } else {
             matchButtons(act, screen, body, live);
         }
+        // Scheduled matches, each one separate, under the live
+        // ones (owner order 2026-12-28). A match that goes live
+        // moves up into Live matches on the next refresh; the
+        // rest stay below in date and time order (server order).
+        JSONArray upcoming = ApiClient.arr(data, "upcomingMatches");
+        addSub(act, body, "Upcoming matches");
+        if (upcoming.length() == 0) {
+            addLine(act, body, "No upcoming match.");
+        } else {
+            matchButtons(act, screen, body, upcoming);
+        }
         JSONArray scorer = ApiClient.arr(data, "scorerMatches");
         if (scorer.length() > 0) {
             addSub(act, body, "Matches you score");
             matchButtons(act, screen, body, scorer);
         }
-        addSub(act, body, "Tournaments and events");
+        // Blind and Sighted inside the one section, Blind first.
         JSONArray events = ApiClient.arr(data, "events");
-        if (events.length() == 0) {
-            addLine(act, body, "No tournament or event yet.");
-        }
-        for (int idx = 0; idx < events.length(); idx++) {
-            final JSONObject e = events.optJSONObject(idx);
-            if (e == null) continue;
-            final String id = ApiClient.s(e, "id");
-            String label = ApiClient.s(e, "name")
-                + ", total " + ApiClient.i(e, "matchCount") + " matches"
-                + (ApiClient.i(e, "liveCount") > 0
-                    ? ", total " + ApiClient.i(e, "liveCount") + " live" : "")
-                + ", total " + ApiClient.i(e, "upcomingCount")
-                + " upcoming, total " + ApiClient.i(e, "completedCount")
-                + " completed";
-            addButton(screen, body, label, new Ui.Action() {
-                public void run() {
-                    act.navShow(new Ui.Factory() {
-                        public Ui.Screen create() {
-                            return event(act, id);
-                        }
-                    });
-                }
-            });
+        for (int kind = 0; kind < 2; kind++) {
+            final boolean sighted = kind == 1;
+            addSub(act, body, sighted
+                ? "Sighted Cricket tournaments and events"
+                : "Blind Cricket tournaments and events");
+            int shown = 0;
+            for (int idx = 0; idx < events.length(); idx++) {
+                final JSONObject e = events.optJSONObject(idx);
+                if (e == null) continue;
+                if (sighted != "open".equals(
+                        ApiClient.s(e, "matchType"))) continue;
+                shown++;
+                final String id = ApiClient.s(e, "id");
+                String label = ApiClient.s(e, "name")
+                    + ", " + (sighted ? "Sighted Cricket"
+                                       : "Blind Cricket")
+                    + ", total " + ApiClient.i(e, "matchCount")
+                    + " matches"
+                    + (ApiClient.i(e, "liveCount") > 0
+                        ? ", total " + ApiClient.i(e, "liveCount")
+                            + " live" : "")
+                    + ", total " + ApiClient.i(e, "upcomingCount")
+                    + " upcoming, total "
+                    + ApiClient.i(e, "completedCount")
+                    + " completed";
+                addButton(screen, body, label, new Ui.Action() {
+                    public void run() {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return event(act, id);
+                            }
+                        });
+                    }
+                });
+            }
+            if (shown == 0) {
+                addLine(act, body, sighted
+                    ? "No Sighted Cricket tournament or event yet."
+                    : "No Blind Cricket tournament or event yet.");
+            }
         }
         addSub(act, body, "Request a match event");
         addLine(act, body, "Organisers can request a tournament, "
@@ -507,6 +540,20 @@ public final class Cricket {
             addSub(act, body, "Event rules");
             addLine(act, body, eventRules(e));
         }
+        JSONArray live = ApiClient.arr(data, "liveMatches");
+        addSub(act, body, "Live matches");
+        if (live.length() == 0) addLine(act, body, "No match is live now.");
+        else matchButtons(act, screen, body, live);
+        JSONArray upcoming = ApiClient.arr(data, "upcomingMatches");
+        addSub(act, body, "Upcoming matches");
+        if (upcoming.length() == 0) {
+            addLine(act, body, "No upcoming match.");
+        } else matchButtons(act, screen, body, upcoming);
+        JSONArray completed = ApiClient.arr(data, "completedMatches");
+        addSub(act, body, "Completed matches");
+        if (completed.length() == 0) {
+            addLine(act, body, "No completed match yet.");
+        } else matchButtons(act, screen, body, completed);
         final JSONArray managers = ApiClient.arr(data, "managers");
         if (managers.length() > 0) {
             addSub(act, body, "Event managers and scorers");
@@ -586,20 +633,6 @@ public final class Cricket {
                     });
             }
         }
-        JSONArray live = ApiClient.arr(data, "liveMatches");
-        addSub(act, body, "Live matches");
-        if (live.length() == 0) addLine(act, body, "No match is live now.");
-        else matchButtons(act, screen, body, live);
-        JSONArray upcoming = ApiClient.arr(data, "upcomingMatches");
-        addSub(act, body, "Upcoming matches");
-        if (upcoming.length() == 0) {
-            addLine(act, body, "No upcoming match.");
-        } else matchButtons(act, screen, body, upcoming);
-        JSONArray completed = ApiClient.arr(data, "completedMatches");
-        addSub(act, body, "Completed matches");
-        if (completed.length() == 0) {
-            addLine(act, body, "No completed match yet.");
-        } else matchButtons(act, screen, body, completed);
         JSONArray teams = ApiClient.arr(data, "teams");
         addSub(act, body, "Points table");
         if (teams.length() == 0) {
@@ -666,9 +699,12 @@ public final class Cricket {
             final String eventId, final JSONObject data) {
         final JSONObject e = ApiClient.obj(data, "event");
         final Ui.Screen screen = new Ui.Screen(act, "Add a match");
-        screen.hint("Tap each team choice to change it. Overs are "
-            + "filled with the event default; change them only if "
-            + "this match is different.");
+        screen.hint("Add a match to this approved event. Tap "
+            + "each team choice to change it. The match will "
+            + "appear separately in Upcoming matches, and Start "
+            + "will be inside the match on the day. Overs are "
+            + "filled with the event default; change them only "
+            + "if this match is different.");
         final Selector teamA = new Selector("Team one");
         final Selector teamB = new Selector("Team two");
         JSONArray teams = ApiClient.arr(data, "teams");
@@ -687,40 +723,73 @@ public final class Cricket {
         final Selector format = formatSelector(
             ApiClient.s(e, "format"), matchType);
         format.attach(screen);
-        final EditText date = screen.field("Match date",
-            Ui.INPUT_TEXT, "Example: 2026-12-25");
-        final EditText time = screen.field("Match time",
-            Ui.INPUT_TEXT, "Example: 10:00");
+        final EditText date = screen.field(
+            "Match date, year month day", Ui.INPUT_TEXT,
+            "Write the date like 2026-12-25: year, then month, "
+            + "then day.");
+        final EditText time = screen.field(
+            "Match time, 24-hour clock", Ui.INPUT_TEXT,
+            "Write the time like 10:00. For afternoon, 14:00 "
+            + "means 2 in the afternoon.");
         final EditText overs = screen.field(
-            "Custom overs, only for Custom format", Ui.INPUT_NUMBER);
+            "Custom overs, only for Custom format, total 1 to 50",
+            Ui.INPUT_NUMBER,
+            "Only needed when the format above is Custom overs.");
         int defaultOvers = ApiClient.i(e, "defaultOvers");
         overs.setText(String.valueOf(defaultOvers > 0
             ? defaultOvers : 20));
         final EditText venue = screen.field("Venue, optional",
             Ui.INPUT_TEXT);
+        // Status line sits right before the Add button, so an
+        // error is one swipe back from where he stands and is
+        // announced in place, never at the page end.
+        screen.placeStatus();
+        final boolean[] adding = {false};
         final Button[] save = new Button[1];
         save[0] = screen.button("Add this match", new Ui.Action() {
             public void run() {
+                if (adding[0]) {
+                    screen.announce("Adding this match, "
+                        + "please wait.");
+                    return;
+                }
                 if (teamA.id().isEmpty() || teamB.id().isEmpty()) {
-                    screen.err("This event has no teams to choose.");
+                    screen.err("This event has no teams to "
+                        + "choose.");
                     return;
                 }
                 if (teamA.id().equals(teamB.id())) {
-                    screen.err("Choose two different teams.");
+                    fieldError(screen, teamB.button,
+                        "Choose two different teams. Team two is "
+                        + "the same as team one.");
                     return;
                 }
-                if (trim(date).isEmpty() || trim(time).isEmpty()) {
-                    screen.err("Write the match date and time.");
+                if (!validDateText(trim(date))) {
+                    fieldError(screen, date,
+                        "Write the match date like 2026-12-25, "
+                        + "year, month, day.");
+                    return;
+                }
+                if (!validTimeText(trim(time))) {
+                    fieldError(screen, time,
+                        "Write the match time like 10:00, "
+                        + "24-hour clock.");
                     return;
                 }
                 int oversValue = oversForFormat(format.id(),
                     matchType, parsePositive(overs));
                 if (oversValue < 1 || oversValue > 50) {
-                    screen.err("For Custom format, write overs "
-                        + "between total 1 and total 50.");
+                    fieldError(screen, overs,
+                        "For Custom format, write overs between "
+                        + "total 1 and total 50.");
                     return;
                 }
-                screen.busy(save[0], true);
+                // Never disable the focused button: disabling it
+                // throws screen-reader focus to the heading and
+                // the error is lost (owner phone test
+                // 2026-12-28). A guard stops a double tap.
+                adding[0] = true;
+                screen.announce("Adding this match, please wait.");
                 ApiClient.post(act, "/api/cricket/events/"
                     + ApiClient.enc(eventId) + "/matches",
                     ApiClient.body(
@@ -734,16 +803,21 @@ public final class Cricket {
                         "venue", trim(venue)),
                     new ApiClient.Callback() {
                         public void onOk(JSONObject out) {
+                            adding[0] = false;
                             if (!act.isCurrent(screen)) return;
                             act.navBack();
-                            String message = ApiClient.s(out, "message");
-                            act.announceCurrent(message.isEmpty()
-                                ? "Match added." : message);
+                            String message = ApiClient.s(out,
+                                "message");
+                            act.announceCurrent((message.isEmpty()
+                                ? "Match added." : message)
+                                + " It is now in Upcoming matches.");
                         }
-                        public void onError(ApiClient.ApiException ex) {
+                        public void onError(
+                                ApiClient.ApiException ex) {
+                            adding[0] = false;
                             if (!act.isCurrent(screen)) return;
-                            screen.busy(save[0], false);
-                            screen.err(ex.getMessage());
+                            screen.err("Match not added. "
+                                + ex.getMessage());
                         }
                     });
             }
@@ -1121,6 +1195,47 @@ public final class Cricket {
         liveLineHolder[0] = Ui.lineText(act, "");
         liveLineHolder[0].setVisibility(android.view.View.GONE);
         body.addView(liveLineHolder[0]);
+        // Start is inside the match and at its top for the
+        // scorer (owner order 2026-12-28): event, then its
+        // matches list, then open the match and Start is the
+        // first control, not buried under the scorecard.
+        if (ApiClient.b(data, "isScorer")) {
+            if ("scheduled".equals(status)) {
+                addButton(screen, body,
+                    "Start match, toss and players",
+                    new Ui.Action() {
+                        public void run() {
+                            act.navShow(new Ui.Factory() {
+                                public Ui.Screen create() {
+                                    return setup(act, data, false);
+                                }
+                            });
+                        }
+                    });
+            } else if ("innings_break".equals(status)) {
+                addButton(screen, body, "Start second innings",
+                    new Ui.Action() {
+                        public void run() {
+                            act.navShow(new Ui.Factory() {
+                                public Ui.Screen create() {
+                                    return setup(act, data, true);
+                                }
+                            });
+                        }
+                    });
+            } else if ("live".equals(status)) {
+                addButton(screen, body, "Add next ball",
+                    new Ui.Action() {
+                        public void run() {
+                            act.navShow(new Ui.Factory() {
+                                public Ui.Screen create() {
+                                    return ballForm(act, data);
+                                }
+                            });
+                        }
+                    });
+            }
+        }
         addButton(screen, body, "Refresh score", new Ui.Action() {
             public void run() {
                 if (manualRefresh != null) manualRefresh.run();
@@ -1338,39 +1453,8 @@ public final class Cricket {
         }
         if (isScorer) {
             addSub(act, body, "Event manager and scorer");
-            if ("scheduled".equals(status)) {
-                addButton(screen, body, "Start match, toss and players",
-                    new Ui.Action() {
-                        public void run() {
-                            act.navShow(new Ui.Factory() {
-                                public Ui.Screen create() {
-                                    return setup(act, data, false);
-                                }
-                            });
-                        }
-                    });
-            } else if ("innings_break".equals(status)) {
-                addButton(screen, body, "Start second innings",
-                    new Ui.Action() {
-                        public void run() {
-                            act.navShow(new Ui.Factory() {
-                                public Ui.Screen create() {
-                                    return setup(act, data, true);
-                                }
-                            });
-                        }
-                    });
-            } else if ("live".equals(status)) {
-                addButton(screen, body, "Add next ball", new Ui.Action() {
-                    public void run() {
-                        act.navShow(new Ui.Factory() {
-                            public Ui.Screen create() {
-                                return ballForm(act, data);
-                            }
-                        });
-                    }
-                });
-            }
+            // Start / Add next ball sits at the top of this
+            // match screen; the controls below are the rest.
             if ("scheduled".equals(status)) {
                 addButton(screen, body,
                     "Change schedule or mark delayed",
@@ -1700,6 +1784,42 @@ public final class Cricket {
     // ---------- shared small helpers ----------
     static String trim(EditText field) {
         return field.getText().toString().trim();
+    }
+    /** Real calendar date in year-month-day form, the exact
+     *  form the field label and hint tell the member. */
+    static boolean validDateText(String value) {
+        if (value == null
+                || !value.matches("\\d{4}-\\d{2}-\\d{2}")) {
+            return false;
+        }
+        int year = Integer.parseInt(value.substring(0, 4));
+        int month = Integer.parseInt(value.substring(5, 7));
+        int day = Integer.parseInt(value.substring(8, 10));
+        if (month < 1 || month > 12 || day < 1) return false;
+        int[] days = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31,
+            30, 31};
+        int max = days[month - 1];
+        if (month == 2 && (year % 4 == 0
+                && (year % 100 != 0 || year % 400 == 0))) {
+            max = 29;
+        }
+        return day <= max;
+    }
+    /** 24-hour time, hour:minute, as told at the field. */
+    static boolean validTimeText(String value) {
+        return value != null && value.matches(
+            "([01]\\d|2[0-3]):[0-5]\\d");
+    }
+    /** Announce the error where the member stands, then move
+     *  screen-reader focus to the field that needs fixing.
+     *  The delay grows with the message so the error finishes
+     *  speaking before the field label speaks over it. */
+    static void fieldError(Ui.Screen screen, View field,
+                           String message) {
+        screen.err(message);
+        long delay = Math.min(3500L,
+            800L + 40L * message.length());
+        Ui.focusForAccessibility(field, delay);
     }
     static int parsePositive(EditText field) {
         try {
@@ -4128,12 +4248,20 @@ public final class Cricket {
             Ui.INPUT_TEXT);
         hostCountry.setText(state.hostCountry);
         final EditText planned = screen.field(
-            "Number of matches planned, optional", Ui.INPUT_NUMBER);
+            "Number of matches planned, optional, leave empty "
+            + "if not decided", Ui.INPUT_NUMBER,
+            "Optional. Leave this empty if the number is not "
+            + "decided yet. If you write a number, write total "
+            + "1 to total 100.");
         if (state.plannedMatches > 0) {
             planned.setText(String.valueOf(state.plannedMatches));
         }
-        final EditText name = screen.field("Event or series name",
-            Ui.INPUT_TEXT);
+        final EditText name = screen.field(
+            "Event or series name, at least 3 characters",
+            Ui.INPUT_TEXT,
+            "Write the full event or series name, at least "
+            + "total 3 characters. One or two letters will not "
+            + "be accepted.");
         name.setText(state.eventName);
         final EditText description = screen.field("Description",
             Ui.INPUT_MULTILINE,
@@ -4151,41 +4279,61 @@ public final class Cricket {
             "Example: +923001234567");
         phone.setText(state.contactPhone);
         final EditText overs = screen.field(
-            "Custom default overs, only for Custom format",
+            "Custom default overs, only for Custom format, "
+            + "total 1 to 50",
             Ui.INPUT_NUMBER,
             "T20 is total 20 overs. Blind ODI is total 40 overs. "
             + "Sighted ODI is total 50 overs. For Custom, write "
             + "the default overs for each match.");
         overs.setText(String.valueOf(state.defaultOvers));
+        screen.placeStatus();
         screen.button("Continue to managers", new Ui.Action() {
             public void run() {
-                if (trim(name).isEmpty()) {
-                    screen.err("Write the event or series name.");
+                if (trim(name).length() < 3) {
+                    fieldError(screen, name,
+                        "Write the event or series name, at "
+                        + "least total 3 characters.");
+                    return;
+                }
+                // Optional stays optional: empty or 0 means
+                // not decided and is accepted; a filled-in
+                // number must be 1 to 100.
+                String plannedText = trim(planned);
+                int plannedValue = 0;
+                if (!plannedText.isEmpty()) {
+                    try {
+                        plannedValue = Integer.parseInt(
+                            plannedText);
+                    } catch (Exception e) {
+                        plannedValue = -1;
+                    }
+                }
+                if (plannedValue < 0 || plannedValue > 100) {
+                    fieldError(screen, planned,
+                        "Number of matches planned is optional. "
+                        + "Leave it empty, or write a number "
+                        + "between total 1 and total 100.");
                     return;
                 }
                 if (trim(phone).isEmpty()) {
-                    screen.err("Write your contact number with "
-                        + "country code, for call verification.");
+                    fieldError(screen, phone,
+                        "Write your contact number with country "
+                        + "code, for call verification.");
                     return;
                 }
                 int oversValue = oversForFormat(format.id(),
                     matchType.id(), parsePositive(overs));
                 if (oversValue < 1 || oversValue > 50) {
-                    screen.err("For Custom format, write default "
-                        + "overs between total 1 and total 50.");
+                    fieldError(screen, overs,
+                        "For Custom format, write default overs "
+                        + "between total 1 and total 50.");
                     return;
                 }
                 if ("international".equals(level.id())
                         && trim(hostCountry).isEmpty()) {
-                    screen.err("For International, write the "
-                        + "host country. The host fills this form.");
-                    return;
-                }
-                int plannedValue = trim(planned).isEmpty() ? 0
-                    : parsePositive(planned);
-                if (plannedValue < 0 || plannedValue > 100) {
-                    screen.err("Number of matches must be "
-                        + "between total 1 and total 100.");
+                    fieldError(screen, hostCountry,
+                        "For International, write the host "
+                        + "country. The host fills this form.");
                     return;
                 }
                 state.matchType = matchType.id();
@@ -4517,14 +4665,26 @@ public final class Cricket {
         battingHand.add("", "Not chosen");
         battingHand.add("Right-hand bat", "Right-hand bat");
         battingHand.add("Left-hand bat", "Left-hand bat");
-        final Selector bowlingStyle = new Selector(
-            "Bowling style, optional");
+        // Blind Cricket bowling is underarm, so Fast and spin
+        // styles do not occur and are never offered in the
+        // blind flow (owner order 2026-12-28). Blind bowlers
+        // differ by bowling hand; run-up and standing actions
+        // below both occur. Sighted Cricket keeps its styles.
+        final Selector bowlingStyle = new Selector(blind
+            ? "Bowling style, optional, underarm in Blind Cricket"
+            : "Bowling style, optional");
         bowlingStyle.add("", "Not chosen");
-        for (String b : new String[]{"Does not bowl", "Fast",
-                "Medium-fast", "Medium", "Spinner", "Off-spin",
-                "Leg-spin", "Left-arm orthodox",
-                "Left-arm wrist-spin", "Slow left-arm",
-                "Other bowling style"}) bowlingStyle.add(b, b);
+        for (String b : blind
+                ? new String[]{"Does not bowl",
+                    "Right-arm underarm", "Left-arm underarm",
+                    "Other bowling style"}
+                : new String[]{"Does not bowl", "Fast",
+                    "Medium-fast", "Medium", "Spinner",
+                    "Off-spin", "Leg-spin", "Left-arm orthodox",
+                    "Left-arm wrist-spin", "Slow left-arm",
+                    "Other bowling style"}) {
+            bowlingStyle.add(b, b);
+        }
         final Selector bowlingAction = new Selector(
             "Bowling action, optional");
         bowlingAction.add("", "Not chosen");
@@ -4715,35 +4875,53 @@ public final class Cricket {
         final Selector format = formatSelector(draft.format,
             state.matchType);
         format.attach(screen);
-        final EditText date = screen.field("Match date",
-            Ui.INPUT_TEXT, "Example: 2026-12-25");
+        final EditText date = screen.field(
+            "Match date, year month day", Ui.INPUT_TEXT,
+            "Write the date like 2026-12-25: year, then month, "
+            + "then day.");
         date.setText(draft.date);
-        final EditText time = screen.field("Match time",
-            Ui.INPUT_TEXT, "Example: 10:00");
+        final EditText time = screen.field(
+            "Match time, 24-hour clock", Ui.INPUT_TEXT,
+            "Write the time like 10:00. For afternoon, 14:00 "
+            + "means 2 in the afternoon.");
         time.setText(draft.time);
         final EditText overs = screen.field(
-            "Custom overs, only for Custom format", Ui.INPUT_NUMBER);
+            "Custom overs, only for Custom format, total 1 to 50",
+            Ui.INPUT_NUMBER,
+            "Only needed when the format above is Custom overs.");
         overs.setText(String.valueOf(draft.overs > 0
             ? draft.overs : state.defaultOvers));
         final EditText venue = screen.field("Venue, optional",
             Ui.INPUT_TEXT);
         venue.setText(draft.venue);
+        screen.placeStatus();
         screen.button(editIndex >= 0
                 ? "Save match" : "Add this match", new Ui.Action() {
             public void run() {
                 if (teamA.id().equals(teamB.id())) {
-                    screen.err("Choose two different teams.");
+                    fieldError(screen, teamB.button,
+                        "Choose two different teams. Team two is "
+                        + "the same as team one.");
                     return;
                 }
-                if (trim(date).isEmpty() || trim(time).isEmpty()) {
-                    screen.err("Write the match date and time.");
+                if (!validDateText(trim(date))) {
+                    fieldError(screen, date,
+                        "Write the match date like 2026-12-25, "
+                        + "year, month, day.");
+                    return;
+                }
+                if (!validTimeText(trim(time))) {
+                    fieldError(screen, time,
+                        "Write the match time like 10:00, "
+                        + "24-hour clock.");
                     return;
                 }
                 int oversValue = oversForFormat(format.id(),
                     state.matchType, parsePositive(overs));
                 if (oversValue < 1 || oversValue > 50) {
-                    screen.err("For Custom format, write overs "
-                        + "between total 1 and total 50.");
+                    fieldError(screen, overs,
+                        "For Custom format, write overs between "
+                        + "total 1 and total 50.");
                     return;
                 }
                 draft.format = format.id();
@@ -4862,34 +5040,59 @@ public final class Cricket {
                 act.replaceCurrent(reqMatchesStep(act, state));
             }
         });
+        // Status line right before Send: an error is announced
+        // where he stands and is one swipe back, never hidden
+        // at the page end (owner phone test 2026-12-28).
+        screen.placeStatus();
+        final boolean[] sending = {false};
         final Button[] send = new Button[1];
         send[0] = screen.button("Send request", new Ui.Action() {
             public void run() {
+                if (sending[0]) {
+                    screen.announce("Sending request, "
+                        + "please wait.");
+                    return;
+                }
                 JSONObject body;
                 try {
                     body = reqPayload(state);
                 } catch (Exception e) {
-                    screen.err("The request could not be prepared. "
-                        + "Check every step and try again.");
+                    screen.err("Request not sent. The request "
+                        + "could not be prepared. Check every "
+                        + "step and try again.");
                     return;
                 }
-                screen.busy(send[0], true);
-                screen.announce("Sending request.");
-                ApiClient.postLong(act, "/api/cricket/requests", body,
-                    new ApiClient.Callback() {
+                // Do NOT disable Send while it runs: disabling
+                // the focused button threw screen-reader focus
+                // back to the heading and the server error was
+                // never heard. This guard stops a double tap
+                // and focus stays on Send.
+                sending[0] = true;
+                screen.announce("Sending request, please wait.");
+                ApiClient.postLong(act, "/api/cricket/requests",
+                    body, new ApiClient.Callback() {
                         public void onOk(JSONObject out) {
+                            sending[0] = false;
                             if (!act.isCurrent(screen)) return;
                             act.replaceCurrent(home(act));
-                            String message = ApiClient.s(out, "message");
+                            String message = ApiClient.s(out,
+                                "message");
                             act.announceCurrent(message.isEmpty()
-                                ? "Request sent. The Owner will call "
-                                    + "to verify before approval."
+                                ? "Request sent. The Owner will "
+                                    + "call to verify before "
+                                    + "approval."
                                 : message);
                         }
-                        public void onError(ApiClient.ApiException e) {
+                        public void onError(
+                                ApiClient.ApiException e) {
+                            sending[0] = false;
                             if (!act.isCurrent(screen)) return;
-                            screen.busy(send[0], false);
-                            screen.err(e.getMessage());
+                            screen.err("Request not sent. "
+                                + e.getMessage()
+                                + " You are still on the review "
+                                + "step. Correct it with the edit "
+                                + "buttons above, then tap Send "
+                                + "request again.");
                         }
                     });
             }
@@ -4939,7 +5142,7 @@ public final class Cricket {
             matchOut.put("stage", match.stage);
             matches.put(matchOut);
         }
-        return ApiClient.body(
+        JSONObject out = ApiClient.body(
             "eventName", state.eventName,
             "description", state.description,
             "rules", state.rules,
@@ -4951,10 +5154,17 @@ public final class Cricket {
             "competitionType", state.competitionType,
             "hostName", state.hostName,
             "hostCountry", state.hostCountry,
-            "plannedMatches", state.plannedMatches,
             "defaultOvers", state.defaultOvers,
             "managerEmails", managerEmails,
             "teams", teams,
             "matches", matches);
+        // Optional: when no number was decided, the field is
+        // not sent at all. Sending 0 was rejected by the
+        // server as outside 1 to 100 (friend's request,
+        // 2026-12-28); the server also accepts empty or 0.
+        if (state.plannedMatches > 0) {
+            out.put("plannedMatches", state.plannedMatches);
+        }
+        return out;
     }
 }

@@ -238,6 +238,9 @@ public class MainActivity extends Activity {
             registerBundleHandlers();
             start();
             if (getIntent() != null) handleInstallIntent(getIntent());
+            if (!ApiClient.isAdmin() && getIntent() != null) {
+                BcwScreenRecorder.handleLaunchIntent(this, getIntent());
+            }
         } catch (Throwable t) {
             Log.e(TAG, "startup failed", t);
             showError(t);
@@ -253,6 +256,7 @@ public class MainActivity extends Activity {
             return;
         }
         handleInstallIntent(intent);
+        if (!ApiClient.isAdmin() && BcwScreenRecorder.handleLaunchIntent(this, intent)) return;
         long jumboJob = jumboJobOf(intent);
         if (jumboJob >= 0) {
             pendingJumboJob = jumboJob;
@@ -650,7 +654,7 @@ public class MainActivity extends Activity {
         // Short settle so a notification section opening
         // (400 ms) or a permission result lands first and
         // the refresh runs on the screen actually showing.
-        handler.postDelayed(foregroundRefresh, 450);
+        handler.postDelayed(foregroundRefresh, 120);
     }
     private void runForegroundRefresh() {
         if (!foreground || isFinishing() || updateGate) return;
@@ -1677,6 +1681,7 @@ public class MainActivity extends Activity {
         // must show a clear in-app error, never crash the
         // app (owner phone 2026-12-26).
         try {
+            if (BcwScreenRecorder.onActivityResult(this, requestCode, resultCode, data)) return;
             if (LiveStudio.onActivityResult(this, requestCode,
                     resultCode, data)) {
                 return;
