@@ -460,9 +460,52 @@ public final class AdminScreens {
             lastStats == null ? new JSONObject() : lastStats);
         refreshDashboard(act, screen, body);
         screen.onResume = new Runnable() {
-            public void run() { refreshDashboard(act, screen, body); }
+            public void run() {
+                refreshDashboard(act, screen, body);
+                // Chat unread is not part of stats, so an
+                // unchanged stats copy must not leave the old
+                // "Chat, N unread" label after reading/replying
+                // (owner fault 2026-12-29).
+                if (dashboardScreen != null
+                        && dashboardScreen.get() == screen
+                        && dashboardChatBtn != null) {
+                    refreshDashboardChatCount(act, screen,
+                        dashboardChatBtn.get());
+                }
+            }
         };
         return screen;
+    }
+    private static java.lang.ref.WeakReference<Ui.Screen>
+        dashboardScreen;
+    private static java.lang.ref.WeakReference<Button>
+        dashboardChatBtn;
+    /** Dashboard Chat label from the threads count, repainted
+     *  at zero too so cleared unread clears at once. */
+    private static void refreshDashboardChatCount(
+            final MainActivity act, final Ui.Screen screen,
+            final Button chatBtn) {
+        if (chatBtn == null) return;
+        ApiClient.get(act, "/api/admin/chat/threads", true,
+            new ApiClient.Callback() {
+                public void onOk(JSONObject data) {
+                    int reports = ApiClient.i(data,
+                        "unreadReports");
+                    int n = data.has("unreadChatMessages")
+                        ? ApiClient.i(data, "unreadChatMessages")
+                        : ApiClient.i(data, "unreadTotal");
+                    AdminNotify.seedBaseline(act, -1, -1, n, -1,
+                        -1, data.has("unreadReports")
+                            ? reports : -1);
+                    if (act.isCurrent(screen)) {
+                        chatBtn.setText(
+                            chatCountLabel("Chat", n, reports));
+                    }
+                }
+                public void onError(ApiClient.ApiException e) {
+                    /* plain label offline */
+                }
+            });
     }
     private static void refreshDashboard(final MainActivity act,
                                          final Ui.Screen screen,
@@ -729,23 +772,11 @@ public final class AdminScreens {
                     });
                 }
             });
-            ApiClient.get(act, "/api/admin/chat/threads", true,
-                new ApiClient.Callback() {
-                    public void onOk(JSONObject data) {
-                        int reports = ApiClient.i(data, "unreadReports");
-                        int n = data.has("unreadChatMessages")
-                            ? ApiClient.i(data, "unreadChatMessages")
-                            : ApiClient.i(data, "unreadTotal");
-                        AdminNotify.seedBaseline(act, -1, -1, n, -1, -1,
-                            data.has("unreadReports") ? reports : -1);
-                        if ((n > 0 || reports > 0)
-                                && act.isCurrent(screen)) {
-                            chatBtn.setText(chatCountLabel("Chat", n,
-                                reports));
-                        }
-                    }
-                    public void onError(ApiClient.ApiException e) { /* plain */ }
-                });
+            dashboardScreen =
+                new java.lang.ref.WeakReference<Ui.Screen>(screen);
+            dashboardChatBtn =
+                new java.lang.ref.WeakReference<Button>(chatBtn);
+            refreshDashboardChatCount(act, screen, chatBtn);
         }
         if (VoiceRoomAdmin.hasAnyRight(act)) {
             final Button voiceBtn = addButton(act, body,
@@ -1699,6 +1730,10 @@ public final class AdminScreens {
             || "admin-team".equals(section)
             || "update".equals(section)
             || "approvals".equals(section)
+            || "community-approvals".equals(section)
+            || "reports".equals(section)
+            || "voice-room-reports".equals(section)
+            || "admin-activity-log".equals(section)
             || "cricket-requests".equals(section);
     }
     /** Screen for an admin notification tap (section/chat extras). */
@@ -1744,7 +1779,17 @@ public final class AdminScreens {
             return communityModeration(act, "whatsapp_channel");
         }
         if ("chat".equals(section)) return chatHub(act);
-        if ("approvals".equals(section)) return approvals(act, null);
+        if ("reports".equals(section)) return reports(act);
+        if ("voice-room-reports".equals(section)) {
+            return reportsCategory(act, "voice-room");
+        }
+        if ("admin-activity-log".equals(section)) {
+            return activityLog(act);
+        }
+        if ("approvals".equals(section)
+                || "community-approvals".equals(section)) {
+            return approvals(act, null);
+        }
         if ("cricket-requests".equals(section)) {
             return CricketAdmin.requests(act);
         }
@@ -4158,8 +4203,9 @@ public final class AdminScreens {
             moreBtn.setContentDescription("More options");
             screen.setHeaderRight(moreBtn);
         }
+        final Button[] threadsBtnRef = new Button[1];
         if (ApiClient.can(act, "chatReply")) {
-        final Button threadsBtn = screen.button(
+        threadsBtnRef[0] = screen.button(
             "Admin team messages, member messages to the Admin team",
             new Ui.Action() {
                 public void run() {
@@ -4168,21 +4214,42 @@ public final class AdminScreens {
                     });
                 }
             });
-        ApiClient.get(act, "/api/admin/chat/threads", true, new ApiClient.Callback() {
-            public void onOk(JSONObject data) {
-                int reports = ApiClient.i(data, "unreadReports");
-                int n = data.has("unreadChatMessages")
-                    ? ApiClient.i(data, "unreadChatMessages")
-                    : ApiClient.i(data, "unreadTotal");
-                if ((n > 0 || reports > 0) && act.isCurrent(screen)) {
-                    threadsBtn.setText(chatCountLabel(
-                        "Admin team messages, member messages "
-                            + "to the Admin team", n, reports));
-                }
-            }
-            public void onError(ApiClient.ApiException e) { /* plain label */ }
-        });
         }
+        // Unread label repainted at zero too, and refreshed on
+        // return: reading/replying clears it here at once,
+        // never leaving the old count spoken on the way back
+        // (owner fault 2026-12-29).
+        final Runnable refreshThreadsCount = new Runnable() {
+            public void run() {
+                if (threadsBtnRef[0] == null) return;
+                ApiClient.get(act, "/api/admin/chat/threads",
+                    true, new ApiClient.Callback() {
+                    public void onOk(JSONObject data) {
+                        int reports = ApiClient.i(data,
+                            "unreadReports");
+                        int n = data.has("unreadChatMessages")
+                            ? ApiClient.i(data,
+                                "unreadChatMessages")
+                            : ApiClient.i(data, "unreadTotal");
+                        if (act.isCurrent(screen)) {
+                            threadsBtnRef[0].setText(
+                                chatCountLabel(
+                                    "Admin team messages, member "
+                                        + "messages to the Admin "
+                                        + "team", n, reports));
+                        }
+                    }
+                    public void onError(
+                            ApiClient.ApiException e) {
+                        /* plain label offline */
+                    }
+                });
+            }
+        };
+        refreshThreadsCount.run();
+        screen.onResume = new Runnable() {
+            public void run() { refreshThreadsCount.run(); }
+        };
         if (ApiClient.can(act, "reportsModeration")
                 || ApiClient.can(act, "personalReports")
                 || ApiClient.can(act, "voiceRoomModeration")) {
@@ -5006,7 +5073,11 @@ public final class AdminScreens {
                         : state.messageViews.get(
                             state.messageViews.size() - 1);
                 if (target != null) {
-                    Ui.focusForAccessibility(target, 300);
+                    if (state.firstUnreadView == null) {
+                        act.scrollToBottom();
+                    }
+                    PublicScreens.focusChatTarget(act, screen,
+                        PublicScreens.firstMessageStop(target));
                 }
             }
             public void onError(ApiClient.ApiException e) {
@@ -5014,28 +5085,33 @@ public final class AdminScreens {
                 if (!handle401(act, e)) screen.err(e.getMessage());
             }
         });
+        final Runnable fetchNewFeed = new Runnable() {
+            public void run() {
+                if (state.stopped || state.lastSeq <= 0
+                        || !act.isCurrent(screen)) return;
+                ApiClient.get(act, "/api/admin/chat/feed?after="
+                        + state.lastSeq, true,
+                        new ApiClient.Callback() {
+                    public void onOk(JSONObject data) {
+                        if (state.stopped
+                                || !act.isCurrent(screen)) return;
+                        appendFeed(act, screen, anchor,
+                            ApiClient.arr(data, "messages"),
+                            true);
+                    }
+                    public void onError(
+                            ApiClient.ApiException e) {
+                        /* silent retry */
+                    }
+                });
+            }
+        };
         final Handler handler = new Handler(Looper.getMainLooper());
         final Runnable[] poll = new Runnable[1];
         poll[0] = new Runnable() {
             public void run() {
                 if (state.stopped) return;
-                if (state.lastSeq > 0 && act.isCurrent(screen)) {
-                    ApiClient.get(act, "/api/admin/chat/feed?after="
-                            + state.lastSeq, true,
-                            new ApiClient.Callback() {
-                        public void onOk(JSONObject data) {
-                            if (state.stopped
-                                    || !act.isCurrent(screen)) return;
-                            appendFeed(act, screen, anchor,
-                                ApiClient.arr(data, "messages"),
-                                true);
-                        }
-                        public void onError(
-                                ApiClient.ApiException e) {
-                            /* silent retry */
-                        }
-                    });
-                }
+                fetchNewFeed.run();
                 handler.postDelayed(poll[0],
                     PushClient.chatPollIntervalMs(act, 10000));
             }
@@ -5055,6 +5131,9 @@ public final class AdminScreens {
                 handler.removeCallbacks(poll[0]);
                 handler.postDelayed(poll[0],
                     PushClient.chatPollIntervalMs(act, 10000));
+                // Catch up at once on return (reading these
+                // also marks them read on the server).
+                fetchNewFeed.run();
             }
         };
         // Writing box only with the Send to all users right
@@ -6340,14 +6419,14 @@ public final class AdminScreens {
                     // server seenSeq (read in either app).
                     long seenSeq = Math.max(localSeenSeq,
                         data.optLong("seenSeq", 0));
+                    // seenSeq 0: nothing read yet, so the
+                    // first member message IS the first unread.
                     View target = null;
-                    if (seenSeq > 0) {
-                        for (java.util.Map.Entry<Long, View> e
-                                : state.otherSeqViews.entrySet()) {
-                            if (e.getKey() > seenSeq) {
-                                target = e.getValue();
-                                break;
-                            }
+                    for (java.util.Map.Entry<Long, View> e
+                            : state.otherSeqViews.entrySet()) {
+                        if (e.getKey() > seenSeq) {
+                            target = e.getValue();
+                            break;
                         }
                     }
                     long mark = Math.max(state.lastSeq, seenSeq);
@@ -6356,7 +6435,10 @@ public final class AdminScreens {
                             String.valueOf(mark));
                     }
                     if (target == null) act.scrollToBottom();
-                    Ui.focusView(target != null ? target : reply);
+                    PublicScreens.focusChatTarget(act, screen,
+                        target != null
+                            ? PublicScreens.firstMessageStop(target)
+                            : reply);
                     postAdminSeen(act, ApiClient.body(
                         "room", "thread", "userId", userId,
                         "seq", state.lastSeq), state.lastSeq);
@@ -7584,14 +7666,14 @@ public final class AdminScreens {
                 } catch (Exception ignored) {}
                 long seenSeq = Math.max(localSeenSeq,
                     data.optLong("seenSeq", 0));
+                // seenSeq 0: nothing read yet, so the first
+                // other member's message IS the first unread.
                 View target = null;
-                if (seenSeq > 0) {
-                    for (java.util.Map.Entry<Long, View> e
-                            : state.otherSeqViews.entrySet()) {
-                        if (e.getKey() > seenSeq) {
-                            target = e.getValue();
-                            break;
-                        }
+                for (java.util.Map.Entry<Long, View> e
+                        : state.otherSeqViews.entrySet()) {
+                    if (e.getKey() > seenSeq) {
+                        target = e.getValue();
+                        break;
                     }
                 }
                 long mark = Math.max(state.lastSeq, seenSeq);
@@ -7600,7 +7682,10 @@ public final class AdminScreens {
                         String.valueOf(mark));
                 }
                 if (target == null) act.scrollToBottom();
-                Ui.focusView(target != null ? target : compose);
+                PublicScreens.focusChatTarget(act, screen,
+                    target != null
+                        ? PublicScreens.firstMessageStop(target)
+                        : compose);
                 postAdminSeen(act, ApiClient.body(
                     "room", "public", "seq", state.lastSeq),
                     state.lastSeq);
@@ -7931,7 +8016,9 @@ public final class AdminScreens {
             final View block = blockView;
             blockHolder[0] = block;
             state.messageViews.add(block);
-            if (seq > 0) state.otherSeqViews.put(seq, block);
+            if (seq > 0 && !ApiClient.b(m, "mine")) {
+                state.otherSeqViews.put(seq, block);
+            }
             screen.insertAt(screen.root.indexOfChild(anchor), block);
             if (state.firstMessageView == null) state.firstMessageView = block;
             lastName = name;
@@ -8650,6 +8737,60 @@ public final class AdminScreens {
             annBody = screen.field("Announcement message",
                 Ui.INPUT_MULTILINE);
             annBody.setText(bodyText);
+            screen.hint("Only an announcement you write here "
+                + "shows to members. There is no default "
+                + "announcement. Clear announcement removes "
+                + "it at once.");
+            final Button[] clearBtn = new Button[1];
+            clearBtn[0] = screen.button("Clear announcement",
+                new Ui.Action() {
+                    public void run() {
+                        Ui.confirm(act,
+                            "Clear the announcement? Members "
+                            + "will see no announcement.",
+                            new Ui.Action() {
+                                public void run() {
+                                    clearBtn[0].setEnabled(false);
+                                    JSONObject payload =
+                                        new JSONObject();
+                                    try {
+                                        payload.put(
+                                            "announcementTitle", "");
+                                        payload.put(
+                                            "announcementBody", "");
+                                    } catch (Exception ignored) {}
+                                    ApiClient.call(act, "PUT",
+                                        "/api/admin/settings",
+                                        payload, true,
+                                        new ApiClient.Callback() {
+                                            public void onOk(
+                                                    JSONObject d) {
+                                                clearBtn[0]
+                                                    .setEnabled(true);
+                                                annTitle.setText("");
+                                                annBody.setText("");
+                                                screen.ok(
+                                                    "Announcement "
+                                                    + "cleared. "
+                                                    + "Members now "
+                                                    + "see no "
+                                                    + "announcement.");
+                                            }
+                                            public void onError(
+                                                    ApiClient
+                                                    .ApiException e) {
+                                                clearBtn[0]
+                                                    .setEnabled(true);
+                                                if (!handle401(act, e)) {
+                                                    screen.err(
+                                                        e.getMessage());
+                                                }
+                                            }
+                                        });
+                                }
+                            });
+                    }
+                });
         } else {
             annTitle = null;
             annBody = null;

@@ -61,6 +61,15 @@ import java.util.Locale;
  * being recorded and fight the screen reader). Instead:
  *  - the notification shade entry always carries Stop, Pause
  *    or Resume, and Add marker actions;
+ *  - a shade control entry carries Record, Hide and Close.
+ *    Hide dismisses it until the next recording ends; Close
+ *    removes it until the member enters BCW Screen Recorder
+ *    again, which brings it back;
+ *  - starting from the shade control or the Quick Settings
+ *    tile asks Start now or Cancel first (the shade closes),
+ *    then waits the member's chosen delay (3, 10, 15 or 20
+ *    seconds, default 3) after Android's own consent, with a
+ *    Cancel action in the shade throughout the wait;
  *  - a Quick Settings tile (RecordTile) starts and stops;
  *  - optional shake-to-stop and stop-when-screen-turns-off;
  *  - the tool screen itself has large labelled controls.
@@ -122,6 +131,14 @@ public final class BcwScreenRecorder {
     // Live state, shared by screen, tile and service.
     static volatile boolean recording;
     static volatile boolean paused;
+    static volatile boolean startPending;
+    static volatile boolean starting;
+    static volatile int pendingDelaySeconds;
+    static volatile String notice;
+    private static volatile boolean shadeStart;
+    private static volatile boolean shadeControlHidden;
+    private static volatile boolean shadeControlPosted;
+    private static final int SHADE_CONTROL_ID = 47133;
     static volatile long accumulatedMs;
     static volatile long resumedAtMs;
     static volatile String lastSavedName;
@@ -162,8 +179,23 @@ public final class BcwScreenRecorder {
         return s + (s == 1 ? " second" : " seconds");
     }
 
+    private static SharedPreferences cachedPrefs;
+
     private static SharedPreferences prefs(Context ctx) {
-        return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        SharedPreferences prefs = cachedPrefs;
+        if (prefs == null) {
+            prefs = ctx.getApplicationContext()
+                .getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            cachedPrefs = prefs;
+        }
+        return prefs;
+    }
+
+    /** Delay after shade/tile consent, before recording starts. */
+    static int startDelaySeconds(Context ctx) {
+        int delay = prefs(ctx).getInt("start_delay_seconds", 3);
+        return delay == 10 || delay == 15 || delay == 20
+            ? delay : 3;
     }
 
     private static String audioMode(Context ctx) {
@@ -186,16 +218,146 @@ public final class BcwScreenRecorder {
         return "Microphone and internal phone sound";
     }
 
+    // ================= Shade control =================
+
+    private static void ensureChannel(Context ctx) {
+        NotificationManager nm = (NotificationManager)
+            ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm != null && Build.VERSION.SDK_INT >= 26) {
+            NotificationChannel channel = new NotificationChannel(
+                RecorderService.CHANNEL, "Screen recording",
+                NotificationManager.IMPORTANCE_LOW);
+            channel.setDescription("Shown while BCW is "
+                + "recording your screen, with Stop, Pause "
+                + "and Marker buttons.");
+            nm.createNotificationChannel(channel);
+        }
+    }
+
+    private static PendingIntent shadeActionIntent(Context ctx,
+            String action, int code) {
+        Intent intent = new Intent(ctx, RecorderService.class);
+        intent.setAction(action);
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= 23) {
+            flags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+        return PendingIntent.getService(ctx, code, intent, flags);
+    }
+
+    /**
+     * The shade control: Record, Hide and Close, exact labels.
+     * Posted when the member enters BCW Screen Recorder and
+     * after a recording ends, unless closed (see below).
+     */
+    static void showShadeControl(Context ctx) {
+        if (recording || startPending || starting
+                || shadeControlHidden || shadeControlPosted) {
+            return;
+        }
+        if (prefs(ctx).getBoolean("shade_control_closed", false)) {
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 33 && ctx.checkSelfPermission(
+                "android.permission.POST_NOTIFICATIONS")
+                != PackageManager.PERMISSION_GRANTED) {
+            return;
+        }
+        NotificationManager nm = (NotificationManager)
+            ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) return;
+        ensureChannel(ctx);
+        int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= 23) {
+            piFlags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+        Intent open = new Intent(ctx, MainActivity.class);
+        open.putExtra(EXTRA_OPEN, true);
+        open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP
+            | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        Intent record = new Intent(ctx, MainActivity.class);
+        record.putExtra(EXTRA_OPEN, true);
+        record.putExtra(EXTRA_START, true);
+        record.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP
+            | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        Notification.Builder builder = Build.VERSION.SDK_INT >= 26
+            ? new Notification.Builder(ctx,
+                RecorderService.CHANNEL)
+            : new Notification.Builder(ctx);
+        builder.setContentTitle("BCW Screen Recorder")
+            .setContentText("Tap Record to start recording. "
+                + "Hide or Close removes this control.")
+            .setSmallIcon(
+                android.R.drawable.presence_video_online)
+            .setContentIntent(PendingIntent.getActivity(
+                ctx, 13, open, piFlags))
+            .setDeleteIntent(shadeActionIntent(ctx,
+                RecorderService.ACTION_SHADE_HIDE, 11))
+            .setOngoing(true)
+            .addAction(android.R.drawable.ic_media_play,
+                "Record", PendingIntent.getActivity(
+                    ctx, 10, record, piFlags))
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel,
+                "Hide", shadeActionIntent(ctx,
+                    RecorderService.ACTION_SHADE_HIDE, 11))
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel,
+                "Close", shadeActionIntent(ctx,
+                    RecorderService.ACTION_SHADE_CLOSE, 12));
+        try {
+            nm.notify(SHADE_CONTROL_ID, builder.build());
+            shadeControlPosted = true;
+        } catch (Exception ignored) {}
+    }
+
+    /**
+     * Hide dismisses the control until the next recording ends.
+     * Close removes it until the member enters BCW Screen
+     * Recorder again, which reactivates it.
+     */
+    static void hideShadeControl(Context ctx, boolean close) {
+        NotificationManager nm = (NotificationManager)
+            ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm != null) nm.cancel(SHADE_CONTROL_ID);
+        shadeControlPosted = false;
+        if (close) {
+            prefs(ctx).edit()
+                .putBoolean("shade_control_closed", true).apply();
+        } else {
+            shadeControlHidden = true;
+        }
+    }
+
+    private static void removeShadeControl(Context ctx) {
+        NotificationManager nm = (NotificationManager)
+            ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm != null) nm.cancel(SHADE_CONTROL_ID);
+        shadeControlPosted = false;
+    }
+
     // ================= Screens =================
 
-    /** Screen Recorder home, in categories. */
+    /** Screen Recorder home, in categories. Entering it
+     *  reactivates the shade control after Hide or Close. */
     public static Ui.Screen screen(final MainActivity act) {
+        return screenInternal(act, true);
+    }
+
+    private static Ui.Screen screenInternal(
+            final MainActivity act, boolean entering) {
+        if (entering) {
+            notice = null;
+            shadeControlHidden = false;
+            prefs(act).edit().remove("shade_control_closed")
+                .apply();
+            showShadeControl(act);
+        }
         final Ui.Screen screen = new Ui.Screen(act,
             "BCW Screen Recorder");
         final Runnable refresh = new Runnable() {
             public void run() {
                 if (act.isCurrent(screen)) {
-                    act.replaceCurrentPreservingFocus(screen(act));
+                    act.replaceCurrentPreservingFocus(
+                        screenInternal(act, false));
                 }
             }
         };
@@ -205,7 +367,23 @@ public final class BcwScreenRecorder {
                 if (uiListener == refresh) uiListener = null;
             }
         };
-        if (recording) {
+        if (startPending || starting) {
+            screen.line(startPending
+                ? "Recording will start in " + pendingDelaySeconds
+                    + " seconds."
+                : "Recording is starting, please wait.");
+            screen.hint("Open the screen you want to record now. "
+                + "Tap Cancel here, in the notification shade, "
+                + "or on the Quick Settings tile to stop it "
+                + "starting. Nothing is recorded yet.");
+            screen.placeStatus();
+            screen.button("Cancel", new Ui.Action() {
+                public void run() {
+                    sendAction(act,
+                        RecorderService.ACTION_CANCEL_START);
+                }
+            });
+        } else if (recording) {
             screen.line("Recording now, " + timeLine(elapsedMs())
                 + (paused ? ", paused" : "") + ". Sound, "
                 + audioModeWords(audioMode(act)) + ".");
@@ -254,6 +432,8 @@ public final class BcwScreenRecorder {
             screen.placeStatus();
             if (lastError != null) {
                 screen.err(lastError);
+            } else if (notice != null) {
+                screen.ok(notice);
             } else if (lastSavedName != null) {
                 screen.ok("Last recording saved as " + lastSavedName
                     + " in " + BcwFolders.folder(
@@ -262,7 +442,10 @@ public final class BcwScreenRecorder {
             }
             screen.button("Start recording. Sound, "
                 + audioModeWords(audioMode(act)), new Ui.Action() {
-                public void run() { requestStart(act, screen); }
+                public void run() {
+                    shadeStart = false;
+                    requestStart(act, screen);
+                }
             });
             if (lastSavedUri != null) {
                 screen.button("Open last recording in BCW Jumbo "
@@ -323,6 +506,17 @@ public final class BcwScreenRecorder {
                     act.navShow(new Ui.Factory() {
                         public Ui.Screen create() {
                             return qualityScreen(act);
+                        }
+                    });
+                }
+            });
+        screen.button("Delay before recording starts from the "
+            + "shade. Now, " + startDelaySeconds(act) + " seconds",
+            new Ui.Action() {
+                public void run() {
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return delayScreen(act);
                         }
                     });
                 }
@@ -523,6 +717,65 @@ public final class BcwScreenRecorder {
         return screen;
     }
 
+    private static Ui.Screen delayScreen(final MainActivity act) {
+        final Ui.Screen screen = new Ui.Screen(act,
+            "Recording start delay");
+        screen.hint("When you start from the notification shade "
+            + "control or the Quick Settings tile, recording "
+            + "begins after this delay, so you can open the "
+            + "screen you want to record. Cancel in the shade "
+            + "stops it starting.");
+        screen.placeStatus();
+        int[] values = {3, 10, 15, 20};
+        for (final int value : values) {
+            boolean selected = value == startDelaySeconds(act);
+            screen.button(value + " seconds"
+                + (selected ? ", selected" : ""), new Ui.Action() {
+                public void run() {
+                    prefs(act).edit()
+                        .putInt("start_delay_seconds", value)
+                        .apply();
+                    act.replaceCurrentPreservingFocus(
+                        delayScreen(act));
+                    act.announceCurrent("Delay set to " + value
+                        + " seconds.");
+                }
+            });
+        }
+        return screen;
+    }
+
+    /** Shade/tile start confirmation: exact Start now / Cancel. */
+    private static Ui.Screen confirmScreen(
+            final MainActivity act) {
+        final Ui.Screen screen = new Ui.Screen(act,
+            "Start screen recording?");
+        screen.line("Android will ask its own permission "
+            + "question next. After you allow it, recording "
+            + "begins after " + startDelaySeconds(act)
+            + " seconds, so you can open the screen you want "
+            + "to record. Sound, "
+            + audioModeWords(audioMode(act)) + ".");
+        screen.placeStatus();
+        screen.button("Start now", new Ui.Action() {
+            public void run() {
+                shadeStart = true;
+                notice = null;
+                requestStart(act, screen);
+            }
+        });
+        screen.button("Cancel", new Ui.Action() {
+            public void run() {
+                shadeStart = false;
+                notice = "Recording cancelled. "
+                    + "Nothing was recorded.";
+                act.announceCurrent(notice);
+                act.navBack();
+            }
+        });
+        return screen;
+    }
+
     private static Ui.Screen helpScreen(final MainActivity act) {
         Ui.Screen screen = new Ui.Screen(act,
             "Stopping a recording");
@@ -539,6 +792,19 @@ public final class BcwScreenRecorder {
             + "stops and saves.");
         screen.line("You can also turn on shake to stop, or stop "
             + "when the screen turns off, under Stop options.");
+        screen.line("Shade control: a BCW Screen Recorder entry "
+            + "in the notification shade carries Record, Hide "
+            + "and Close. Record asks Start now or Cancel, the "
+            + "shade closes, and after Android's permission "
+            + "question recording begins after your chosen delay "
+            + "(3, 10, 15 or 20 seconds in Settings here), with "
+            + "Cancel in the shade while you wait. Hide removes "
+            + "the control until the next recording ends. Close "
+            + "removes it until you enter BCW Screen Recorder "
+            + "again, which brings it back.");
+        screen.line("While recording, the shade entry carries "
+            + "Pause or Resume, Add marker, and Stop. Paused "
+            + "shows Resume; recording shows Pause.");
         screen.line("When recording stops, the phone vibrates "
             + "once and a notification names the saved file. "
             + "Recordings are in " + BcwFolders.folder(
@@ -585,6 +851,11 @@ public final class BcwScreenRecorder {
             final Ui.Screen screen) {
         if (recording) {
             screen.info("Recording is already running.");
+            return;
+        }
+        if (startPending || starting) {
+            screen.info("Recording is already starting. "
+                + "Tap Cancel to stop it starting.");
             return;
         }
         String mode = audioMode(act);
@@ -648,26 +919,37 @@ public final class BcwScreenRecorder {
             int requestCode, int resultCode, Intent data) {
         if (requestCode != REQ_PROJECTION) return false;
         if (resultCode != Activity.RESULT_OK || data == null) {
+            shadeStart = false;
             lastError = "Recording did not start, because screen "
                 + "permission was not given. Nothing was recorded.";
             act.announceCurrent(lastError);
+            showShadeControl(act);
             notifyUi();
             return true;
         }
         lastError = null;
+        notice = null;
+        int delay = shadeStart ? startDelaySeconds(act) : 0;
+        shadeStart = false;
         Intent intent = new Intent(act, RecorderService.class);
         intent.setAction(RecorderService.ACTION_START);
         intent.putExtra("resultCode", resultCode);
         intent.putExtra("projectionData", data);
+        intent.putExtra("delaySeconds", delay);
         try {
             if (Build.VERSION.SDK_INT >= 26) {
                 act.startForegroundService(intent);
             } else {
                 act.startService(intent);
             }
-            act.announceCurrent("Recording started. Stop from the "
-                + "notification shade, the Quick Settings tile, "
-                + "or BCW Screen Recorder.");
+            act.announceCurrent(delay > 0
+                ? "Recording will start in " + delay
+                    + " seconds. Open the screen you want to "
+                    + "record. Tap Cancel in the notification "
+                    + "shade to cancel."
+                : "Recording started. Stop from the "
+                    + "notification shade, the Quick Settings "
+                    + "tile, or BCW Screen Recorder.");
         } catch (Exception e) {
             lastError = "Recording could not start. Please try "
                 + "again.";
@@ -691,13 +973,19 @@ public final class BcwScreenRecorder {
         act.navShow(new Ui.Factory() {
             public Ui.Screen create() { return screen(act); }
         });
-        if (start && !recording) {
-            // Consent needs the tool screen in front first.
+        if (start && !recording && !startPending && !starting) {
+            // The shade has closed; ask Start now or Cancel
+            // before Android's own consent question.
             new Handler(Looper.getMainLooper()).postDelayed(
                 new Runnable() {
                     public void run() {
-                        if (!recording) {
-                            requestStart(act, screen(act));
+                        if (!recording && !startPending
+                                && !starting) {
+                            act.navShow(new Ui.Factory() {
+                                public Ui.Screen create() {
+                                    return confirmScreen(act);
+                                }
+                            });
                         }
                     }
                 }, 400);
@@ -729,6 +1017,12 @@ public final class BcwScreenRecorder {
                 updateTile();
                 return;
             }
+            if (startPending || starting) {
+                sendAction(this,
+                    RecorderService.ACTION_CANCEL_START);
+                updateTile();
+                return;
+            }
             Intent intent = new Intent(this, MainActivity.class);
             intent.putExtra(EXTRA_OPEN, true);
             intent.putExtra(EXTRA_START, true);
@@ -753,10 +1047,12 @@ public final class BcwScreenRecorder {
                 tile.setSubtitle(recording
                     ? (paused ? "Paused, tap to stop"
                         : "Recording, tap to stop")
-                    : "Tap to record");
+                    : (startPending || starting)
+                        ? "Starting soon, tap to cancel"
+                        : "Tap to record");
             }
-            tile.setState(recording ? Tile.STATE_ACTIVE
-                : Tile.STATE_INACTIVE);
+            tile.setState(recording || startPending || starting
+                ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE);
             tile.updateTile();
         }
     }
@@ -770,7 +1066,13 @@ public final class BcwScreenRecorder {
         static final String ACTION_PAUSE = "bcw.recorder.PAUSE";
         static final String ACTION_RESUME = "bcw.recorder.RESUME";
         static final String ACTION_MARKER = "bcw.recorder.MARKER";
-        private static final String CHANNEL = "bcw_screen_recorder";
+        static final String ACTION_CANCEL_START =
+            "bcw.recorder.CANCEL_START";
+        static final String ACTION_SHADE_HIDE =
+            "bcw.recorder.SHADE_HIDE";
+        static final String ACTION_SHADE_CLOSE =
+            "bcw.recorder.SHADE_CLOSE";
+        static final String CHANNEL = "bcw_screen_recorder";
         private static final int NOTIFICATION_ID = 47131;
         private static final int SAMPLE_RATE = 44100;
 
@@ -805,6 +1107,19 @@ public final class BcwScreenRecorder {
         private String recordAudioMode = AUDIO_BOTH;
         private int width;
         private int height;
+        private final Handler countdownHandler =
+            new Handler(Looper.getMainLooper());
+        private Runnable countdownRunnable;
+        private Intent pendingStartIntent;
+        private volatile boolean cancelRequested;
+        private final MediaCodec.BufferInfo audioInfo =
+            new MediaCodec.BufferInfo();
+        private final MediaCodec.BufferInfo videoInfo =
+            new MediaCodec.BufferInfo();
+        private final MediaCodec.BufferInfo videoAdjustedInfo =
+            new MediaCodec.BufferInfo();
+        private final ByteBuffer audioBytes =
+            ByteBuffer.allocate(2048);
 
         @Override public IBinder onBind(Intent intent) {
             return null;
@@ -814,10 +1129,55 @@ public final class BcwScreenRecorder {
                 int flags, int startId) {
             String action = intent == null ? null : intent.getAction();
             try {
-                if (ACTION_START.equals(action) && !recording) {
-                    startRecording(intent);
+                if (ACTION_SHADE_HIDE.equals(action)
+                        || ACTION_SHADE_CLOSE.equals(action)) {
+                    hideShadeControl(this,
+                        ACTION_SHADE_CLOSE.equals(action));
+                    if (!recording && !startPending && !starting) {
+                        stopSelf();
+                    }
+                } else if (ACTION_CANCEL_START.equals(action)) {
+                    cancelStart();
+                } else if (ACTION_START.equals(action)
+                        && !recording && !startPending
+                        && !starting) {
+                    int delay = intent.getIntExtra(
+                        "delaySeconds", 0);
+                    if (delay > 0) {
+                        // Foreground at once with a Cancel
+                        // action; the wait itself is a posted
+                        // delay, never a sleeping main thread.
+                        startPending = true;
+                        pendingDelaySeconds = delay;
+                        pendingStartIntent = intent;
+                        cancelRequested = false;
+                        notice = null;
+                        recordAudioMode = audioMode(this);
+                        removeShadeControl(this);
+                        showCountdownNotification(delay);
+                        notifyUi();
+                        countdownRunnable = new Runnable() {
+                            public void run() {
+                                countdownRunnable = null;
+                                startPending = false;
+                                Intent start = pendingStartIntent;
+                                pendingStartIntent = null;
+                                if (start != null) {
+                                    beginStart(start);
+                                }
+                            }
+                        };
+                        countdownHandler.postDelayed(
+                            countdownRunnable, delay * 1000L);
+                    } else {
+                        beginStart(intent);
+                    }
                 } else if (ACTION_STOP.equals(action)) {
-                    stopRecording();
+                    if (startPending || starting) {
+                        cancelStart();
+                    } else {
+                        stopRecording();
+                    }
                 } else if (ACTION_PAUSE.equals(action)
                         && recording && !paused) {
                     accumulatedMs = elapsedMs();
@@ -850,14 +1210,119 @@ public final class BcwScreenRecorder {
             return START_NOT_STICKY;
         }
 
-        private void startRecording(Intent intent) throws Exception {
+        /**
+         * Foreground first on the main thread (Android 14
+         * requires the mediaProjection service to be foreground
+         * before the projection is created, and a foreground
+         * service must be shown promptly), then every heavy
+         * step - MediaStore file, codecs, virtual display,
+         * audio inputs - on a background thread. Doing that
+         * setup on the main thread froze swiping at start.
+         */
+        private void beginStart(final Intent intent) {
+            starting = true;
+            cancelRequested = false;
+            notice = null;
             recordAudioMode = audioMode(this);
-            boolean needsMic = AUDIO_MIC.equals(recordAudioMode)
-                || AUDIO_BOTH.equals(recordAudioMode);
-            // Foreground first: Android 14 requires the
-            // mediaProjection service to be foreground before
-            // the projection is created.
+            removeShadeControl(this);
             showNotification();
+            notifyUi();
+            new Thread(new Runnable() {
+                public void run() {
+                    try {
+                        startRecordingBlocking(intent);
+                        if (cancelRequested && recording) {
+                            stopRecording();
+                        }
+                    } catch (Throwable t) {
+                        android.util.Log.e("BCW-REC",
+                            "recorder start", t);
+                        starting = false;
+                        if (cancelRequested) {
+                            cleanupCancelledStart();
+                        } else {
+                            failStart("Recording could not start "
+                                + "on this phone. Nothing was "
+                                + "saved.");
+                        }
+                    } finally {
+                        starting = false;
+                        notifyUi();
+                    }
+                }
+            }, "bcw-rec-start").start();
+        }
+
+        /** Cancel truly cancels: countdown, setup, or (if it
+         *  has just begun) the recording itself. */
+        private void cancelStart() {
+            if (startPending) {
+                if (countdownRunnable != null) {
+                    countdownHandler.removeCallbacks(
+                        countdownRunnable);
+                    countdownRunnable = null;
+                }
+                startPending = false;
+                pendingStartIntent = null;
+                notice = "Recording cancelled. "
+                    + "Nothing was recorded.";
+                stopForeground(true);
+                showShadeControl(this);
+                stopSelf();
+                notifyUi();
+            } else if (starting && !recording) {
+                // Setup thread checks this and cleans up; the
+                // projection token is never used to record.
+                cancelRequested = true;
+                notifyUi();
+            } else if (recording) {
+                stopRecording();
+            }
+        }
+
+        private void cleanupCancelledStart() {
+            if (virtualDisplay != null) {
+                virtualDisplay.release();
+                virtualDisplay = null;
+            }
+            releaseCodecs();
+            if (muxer != null) {
+                try { muxer.release(); } catch (Exception ignored) {}
+                muxer = null;
+            }
+            muxerStarted = false;
+            if (created != null) {
+                BcwFolders.discardFile(this, created);
+                created = null;
+            }
+            if (tempFile != null) {
+                tempFile.delete();
+                tempFile = null;
+            }
+            if (outputFd != null) {
+                try { outputFd.close(); } catch (Exception ignored) {}
+                outputFd = null;
+            }
+            if (projection != null) {
+                try { projection.stop(); } catch (Exception ignored) {}
+                projection = null;
+            }
+            recording = false;
+            paused = false;
+            stopping = false;
+            notice = "Recording cancelled. "
+                + "Nothing was recorded.";
+            stopForeground(true);
+            showShadeControl(this);
+            stopSelf();
+            notifyUi();
+        }
+
+        private void startRecordingBlocking(Intent intent)
+                throws Exception {
+            if (cancelRequested) {
+                throw new Exception("Start cancelled");
+            }
             int resultCode = intent.getIntExtra("resultCode",
                 Activity.RESULT_CANCELED);
             Intent data = intent.getParcelableExtra("projectionData");
@@ -953,6 +1418,9 @@ public final class BcwScreenRecorder {
                 openAudioInputs();
             }
 
+            if (cancelRequested) {
+                throw new Exception("Start cancelled");
+            }
             recording = true;
             paused = false;
             stopping = false;
@@ -1123,7 +1591,8 @@ public final class BcwScreenRecorder {
         }
 
         private void feedAudio(short[] pcm, int frames, long ptsUs) {
-            ByteBuffer bytes = ByteBuffer.allocate(frames * 2);
+            ByteBuffer bytes = audioBytes;
+            bytes.clear();
             bytes.order(java.nio.ByteOrder.LITTLE_ENDIAN);
             for (int i = 0; i < frames; i++) bytes.putShort(pcm[i]);
             bytes.flip();
@@ -1137,7 +1606,7 @@ public final class BcwScreenRecorder {
         }
 
         private void drainAudio(boolean endOfStream) {
-            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            MediaCodec.BufferInfo info = audioInfo;
             while (true) {
                 int index = audioEncoder.dequeueOutputBuffer(info,
                     endOfStream ? 10000 : 0);
@@ -1168,11 +1637,14 @@ public final class BcwScreenRecorder {
         }
 
         private void drainVideo() {
-            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            MediaCodec.BufferInfo info = videoInfo;
             try {
                 while (true) {
+                    // 100 ms wait: end-of-stream wakes this at
+                    // once; a 10 ms poll woke the thread 100
+                    // times a second for the whole recording.
                     int index = videoEncoder.dequeueOutputBuffer(
-                        info, 10000);
+                        info, 100000);
                     if (index
                             == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                         synchronized (this) {
@@ -1203,7 +1675,7 @@ public final class BcwScreenRecorder {
                             }
                             lastVideoPtsUs = pts;
                             MediaCodec.BufferInfo adjusted =
-                                new MediaCodec.BufferInfo();
+                                videoAdjustedInfo;
                             adjusted.set(info.offset, info.size, pts,
                                 info.flags);
                             writeSample(true, buffer, adjusted);
@@ -1301,13 +1773,22 @@ public final class BcwScreenRecorder {
             } catch (Exception ignored) {}
             // Audio thread sees stopping, ends its stream, and
             // the last drain finishes the file. Safety net if a
-            // thread is stuck:
+            // thread is stuck; finishing (muxer stop, file
+            // publish, markers) never runs on the main thread,
+            // where it froze swiping after Stop.
             new Handler(Looper.getMainLooper()).postDelayed(
                 new Runnable() {
                     public void run() {
-                        synchronized (RecorderService.this) {
-                            if (muxer != null) finishStop();
-                        }
+                        new Thread(new Runnable() {
+                            public void run() {
+                                synchronized (
+                                        RecorderService.this) {
+                                    if (muxer != null) {
+                                        finishStop();
+                                    }
+                                }
+                            }
+                        }, "bcw-rec-finish").start();
                     }
                 }, 4000);
             notifyUi();
@@ -1373,6 +1854,10 @@ public final class BcwScreenRecorder {
             showFinishedNotification(ok);
             vibrate(160);
             stopForeground(true);
+            // Hide lasts only until this recording ends; Close
+            // lasts until Screen Recorder is entered again.
+            shadeControlHidden = false;
+            showShadeControl(this);
             stopSelf();
             notifyUi();
         }
@@ -1454,6 +1939,7 @@ public final class BcwScreenRecorder {
                 projection = null;
             }
             stopForeground(true);
+            showShadeControl(this);
             stopSelf();
             notifyUi();
         }
@@ -1467,8 +1953,11 @@ public final class BcwScreenRecorder {
                     : sensorManager.getDefaultSensor(
                         Sensor.TYPE_ACCELEROMETER);
                 if (accel != null) {
+                    // UI rate still catches a firm shake; game
+                    // rate woke the main thread about 50 times
+                    // a second for the whole recording.
                     sensorManager.registerListener(this, accel,
-                        SensorManager.SENSOR_DELAY_GAME);
+                        SensorManager.SENSOR_DELAY_UI);
                 }
             }
             if (prefs(this).getBoolean("screen_off_stop", false)) {
@@ -1532,18 +2021,63 @@ public final class BcwScreenRecorder {
             return PendingIntent.getService(this, code, intent, flags);
         }
 
-        private void showNotification() {
-            NotificationManager nm = (NotificationManager)
-                getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm != null && Build.VERSION.SDK_INT >= 26) {
-                NotificationChannel channel = new NotificationChannel(
-                    CHANNEL, "Screen recording",
-                    NotificationManager.IMPORTANCE_LOW);
-                channel.setDescription("Shown while BCW is "
-                    + "recording your screen, with Stop, Pause "
-                    + "and Marker buttons.");
-                nm.createNotificationChannel(channel);
+        private void startForegroundWith(
+                Notification notification) {
+            boolean needsMic = AUDIO_MIC.equals(recordAudioMode)
+                || AUDIO_BOTH.equals(recordAudioMode);
+            try {
+                if (Build.VERSION.SDK_INT >= 29) {
+                    int type = ServiceInfo
+                        .FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
+                    if (needsMic) {
+                        type |= ServiceInfo
+                            .FOREGROUND_SERVICE_TYPE_MICROPHONE;
+                    }
+                    startForeground(NOTIFICATION_ID, notification,
+                        type);
+                } else {
+                    startForeground(NOTIFICATION_ID, notification);
+                }
+            } catch (Exception e) {
+                // Still try plain foreground; recording code
+                // reports honestly if Android refuses.
+                try {
+                    startForeground(NOTIFICATION_ID, notification);
+                } catch (Exception ignored) {}
             }
+        }
+
+        /** Countdown shade entry: exact Cancel label. */
+        private void showCountdownNotification(int seconds) {
+            ensureChannel(this);
+            Intent open = new Intent(this, MainActivity.class);
+            open.putExtra(EXTRA_OPEN, true);
+            open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP
+                | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= 23) {
+                piFlags |= PendingIntent.FLAG_IMMUTABLE;
+            }
+            Notification.Builder builder = Build.VERSION.SDK_INT >= 26
+                ? new Notification.Builder(this, CHANNEL)
+                : new Notification.Builder(this);
+            builder.setContentTitle("BCW Screen Recorder")
+                .setContentText("Recording will start in "
+                    + seconds + " seconds. Open the screen you "
+                    + "want to record, or tap Cancel.")
+                .setSmallIcon(
+                    android.R.drawable.presence_video_online)
+                .setContentIntent(PendingIntent.getActivity(
+                    this, 0, open, piFlags))
+                .setOngoing(true)
+                .addAction(
+                    android.R.drawable.ic_menu_close_clear_cancel,
+                    "Cancel", actionIntent(ACTION_CANCEL_START, 5));
+            startForegroundWith(builder.build());
+        }
+
+        private void showNotification() {
+            ensureChannel(this);
             Intent open = new Intent(this, MainActivity.class);
             open.putExtra(EXTRA_OPEN, true);
             open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -1567,6 +2101,8 @@ public final class BcwScreenRecorder {
                 .setOngoing(true)
                 .setUsesChronometer(true)
                 .setWhen(System.currentTimeMillis() - elapsedMs());
+            // Exact labels, state-true: recording shows Pause,
+            // paused shows Resume, Stop always finishes.
             builder.addAction(android.R.drawable.ic_media_pause,
                 paused ? "Resume" : "Pause",
                 actionIntent(paused ? ACTION_RESUME : ACTION_PAUSE,
@@ -1574,30 +2110,8 @@ public final class BcwScreenRecorder {
             builder.addAction(android.R.drawable.ic_menu_edit,
                 "Add marker", actionIntent(ACTION_MARKER, 2));
             builder.addAction(android.R.drawable.ic_media_ff,
-                "Stop and save", actionIntent(ACTION_STOP, 3));
-            Notification notification = builder.build();
-            boolean needsMic = AUDIO_MIC.equals(recordAudioMode)
-                || AUDIO_BOTH.equals(recordAudioMode);
-            try {
-                if (Build.VERSION.SDK_INT >= 29) {
-                    int type = ServiceInfo
-                        .FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
-                    if (needsMic) {
-                        type |= ServiceInfo
-                            .FOREGROUND_SERVICE_TYPE_MICROPHONE;
-                    }
-                    startForeground(NOTIFICATION_ID, notification,
-                        type);
-                } else {
-                    startForeground(NOTIFICATION_ID, notification);
-                }
-            } catch (Exception e) {
-                // Still try plain foreground; recording code
-                // reports honestly if Android refuses.
-                try {
-                    startForeground(NOTIFICATION_ID, notification);
-                } catch (Exception ignored) {}
-            }
+                "Stop", actionIntent(ACTION_STOP, 3));
+            startForegroundWith(builder.build());
         }
 
         private void showFinishedNotification(boolean ok) {
@@ -1634,6 +2148,15 @@ public final class BcwScreenRecorder {
         }
 
         @Override public void onDestroy() {
+            if (countdownRunnable != null) {
+                countdownHandler.removeCallbacks(
+                    countdownRunnable);
+                countdownRunnable = null;
+            }
+            if (startPending) {
+                startPending = false;
+                pendingStartIntent = null;
+            }
             unregisterStopHelpers();
             super.onDestroy();
         }

@@ -61,6 +61,17 @@ public final class AppSettings {
                     });
                 }
             });
+        screen.button("Voice messages. Play next voice "
+                + "message by itself",
+            new Ui.Action() {
+                public void run() {
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return voiceMessagesScreen(act);
+                        }
+                    });
+                }
+            });
         screen.button(admin
                 ? "Notifications. Polls and notification sounds"
                 : "Notifications. Chat, personal messages, "
@@ -176,6 +187,55 @@ public final class AppSettings {
         screen.placeStatus();
         NativeTools.backButton(screen);
         return screen;
+    }
+
+    /** Voice messages (owner order 2026-12-29):
+     *  consecutive voice messages play one after another
+     *  by themselves, also with the screen off, until a
+     *  text, file or other item breaks the run. Default
+     *  On, because the owner ordered the behaviour
+     *  itself; the member can turn it Off here. Same
+     *  screen and same saved choice in both apps. */
+    private static Ui.Screen voiceMessagesScreen(
+            final MainActivity act) {
+        final Ui.Screen screen =
+            new Ui.Screen(act, "Voice messages");
+        final boolean[] autoplay = {
+            VoiceNote.autoplayOn(act)};
+        final Button[] autoplayBtn = new Button[1];
+        autoplayBtn[0] = screen.button(
+            autoplayLabel(autoplay[0]), new Ui.Action() {
+            public void run() {
+                autoplay[0] = !autoplay[0];
+                VoiceNote.setAutoplay(act, autoplay[0]);
+                Ui.relabel(autoplayBtn[0],
+                    autoplayLabel(autoplay[0]));
+                screen.announce(
+                    "Play next voice message by itself "
+                        + (autoplay[0] ? "on." : "off."));
+            }
+        });
+        screen.hint("Play next voice message by itself is "
+            + "On by default. When it is On, tapping Play "
+            + "on a voice message also plays the voice "
+            + "messages right after it, one by one, even "
+            + "if you leave the app or turn the screen "
+            + "off. A text message, file or other item "
+            + "between voice messages stops the run; tap "
+            + "Play on the next voice message to start "
+            + "again from there. Pause pauses the run, "
+            + "and Stop in the notification or leaving "
+            + "the chat ends it. When it is Off, only the "
+            + "voice message you tap plays.");
+        screen.placeStatus();
+        NativeTools.backButton(screen);
+        return screen;
+    }
+
+    private static String autoplayLabel(boolean on) {
+        return "Play next voice message by itself, "
+            + (on ? "On" : "Off") + ". Tap to turn "
+            + (on ? "off" : "on");
     }
 
     private static Ui.Screen notificationsScreen(

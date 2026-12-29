@@ -15,6 +15,9 @@ import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CaptureRequest;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
+import android.media.audiofx.AcousticEchoCanceler;
+import android.media.audiofx.AutomaticGainControl;
+import android.media.audiofx.NoiseSuppressor;
 import android.media.AudioPlaybackCaptureConfiguration;
 import android.media.AudioRecord;
 import android.media.AudioTrack;
@@ -137,6 +140,18 @@ public final class LiveStudioEngine {
 
     // Mic / mixer control state (set from UI, read by mixer).
     private volatile boolean holdTalkActive;
+    // Hold cue gate (owner, 2026-12-29 evening): while a Hold
+    // start/close cue sounds on the phone, the stream mic (and
+    // internal audio, which could capture the cue) is gated
+    // to silence whatever the baseline mic state was, then
+    // the exact prior state returns because the baseline
+    // settings are never touched. A token stops a stale cue
+    // ending a newer gate, and a short expiry means a missed
+    // end can never mute the mic for good. Sounds unchanged.
+    private volatile int holdCueGateToken;
+    private volatile boolean holdCueGateActive;
+    private volatile boolean holdCueDuck;
+    private volatile long holdCueGateUntilMs;
     private volatile boolean readerSpeaking;
     private volatile int micPeakPct;
     private volatile int masterPeakPct;
@@ -153,7 +168,28 @@ public final class LiveStudioEngine {
             DestinationStoppedListener l) {
         destinationStoppedListener = l;
     }
-    public void setDecorView(android.view.View v) { decorView = v; }
+    public void setDecorView(android.view.View v) {
+        decorView = v;
+        refreshKeepScreenOn();
+    }
+
+    /** Keep the screen awake while live or recording, and
+     *  while Hold to talk is held (including its cue), so the
+     *  screen timing out can never end a hold or hide the
+     *  live controls (owner, 2026-12-29 evening). Cleared as
+     *  soon as none of those is true, so it never leaks. */
+    private void refreshKeepScreenOn() {
+        final android.view.View view = decorView;
+        if (view == null) return;
+        final boolean keep = live || recording
+            || holdTalkActive || holdCueGateActive;
+        mainHandler.post(new Runnable() {
+            public void run() {
+                try { view.setKeepScreenOn(keep); }
+                catch (Throwable ignored) {}
+            }
+        });
+    }
     public void updateState(LiveStudioStore.State s) { state = s; }
     public boolean isLive() { return live; }
     public boolean isRecording() { return recording; }
@@ -293,6 +329,7 @@ public final class LiveStudioEngine {
                     + "start: " + recErr);
             }
         }
+        refreshKeepScreenOn();
         liveChanged();
         status("Going live on " + dests.size()
             + (dests.size() == 1 ? " destination." : " destinations."));
@@ -310,6 +347,7 @@ public final class LiveStudioEngine {
         if (!recording) stopEncoding();
         stopServiceIfIdle();
         stopReaderMuteIfIdle();
+        refreshKeepScreenOn();
         liveChanged();
         status("Live stopped.");
     }
@@ -407,6 +445,7 @@ public final class LiveStudioEngine {
         requestKeyframe();
         startServiceIfNeeded();
         startReaderMuteIfNeeded();
+        refreshKeepScreenOn();
         liveChanged();
         status("Recording started: " + recordingName);
         return null;
@@ -419,12 +458,16 @@ public final class LiveStudioEngine {
         if (!live) stopEncoding();
         stopServiceIfIdle();
         stopReaderMuteIfIdle();
+        refreshKeepScreenOn();
         liveChanged();
         status("Recording saved: " + recordingName);
     }
 
     public void stopAll(String reason) {
         holdTalkActive = false;
+        holdCueGateActive = false;
+        holdCueDuck = false;
+        refreshKeepScreenOn();
         if (live) stopLive();
         recordArmed = false;
         if (recording) stopRecording();
@@ -536,6 +579,33 @@ public final class LiveStudioEngine {
      *  gates the reader's own speech while held. */
     public void setHoldTalk(boolean held) {
         holdTalkActive = held;
+        refreshKeepScreenOn();
+    }
+
+    /** Begin gating the stream mic while a Hold cue sounds.
+     *  duckNow is true for the start cue (music lowers at
+     *  once, before the mic opens) and false for the close
+     *  cue (ducking releases normally while the cue is gated
+     *  out). Returns the token to end this gate with. */
+    public synchronized int beginHoldCueGate(boolean duckNow) {
+        holdCueGateToken++;
+        holdCueGateActive = true;
+        holdCueDuck = duckNow;
+        holdCueGateUntilMs = System.currentTimeMillis() + 700;
+        refreshKeepScreenOn();
+        return holdCueGateToken;
+    }
+
+    public synchronized void endHoldCueGate(int token) {
+        if (token != holdCueGateToken) return;
+        holdCueGateActive = false;
+        holdCueDuck = false;
+        refreshKeepScreenOn();
+    }
+
+    private boolean holdCueGated() {
+        return holdCueGateActive
+            && System.currentTimeMillis() < holdCueGateUntilMs;
     }
 
     public void setTorch(boolean on) {
@@ -1309,12 +1379,18 @@ public final class LiveStudioEngine {
         new ConcurrentHashMap<String, Long>();
     private final Map<String, Long> mediaDurationMs =
         new ConcurrentHashMap<String, Long>();
+    // Tracks that finished (not looped), so the spoken music
+    // status can say stopped instead of playing for ever.
+    private final java.util.Set<String> mediaEnded =
+        java.util.Collections.newSetFromMap(
+            new ConcurrentHashMap<String, Boolean>());
 
     private void startMediaDecoder(
             final LiveStudioStore.Source src) {
         if (mediaDecoders.containsKey(src.id)) return;
         if (src.uri == null || src.uri.isEmpty()) return;
         final PcmRing ring = new PcmRing();
+        mediaEnded.remove(src.id);
         mediaPcm.put(src.id, ring);
         mediaDecoderStop.put(src.id, Boolean.FALSE);
         Thread t = new Thread(new Runnable() {
@@ -1351,7 +1427,10 @@ public final class LiveStudioEngine {
                         break;
                     }
                 }
-                if (track < 0) return; // picture only, no sound
+                if (track < 0) {
+                    mediaEnded.add(src.id);
+                    return; // picture only, no sound
+                }
                 extractor.selectTrack(track);
                 if (format.containsKey(MediaFormat.KEY_DURATION)) {
                     mediaDurationMs.put(src.id,
@@ -1450,6 +1529,7 @@ public final class LiveStudioEngine {
             } catch (Throwable t) {
                 Log.w(TAG, "media audio decode failed for "
                     + src.name, t);
+                mediaEnded.add(src.id);
                 return;
             } finally {
                 try {
@@ -1460,7 +1540,11 @@ public final class LiveStudioEngine {
                 } catch (Throwable ignored) {}
                 extractor.release();
             }
-            if (!src.loop) return;
+            if (!src.loop) {
+                mediaEnded.add(src.id);
+                return;
+            }
+            mediaEnded.remove(src.id);
             // loop: decode again from the trim start
         }
     }
@@ -1681,31 +1765,86 @@ public final class LiveStudioEngine {
         }
     }
 
-    /** Spoken background-music status: playing or not, track,
-     *  about how much remains, and the mixer volume. */
+    /** The music source of the current scene: a source marked
+     *  Background audio wins; otherwise a plain audio-file
+     *  source is the music (Music channel). Classification is
+     *  spoken plainly so a track like the owner's M is never
+     *  reported as "no background music" just because the
+     *  Background mark was not set. Audio sources play even
+     *  when their picture is hidden: audio is invisible. */
+    private LiveStudioStore.Source musicSource(
+            LiveStudioStore.State st) {
+        if (st == null) return null;
+        LiveStudioStore.Scene scene =
+            st.sceneById(currentSceneId());
+        if (scene == null) return null;
+        LiveStudioStore.Source plainAudio = null;
+        for (LiveStudioStore.Source src : scene.sources) {
+            if (src.backgroundAudio
+                    && LiveStudioStore.sourceHasSound(src.type)) {
+                return src;
+            }
+            if (plainAudio == null
+                    && LiveStudioStore.SRC_AUDIO.equals(src.type)) {
+                plainAudio = src;
+            }
+        }
+        return plainAudio;
+    }
+
+    private String musicStateWord(LiveStudioStore.State st,
+            LiveStudioStore.Source bg) {
+        if (bg == null) return "none";
+        if (!bg.playing) return "paused";
+        if (bg.muted || st.settings.musicMuted) return "muted";
+        if (!encoding) return "ready, starts when live";
+        if (mediaEnded.contains(bg.id)) return "stopped, finished";
+        return "playing";
+    }
+
+    /** One-swipe short music state for setup and live top. */
+    public String musicStatusShort() {
+        LiveStudioStore.State st = state;
+        if (st == null) return "Music: not ready.";
+        LiveStudioStore.Source bg = musicSource(st);
+        if (bg == null) {
+            return "Music: none in this scene. Monitor "
+                + (st.settings.bgMusicMonitorOn ? "on" : "off")
+                + ".";
+        }
+        return "Music " + musicStateWord(st, bg) + ": "
+            + bg.name + ", normal volume "
+            + st.settings.musicVolume + " percent, monitor "
+            + (st.settings.bgMusicMonitorOn ? "on" : "off")
+            + ".";
+    }
+
+    /** Spoken background-music status: playing, paused or
+     *  stopped, track, about how much remains, mixer volume
+     *  and monitor. */
     public String backgroundMusicStatus() {
         LiveStudioStore.State st = state;
         if (st == null) return "Background music: not ready.";
-        LiveStudioStore.Scene scene =
-            st.sceneById(currentSceneId());
-        LiveStudioStore.Source bg = null;
-        if (scene != null) {
-            for (LiveStudioStore.Source src : scene.sources) {
-                if (src.backgroundAudio) { bg = src; break; }
-            }
-        }
+        LiveStudioStore.Source bg = musicSource(st);
         if (bg == null) {
-            return "No background music in this scene. Add an "
-                + "audio file source and mark it background "
-                + "music, or switch to a scene that has one.";
+            return "No music in this scene. Add an audio file "
+                + "source in Sources, or switch to a scene "
+                + "that has one. Monitor on this phone is "
+                + (st.settings.bgMusicMonitorOn ? "on" : "off")
+                + ".";
         }
         StringBuilder sb = new StringBuilder();
-        boolean audible = bg.visible && bg.playing && !bg.muted
-            && !st.settings.musicMuted && encoding;
-        sb.append("Background music ")
-          .append(audible ? "playing" : "not playing")
+        sb.append(bg.backgroundAudio
+                ? "Background music " : "Music ")
+          .append(musicStateWord(st, bg))
           .append(": ").append(bg.name).append(". ");
-        if (!encoding) {
+        if (!bg.backgroundAudio) {
+            sb.append("It is an audio file on the Music "
+                + "channel, not marked Background; it still "
+                + "plays to viewers and ducks with the Music "
+                + "settings. ");
+        }
+        if (!encoding && bg.playing) {
             sb.append("It starts when you go live or record. ");
         } else if (!bg.playing) {
             sb.append("It is paused in Sources. ");
@@ -1714,16 +1853,18 @@ public final class LiveStudioEngine {
         }
         Long dur = mediaDurationMs.get(bg.id);
         Long pos = mediaPositionMs.get(bg.id);
-        if (dur != null && dur > 0) {
-            long remain = Math.max(0, dur
+        if (dur != null && dur > 0
+                && !mediaEnded.contains(bg.id)) {
+            long remainMs = Math.max(0, dur
                 - (pos == null ? 0 : pos));
-            sb.append("About ").append(remain / 60)
-              .append(" minutes ").append(remain % 60)
+            sb.append("About ").append(remainMs / 60000)
+              .append(" minutes ")
+              .append((remainMs % 60000) / 1000)
               .append(" seconds remaining")
               .append(bg.loop ? ", then it loops" : "")
               .append(". ");
         }
-        sb.append("Music volume ")
+        sb.append("Music normal volume ")
           .append(st.settings.musicVolume)
           .append(" percent, track volume ")
           .append(bg.volume).append(" percent. Monitor on "
@@ -1735,6 +1876,9 @@ public final class LiveStudioEngine {
 
     private void mixerLoop() {
         AudioRecord mic = null;
+        AutomaticGainControl micAgc = null;
+        NoiseSuppressor micNs = null;
+        AcousticEchoCanceler micAec = null;
         try {
             int minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE,
                 AudioFormat.CHANNEL_IN_MONO,
@@ -1753,6 +1897,27 @@ public final class LiveStudioEngine {
                     Math.max(minBuf, SAMPLE_RATE));
             }
             mic.startRecording();
+            // Phone voice processing where the phone offers
+            // it (owner, 2026-12-29 evening: voice was very
+            // low and unclear). Each effect is guarded on its
+            // own and released with the mic below; a phone
+            // without one simply keeps the safe gain and
+            // compression in the mixer.
+            try {
+                int session = mic.getAudioSessionId();
+                if (AutomaticGainControl.isAvailable()) {
+                    micAgc = AutomaticGainControl.create(session);
+                    if (micAgc != null) micAgc.setEnabled(true);
+                }
+                if (NoiseSuppressor.isAvailable()) {
+                    micNs = NoiseSuppressor.create(session);
+                    if (micNs != null) micNs.setEnabled(true);
+                }
+                if (AcousticEchoCanceler.isAvailable()) {
+                    micAec = AcousticEchoCanceler.create(session);
+                    if (micAec != null) micAec.setEnabled(true);
+                }
+            } catch (Throwable ignored) {}
         } catch (Throwable t) {
             error("Microphone could not start. Check the "
                 + "microphone permission. Media sound will "
@@ -1769,6 +1934,14 @@ public final class LiveStudioEngine {
         // 2 Background. Each fades down/up at its own times.
         double[] duckGain = {1.0, 1.0, 1.0};
         long voiceUntilMs = 0;
+        // Adaptive voice detection: a slow noise-floor
+        // estimate with separate on/off thresholds
+        // (hysteresis), far below the old fixed RMS 700 that
+        // missed normal quiet speech, so ducking follows
+        // real speech and silence releases it.
+        double noiseFloor = 60.0;
+        boolean voiceActive = false;
+        double micMakeupGain = 1.0;
         long guestVoiceUntilMs = 0;
         try {
             while (drainRunning) {
@@ -1791,10 +1964,37 @@ public final class LiveStudioEngine {
                 }
                 micPeakPct = (int) Math.min(100,
                     micRms / 32768.0 * 100 * 2);
-                boolean voiceNow = micRms > 700; // ~ -33 dBFS
+                double thresholdOn = Math.max(120.0,
+                    Math.min(650.0, noiseFloor * 2.2 + 60.0));
+                double thresholdOff = thresholdOn * 0.6;
+                boolean voiceNow = voiceActive
+                    ? micRms > thresholdOff
+                    : micRms > thresholdOn;
+                voiceActive = voiceNow;
+                if (!voiceNow) {
+                    // Learn the room only from non-speech, so
+                    // speech itself never raises the floor.
+                    noiseFloor += (Math.min(micRms, 400.0)
+                        - noiseFloor) * 0.02;
+                    if (noiseFloor < 20.0) noiseFloor = 20.0;
+                    if (noiseFloor > 400.0) noiseFloor = 400.0;
+                }
                 if (voiceNow) {
                     voiceUntilMs = System.currentTimeMillis() + 700;
                 }
+                // Safe makeup gain for quiet speech: lift a
+                // low voice towards a clear level, at most
+                // 2.5 times, smoothed so it never pumps, and
+                // back to 1 in silence so room noise is not
+                // lifted. Loud speech stays at 1 and the soft
+                // compression below plus the master limiter
+                // keep it from clipping.
+                double makeupTarget = micRms > 50.0
+                    ? Math.max(1.0,
+                        Math.min(2.5, 2200.0 / micRms))
+                    : 1.0;
+                micMakeupGain += (makeupTarget - micMakeupGain)
+                    * (makeupTarget < micMakeupGain ? 0.5 : 0.15);
                 boolean readerGate = s.readerMute && readerSpeaking;
                 // Scene switch changes picture/layout only. Host
                 // mic stays as set across scenes unless the user
@@ -1812,9 +2012,10 @@ public final class LiveStudioEngine {
                 boolean sceneDuck =
                     "duck_media".equals(behaviour)
                     || "mute_host_and_duck".equals(behaviour);
+                boolean cueGated = holdCueGated();
                 boolean micOpen = (holdTalkActive
                     || (!s.micMuted && !sceneMuteHost))
-                    && !readerGate;
+                    && !readerGate && !cueGated;
                 double micGain = micOpen
                     ? s.micVolume / 100.0 : 0.0;
                 // --- per-target ducking ---
@@ -1834,8 +2035,9 @@ public final class LiveStudioEngine {
                 for (int t = 0; t < 3; t++) {
                     LiveStudioStore.Duck d = ducks[t];
                     double target = 1.0;
-                    boolean holdDuck = holdTalkActive && d.on
-                        && d.triggerHold;
+                    boolean holdDuck = (holdTalkActive
+                            || (cueGated && holdCueDuck))
+                        && d.on && d.triggerHold;
                     if (holdDuck) {
                         target = Math.min(d.levelPct,
                             s.holdDuckPct) / 100.0;
@@ -1863,16 +2065,30 @@ public final class LiveStudioEngine {
                     monitorMix[i] = 0f;
                 }
                 for (int i = 0; i < micRead; i++) {
-                    float v = (float) (micBuf[i] * micGain);
-                    mix[i * 2] += v;
-                    mix[i * 2 + 1] += v;
+                    double v = micBuf[i] * micGain
+                        * micMakeupGain;
+                    // Soft compression knee: peaks above
+                    // about -9 dBFS are eased, never clipped.
+                    if (v > 12000.0) {
+                        v = 12000.0 + (v - 12000.0) * 0.35;
+                    } else if (v < -12000.0) {
+                        v = -12000.0 + (v + 12000.0) * 0.35;
+                    }
+                    mix[i * 2] += (float) v;
+                    mix[i * 2 + 1] += (float) v;
                 }
                 LiveStudioStore.Scene scene = st != null
                     ? st.sceneById(currentSceneId()) : null;
                 if (scene != null) {
                     for (LiveStudioStore.Source src
                             : scene.sources) {
-                        if (!src.visible || src.muted
+                        // Audio is invisible and still plays;
+                        // only picture sources need visible
+                        // for their sound.
+                        if ((!src.visible
+                                && !LiveStudioStore.SRC_AUDIO
+                                    .equals(src.type))
+                                || src.muted
                                 || !src.playing
                                 || !LiveStudioStore
                                     .sourceHasSound(src.type)) {
@@ -1907,7 +2123,9 @@ public final class LiveStudioEngine {
                         for (int i = 0; i < n; i++) {
                             float v = (float) (mediaBuf[i] * g);
                             mix[i] += v;
-                            if (src.backgroundAudio) {
+                            if (src.backgroundAudio
+                                    || LiveStudioStore.SRC_AUDIO
+                                        .equals(src.type)) {
                                 monitorMix[i] += v;
                             }
                         }
@@ -1918,7 +2136,7 @@ public final class LiveStudioEngine {
                 // on = viewers hear internal audio only. Hold
                 // to talk ducks it like background music.
                 if (s.internalAudioOn && !s.internalMuted
-                        && internalRunning) {
+                        && internalRunning && !cueGated) {
                     int n = internalPcm.read(internalBuf, 0,
                         MIX_FRAMES * 2);
                     double g = s.internalVolume / 100.0
@@ -2024,6 +2242,15 @@ public final class LiveStudioEngine {
         } catch (Throwable t) {
             Log.w(TAG, "mixer stopped", t);
         } finally {
+            try {
+                if (micAgc != null) micAgc.release();
+            } catch (Throwable ignored) {}
+            try {
+                if (micNs != null) micNs.release();
+            } catch (Throwable ignored) {}
+            try {
+                if (micAec != null) micAec.release();
+            } catch (Throwable ignored) {}
             try {
                 if (mic != null) {
                     mic.stop();
@@ -2875,7 +3102,9 @@ public final class LiveStudioEngine {
         if (phoneScreenShown) wanted.add("__phone_screen__");
         if (scene != null) {
             for (LiveStudioStore.Source src : scene.sources) {
-                if (!src.visible) continue;
+                boolean audioOnly = LiveStudioStore.SRC_AUDIO
+                    .equals(src.type);
+                if (!src.visible && !audioOnly) continue;
                 wanted.add(src.id);
                 if (LiveStudioStore.sourceHasSound(src.type)
                         && src.playing && encoding) {

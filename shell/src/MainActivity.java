@@ -117,6 +117,7 @@ public class MainActivity extends Activity {
     // the old screen until Close all rebuilt it.
     private boolean firstResumeDone;
     private boolean networkWasLost;
+    private android.net.Network lastDefaultNetwork;
     private android.net.ConnectivityManager.NetworkCallback
         networkCallback;
     private final Runnable foregroundRefresh = new Runnable() {
@@ -692,7 +693,14 @@ public class MainActivity extends Activity {
                 }
                 @Override public void onAvailable(
                         android.net.Network network) {
-                    if (!networkWasLost) return;
+                    // A different default network (Wi-Fi to
+                    // mobile data while backgrounded) also
+                    // refreshes once, even without a loss
+                    // seen in this resumed period.
+                    boolean changed = lastDefaultNetwork != null
+                        && !lastDefaultNetwork.equals(network);
+                    lastDefaultNetwork = network;
+                    if (!networkWasLost && !changed) return;
                     networkWasLost = false;
                     handler.post(new Runnable() {
                         public void run() {
@@ -884,9 +892,17 @@ public class MainActivity extends Activity {
                 }
             });
         }
-        screen.button("Check connection and try again", new Ui.Action() {
+        // No Check connection/Retry while downloading (owner
+        // 2026-12-29 evening): it appears only when the
+        // download has stopped / there is no internet, and
+        // then resumes from the same place.
+        final Button[] checkBtn = new Button[1];
+        checkBtn[0] = screen.button(
+            "Check connection and try again", new Ui.Action() {
             public void run() { startUpdate(screen, updateBtn[0]); }
         });
+        checkBtn[0].setVisibility(View.GONE);
+        updateCheckBtn = checkBtn[0];
         // Forced update: Back does not bypass while online. Offline
         // never reaches this screen (check fails, app opens normally);
         // Document Reader file intents are exempt in start().
@@ -909,6 +925,7 @@ public class MainActivity extends Activity {
     }
     private boolean installSettingsShown;
     private Ui.ProgressLine updateProgress;
+    private Button updateCheckBtn;
     private void startUpdate(final Ui.Screen screen, final Button updateBtn) {
         if (!SelfUpdater.canInstall(this)) {
             screen.err("Android needs your permission first: allow "
@@ -927,6 +944,9 @@ public class MainActivity extends Activity {
             return;
         }
         updateBtn.setEnabled(false);
+        if (updateCheckBtn != null) {
+            updateCheckBtn.setVisibility(View.GONE);
+        }
         screen.info("Downloading update, please wait");
         if (updateProgress != null) {
             updateProgress.setVisible(true);
@@ -942,6 +962,10 @@ public class MainActivity extends Activity {
                 }
                 public void onError(String message) {
                     updateBtn.setEnabled(true);
+                    if (updateCheckBtn != null) {
+                        updateCheckBtn.setVisibility(
+                            View.VISIBLE);
+                    }
                     screen.err(message + " Check your internet "
                         + "connection, then tap Update now or Check "
                         + "connection and try again. "

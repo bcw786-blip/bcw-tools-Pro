@@ -6,12 +6,15 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.TextView;
 
 import java.io.File;
 import java.text.SimpleDateFormat;
@@ -78,29 +81,101 @@ public final class BcwAppManager {
         int minSdk;
         String sourceDir;
         String[] splitDirs;
+        String labelLower;
+        String pkgLower;
+        private String spokenCache;
         String spoken() {
-            return label + ", version " + versionName
+            if (spokenCache != null) return spokenCache;
+            spokenCache = label + ", version " + versionName
                 + ", size " + BcwFolders.spokenSize(sizeBytes)
                 + (system ? ", system app" : ", installed app")
                 + (enabled ? "" : ", disabled")
                 + (splitCount > 0
                     ? ", installed in " + (splitCount + 1) + " parts"
                     : "");
+            return spokenCache;
         }
+    }
+
+    // Cached app list: reopening the tool, searching and opening
+    // a category are instant from cache while one background
+    // refresh (never two at once) keeps the list honest.
+    private static volatile List<App> cachedApps;
+    private static volatile long cachedAppsAtMs;
+    private static volatile int cachedMadeCount = -1;
+    private static boolean appsLoading;
+    private static final List<AppsCallback> appsWaiters =
+        new ArrayList<AppsCallback>();
+    private static final long CACHE_FRESH_MS = 30_000;
+
+    private interface AppsCallback {
+        void onApps(List<App> apps);
+    }
+
+    private static boolean cacheFresh() {
+        return cachedApps != null && System.currentTimeMillis()
+            - cachedAppsAtMs < CACHE_FRESH_MS;
+    }
+
+    /**
+     * Load apps in the background, joining the one load already
+     * running instead of starting a second full package scan.
+     * The callback (may be null for a silent cache refresh) runs
+     * on the UI thread with the fresh list.
+     */
+    private static void loadAppsAsync(final MainActivity act,
+            AppsCallback callback) {
+        synchronized (appsWaiters) {
+            if (callback != null) appsWaiters.add(callback);
+            if (appsLoading) return;
+            appsLoading = true;
+        }
+        new Thread(new Runnable() {
+            public void run() {
+                List<App> loadedApps;
+                try {
+                    loadedApps = loadApps(act);
+                } catch (Throwable t) {
+                    loadedApps = new ArrayList<App>();
+                }
+                final List<App> apps = loadedApps;
+                final List<AppsCallback> waiters;
+                synchronized (appsWaiters) {
+                    cachedApps = apps;
+                    cachedAppsAtMs = System.currentTimeMillis();
+                    appsLoading = false;
+                    waiters = new ArrayList<AppsCallback>(
+                        appsWaiters);
+                    appsWaiters.clear();
+                }
+                if (waiters.isEmpty()) return;
+                act.runOnUiThread(new Runnable() {
+                    public void run() {
+                        for (AppsCallback waiter : waiters) {
+                            waiter.onApps(apps);
+                        }
+                    }
+                });
+            }
+        }, "bcw-apps-load").start();
     }
 
     /** All visible apps, label-sorted. Blocking; background only. */
     private static List<App> loadApps(MainActivity act) {
         List<App> out = new ArrayList<App>();
         PackageManager pm = act.getPackageManager();
-        List<ApplicationInfo> infos;
+        List<PackageInfo> packages;
         try {
-            infos = pm.getInstalledApplications(0);
+            // One bulk query carries every PackageInfo with it;
+            // asking per app was one extra system call per app.
+            packages = pm.getInstalledPackages(0);
         } catch (Exception e) {
             return out;
         }
-        for (ApplicationInfo info : infos) {
+        for (PackageInfo pi : packages) {
             try {
+                ApplicationInfo info = pi.applicationInfo;
+                if (info == null) continue;
                 App app = new App();
                 CharSequence label = pm.getApplicationLabel(info);
                 app.label = label == null ? info.packageName
@@ -124,7 +199,9 @@ public final class BcwAppManager {
                         app.sizeBytes += fileSize(split);
                     }
                 }
-                PackageInfo pi = pm.getPackageInfo(info.packageName, 0);
+                app.labelLower = app.label.toLowerCase(
+                    Locale.ENGLISH);
+                app.pkgLower = app.pkg.toLowerCase(Locale.ENGLISH);
                 app.versionName = pi.versionName == null
                     ? "not given" : pi.versionName;
                 app.versionCode = Build.VERSION.SDK_INT >= 28
@@ -164,6 +241,11 @@ public final class BcwAppManager {
         final LinearLayout results = new LinearLayout(act);
         results.setOrientation(LinearLayout.VERTICAL);
         final List<App>[] loaded = new List[1];
+        loaded[0] = cachedApps;
+        final Handler searchHandler =
+            new Handler(Looper.getMainLooper());
+        final Runnable[] pendingSearch = new Runnable[1];
+        final String[] lastQuery = new String[1];
         final EditText[] searchHolder = new EditText[1];
         final EditText search = screen.searchRow("Search apps",
             "Type an app name, then Search",
@@ -183,6 +265,12 @@ public final class BcwAppManager {
                             + "again.");
                         return;
                     }
+                    if (pendingSearch[0] != null) {
+                        searchHandler.removeCallbacks(
+                            pendingSearch[0]);
+                        pendingSearch[0] = null;
+                    }
+                    lastQuery[0] = query;
                     List<App> found = filter(loaded[0], query);
                     renderApps(act, screen, results, found, PAGE,
                         "matching apps");
@@ -193,7 +281,15 @@ public final class BcwAppManager {
                             + "box.");
                 }
             }, new Ui.Action() {
-                public void run() { results.removeAllViews(); }
+                public void run() {
+                    if (pendingSearch[0] != null) {
+                        searchHandler.removeCallbacks(
+                            pendingSearch[0]);
+                        pendingSearch[0] = null;
+                    }
+                    lastQuery[0] = null;
+                    results.removeAllViews();
+                }
             });
         searchHolder[0] = search;
         screen.add(results, 4);
@@ -212,9 +308,15 @@ public final class BcwAppManager {
                 }
             });
         final Button madeBtn = screen.button(
-            "Made APK files. APK files you made or shared with "
-            + "BCW, saved in " + BcwFolders.folder(BcwFolders.APP_APKS)
-                .spokenPath(), new Ui.Action() {
+            cachedMadeCount >= 0
+                ? "Made APK files, total " + cachedMadeCount
+                    + (cachedMadeCount == 1 ? " file" : " files")
+                    + ". Saved in " + BcwFolders.folder(
+                        BcwFolders.APP_APKS).spokenPath()
+                : "Made APK files. APK files you made or shared "
+                    + "with BCW, saved in " + BcwFolders.folder(
+                        BcwFolders.APP_APKS).spokenPath(),
+            new Ui.Action() {
                 public void run() {
                     act.navShow(new Ui.Factory() {
                         public Ui.Screen create() {
@@ -238,59 +340,114 @@ public final class BcwAppManager {
                     });
                 }
             });
-        screen.info("Loading your apps, please wait");
+        if (loaded[0] != null) {
+            // Instant open from cache; the background refresh
+            // below only relabels counts, never moves focus.
+            relabelCounts(act, installedBtn, systemBtn, loaded[0]);
+            screen.ok("Total " + loaded[0].size()
+                + " apps found on this phone.");
+        } else {
+            screen.info("Loading your apps, please wait");
+        }
         // Live search as the member types, once apps are loaded.
+        // Debounced: rebuilding up to 50 rows on every keystroke
+        // made typing and swiping stutter.
         search.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s, int a,
                     int b, int c) {}
             public void onTextChanged(CharSequence s, int a,
                     int b, int c) {}
             public void afterTextChanged(Editable s) {
-                String query = s == null ? ""
+                final String query = s == null ? ""
                     : s.toString().trim().toLowerCase(Locale.ENGLISH);
-                results.removeAllViews();
-                if (query.isEmpty() || loaded[0] == null) return;
-                renderApps(act, screen, results, filter(loaded[0],
-                    query), PAGE, "matching apps");
+                if (pendingSearch[0] != null) {
+                    searchHandler.removeCallbacks(pendingSearch[0]);
+                    pendingSearch[0] = null;
+                }
+                if (query.isEmpty()) {
+                    lastQuery[0] = null;
+                    results.removeAllViews();
+                    return;
+                }
+                if (query.equals(lastQuery[0])) return;
+                pendingSearch[0] = new Runnable() {
+                    public void run() {
+                        pendingSearch[0] = null;
+                        if (loaded[0] == null
+                                || query.equals(lastQuery[0])) {
+                            return;
+                        }
+                        lastQuery[0] = query;
+                        renderApps(act, screen, results,
+                            filter(loaded[0], query), PAGE,
+                            "matching apps");
+                    }
+                };
+                searchHandler.postDelayed(pendingSearch[0], 180);
             }
         });
+        if (!cacheFresh()) {
+            loadAppsAsync(act, new AppsCallback() {
+                public void onApps(List<App> apps) {
+                    boolean firstLoad = loaded[0] == null;
+                    loaded[0] = apps;
+                    if (!act.isCurrent(screen)) return;
+                    relabelCounts(act, installedBtn, systemBtn,
+                        apps);
+                    if (firstLoad) {
+                        screen.ok("Total " + apps.size()
+                            + " apps found on this phone.");
+                        String query = searchHolder[0].getText()
+                            .toString().trim()
+                            .toLowerCase(Locale.ENGLISH);
+                        if (!query.isEmpty()) {
+                            lastQuery[0] = query;
+                            renderApps(act, screen, results,
+                                filter(apps, query), PAGE,
+                                "matching apps");
+                        }
+                    }
+                }
+            });
+        }
+        // Made APK count refreshes in the background too.
         new Thread(new Runnable() {
             public void run() {
-                final List<App> apps = loadApps(act);
                 final int made = BcwFolders.listFiles(act,
                     BcwFolders.APP_APKS).size();
+                cachedMadeCount = made;
                 act.runOnUiThread(new Runnable() {
                     public void run() {
-                        loaded[0] = apps;
                         if (!act.isCurrent(screen)) return;
-                        int installed = 0;
-                        int system = 0;
-                        for (App app : apps) {
-                            if (app.system) system++; else installed++;
-                        }
-                        Ui.relabel(installedBtn, "Installed apps, total "
-                            + installed + " apps");
-                        Ui.relabel(systemBtn, "System apps, total "
-                            + system + " apps");
                         Ui.relabel(madeBtn, "Made APK files, total "
                             + made + (made == 1 ? " file" : " files")
                             + ". Saved in " + BcwFolders.folder(
                                 BcwFolders.APP_APKS).spokenPath());
-                        screen.ok("Total " + apps.size()
-                            + " apps found on this phone.");
                     }
                 });
             }
-        }, "bcw-apps-load").start();
+        }, "bcw-made-apks-count").start();
         return screen;
+    }
+
+    private static void relabelCounts(MainActivity act,
+            Button installedBtn, Button systemBtn, List<App> apps) {
+        int installed = 0;
+        int system = 0;
+        for (App app : apps) {
+            if (app.system) system++; else installed++;
+        }
+        Ui.relabel(installedBtn, "Installed apps, total "
+            + installed + " apps");
+        Ui.relabel(systemBtn, "System apps, total "
+            + system + " apps");
     }
 
     private static List<App> filter(List<App> apps, String query) {
         List<App> out = new ArrayList<App>();
         for (App app : apps) {
-            if (app.label.toLowerCase(Locale.ENGLISH).contains(query)
-                    || app.pkg.toLowerCase(Locale.ENGLISH)
-                        .contains(query)) {
+            if (app.labelLower.contains(query)
+                    || app.pkgLower.contains(query)) {
                 out.add(app);
             }
         }
@@ -302,38 +459,40 @@ public final class BcwAppManager {
             final String title) {
         act.navShow(new Ui.Factory() {
             public Ui.Screen create() {
-                if (loaded != null) {
+                List<App> source = loaded != null ? loaded
+                    : cachedApps;
+                if (source != null) {
+                    if (!cacheFresh()) {
+                        // Silent refresh for the next open; this
+                        // list stays still under the member.
+                        loadAppsAsync(act, null);
+                    }
                     List<App> apps = new ArrayList<App>();
-                    for (App app : loaded) {
+                    for (App app : source) {
                         if (app.system == system) apps.add(app);
                     }
                     return categoryScreen(act, title, apps);
                 }
-                // Apps not loaded yet: this screen loads its own.
+                // First load still running: join it instead of
+                // starting a second full package scan.
                 final Ui.Screen screen = new Ui.Screen(act, title);
                 final LinearLayout box = new LinearLayout(act);
                 box.setOrientation(LinearLayout.VERTICAL);
                 screen.add(box, 4);
                 screen.placeStatus();
                 screen.info("Loading apps, please wait");
-                new Thread(new Runnable() {
-                    public void run() {
-                        List<App> all = loadApps(act);
-                        final List<App> apps = new ArrayList<App>();
+                loadAppsAsync(act, new AppsCallback() {
+                    public void onApps(List<App> all) {
+                        if (!act.isCurrent(screen)) return;
+                        List<App> apps = new ArrayList<App>();
                         for (App app : all) {
                             if (app.system == system) apps.add(app);
                         }
-                        act.runOnUiThread(new Runnable() {
-                            public void run() {
-                                if (!act.isCurrent(screen)) return;
-                                screen.ok("Total " + apps.size()
-                                    + " apps.");
-                                renderApps(act, screen, box, apps,
-                                    PAGE, "apps");
-                            }
-                        });
+                        screen.ok("Total " + apps.size() + " apps.");
+                        renderApps(act, screen, box, apps, PAGE,
+                            "apps");
                     }
-                }, "bcw-apps-category").start();
+                });
                 return screen;
             }
         });
@@ -347,13 +506,23 @@ public final class BcwAppManager {
         final LinearLayout box = new LinearLayout(act);
         box.setOrientation(LinearLayout.VERTICAL);
         screen.add(box, 4);
+        final Handler searchHandler =
+            new Handler(Looper.getMainLooper());
+        final Runnable[] pendingSearch = new Runnable[1];
+        final String[] lastQuery = new String[1];
         final EditText[] searchHolder = new EditText[1];
         final EditText search = screen.searchRow("Search in " + title,
             "Type an app name, then Search", new Ui.Action() {
                 public void run() {
+                    if (pendingSearch[0] != null) {
+                        searchHandler.removeCallbacks(
+                            pendingSearch[0]);
+                        pendingSearch[0] = null;
+                    }
                     String query = searchHolder[0].getText()
                         .toString().trim()
                         .toLowerCase(Locale.ENGLISH);
+                    lastQuery[0] = query;
                     List<App> found = query.isEmpty() ? apps
                         : filter(apps, query);
                     renderApps(act, screen, box, found, PAGE,
@@ -368,6 +537,12 @@ public final class BcwAppManager {
                 }
             }, new Ui.Action() {
                 public void run() {
+                    if (pendingSearch[0] != null) {
+                        searchHandler.removeCallbacks(
+                            pendingSearch[0]);
+                        pendingSearch[0] = null;
+                    }
+                    lastQuery[0] = "";
                     renderApps(act, screen, box, apps, PAGE, "apps");
                 }
             });
@@ -382,11 +557,25 @@ public final class BcwAppManager {
             public void onTextChanged(CharSequence s, int a,
                     int b, int c) {}
             public void afterTextChanged(Editable s) {
-                String query = s == null ? ""
+                final String query = s == null ? ""
                     : s.toString().trim().toLowerCase(Locale.ENGLISH);
-                renderApps(act, screen, box,
-                    query.isEmpty() ? apps : filter(apps, query),
-                    PAGE, "apps");
+                if (pendingSearch[0] != null) {
+                    searchHandler.removeCallbacks(pendingSearch[0]);
+                    pendingSearch[0] = null;
+                }
+                if (query.equals(lastQuery[0])) return;
+                pendingSearch[0] = new Runnable() {
+                    public void run() {
+                        pendingSearch[0] = null;
+                        if (query.equals(lastQuery[0])) return;
+                        lastQuery[0] = query;
+                        renderApps(act, screen, box,
+                            query.isEmpty() ? apps
+                                : filter(apps, query),
+                            PAGE, "apps");
+                    }
+                };
+                searchHandler.postDelayed(pendingSearch[0], 180);
             }
         });
         renderApps(act, screen, box, apps, PAGE, "apps");
@@ -405,8 +594,15 @@ public final class BcwAppManager {
             Ui.compactListItem(act, none);
             return;
         }
-        int limit = Math.min(shown, apps.size());
-        for (int i = 0; i < limit; i++) {
+        appendApps(act, screen, box, apps, 0,
+            Math.min(shown, apps.size()), unit);
+    }
+
+    private static void appendApps(final MainActivity act,
+            final Ui.Screen screen, final LinearLayout box,
+            final List<App> apps, int from, final int to,
+            final String unit) {
+        for (int i = from; i < to; i++) {
             final App app = apps.get(i);
             Button btn = screen.buttonIn(box, app.spoken(), 0,
                 new Ui.Action() {
@@ -421,15 +617,20 @@ public final class BcwAppManager {
             Ui.compactListItem(act, btn);
             Ui.setStableKey(btn, "bcwapp:" + app.pkg);
         }
-        if (apps.size() > limit) {
-            screen.buttonIn(box, "Show more apps. Showing " + limit
+        if (apps.size() > to) {
+            final Button[] moreHolder = new Button[1];
+            Button more = screen.buttonIn(box,
+                "Show more apps. Showing " + to
                 + " of total " + apps.size() + " apps", 0,
                 new Ui.Action() {
                     public void run() {
-                        renderApps(act, screen, box, apps,
-                            shown + PAGE, unit);
+                        box.removeView(moreHolder[0]);
+                        appendApps(act, screen, box, apps, to,
+                            Math.min(to + PAGE, apps.size()), unit);
                     }
                 });
+            moreHolder[0] = more;
+            Ui.setStableKey(more, "bcwapp:more:" + unit);
         }
     }
 
@@ -565,7 +766,11 @@ public final class BcwAppManager {
     }
 
     /** Permissions this app asks for, allowed or not, plus the
-     *  remaining technical information. */
+     *  remaining technical information. The package queries run
+     *  in the background: they are system calls that used to
+     *  block the screen opening on the main thread. The screen
+     *  itself, with its known lines, appears at once and the
+     *  permission lines fill their reserved place. */
     private static Ui.Screen permissionsScreen(
             final MainActivity act, final App app) {
         final Ui.Screen screen = new Ui.Screen(act,
@@ -574,60 +779,106 @@ public final class BcwAppManager {
         screen.line("Made for Android version level "
             + app.targetSdk + ", needs at least level "
             + app.minSdk + ".");
-        String installer = null;
-        try {
-            if (Build.VERSION.SDK_INT >= 30) {
-                installer = act.getPackageManager()
-                    .getInstallSourceInfo(app.pkg)
-                    .getInstallingPackageName();
-            } else {
-                installer = act.getPackageManager()
-                    .getInstallerPackageName(app.pkg);
+        final TextView installerLine =
+            screen.line("Installed by, loading.");
+        final LinearLayout box = new LinearLayout(act);
+        box.setOrientation(LinearLayout.VERTICAL);
+        screen.add(box, 4);
+        new Thread(new Runnable() {
+            public void run() {
+                String installer = null;
+                try {
+                    if (Build.VERSION.SDK_INT >= 30) {
+                        installer = act.getPackageManager()
+                            .getInstallSourceInfo(app.pkg)
+                            .getInstallingPackageName();
+                    } else {
+                        installer = act.getPackageManager()
+                            .getInstallerPackageName(app.pkg);
+                    }
+                } catch (Exception ignored) {}
+                String[] requested = null;
+                int[] flags = null;
+                try {
+                    PackageInfo pi = act.getPackageManager()
+                        .getPackageInfo(app.pkg,
+                            PackageManager.GET_PERMISSIONS);
+                    requested = pi.requestedPermissions;
+                    flags = pi.requestedPermissionsFlags;
+                } catch (Exception ignored) {}
+                final String installerText = "Installed by, "
+                    + (installer == null ? "not recorded"
+                        : installer) + ".";
+                final String[] req = requested;
+                final int[] fl = flags;
+                act.runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (!act.isCurrent(screen)) return;
+                        installerLine.setText(installerText);
+                        if (req == null || req.length == 0) {
+                            addBoxLine(act, box,
+                                "This app asks for no permissions.",
+                                false);
+                            return;
+                        }
+                        int granted = 0;
+                        for (int i = 0; i < req.length; i++) {
+                            if (fl != null && i < fl.length
+                                    && (fl[i] & PackageInfo
+                                        .REQUESTED_PERMISSION_GRANTED)
+                                        != 0) {
+                                granted++;
+                            }
+                        }
+                        addBoxLine(act, box, "Permissions, total "
+                            + req.length + ", allowed " + granted,
+                            true);
+                        for (int i = 0; i < req.length; i++) {
+                            boolean allowed = fl != null
+                                && i < fl.length
+                                && (fl[i] & PackageInfo
+                                    .REQUESTED_PERMISSION_GRANTED)
+                                    != 0;
+                            String name = req[i];
+                            int dot = name.lastIndexOf('.');
+                            String shortName = dot >= 0
+                                ? name.substring(dot + 1) : name;
+                            addBoxLine(act, box,
+                                shortName.replace('_', ' ')
+                                    .toLowerCase(Locale.ENGLISH)
+                                + ", " + (allowed ? "allowed"
+                                    : "not allowed")
+                                + ". Full name " + name + ".",
+                                false);
+                        }
+                        screen.hint("To change a permission, open "
+                            + "the system App info page and choose "
+                            + "Permissions there. Android does not "
+                            + "let BCW change another app's "
+                            + "permissions.");
+                        screen.button("System App info page",
+                            new Ui.Action() {
+                                public void run() {
+                                    openAppInfo(act, screen, app);
+                                }
+                            });
+                    }
+                });
             }
-        } catch (Exception ignored) {}
-        screen.line("Installed by, "
-            + (installer == null ? "not recorded" : installer) + ".");
-        String[] requested = null;
-        int[] flags = null;
-        try {
-            PackageInfo pi = act.getPackageManager().getPackageInfo(
-                app.pkg, PackageManager.GET_PERMISSIONS);
-            requested = pi.requestedPermissions;
-            flags = pi.requestedPermissionsFlags;
-        } catch (Exception ignored) {}
-        if (requested == null || requested.length == 0) {
-            screen.line("This app asks for no permissions.");
-            return screen;
-        }
-        int granted = 0;
-        for (int i = 0; i < requested.length; i++) {
-            if (flags != null && i < flags.length && (flags[i]
-                    & PackageInfo.REQUESTED_PERMISSION_GRANTED) != 0) {
-                granted++;
-            }
-        }
-        screen.subheading("Permissions, total " + requested.length
-            + ", allowed " + granted);
-        for (int i = 0; i < requested.length; i++) {
-            boolean allowed = flags != null && i < flags.length
-                && (flags[i]
-                    & PackageInfo.REQUESTED_PERMISSION_GRANTED) != 0;
-            String name = requested[i];
-            int dot = name.lastIndexOf('.');
-            String shortName = dot >= 0 ? name.substring(dot + 1)
-                : name;
-            screen.line(shortName.replace('_', ' ').toLowerCase(
-                    Locale.ENGLISH)
-                + ", " + (allowed ? "allowed" : "not allowed")
-                + ". Full name " + name + ".");
-        }
-        screen.hint("To change a permission, open the system App "
-            + "info page and choose Permissions there. Android "
-            + "does not let BCW change another app's permissions.");
-        screen.button("System App info page", new Ui.Action() {
-            public void run() { openAppInfo(act, screen, app); }
-        });
+        }, "bcw-app-permissions").start();
         return screen;
+    }
+
+    private static void addBoxLine(MainActivity act,
+            LinearLayout box, String text, boolean heading) {
+        TextView tv = heading ? Ui.headingText(act, text, 20)
+            : Ui.lineText(act, text);
+        LinearLayout.LayoutParams params =
+            new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        params.topMargin = Ui.dp(act, heading ? 26 : 10);
+        box.addView(tv, params);
     }
 
     /**
@@ -682,6 +933,9 @@ public final class BcwAppManager {
                                 ? "The APK file could not be made."
                                 : err);
                             return;
+                        }
+                        if (cachedMadeCount >= 0) {
+                            cachedMadeCount += partCount;
                         }
                         String saved = "Saved in " + BcwFolders.folder(
                                 BcwFolders.APP_APKS).spokenPath()

@@ -42,7 +42,8 @@ public final class ProtectedSounds {
     private ProtectedSounds() {}
 
     private static final String[] ASSETS = {
-        "bcw_sounds.pack", "bcw_dialpad.pack", "bcw_hold.pack"};
+        "bcw_sounds.pack", "bcw_dialpad.pack", "bcw_hold.pack",
+        "bcw_voice_autoplay.pack"};
     private static final int MASK = 0x5a;
     // Key material, split and XOR-masked (same parts as the
     // pack script). SHA-256 of the joined parts is the key.
@@ -105,6 +106,15 @@ public final class ProtectedSounds {
         {"bcw_hold_mic_close",
             "d72d5da7d7ebab18ce86f6411e57d23e",
             "b91c385344ce4d244c535e19d470a3ae"},
+        // Owner approved 2026-12-29 evening, permanent:
+        // between consecutive voice messages, and autoplay
+        // ending (text/file interrupt or no next voice).
+        {"bcw_voice_next",
+            "e50af396212973695e67cd70725d8e40",
+            "73844d044f8ede6fd2dc74e6d62fbe7d"},
+        {"bcw_voice_autoplay_end",
+            "01925e3e61563b2481ce0942517e8806",
+            "eeba2aace21db5c522b8fa66eac641f7"},
     };
 
     private static MediaPlayer player;

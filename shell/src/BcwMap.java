@@ -49,6 +49,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.zip.GZIPInputStream;
 
 /**
  * BCW Map: BCW's own accessible map, built for blind members
@@ -116,8 +117,10 @@ public final class BcwMap {
     static volatile String guidanceStatus = "";
     static volatile Location lastLocation;
     static volatile float headingDegrees = -1;
-    static final List<double[]> routeLine = new ArrayList<double[]>();
-    static final List<Step> routeSteps = new ArrayList<Step>();
+    static volatile List<double[]> routeLine =
+        Collections.emptyList();
+    static volatile List<Step> routeSteps =
+        Collections.emptyList();
     private static Runnable uiListener;
 
     static final class Step {
@@ -135,14 +138,24 @@ public final class BcwMap {
         long savedAt;
     }
 
+    private static SharedPreferences cachedPrefs;
+    private static final Handler MAIN_HANDLER =
+        new Handler(Looper.getMainLooper());
+
     private static SharedPreferences prefs(Context ctx) {
-        return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        SharedPreferences prefs = cachedPrefs;
+        if (prefs == null) {
+            prefs = ctx.getApplicationContext()
+                .getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            cachedPrefs = prefs;
+        }
+        return prefs;
     }
 
     private static void notifyUi() {
         Runnable listener = uiListener;
         if (listener != null) {
-            new Handler(Looper.getMainLooper()).post(listener);
+            MAIN_HANDLER.post(listener);
         }
     }
 
@@ -212,23 +225,36 @@ public final class BcwMap {
 
     // ================= Saved places =================
 
+    private static final Object PLACES_LOCK = new Object();
+    private static String cachedPlacesRaw;
+    private static List<Place> cachedPlaces;
+
     static List<Place> savedPlaces(Context ctx) {
-        List<Place> out = new ArrayList<Place>();
-        try {
-            JSONArray array = new JSONArray(
-                prefs(ctx).getString("saved_places", "[]"));
-            for (int i = 0; i < array.length(); i++) {
-                JSONObject obj = array.getJSONObject(i);
-                Place place = new Place();
-                place.name = obj.optString("name", "Saved place");
-                place.lat = obj.optDouble("lat");
-                place.lon = obj.optDouble("lon");
-                place.detail = obj.optString("detail", "");
-                place.savedAt = obj.optLong("savedAt");
-                out.add(place);
+        String raw = prefs(ctx).getString("saved_places", "[]");
+        synchronized (PLACES_LOCK) {
+            if (cachedPlaces != null
+                    && raw.equals(cachedPlacesRaw)) {
+                return new ArrayList<Place>(cachedPlaces);
             }
-        } catch (Exception ignored) {}
-        return out;
+            List<Place> out = new ArrayList<Place>();
+            try {
+                JSONArray array = new JSONArray(raw);
+                for (int i = 0; i < array.length(); i++) {
+                    JSONObject obj = array.getJSONObject(i);
+                    Place place = new Place();
+                    place.name = obj.optString("name",
+                        "Saved place");
+                    place.lat = obj.optDouble("lat");
+                    place.lon = obj.optDouble("lon");
+                    place.detail = obj.optString("detail", "");
+                    place.savedAt = obj.optLong("savedAt");
+                    out.add(place);
+                }
+            } catch (Exception ignored) {}
+            cachedPlacesRaw = raw;
+            cachedPlaces = out;
+            return new ArrayList<Place>(out);
+        }
     }
 
     private static void storePlaces(Context ctx, List<Place> places) {
@@ -244,8 +270,13 @@ public final class BcwMap {
                 obj.put("savedAt", place.savedAt);
                 array.put(obj);
             }
-            prefs(ctx).edit().putString("saved_places",
-                array.toString()).apply();
+            String raw = array.toString();
+            prefs(ctx).edit().putString("saved_places", raw)
+                .apply();
+            synchronized (PLACES_LOCK) {
+                cachedPlacesRaw = raw;
+                cachedPlaces = new ArrayList<Place>(places);
+            }
         } catch (Exception ignored) {}
     }
 
@@ -306,6 +337,15 @@ public final class BcwMap {
                 "Location is not available on this phone.");
             return;
         }
+        Location known = lastLocation;
+        if (known != null
+                && System.currentTimeMillis() - known.getTime()
+                    < 60_000
+                && known.hasAccuracy()
+                && known.getAccuracy() < 50) {
+            callback.onLocation(known, null);
+            return;
+        }
         Location best = null;
         try {
             for (String provider : lm.getProviders(true)) {
@@ -344,15 +384,15 @@ public final class BcwMap {
             boolean any = false;
             if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
                 lm.requestLocationUpdates(
-                    LocationManager.GPS_PROVIDER, 0, 0, listener,
-                    Looper.getMainLooper());
+                    LocationManager.GPS_PROVIDER, 1000, 0,
+                    listener, Looper.getMainLooper());
                 any = true;
             }
             if (lm.isProviderEnabled(
                     LocationManager.NETWORK_PROVIDER)) {
                 lm.requestLocationUpdates(
-                    LocationManager.NETWORK_PROVIDER, 0, 0, listener,
-                    Looper.getMainLooper());
+                    LocationManager.NETWORK_PROVIDER, 1000, 0,
+                    listener, Looper.getMainLooper());
                 any = true;
             }
             if (!any) {
@@ -396,18 +436,26 @@ public final class BcwMap {
             new URL(url).openConnection();
         conn.setRequestProperty("User-Agent", USER_AGENT);
         conn.setRequestProperty("Accept", "application/json");
+        conn.setRequestProperty("Accept-Encoding", "gzip");
         conn.setConnectTimeout(15000);
         conn.setReadTimeout(20000);
         int code = conn.getResponseCode();
         InputStream in = code >= 200 && code < 300
             ? conn.getInputStream() : conn.getErrorStream();
-        if (in == null) throw new Exception("HTTP " + code);
+        if (in == null) {
+            conn.disconnect();
+            throw new Exception("HTTP " + code);
+        }
+        if ("gzip".equalsIgnoreCase(conn.getContentEncoding())) {
+            in = new GZIPInputStream(in);
+        }
         BufferedReader reader = new BufferedReader(
             new InputStreamReader(in, "UTF-8"));
         StringBuilder body = new StringBuilder();
         String line;
         while ((line = reader.readLine()) != null) body.append(line);
         reader.close();
+        conn.disconnect();
         if (code < 200 || code >= 300) {
             throw new Exception("HTTP " + code);
         }
@@ -500,38 +548,49 @@ public final class BcwMap {
             throw new Exception("No route");
         }
         JSONObject route = routes.getJSONObject(0);
-        synchronized (routeLine) {
-            routeLine.clear();
-            JSONArray coords = route.getJSONObject("geometry")
-                .getJSONArray("coordinates");
-            for (int i = 0; i < coords.length(); i++) {
-                JSONArray pair = coords.getJSONArray(i);
-                routeLine.add(new double[]{pair.getDouble(1),
-                    pair.getDouble(0)});
+        JSONArray coords = route.getJSONObject("geometry")
+            .getJSONArray("coordinates");
+        // Cap the stored line: a long route can carry many
+        // thousands of points, and every point is scanned for
+        // off-route on each GPS fix and drawn on the map.
+        // Stride-sampling keeps the shape; steps stay exact.
+        int stride = Math.max(1,
+            (coords.length() + 1499) / 1500);
+        List<double[]> line = new ArrayList<double[]>();
+        for (int i = 0; i < coords.length(); i += stride) {
+            JSONArray pair = coords.getJSONArray(i);
+            line.add(new double[]{pair.getDouble(1),
+                pair.getDouble(0)});
+        }
+        if (coords.length() > 1
+                && (coords.length() - 1) % stride != 0) {
+            JSONArray pair = coords.getJSONArray(
+                coords.length() - 1);
+            line.add(new double[]{pair.getDouble(1),
+                pair.getDouble(0)});
+        }
+        List<Step> steps = new ArrayList<Step>();
+        JSONArray legs = route.getJSONArray("legs");
+        for (int l = 0; l < legs.length(); l++) {
+            JSONArray legSteps = legs.getJSONObject(l)
+                .getJSONArray("steps");
+            for (int i = 0; i < legSteps.length(); i++) {
+                JSONObject stepObj = legSteps.getJSONObject(i);
+                JSONObject maneuver = stepObj
+                    .getJSONObject("maneuver");
+                JSONArray at = maneuver.getJSONArray("location");
+                Step step = new Step();
+                step.lat = at.getDouble(1);
+                step.lon = at.getDouble(0);
+                step.distanceMeters = stepObj.optDouble(
+                    "distance", 0);
+                step.instruction = instructionWords(stepObj,
+                    maneuver);
+                steps.add(step);
             }
         }
-        synchronized (routeSteps) {
-            routeSteps.clear();
-            JSONArray legs = route.getJSONArray("legs");
-            for (int l = 0; l < legs.length(); l++) {
-                JSONArray steps = legs.getJSONObject(l)
-                    .getJSONArray("steps");
-                for (int i = 0; i < steps.length(); i++) {
-                    JSONObject stepObj = steps.getJSONObject(i);
-                    JSONObject maneuver = stepObj
-                        .getJSONObject("maneuver");
-                    JSONArray at = maneuver.getJSONArray("location");
-                    Step step = new Step();
-                    step.lat = at.getDouble(1);
-                    step.lon = at.getDouble(0);
-                    step.distanceMeters = stepObj.optDouble(
-                        "distance", 0);
-                    step.instruction = instructionWords(stepObj,
-                        maneuver);
-                    routeSteps.add(step);
-                }
-            }
-        }
+        routeLine = line;
+        routeSteps = steps;
     }
 
     private static String instructionWords(JSONObject stepObj,
@@ -929,15 +988,25 @@ public final class BcwMap {
         box.setOrientation(LinearLayout.VERTICAL);
         screen.add(box, 4);
         screen.placeStatus();
-        renderSaved(act, screen, box, places, lastLocation);
+        final Location initialFrom = lastLocation;
+        renderSaved(act, screen, box, places, initialFrom);
         if (hasLocationPermission(act)) {
             currentLocation(act, new LocationCallback() {
                 public void onLocation(Location location,
                         String error) {
-                    if (location != null && act.isCurrent(screen)) {
-                        renderSaved(act, screen, box, places,
-                            location);
+                    if (location == null
+                            || !act.isCurrent(screen)) {
+                        return;
                     }
+                    // A few metres of GPS drift must not rebuild
+                    // the list under the member's swipe.
+                    if (initialFrom != null
+                            && location.distanceTo(initialFrom)
+                                < 25) {
+                        return;
+                    }
+                    renderSaved(act, screen, box, places,
+                        location);
                 }
             });
         }
@@ -949,23 +1018,48 @@ public final class BcwMap {
         return screen;
     }
 
+    private static final int PAGE = 50;
+
     private static void renderSaved(final MainActivity act,
-            final Ui.Screen screen, LinearLayout box,
+            final Ui.Screen screen, final LinearLayout box,
             List<Place> places, final Location from) {
         box.removeAllViews();
-        List<Place> sorted = new ArrayList<Place>(places);
+        final List<Place> sorted = new ArrayList<Place>(places);
         if (from != null) {
-            Collections.sort(sorted, new Comparator<Place>() {
-                public int compare(Place a, Place b) {
-                    return Double.compare(
-                        distanceMeters(from.getLatitude(),
-                            from.getLongitude(), a.lat, a.lon),
-                        distanceMeters(from.getLatitude(),
-                            from.getLongitude(), b.lat, b.lon));
-                }
-            });
+            // Distances once, not inside every sort comparison.
+            final double[] distances = new double[sorted.size()];
+            Integer[] order = new Integer[sorted.size()];
+            for (int i = 0; i < sorted.size(); i++) {
+                distances[i] = distanceMeters(from.getLatitude(),
+                    from.getLongitude(), sorted.get(i).lat,
+                    sorted.get(i).lon);
+                order[i] = i;
+            }
+            java.util.Arrays.sort(order,
+                new Comparator<Integer>() {
+                    public int compare(Integer a, Integer b) {
+                        return Double.compare(distances[a],
+                            distances[b]);
+                    }
+                });
+            List<Place> byDistance = new ArrayList<Place>(
+                sorted.size());
+            for (int index : order) {
+                byDistance.add(sorted.get(index));
+            }
+            sorted.clear();
+            sorted.addAll(byDistance);
         }
-        for (final Place place : sorted) {
+        appendSaved(act, screen, box, sorted, from, 0,
+            Math.min(PAGE, sorted.size()));
+    }
+
+    private static void appendSaved(final MainActivity act,
+            final Ui.Screen screen, final LinearLayout box,
+            final List<Place> sorted, final Location from,
+            int start, final int end) {
+        for (int i = start; i < end; i++) {
+            final Place place = sorted.get(i);
             String label = place.name + (from == null ? ""
                 : ", " + directionWords(from, place.lat, place.lon,
                     true));
@@ -982,6 +1076,22 @@ public final class BcwMap {
             Ui.compactListItem(act, btn);
             Ui.setStableKey(btn, "bcwplace:" + place.name
                 + place.savedAt);
+        }
+        if (sorted.size() > end) {
+            final Button[] moreHolder = new Button[1];
+            Button more = screen.buttonIn(box,
+                "Show more places. Showing " + end
+                + " of total " + sorted.size() + " places", 0,
+                new Ui.Action() {
+                    public void run() {
+                        box.removeView(moreHolder[0]);
+                        appendSaved(act, screen, box, sorted, from,
+                            end, Math.min(end + PAGE,
+                                sorted.size()));
+                    }
+                });
+            moreHolder[0] = more;
+            Ui.setStableKey(more, "bcwplace:more");
         }
     }
 
@@ -1336,25 +1446,52 @@ public final class BcwMap {
 
     private static Ui.Screen stepsScreen(final MainActivity act) {
         Ui.Screen screen = new Ui.Screen(act, "Route steps");
-        List<Step> steps;
-        synchronized (routeSteps) {
-            steps = new ArrayList<Step>(routeSteps);
-        }
+        List<Step> steps = routeSteps;
         if (steps.isEmpty()) {
             screen.line("No road route steps. Guidance is using "
                 + "straight-line direction, because a walking "
                 + "route was not available.");
             return screen;
         }
-        int number = 1;
-        for (Step step : steps) {
-            screen.line("Step " + number + ". " + step.instruction
+        final LinearLayout box = new LinearLayout(act);
+        box.setOrientation(LinearLayout.VERTICAL);
+        screen.add(box, 4);
+        appendSteps(act, screen, box, steps, 0,
+            Math.min(PAGE, steps.size()));
+        return screen;
+    }
+
+    private static void appendSteps(final MainActivity act,
+            final Ui.Screen screen, final LinearLayout box,
+            final List<Step> steps, int start, final int end) {
+        for (int i = start; i < end; i++) {
+            Step step = steps.get(i);
+            android.widget.TextView tv = Ui.lineText(act,
+                "Step " + (i + 1) + ". " + step.instruction
                 + (step.distanceMeters > 0
                     ? ", then walk " + distanceWords(
                         step.distanceMeters) : "") + ".");
-            number++;
+            LinearLayout.LayoutParams params =
+                new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+            params.topMargin = Ui.dp(act, 10);
+            box.addView(tv, params);
         }
-        return screen;
+        if (steps.size() > end) {
+            final Button[] moreHolder = new Button[1];
+            Button more = screen.buttonIn(box,
+                "Show more steps. Showing " + end
+                + " of total " + steps.size() + " steps", 0,
+                new Ui.Action() {
+                    public void run() {
+                        box.removeView(moreHolder[0]);
+                        appendSteps(act, screen, box, steps, end,
+                            Math.min(end + PAGE, steps.size()));
+                    }
+                });
+            moreHolder[0] = more;
+        }
     }
 
     // ================= Visual map =================
@@ -1440,6 +1577,13 @@ public final class BcwMap {
     static final class MapView extends View {
         boolean centreOnMe = true;
         private double spanMeters = 600;
+        // Reused across draws: onDraw must not allocate.
+        private final Paint paint =
+            new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final float[] pointA = new float[2];
+        private final float[] pointB = new float[2];
+        private static final float[] RINGS =
+            {100, 250, 500, 1000};
 
         MapView(Context ctx) { super(ctx); }
 
@@ -1457,7 +1601,8 @@ public final class BcwMap {
             super.onDraw(canvas);
             int w = getWidth();
             int h = getHeight();
-            Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            paint.reset();
+            paint.setAntiAlias(true);
             paint.setColor(Color.BLACK);
             canvas.drawRect(0, 0, w, h, paint);
             double centreLat;
@@ -1486,10 +1631,9 @@ public final class BcwMap {
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(3);
             paint.setColor(Color.rgb(90, 90, 90));
-            float[] rings = {100, 250, 500, 1000};
             paint.setTextSize(36);
             paint.setTextAlign(Paint.Align.LEFT);
-            for (float ring : rings) {
+            for (float ring : RINGS) {
                 float radius = (float) (ring / metersPerPixel);
                 if (radius < 40 || radius > Math.max(w, h)) continue;
                 canvas.drawCircle(w / 2f, h / 2f, radius, paint);
@@ -1501,81 +1645,79 @@ public final class BcwMap {
                 paint.setColor(Color.rgb(90, 90, 90));
             }
             // Route line, thick yellow.
-            List<double[]> line;
-            synchronized (routeLine) {
-                line = new ArrayList<double[]>(routeLine);
-            }
+            List<double[]> line = routeLine;
             if (line.size() > 1) {
                 paint.setColor(Color.YELLOW);
                 paint.setStrokeWidth(14);
                 paint.setStrokeCap(Paint.Cap.ROUND);
-                float[] prev = project(line.get(0)[0],
-                    line.get(0)[1], centreLat, centreLon,
-                    metersPerPixel, w, h);
+                project(line.get(0)[0], line.get(0)[1],
+                    centreLat, centreLon, metersPerPixel, w, h,
+                    pointA);
                 for (int i = 1; i < line.size(); i++) {
-                    float[] point = project(line.get(i)[0],
-                        line.get(i)[1], centreLat, centreLon,
-                        metersPerPixel, w, h);
-                    canvas.drawLine(prev[0], prev[1], point[0],
-                        point[1], paint);
-                    prev = point;
+                    project(line.get(i)[0], line.get(i)[1],
+                        centreLat, centreLon, metersPerPixel, w,
+                        h, pointB);
+                    canvas.drawLine(pointA[0], pointA[1],
+                        pointB[0], pointB[1], paint);
+                    pointA[0] = pointB[0];
+                    pointA[1] = pointB[1];
                 }
             }
             // Saved places, white dots with names.
             paint.setStyle(Paint.Style.FILL);
             paint.setTextSize(40);
             for (Place place : savedPlaces(getContext())) {
-                float[] point = project(place.lat, place.lon,
-                    centreLat, centreLon, metersPerPixel, w, h);
-                if (point[0] < -50 || point[0] > w + 50
-                        || point[1] < -50 || point[1] > h + 50) {
+                project(place.lat, place.lon, centreLat,
+                    centreLon, metersPerPixel, w, h, pointA);
+                if (pointA[0] < -50 || pointA[0] > w + 50
+                        || pointA[1] < -50 || pointA[1] > h + 50) {
                     continue;
                 }
                 paint.setColor(Color.WHITE);
-                canvas.drawCircle(point[0], point[1], 14, paint);
-                canvas.drawText(place.name, point[0] + 20,
-                    point[1] + 12, paint);
+                canvas.drawCircle(pointA[0], pointA[1], 14, paint);
+                canvas.drawText(place.name, pointA[0] + 20,
+                    pointA[1] + 12, paint);
             }
             // Target, ringed green circle with name.
             if (targetName != null) {
-                float[] point = project(targetLat, targetLon,
-                    centreLat, centreLon, metersPerPixel, w, h);
+                project(targetLat, targetLon, centreLat,
+                    centreLon, metersPerPixel, w, h, pointA);
                 paint.setColor(Color.rgb(0, 255, 120));
                 paint.setStyle(Paint.Style.STROKE);
                 paint.setStrokeWidth(12);
-                canvas.drawCircle(point[0], point[1], 34, paint);
+                canvas.drawCircle(pointA[0], pointA[1], 34, paint);
                 paint.setStyle(Paint.Style.FILL);
-                canvas.drawCircle(point[0], point[1], 12, paint);
+                canvas.drawCircle(pointA[0], pointA[1], 12, paint);
                 paint.setTextSize(46);
-                canvas.drawText(targetName, point[0] + 44,
-                    point[1] + 14, paint);
+                canvas.drawText(targetName, pointA[0] + 44,
+                    pointA[1] + 14, paint);
             }
             // Own position, big cyan circle + heading wedge.
             if (lastLocation != null) {
-                float[] point = project(lastLocation.getLatitude(),
+                project(lastLocation.getLatitude(),
                     lastLocation.getLongitude(), centreLat,
-                    centreLon, metersPerPixel, w, h);
+                    centreLon, metersPerPixel, w, h, pointA);
                 if (headingDegrees >= 0) {
                     double rad = Math.toRadians(headingDegrees);
-                    float tipX = point[0]
+                    float tipX = pointA[0]
                         + (float) (Math.sin(rad) * 90);
-                    float tipY = point[1]
+                    float tipY = pointA[1]
                         - (float) (Math.cos(rad) * 90);
                     paint.setColor(Color.CYAN);
                     paint.setStrokeWidth(16);
                     paint.setStyle(Paint.Style.STROKE);
-                    canvas.drawLine(point[0], point[1], tipX, tipY,
-                        paint);
+                    canvas.drawLine(pointA[0], pointA[1], tipX,
+                        tipY, paint);
                 }
                 paint.setStyle(Paint.Style.FILL);
                 paint.setColor(Color.CYAN);
-                canvas.drawCircle(point[0], point[1], 30, paint);
+                canvas.drawCircle(pointA[0], pointA[1], 30, paint);
                 paint.setColor(Color.BLACK);
-                canvas.drawCircle(point[0], point[1], 14, paint);
+                canvas.drawCircle(pointA[0], pointA[1], 14, paint);
                 paint.setColor(Color.WHITE);
                 paint.setTextSize(46);
-                canvas.drawText("You", point[0] + 40,
-                    point[1] + 14, paint);
+                canvas.drawText("You", pointA[0] + 40,
+                    pointA[1] + 14, paint);
             }
             // North arrow.
             paint.setColor(Color.WHITE);
@@ -1590,15 +1732,16 @@ public final class BcwMap {
             canvas.drawText("N", w - 70, 190, paint);
         }
 
-        private float[] project(double lat, double lon,
+        private void project(double lat, double lon,
                 double centreLat, double centreLon,
-                double metersPerPixel, int w, int h) {
+                double metersPerPixel, int w, int h, float[] out) {
             double northMeters = (lat - centreLat) * 111320.0;
             double eastMeters = (lon - centreLon) * 111320.0
                 * Math.cos(Math.toRadians(centreLat));
-            return new float[]{
-                (float) (w / 2 + eastMeters / metersPerPixel),
-                (float) (h / 2 - northMeters / metersPerPixel)};
+            out[0] = (float) (w / 2
+                + eastMeters / metersPerPixel);
+            out[1] = (float) (h / 2
+                - northMeters / metersPerPixel);
         }
     }
 
@@ -1807,7 +1950,7 @@ public final class BcwMap {
     static void speak(final Context ctx, final String text) {
         if (text == null || text.isEmpty()) return;
         if (!prefs(ctx).getBoolean("voice_on", true)) return;
-        new Handler(Looper.getMainLooper()).post(new Runnable() {
+        MAIN_HANDLER.post(new Runnable() {
             public void run() {
                 if (tts == null) {
                     pendingSpeech = text;
@@ -1868,6 +2011,9 @@ public final class BcwMap {
         private Location lastAnnounceLocation;
         private int lastTurnWarningStep = -1;
         private int lastTurnWarningBand = -1;
+        private long lastSilentNotifyMs;
+        private final float[] rotationMatrix = new float[9];
+        private final float[] orientation = new float[3];
 
         @Override public IBinder onBind(Intent intent) {
             return null;
@@ -1929,8 +2075,11 @@ public final class BcwMap {
                 : sensorManager.getDefaultSensor(
                     Sensor.TYPE_ROTATION_VECTOR);
             if (rotation != null) {
+                // Heading only feeds clock directions; normal
+                // rate is plenty and wakes the main thread far
+                // less while the member swipes.
                 sensorManager.registerListener(this, rotation,
-                    SensorManager.SENSOR_DELAY_UI);
+                    SensorManager.SENSOR_DELAY_NORMAL);
             }
         }
 
@@ -1954,12 +2103,10 @@ public final class BcwMap {
                                     targetLon);
                             } catch (Exception e) {
                                 ok = false;
-                                synchronized (routeLine) {
-                                    routeLine.clear();
-                                }
-                                synchronized (routeSteps) {
-                                    routeSteps.clear();
-                                }
+                                routeLine = Collections
+                                    .emptyList();
+                                routeSteps = Collections
+                                    .emptyList();
                             }
                             routeReady = ok;
                             stepIndex = 0;
@@ -1987,10 +2134,7 @@ public final class BcwMap {
             String words = targetName + " is "
                 + directionWords(location, targetLat, targetLon,
                     clock) + ".";
-            List<Step> steps;
-            synchronized (routeSteps) {
-                steps = new ArrayList<Step>(routeSteps);
-            }
+            List<Step> steps = routeSteps;
             if (routeReady && stepIndex < steps.size()) {
                 Step step = steps.get(stepIndex);
                 double toStep = distanceMeters(
@@ -2022,10 +2166,7 @@ public final class BcwMap {
                 stopGuidance(guidanceStatus);
                 return;
             }
-            List<Step> steps;
-            synchronized (routeSteps) {
-                steps = new ArrayList<Step>(routeSteps);
-            }
+            List<Step> steps = routeSteps;
             // Advance past reached manoeuvre points.
             while (routeReady && stepIndex < steps.size() - 1
                     && distanceMeters(location.getLatitude(),
@@ -2115,7 +2256,11 @@ public final class BcwMap {
                 notifyUi();
             } else {
                 guidanceStatus = statusFor(location);
-                notifyUi();
+                long now = SystemClock.elapsedRealtime();
+                if (now - lastSilentNotifyMs >= 10000) {
+                    lastSilentNotifyMs = now;
+                    notifyUi();
+                }
             }
         }
 
@@ -2127,10 +2272,7 @@ public final class BcwMap {
 
         /** {distance, lat, lon} of the nearest route point. */
         private double[] nearestOnRoute(Location location) {
-            List<double[]> line;
-            synchronized (routeLine) {
-                line = new ArrayList<double[]>(routeLine);
-            }
+            List<double[]> line = routeLine;
             if (line.size() < 2) return null;
             double best = Double.MAX_VALUE;
             double bestLat = line.get(0)[0];
@@ -2233,11 +2375,10 @@ public final class BcwMap {
                     != Sensor.TYPE_ROTATION_VECTOR) {
                 return;
             }
-            float[] matrix = new float[9];
-            SensorManager.getRotationMatrixFromVector(matrix,
-                event.values);
-            float[] orientation = new float[3];
-            SensorManager.getOrientation(matrix, orientation);
+            SensorManager.getRotationMatrixFromVector(
+                rotationMatrix, event.values);
+            SensorManager.getOrientation(rotationMatrix,
+                orientation);
             float heading = (float) Math.toDegrees(orientation[0]);
             headingDegrees = heading < 0 ? heading + 360 : heading;
         }

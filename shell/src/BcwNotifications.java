@@ -1007,6 +1007,15 @@ public final class BcwNotifications {
      */
     public static void showAdminAlert(Context ctx, int id,
                                       String section, String text) {
+        showAdminAlert(ctx, id, section, "", text);
+    }
+
+    /** Admin alert whose tap opens one exact place: section
+     *  plus chat id (e.g. chat-thread + the member's user id),
+     *  never just the section list (owner fault 2026-12-29). */
+    public static void showAdminAlert(Context ctx, int id,
+                                      String section, String chat,
+                                      String text) {
         if (ctx == null || !allowed(ctx)) return;
         ensureChannels(ctx);
         Notification.Builder builder =
@@ -1017,13 +1026,14 @@ public final class BcwNotifications {
                 .setStyle(new Notification.BigTextStyle()
                     .bigText(text))
                 .setGroup(GROUP_ADMIN_ALERTS)
-                .setContentIntent(tapIntent(ctx, section, "", id))
+                .setContentIntent(tapIntent(ctx, section,
+                    chat == null ? "" : chat, id))
                 .setAutoCancel(true);
         synchronized (POSTED) { POSTED.put(id, section); }
         notify(ctx, id, builder.build());
         rememberLine(GROUP_ADMIN_ALERTS, text);
         postSummary(ctx, CHANNEL_ADMIN_ALERTS, GROUP_ADMIN_ALERTS,
-            "BCW Admin", section, "");
+            "BCW Admin", section, chat == null ? "" : chat);
     }
 
     /** Plain one-off notification (update available, announcement). */

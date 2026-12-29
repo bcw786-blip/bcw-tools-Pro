@@ -367,6 +367,27 @@ public final class ApiClient {
     private static void storeCache(Context ctx, String path,
                                    JSONObject data) {
         try {
+            if ("/api/videos".equals(path)) {
+                // An empty answer is the server's RSS
+                // fallback, not real data: caching it wiped
+                // the last good videos from the phone, so
+                // every later Home opened on an empty box
+                // and had to fetch YouTube directly. Keep
+                // the good copy; drop an already-poisoned
+                // empty copy so a retry reaches the network.
+                JSONArray fresh = arr(data, "videos");
+                if (fresh.length() == 0) {
+                    fresh = arr(data, "items");
+                }
+                if (fresh.length() == 0) {
+                    JSONObject old = cached(ctx, path);
+                    boolean oldHas = old != null
+                        && (arr(old, "videos").length() > 0
+                            || arr(old, "items").length() > 0);
+                    if (!oldHas) dropCached(ctx, path);
+                    return;
+                }
+            }
             String raw = data.toString();
             if (raw.length() > 150000) return;
             if (diskCacheable(path)) {
@@ -425,7 +446,7 @@ public final class ApiClient {
                             if (e.status != 0
                                     || attempt == attempts - 1) break;
                             try {
-                                Thread.sleep(attempt == 0 ? 600 : 1500);
+                                Thread.sleep(attempt == 0 ? 300 : 800);
                             } catch (InterruptedException ignored) {}
                         }
                     }
@@ -518,6 +539,14 @@ public final class ApiClient {
      */
     public static void invalidateFreshness() {
         lastFetch.clear();
+        // Foreground return / internet back: a request left
+        // hanging on a stale pooled connection from before
+        // backgrounding must not capture the new refresh
+        // through in-flight coalescing (owner reopen fault:
+        // app stuck until Close all). Dropping the flight
+        // table lets the refresh start one fresh request;
+        // the old request still answers its own callers.
+        inFlightGets.clear();
     }
 
     public static void get(final MainActivity act, final String path,
@@ -947,7 +976,8 @@ public final class ApiClient {
             try {
                 c = (HttpURLConnection) new URL(BASE + path)
                     .openConnection();
-                c.setConnectTimeout(10000);
+                c.setConnectTimeout(6000);
+            c.setUseCaches(false);
                 c.setReadTimeout(60000);
                 c.setRequestMethod("GET");
                 c.setRequestProperty("X-BCW-Client",
@@ -1102,7 +1132,11 @@ public final class ApiClient {
     /** Blocking request. Short timeouts so offline never hangs the app. */
     public static JSONObject request(Context ctx, String method, String path,
                                      JSONObject body, boolean auth) throws ApiException {
-        return request(ctx, method, path, body, auth, 20000);
+        // GETs fail fast (9 s) so a stale pooled connection
+        // after reopening retries quickly instead of leaving
+        // the app stuck; writes keep 20 s.
+        return request(ctx, method, path, body, auth,
+            "GET".equals(method) ? 9000 : 20000);
     }
     /** Request with an explicit session token (push unregister
      *  after the stored token has already been cleared). */

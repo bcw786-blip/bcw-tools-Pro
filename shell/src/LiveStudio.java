@@ -195,6 +195,16 @@ public final class LiveStudio {
     private static void addPreviewAndStatus(
             final MainActivity act, Ui.Screen screen,
             LiveStudioStore.State st) {
+        addPreview(act, screen, st);
+        addStatusLine(act, screen);
+        String warning = LiveStudioDevice.loadWarning(st,
+            LiveStudioDevice.probe(act));
+        if (warning != null) screen.line(warning);
+    }
+
+    private static void addPreview(
+            final MainActivity act, Ui.Screen screen,
+            LiveStudioStore.State st) {
         final LiveStudioEngine engine = LiveStudioEngine.get(act);
         screen.subheading("Preview and status");
         final LiveStudioStore.Settings s = st.settings;
@@ -242,10 +252,6 @@ public final class LiveStudio {
                 engine.setPreviewWanted(false);
             }
         }
-        addStatusLine(act, screen);
-        String warning = LiveStudioDevice.loadWarning(st,
-            LiveStudioDevice.probe(act));
-        if (warning != null) screen.line(warning);
     }
 
     private static Button micButton(final MainActivity act,
@@ -341,6 +347,7 @@ public final class LiveStudio {
             "Stop the live stream for all destinations?",
             new Ui.Action() {
                 public void run() {
+                    commentsOpen = false;
                     LiveStudioService.hideFloating(act);
                     LiveStudioEngine.get(act).stopLive();
                     act.replaceCurrentPreservingFocus(
@@ -368,7 +375,10 @@ public final class LiveStudio {
             + (canFloat
                 ? " One top floating line will stay on "
                     + "screen: Hold, Mute, Screen, Comments, "
-                    + "Stop and Open."
+                    + "Stop and Open. Comments returns here "
+                    + "with the comments open inside the live "
+                    + "screen, so you can read them while the "
+                    + "rest of the phone stays usable."
                 : " Floating controls need Android permission "
                     + "to display over other apps, which is not "
                     + "granted yet, so no floating line will "
@@ -419,22 +429,274 @@ public final class LiveStudio {
             });
     }
 
-    // Live comments state survives leaving/returning to the
-    // comments screen during one broadcast; a new broadcast
-    // resets it. Oldest at top, newest at the bottom.
+    // Live comments live inside the live screen itself
+    // (owner, 2026-12-29 evening): fixed top head, comments
+    // scrolling in the middle, fixed bottom Hold and main
+    // controls never displaced. There is no separate comments
+    // screen, no Refresh button and no Back to live controls:
+    // new comments arrive automatically and Back closes the
+    // comment box only. State survives leaving/returning
+    // during one broadcast; a new broadcast resets it.
+    // Oldest at top, newest at the bottom.
     private static final java.util.List<String> commentLines =
         new ArrayList<String>();
     private static final java.util.Set<String> commentIds =
         new java.util.HashSet<String>();
     private static String commentPageToken = "";
     private static String commentBroadcastId = "";
-
+    private static boolean commentsOpen;
+    private static Long viewerCount;
     private static boolean pendingCommentsOpen;
+    private static boolean commentsLoading;
+    private static boolean commentsPollScheduled;
+    private static long commentsPollIntervalMs = 8000;
+    private static MainActivity liveActRef;
+    private static Ui.Screen liveScreenRef;
+    private static LinearLayout liveCommentBox;
+    private static android.widget.TextView liveCommentCountLine;
+    private static android.widget.TextView liveCommentEmptyLine;
+    private static android.widget.TextView liveTopLine;
 
     /** Floating Comments button: return to BCW with the
      *  comments section open inside the live screen. */
     public static void openCommentsOnReturn() {
         pendingCommentsOpen = true;
+        commentsOpen = true;
+    }
+
+    private static void resetCommentsIfNewBroadcast() {
+        String broadcastId =
+            LiveStudioYouTube.activeBroadcastId();
+        if (!broadcastId.isEmpty()
+                && !broadcastId.equals(commentBroadcastId)) {
+            commentBroadcastId = broadcastId;
+            commentLines.clear();
+            commentIds.clear();
+            commentPageToken = "";
+            viewerCount = null;
+        }
+    }
+
+    private static String viewerWords() {
+        if (LiveStudioYouTube.activeBroadcastId().isEmpty()) {
+            return "Viewers and comments need connected "
+                + "YouTube. A stream key alone cannot show "
+                + "them.";
+        }
+        if (viewerCount == null) {
+            return "Viewers: not known yet.";
+        }
+        return "Viewers: " + viewerCount + ".";
+    }
+
+    /** Open the comments section inside the live screen
+     *  (More and Search land here too; no duplicate screen). */
+    private static void openComments(final MainActivity act) {
+        commentsOpen = true;
+        act.replaceCurrentPreservingFocus(screen(act));
+        if (!LiveStudioEngine.get(act).isLive()) {
+            act.announceCurrent("Comments open inside the "
+                + "live screen when you are live with "
+                + "connected YouTube. A stream key alone "
+                + "cannot read comments or viewers.");
+        }
+    }
+
+    private static void toggleComments(
+            final MainActivity act) {
+        commentsOpen = !commentsOpen;
+        act.replaceCurrentPreservingFocus(screen(act));
+        act.announceCurrent(commentsOpen
+            ? "Comments open. New comments appear "
+                + "automatically in the middle. Hold to talk "
+                + "stays at the bottom. Back closes comments "
+                + "only."
+            : "Comments closed. Scene controls are in the "
+                + "middle. Hold to talk stays at the bottom.");
+    }
+
+    /** Poll the existing comments endpoint while the live
+     *  screen is current, honouring the server polling
+     *  interval as a minimum. Also keeps viewerCount fresh
+     *  in the fixed top head while comments are closed. */
+    private static void startCommentsPoll(
+            final MainActivity act, Ui.Screen screen) {
+        liveActRef = act;
+        liveScreenRef = screen;
+        resetCommentsIfNewBroadcast();
+        if (LiveStudioYouTube.activeBroadcastId().isEmpty()) {
+            return;
+        }
+        if (commentsLoading || commentsPollScheduled) return;
+        fetchCommentsOnce();
+    }
+
+    private static void scheduleCommentsPoll(long delayMs) {
+        if (commentsPollScheduled) return;
+        commentsPollScheduled = true;
+        mainHandler.postDelayed(new Runnable() {
+            public void run() {
+                commentsPollScheduled = false;
+                MainActivity act = liveActRef;
+                if (act == null || liveScreenRef == null
+                        || !act.isCurrent(liveScreenRef)
+                        || !act.isForeground()
+                        || !LiveStudioEngine.get(act).isLive()) {
+                    return; // next live-screen build restarts
+                }
+                fetchCommentsOnce();
+            }
+        }, Math.max(5000, delayMs));
+    }
+
+    private static void fetchCommentsOnce() {
+        final MainActivity act = liveActRef;
+        if (act == null || commentsLoading) return;
+        if (LiveStudioYouTube.activeBroadcastId().isEmpty()) {
+            return;
+        }
+        commentsLoading = true;
+        LiveStudioYouTube.fetchLiveComments(act,
+            commentPageToken,
+            new LiveStudioYouTube.CommentsCallback() {
+                public void onComments(
+                        org.json.JSONObject data) {
+                    commentsLoading = false;
+                    // viewerCount arrives in the same response
+                    // (number, or null when YouTube does not
+                    // give one); older responses without the
+                    // field leave the last known value alone.
+                    try {
+                        if (data.has("viewerCount")) {
+                            if (data.isNull("viewerCount")) {
+                                viewerCount = null;
+                            } else {
+                                long v = data.optLong(
+                                    "viewerCount", -1);
+                                viewerCount = v >= 0
+                                    ? Long.valueOf(v) : null;
+                            }
+                        }
+                    } catch (Exception ignored) {}
+                    String token = ApiClient.s(data,
+                        "nextPageToken");
+                    if (!token.isEmpty()) {
+                        commentPageToken = token;
+                    }
+                    org.json.JSONArray arr =
+                        ApiClient.arr(data, "comments");
+                    int added = 0;
+                    boolean boxLive = liveCommentBox != null
+                        && liveScreenRef != null
+                        && act.isCurrent(liveScreenRef);
+                    for (int i = 0; i < arr.length(); i++) {
+                        org.json.JSONObject c =
+                            arr.optJSONObject(i);
+                        if (c == null) continue;
+                        String id = ApiClient.s(c, "id");
+                        if (!id.isEmpty()
+                                && !commentIds.add(id)) {
+                            continue;
+                        }
+                        String line = ApiClient.s(c, "author")
+                            + ": " + ApiClient.s(c, "message");
+                        commentLines.add(line);
+                        if (boxLive) {
+                            if (liveCommentEmptyLine != null) {
+                                liveCommentBox.removeView(
+                                    liveCommentEmptyLine);
+                                liveCommentEmptyLine = null;
+                            }
+                            liveCommentBox.addView(
+                                Ui.lineText(act, line),
+                                Ui.matchWrapParams(act, 6));
+                        }
+                        added++;
+                    }
+                    if (liveScreenRef != null
+                            && act.isCurrent(liveScreenRef)) {
+                        if (liveCommentCountLine != null) {
+                            liveCommentCountLine.setText(
+                                commentLines.size()
+                                + " comments loaded."
+                                + (added > 0
+                                    ? " " + added
+                                        + " new at the bottom."
+                                    : ""));
+                        }
+                        refreshLiveTopLine(act);
+                    }
+                    commentsPollIntervalMs = Math.max(5000,
+                        data.optLong("pollingIntervalMillis",
+                            8000));
+                    scheduleCommentsPoll(
+                        commentsPollIntervalMs);
+                }
+                public void onError(String message) {
+                    commentsLoading = false;
+                    if (liveScreenRef != null
+                            && act.isCurrent(liveScreenRef)
+                            && liveCommentCountLine != null) {
+                        liveCommentCountLine.setText(
+                            commentLines.size()
+                            + " comments loaded. Refreshing "
+                            + "automatically; last try failed.");
+                    }
+                    scheduleCommentsPoll(Math.max(10000,
+                        commentsPollIntervalMs));
+                }
+            });
+    }
+
+    /** Middle of the live screen while comments are open. */
+    private static void addCommentsSection(
+            final MainActivity act, Ui.Screen screen) {
+        resetCommentsIfNewBroadcast();
+        screen.subheading("Live comments");
+        if (LiveStudioYouTube.activeBroadcastId().isEmpty()) {
+            liveCommentBox = null;
+            liveCommentCountLine = null;
+            liveCommentEmptyLine = null;
+            screen.line("No connected YouTube live is running, "
+                + "so there are no comments or viewer count "
+                + "to read here.");
+            screen.hint("Live comments and viewers work only "
+                + "with a connected YouTube channel. A stream "
+                + "key alone cannot read them: YouTube gives "
+                + "that access only to the connected channel "
+                + "account. Connect YouTube in Destinations, "
+                + "go live, then comments appear here "
+                + "automatically, oldest at the top and "
+                + "newest at the bottom.");
+            screen.button("Destinations", new Ui.Action() {
+                public void run() {
+                    act.navShowScreen(destinationsScreen(act));
+                }
+            });
+            return;
+        }
+        screen.hint("YouTube live comments, oldest at the "
+            + "top, newest at the bottom. New comments are "
+            + "added automatically without moving your place; "
+            + "no refresh is needed. Back closes comments "
+            + "only and never stops the stream.");
+        liveCommentCountLine = screen.line(
+            commentLines.size() + " comments loaded.");
+        liveCommentBox = new LinearLayout(act);
+        liveCommentBox.setOrientation(LinearLayout.VERTICAL);
+        screen.add(liveCommentBox);
+        liveCommentEmptyLine = null;
+        for (String line : commentLines) {
+            liveCommentBox.addView(Ui.lineText(act, line),
+                Ui.matchWrapParams(act, 6));
+        }
+        if (commentLines.isEmpty()) {
+            liveCommentEmptyLine = Ui.lineText(act,
+                "No comments yet. They will appear here "
+                + "automatically.");
+            liveCommentBox.addView(liveCommentEmptyLine,
+                Ui.matchWrapParams(act, 6));
+        }
     }
 
     /** Show phone screen in the stream / remove it (returns
@@ -474,135 +736,6 @@ public final class LiveStudio {
             + "viewers. Remove it any time to return to your "
             + "selected scene.");
         act.replaceCurrentPreservingFocus(screen(act));
-    }
-
-    private static Ui.Screen commentsScreen(
-            final MainActivity act) {
-        final Ui.Screen screen = new Ui.Screen(act,
-            "Live comments");
-        final String broadcastId =
-            LiveStudioYouTube.activeBroadcastId();
-        if (broadcastId.isEmpty()) {
-            screen.line("No connected YouTube live is running, "
-                + "so there are no comments to read here.");
-            screen.hint("Live comments work only with a "
-                + "connected YouTube channel. A stream key "
-                + "alone cannot read comments: YouTube gives "
-                + "comment access only to the connected channel "
-                + "account. Connect YouTube in Destinations, go "
-                + "live, then comments appear here, oldest at "
-                + "the top and newest at the bottom.");
-            screen.button("Destinations", new Ui.Action() {
-                public void run() {
-                    act.navShowScreen(destinationsScreen(act));
-                }
-            });
-            return screen;
-        }
-        if (!broadcastId.equals(commentBroadcastId)) {
-            commentBroadcastId = broadcastId;
-            commentLines.clear();
-            commentIds.clear();
-            commentPageToken = "";
-        }
-        screen.hint("YouTube live comments, oldest at the top, "
-            + "newest at the bottom. Swipe down through them, "
-            + "swipe back up to the controls. New comments are "
-            + "added at the bottom without moving your place.");
-        final android.widget.TextView countLine = screen.line(
-            commentLines.size() + " comments loaded.");
-        final LinearLayout box = new LinearLayout(act);
-        box.setOrientation(LinearLayout.VERTICAL);
-        screen.add(box);
-        for (String line : commentLines) {
-            box.addView(Ui.lineText(act, line),
-                Ui.matchWrapParams(act, 6));
-        }
-        if (commentLines.isEmpty()) {
-            box.addView(Ui.lineText(act,
-                "No comments yet. They will appear here."),
-                Ui.matchWrapParams(act, 6));
-        }
-        final boolean[] loading = {false};
-        final Runnable[] refresh = new Runnable[1];
-        refresh[0] = new Runnable() {
-            public void run() {
-                if (loading[0]) return;
-                loading[0] = true;
-                LiveStudioYouTube.fetchLiveComments(act,
-                    commentPageToken,
-                    new LiveStudioYouTube.CommentsCallback() {
-                        public void onComments(
-                                org.json.JSONObject data) {
-                            loading[0] = false;
-                            if (!act.isCurrent(screen)) return;
-                            String token = ApiClient.s(data,
-                                "nextPageToken");
-                            if (!token.isEmpty()) {
-                                commentPageToken = token;
-                            }
-                            org.json.JSONArray arr =
-                                ApiClient.arr(data, "comments");
-                            int added = 0;
-                            for (int i = 0; i < arr.length();
-                                    i++) {
-                                org.json.JSONObject c =
-                                    arr.optJSONObject(i);
-                                if (c == null) continue;
-                                String id = ApiClient.s(c, "id");
-                                if (!id.isEmpty()
-                                        && !commentIds.add(id)) {
-                                    continue;
-                                }
-                                String line = ApiClient.s(c,
-                                        "author")
-                                    + ": " + ApiClient.s(c,
-                                        "message");
-                                commentLines.add(line);
-                                box.addView(Ui.lineText(act,
-                                    line),
-                                    Ui.matchWrapParams(act, 6));
-                                added++;
-                            }
-                            countLine.setText(commentLines.size()
-                                + " comments loaded."
-                                + (added > 0
-                                    ? " " + added
-                                        + " new at the bottom."
-                                    : ""));
-                            long wait = Math.max(5000,
-                                data.optLong(
-                                    "pollingIntervalMillis",
-                                    8000));
-                            mainHandler.postDelayed(
-                                new Runnable() {
-                                    public void run() {
-                                        if (act.isCurrent(screen)
-                                                && act
-                                                    .isForeground()) {
-                                            refresh[0].run();
-                                        }
-                                    }
-                                }, wait);
-                        }
-                        public void onError(String message) {
-                            loading[0] = false;
-                            if (act.isCurrent(screen)) {
-                                screen.err(message);
-                            }
-                        }
-                    });
-            }
-        };
-        screen.placeStatus();
-        screen.button("Refresh comments now", new Ui.Action() {
-            public void run() { refresh[0].run(); }
-        });
-        screen.button("Back to live controls", new Ui.Action() {
-            public void run() { act.navBack(); }
-        });
-        refresh[0].run();
-        return screen;
     }
 
     /** Internal audio controls (also in Audio mixer). */
@@ -731,7 +864,8 @@ public final class LiveStudio {
                 + "microphone does not pick it up again.",
             "Monitor off. Background music still plays in "
                 + "the stream; you just do not hear it here.");
-        screen.hint("Music volume and mute are in Audio mixer, "
+        screen.hint("Music normal volume and mute are in "
+            + "Audio mixer, "
             + "Volume and microphone. The track, its pause and "
             + "loop are in Sources.");
         screen.button("Audio mixer", new Ui.Action() {
@@ -761,10 +895,13 @@ public final class LiveStudio {
     // ---------------------------------------------------- entry
     /**
      * Entry: setup home when not live (Prepare stream step by
-     * step, Search, direct categories, quick controls), and a
-     * short Live now screen with fixed bottom quick controls
-     * while live. Stop live is at the top of Live now and
-     * first in More, always with confirmation.
+     * step, Search, direct categories, quick controls), and
+     * while live one Live now screen: fixed top head
+     * (duration, viewers, Stop, Hide, Comments, Show screen),
+     * comments or scene controls scrolling in the middle,
+     * and Hold to talk with the main controls fixed at the
+     * bottom, never displaced. Stop live is in the fixed top
+     * and first in More, always with confirmation.
      */
     public static Ui.Screen screen(final MainActivity act) {
         final LiveStudioStore.State st = state(act);
@@ -798,13 +935,38 @@ public final class LiveStudio {
         // rebuilds, so swiping is never disturbed.
         screen.onResume = new Runnable() {
             public void run() {
-                if (engine.isLive() != live
-                        && act.isCurrent(screen)) {
+                if (!act.isCurrent(screen)) return;
+                if (engine.isLive() != live) {
                     act.replaceCurrentPreservingFocus(
                         screen(act));
+                } else if (live) {
+                    // Back from Mixer/Scenes: comments and
+                    // viewer count resume updating in place.
+                    startCommentsPoll(act, screen);
+                    refreshLiveTopLine(act);
                 }
             }
         };
+        if (live) {
+            // Back closes the comment box only; it never
+            // stops the stream. With comments closed, Back
+            // leaves the live screen as before.
+            screen.onBack = new Runnable() {
+                public void run() {
+                    if (commentsOpen) {
+                        commentsOpen = false;
+                        act.replaceCurrentPreservingFocus(
+                            screen(act));
+                        act.announceCurrent("Comments closed. "
+                            + "Scene controls are in the "
+                            + "middle. The stream is still "
+                            + "live.");
+                    } else {
+                        act.navPop();
+                    }
+                }
+            };
+        }
         screen.onHide = new Runnable() {
             public void run() {
                 engine.setHoldTalk(false);
@@ -813,18 +975,12 @@ public final class LiveStudio {
                 }
             }
         };
-        if (live) buildLiveNow(act, screen, st);
-        else buildSetupHome(act, screen, st);
         if (live && pendingCommentsOpen) {
             pendingCommentsOpen = false;
-            mainHandler.post(new Runnable() {
-                public void run() {
-                    if (act.isCurrent(screen)) {
-                        act.navShowScreen(commentsScreen(act));
-                    }
-                }
-            });
+            commentsOpen = true;
         }
+        if (live) buildLiveNow(act, screen, st);
+        else buildSetupHome(act, screen, st);
         return screen;
     }
 
@@ -832,6 +988,12 @@ public final class LiveStudio {
             final Ui.Screen screen, LiveStudioStore.State st) {
         final LiveStudioStore.Settings s = st.settings;
         addPreviewAndStatus(act, screen, st);
+        screen.hint("Start simple with your own scene: a "
+            + "background colour, your logo picture and music "
+            + "if you want them, added in Sources. No camera "
+            + "is forced; add one only if you want it. "
+            + "Ready-made scenes are only in Templates, under "
+            + "Scenes and sources.");
 
         screen.subheading("Prepare");
         List<String> steps = prepareStepNames(act);
@@ -880,84 +1042,200 @@ public final class LiveStudio {
             + "preview, live or recording, and stop with them.");
     }
 
-    /** Short live screen: preview/status only in the scroll,
-     *  permanent quick controls fixed at the bottom in two
-     *  rows like the Voice Room: Hold to talk / Mic / Scenes,
-     *  then Volume / Guests-or-Mixer / More. */
+    /** Fixed top head words: duration and viewers first,
+     *  then the plain current state, one swipe. */
+    private static String liveTopWords(MainActivity act) {
+        LiveStudioEngine engine = LiveStudioEngine.get(act);
+        return "Live duration "
+            + BcwPhone.durationText(liveDurationSeconds(engine))
+            + ". " + viewerWords() + " "
+            + plainStateWords(act);
+    }
+
+    private static void refreshLiveTopLine(MainActivity act) {
+        if (liveTopLine != null) {
+            String words = liveTopWords(act);
+            liveTopLine.setText(words);
+            liveTopLine.setContentDescription(words);
+        }
+    }
+
+    private static Button topBarButton(final MainActivity act,
+            String text, String label, String stableKey,
+            Ui.Action action) {
+        Button btn = Ui.barButton(act, label, action);
+        btn.setText(text);
+        btn.setContentDescription(label);
+        Ui.setStableKey(btn, stableKey);
+        return btn;
+    }
+
+    /** Live screen (owner, 2026-12-29 evening): fixed top
+     *  head with duration, viewers, Stop, Hide, Comments and
+     *  Show screen; the middle scrolls (comments when open,
+     *  scene-switch and other controls when closed); Hold to
+     *  talk and the main controls stay fixed at the bottom
+     *  in two rows and are never displaced by comments. */
     private static void buildLiveNow(final MainActivity act,
             final Ui.Screen screen, LiveStudioStore.State st) {
         final LiveStudioStore.Settings s = st.settings;
-        addPreviewAndStatus(act, screen, st);
-        screen.line("Destinations: "
-            + destinationsSummary(st) + ".");
-        screen.hint("Hold to talk, microphone and scenes are "
-            + "fixed at the bottom, with volume, "
-            + (guestsEnabled(act) ? "guests" : "mixer")
-            + " and More. Stop live is right here and first "
-            + "in More, always with a confirmation.");
-        screen.button("Stop live", new Ui.Action() {
-            public void run() { confirmStopLive(act, screen); }
-        });
-        screen.button("Hide Live Studio, keep streaming in "
-                + "the background", new Ui.Action() {
-            public void run() { hideLive(act, screen); }
-        });
-        allowFloatingButton(act, screen);
-        screen.button("Live comments", new Ui.Action() {
+        final LiveStudioEngine engine = LiveStudioEngine.get(act);
+        resetCommentsIfNewBroadcast();
+
+        // ---- fixed top head ----
+        LinearLayout top = new LinearLayout(act);
+        top.setOrientation(LinearLayout.VERTICAL);
+        top.setBackgroundColor(Ui.bgColor(act));
+        int pad = Ui.dp(act, 12);
+        top.setPadding(pad, Ui.dp(act, 4), pad, Ui.dp(act, 4));
+        liveTopLine = Ui.lineText(act, liveTopWords(act));
+        liveTopLine.setContentDescription(liveTopWords(act));
+        liveTopLine.setAccessibilityLiveRegion(
+            View.ACCESSIBILITY_LIVE_REGION_NONE);
+        Ui.setStableKey(liveTopLine, "live-studio-top-state");
+        top.addView(liveTopLine, Ui.matchWrapParams(act, 2));
+        // Duration digits refresh in place once a second,
+        // silently, exactly like the status duration line.
+        final android.widget.TextView topLine = liveTopLine;
+        final Handler tickHandler =
+            new Handler(Looper.getMainLooper());
+        final Runnable tick = new Runnable() {
             public void run() {
-                act.navShowScreen(commentsScreen(act));
+                if (!engine.isLive()
+                        || !topLine.isAttachedToWindow()) return;
+                if (act.isCurrent(screen)) {
+                    String words = liveTopWords(act);
+                    topLine.setText(words);
+                    topLine.setContentDescription(words);
+                }
+                tickHandler.postDelayed(this, 1000);
             }
-        });
-        final LiveStudioEngine liveEngine =
-            LiveStudioEngine.get(act);
-        screen.button(liveEngine.isPhoneScreenShown()
+        };
+        topLine.addOnAttachStateChangeListener(
+            new View.OnAttachStateChangeListener() {
+                public void onViewAttachedToWindow(View v) {
+                    tickHandler.removeCallbacks(tick);
+                    tickHandler.post(tick);
+                }
+                public void onViewDetachedFromWindow(View v) {
+                    tickHandler.removeCallbacks(tick);
+                }
+            });
+        LinearLayout topRow = Ui.barRow(act);
+        topRow.addView(topBarButton(act, "Stop", "Stop live",
+            "live-studio-stop", new Ui.Action() {
+                public void run() {
+                    confirmStopLive(act, screen);
+                }
+            }), Ui.barParams(act, 1f));
+        topRow.addView(topBarButton(act, "Hide",
+            "Hide Live Studio, keep streaming in the "
+                + "background",
+            "live-studio-hide", new Ui.Action() {
+                public void run() { hideLive(act, screen); }
+            }), Ui.barParams(act, 1f));
+        topRow.addView(topBarButton(act, "Comments",
+            commentsOpen
+                ? "Comments open. Tap to close comments and "
+                    + "show scene controls"
+                : "Comments closed. Tap to open live comments",
+            "live-studio-comments", new Ui.Action() {
+                public void run() { toggleComments(act); }
+            }), Ui.barParams(act, 1.2f));
+        boolean showing = engine.isPhoneScreenShown();
+        topRow.addView(topBarButton(act,
+            showing ? "Remove screen" : "Show screen",
+            showing
                 ? "Remove phone screen, return to selected "
                     + "scene"
                 : "Show phone screen in the stream",
-            new Ui.Action() {
+            "live-studio-show-screen", new Ui.Action() {
                 public void run() {
                     toggleShowScreen(act, screen);
                 }
-            });
-        // Comments readable inside the live screen itself:
-        // latest comments here, full list in Live comments.
-        screen.subheading("Live comments");
-        if (LiveStudioYouTube.activeBroadcastId().isEmpty()) {
-            screen.line("No connected YouTube live running. "
-                + "Comments work only with a connected "
-                + "YouTube channel; a stream key alone cannot "
-                + "read them.");
-        } else if (commentLines.isEmpty()) {
-            screen.line("No comments loaded yet. Open Live "
-                + "comments or tap Refresh comments.");
-        } else {
-            int from = Math.max(0, commentLines.size() - 10);
-            for (int i = from; i < commentLines.size(); i++) {
-                screen.line(commentLines.get(i));
-            }
-            screen.line(commentLines.size()
-                + " comments loaded, newest at the bottom.");
-        }
-        screen.button("Refresh comments", new Ui.Action() {
-            public void run() {
-                act.navShowScreen(commentsScreen(act));
-            }
-        });
-        screen.button("Internal audio: "
-                + (s.internalAudioOn ? "on" : "off"),
-            new Ui.Action() {
-                public void run() {
-                    act.navShowScreen(internalAudioScreen(act));
-                }
-            });
-        screen.button("Background music status and monitor",
-            new Ui.Action() {
-                public void run() {
-                    act.navShowScreen(
-                        backgroundMusicScreen(act));
-                }
-            });
+            }), Ui.barParams(act, 1.2f));
+        top.addView(topRow);
+        screen.fixedTop = top;
 
+        // ---- scrolling middle ----
+        if (commentsOpen) {
+            addCommentsSection(act, screen);
+        } else {
+            liveCommentBox = null;
+            liveCommentCountLine = null;
+            liveCommentEmptyLine = null;
+            addPreview(act, screen, st);
+            screen.line("Destinations: "
+                + destinationsSummary(st) + ".");
+            screen.subheading("Switch scene");
+            for (final LiveStudioStore.Scene scene
+                    : st.scenes) {
+                boolean active = scene.id.equals(
+                    engine.currentSceneId());
+                Button sceneBtn = screen.button(
+                    (active ? "On air scene: " : "Scene: ")
+                        + scene.name
+                        + (active ? "" : ". Tap to switch"),
+                    new Ui.Action() {
+                        public void run() {
+                            switchSceneSpoken(act, screen,
+                                scene.id,
+                                new java.util.concurrent
+                                    .Callable<Ui.Screen>() {
+                                    public Ui.Screen call() {
+                                        return screen(act);
+                                    }
+                                });
+                        }
+                    });
+                Ui.setStableKey(sceneBtn,
+                    "live-scene:" + scene.id);
+            }
+            LiveStudioStore.Scene active = st.sceneById(
+                engine.currentSceneId());
+            if (active != null) {
+                final String sceneId = active.id;
+                screen.button("Sources in " + active.name,
+                    new Ui.Action() {
+                        public void run() {
+                            act.navShowScreen(
+                                sourcesScreen(act, sceneId));
+                        }
+                    });
+                screen.button("Scene summary, spoken",
+                    new Ui.Action() {
+                        public void run() {
+                            screen.ok(sceneSummary(act,
+                                sceneId));
+                        }
+                    });
+            }
+            allowFloatingButton(act, screen);
+            screen.button("Internal audio: "
+                    + (s.internalAudioOn ? "on" : "off"),
+                new Ui.Action() {
+                    public void run() {
+                        act.navShowScreen(
+                            internalAudioScreen(act));
+                    }
+                });
+            screen.button("Background music status and monitor",
+                new Ui.Action() {
+                    public void run() {
+                        act.navShowScreen(
+                            backgroundMusicScreen(act));
+                    }
+                });
+            screen.hint("Stop, Hide, Comments and Show screen "
+                + "are fixed at the top. Hold to talk, "
+                + "microphone and scenes are fixed at the "
+                + "bottom, with volume, "
+                + (guestsEnabled(act) ? "guests" : "mixer")
+                + " and More. Opening comments never moves "
+                + "them.");
+        }
+
+        // ---- fixed bottom ----
         LinearLayout bar = new LinearLayout(act);
         bar.setOrientation(LinearLayout.VERTICAL);
         bar.setBackgroundColor(Ui.bgColor(act));
@@ -983,15 +1261,14 @@ public final class LiveStudio {
         Ui.setStableKey(mic, "live-studio-mic");
         row1.addView(mic, Ui.barParams(act, 1f));
         Button scenes = Ui.barButton(act,
-            "Scenes and sources, switch scene",
+            "Scenes and sources",
             new Ui.Action() {
                 public void run() {
                     act.navShowScreen(scenesSourcesScreen(act));
                 }
             });
         scenes.setText("Scenes");
-        scenes.setContentDescription(
-            "Scenes and sources, switch scene");
+        scenes.setContentDescription("Scenes and sources");
         Ui.setStableKey(scenes, "live-studio-scenes");
         row1.addView(scenes, Ui.barParams(act, 1f));
         bar.addView(row1);
@@ -1049,6 +1326,8 @@ public final class LiveStudio {
         row2.addView(more, Ui.barParams(act, 1f));
         bar.addView(row2);
         screen.bottomBar = bar;
+
+        startCommentsPoll(act, screen);
     }
 
     /** More: Stop live first while live, then Hide, comments,
@@ -1081,11 +1360,6 @@ public final class LiveStudio {
                 public void run() { hideLive(act, screen); }
             });
             allowFloatingButton(act, screen);
-            screen.button("Live comments", new Ui.Action() {
-                public void run() {
-                    act.navShowScreen(commentsScreen(act));
-                }
-            });
         }
         screen.button("Internal audio", new Ui.Action() {
             public void run() {
@@ -1550,13 +1824,11 @@ public final class LiveStudio {
                     return internalAudioScreen(act);
                 }
             }));
-        out.add(searchEntry("Live comments",
+        out.add(new SearchEntry(
+            "Live comments, inside the live screen",
             "live comments youtube chat viewers messages",
-            true, act,
-            new java.util.concurrent.Callable<Ui.Screen>() {
-                public Ui.Screen call() {
-                    return commentsScreen(act);
-                }
+            true, new Ui.Action() {
+                public void run() { openComments(act); }
             }));
         out.add(searchEntry(
             "Background music status and monitor",
@@ -1923,15 +2195,100 @@ public final class LiveStudio {
             : "Microphone: open. Tap to mute";
     }
 
+    /** Plain layer model, told where scenes and sources are
+     *  handled and in the spoken scene summary. */
+    private static final String LAYER_MODEL =
+        "How sources work: visible sources in the current "
+        + "scene show together as layers, later in the list "
+        + "on top of earlier ones. A full-screen opaque video "
+        + "above a logo hides the logo; text above it still "
+        + "shows over it. Audio has no picture and plays "
+        + "whether shown or hidden. Only the current scene "
+        + "is live; other scenes wait until you switch.";
+
+    private static String duckWords(String target, int normalPct,
+            LiveStudioStore.Duck d) {
+        if (!d.on) {
+            return target + " ducking off, stays at normal "
+                + "volume " + normalPct + " percent";
+        }
+        int effective = Math.round(
+            normalPct * d.levelPct / 100.0f);
+        return target + " normal volume " + normalPct
+            + " percent, while speaking " + d.levelPct
+            + " percent of normal, about " + effective
+            + " percent";
+    }
+
+    private static String duckingWords(
+            LiveStudioStore.Settings s) {
+        if (!s.musicDuck.on && !s.videoDuck.on
+                && !s.backgroundDuck.on) {
+            return "Ducking off for music, video and "
+                + "background. ";
+        }
+        return "Ducking on. "
+            + duckWords("Music", s.musicVolume, s.musicDuck)
+            + ". "
+            + duckWords("Video", s.videoVolume, s.videoDuck)
+            + ". "
+            + duckWords("Background", s.musicVolume,
+                s.backgroundDuck)
+            + ". While holding Hold to talk, sound lowers to "
+            + s.holdDuckPct + " percent of normal or the "
+            + "speaking level, whichever is lower. ";
+    }
+
+    private static String visiblePictureWords(
+            MainActivity act, LiveStudioStore.Scene scene) {
+        LiveStudioEngine engine = LiveStudioEngine.get(act);
+        if (engine.isPhoneScreenShown()) {
+            return "Phone screen full screen over the scene";
+        }
+        if (scene == null) return "none";
+        StringBuilder sb = new StringBuilder();
+        for (LiveStudioStore.Source src : scene.sources) {
+            if (!src.visible
+                    || !LiveStudioStore.sourceHasPicture(
+                        src.type)) {
+                continue;
+            }
+            if (sb.length() > 0) sb.append(", ");
+            sb.append(src.name);
+        }
+        return sb.length() == 0
+            ? "no visible picture source" : sb.toString();
+    }
+
+    /** Plain current state everywhere it matters (setup and
+     *  live): on-air scene, visible picture, microphone,
+     *  music and ducking, one swipe, no guessing. */
+    private static String plainStateWords(MainActivity act) {
+        LiveStudioEngine engine = LiveStudioEngine.get(act);
+        LiveStudioStore.State st = state(act);
+        LiveStudioStore.Scene scene = st.sceneById(
+            engine.currentSceneId());
+        StringBuilder sb = new StringBuilder();
+        sb.append(engine.isLive()
+                ? "On air scene: " : "Current scene: ")
+          .append(scene == null ? "none" : scene.name)
+          .append(". Visible picture: ")
+          .append(visiblePictureWords(act, scene))
+          .append(". Microphone ")
+          .append(st.settings.micMuted
+              ? "muted" : "open")
+          .append(". ")
+          .append(engine.musicStatusShort())
+          .append(" ")
+          .append(duckingWords(st.settings));
+        return sb.toString();
+    }
+
     private static String statusWords(MainActivity act) {
         LiveStudioEngine engine = LiveStudioEngine.get(act);
         LiveStudioStore.State st = state(act);
         StringBuilder sb = new StringBuilder();
-        LiveStudioStore.Scene scene = st.sceneById(
-            engine.currentSceneId());
-        sb.append("Scene on air: ")
-          .append(scene == null ? "none" : scene.name)
-          .append(". ");
+        sb.append(plainStateWords(act));
         if (engine.isLive()) {
             sb.append("LIVE. ");
         } else {
@@ -2804,6 +3161,11 @@ public final class LiveStudio {
         LiveStudioStore.Scene scene = st.sceneById(sceneId);
         if (scene == null) return "Scene not found.";
         StringBuilder sb = new StringBuilder();
+        sb.append(plainStateWords(act));
+        if (!scene.id.equals(
+                LiveStudioEngine.get(act).currentSceneId())) {
+            sb.append("The scene below is not current yet. ");
+        }
         sb.append("Scene ").append(scene.name).append(", ")
           .append(scene.sources.size()).append(" sources. ");
         int layer = 1;
@@ -2826,6 +3188,7 @@ public final class LiveStudio {
             }
             sb.append(". ");
         }
+        sb.append(LAYER_MODEL);
         return sb.toString();
     }
 
@@ -2851,8 +3214,7 @@ public final class LiveStudio {
             screen.line("This scene no longer exists.");
             return screen;
         }
-        screen.hint("Sources are drawn in list order: later "
-            + "sources appear on top of earlier ones.");
+        screen.hint(LAYER_MODEL);
         for (int i = 0; i < scene.sources.size(); i++) {
             final LiveStudioStore.Source src =
                 scene.sources.get(i);
@@ -3727,13 +4089,16 @@ public final class LiveStudio {
     private static void duckControls(final MainActivity act,
             Ui.Screen screen, final String target,
             final LiveStudioStore.Duck d) {
-        toggle(act, screen, target + " duck on",
+        toggle(act, screen, target
+                + " ducking while speaking",
             new BoolGetter() {
                 public boolean get() { return d.on; }
             }, new BoolSetter() {
                 public void set(boolean v) { d.on = v; }
-            }, target + " will duck under speech.",
-            target + " ducking off. It stays at its set volume.");
+            }, target + " will lower under speech to its "
+                + "speaking volume below.",
+            target + " ducking off. It stays at its normal "
+                + "volume.");
         toggle(act, screen, target
                 + " duck when host speaks",
             new BoolGetter() {
@@ -3765,7 +4130,9 @@ public final class LiveStudio {
             }, target + " ducks immediately while Hold to "
                 + "talk is held, then restores exactly.",
             target + " does not duck for Hold to talk.");
-        stepper(act, screen, target + " duck level",
+        stepper(act, screen, target
+                + " volume while speaking, percent of "
+                + "normal volume",
             "percent", 0, 100, 5,
             new IntGetter() {
                 public int get() { return d.levelPct; }
@@ -3843,11 +4210,15 @@ public final class LiveStudio {
                         mixerSectionScreen(act, "volume"));
                 }
             });
-        screen.button("Ducking, music "
-                + (s.musicDuck.on ? "on" : "off")
-                + ", video " + (s.videoDuck.on ? "on" : "off")
-                + ", background "
-                + (s.backgroundDuck.on ? "on" : "off"),
+        screen.button("Ducking. "
+                + duckWords("Music", s.musicVolume,
+                    s.musicDuck)
+                + ". "
+                + duckWords("Video", s.videoVolume,
+                    s.videoDuck)
+                + ". "
+                + duckWords("Background", s.musicVolume,
+                    s.backgroundDuck),
             new Ui.Action() {
                 public void run() {
                     act.navShowScreen(
@@ -3959,7 +4330,7 @@ public final class LiveStudio {
                 "Microphone open.");
             screen.subheading(
                 "Video and music channels, all scenes");
-            stepper(act, screen, "Video volume", "percent",
+            stepper(act, screen, "Video normal volume", "percent",
                 0, 150, 5,
                 new IntGetter() {
                     public int get() { return s.videoVolume; }
@@ -3977,7 +4348,7 @@ public final class LiveStudio {
                     }
                 }, "Video sound muted in every scene.",
                 "Video sound on.");
-            stepper(act, screen, "Music volume", "percent",
+            stepper(act, screen, "Music normal volume", "percent",
                 0, 150, 5,
                 new IntGetter() {
                     public int get() { return s.musicVolume; }
@@ -4015,20 +4386,24 @@ public final class LiveStudio {
                     }
                 }
             };
-            screen.hint("Ducking lowers a target channel under "
-                + "speech, then restores it exactly. Music, "
-                + "Video and Background each have their own "
-                + "settings. Default: on, triggered by host "
-                + "speech, guest speech and Hold to talk, duck "
-                + "level 25 percent, fade down 150 "
-                + "milliseconds, fade up 600 milliseconds. "
-                + "Hold to talk ducks immediately and restores "
-                + "the exact previous level.");
+            screen.hint("Ducking lowers sound while you speak, "
+                + "then restores it exactly. Each target below "
+                + "speaks its normal volume and its volume "
+                + "while speaking. Normal volumes are set in "
+                + "Volume and microphone: Music normal volume "
+                + "also covers Background, Video normal volume "
+                + "covers video. Speaking volume is a percent "
+                + "of that normal volume. Default: ducking on, "
+                + "speaking volume 25 percent of normal. Hold "
+                + "to talk lowers immediately and restores the "
+                + "exact previous level.");
             duckTargetButton(act, screen, "Music", s.musicDuck);
             duckTargetButton(act, screen, "Video", s.videoDuck);
             duckTargetButton(act, screen, "Background",
                 s.backgroundDuck);
-            stepper(act, screen, "Level during hold to talk",
+            stepper(act, screen,
+                "Volume while holding Hold to talk, percent "
+                    + "of normal volume",
                 "percent", 0, 100, 5,
                 new IntGetter() {
                     public int get() { return s.holdDuckPct; }
@@ -4037,6 +4412,10 @@ public final class LiveStudio {
                         s.holdDuckPct = v;
                     }
                 });
+            screen.hint("While Hold to talk is held, the "
+                + "lower of this level and the speaking level "
+                + "applies. Release restores the exact normal "
+                + "volume.");
             return screen;
         }
 
@@ -4172,12 +4551,20 @@ public final class LiveStudio {
         return screen;
     }
 
+    private static int duckNormalPct(
+            LiveStudioStore.Settings s, String target) {
+        return "Video".equals(target)
+            ? s.videoVolume : s.musicVolume;
+    }
+
     private static void duckTargetButton(
             final MainActivity act, Ui.Screen screen,
             final String target, LiveStudioStore.Duck d) {
+        LiveStudioStore.Settings s = state(act).settings;
         screen.button(target + " ducking: "
-                + (d.on ? "on" : "off") + ", level "
-                + d.levelPct + " percent",
+                + (d.on ? "on" : "off") + ". "
+                + duckWords(target, duckNormalPct(s, target), d)
+                + ". Tap to change",
             new Ui.Action() {
                 public void run() {
                     act.navShowScreen(
@@ -4195,6 +4582,16 @@ public final class LiveStudio {
             ? s.musicDuck
             : ("Video".equals(target)
                 ? s.videoDuck : s.backgroundDuck);
+        screen.line(duckWords(target,
+            duckNormalPct(s, target), d) + ".");
+        screen.hint("Normal volume is set in Audio mixer, "
+            + "Volume and microphone"
+            + ("Background".equals(target)
+                ? ": Background uses Music normal volume."
+                : ".")
+            + " Speaking volume below is a percent of that "
+            + "normal volume, and the normal volume returns "
+            + "exactly when speech stops.");
         duckControls(act, screen, target, d);
         return screen;
     }
@@ -5191,7 +5588,7 @@ public final class LiveStudio {
                                     String kind) {
         if ("standard".equals(kind)) {
             LiveStudioStore.State starter =
-                LiveStudioStore.starterState();
+                LiveStudioStore.templateStandardState();
             for (LiveStudioStore.Scene sc : starter.scenes) {
                 st.scenes.add(sc);
             }
@@ -5644,7 +6041,7 @@ public final class LiveStudio {
                 act.startActivityForResult(intent, REQ_IMPORT);
             }
         });
-        screen.button("Reset Live Studio to starter scenes",
+        screen.button("Reset Live Studio to one simple scene",
             new Ui.Action() {
                 public void run() {
                     Ui.confirm(act, "Reset all scenes, "

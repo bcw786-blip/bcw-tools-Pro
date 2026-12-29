@@ -100,6 +100,19 @@ public class BcwCallService extends InCallService {
     private long announceEstimateMs;
     private int announceDeferCount;
     private String lastNotificationSignature = "";
+    // Ringing notification posted once per ringing call:
+    // a details refinement (SIM slot or contact name
+    // resolving after the first post) must not re-post it,
+    // because each update is a fresh notification event
+    // the screen reader may speak again over the announcer.
+    private Call ringingNotifiedFor;
+    // Accessibility-speech duck hold: speech audio can stop
+    // briefly between sentences of one announcement.
+    // Raising the ringtone in that gap and ducking again
+    // for the next sentence is the repeated ducking
+    // disturbance; hold the duck briefly across the gap
+    // so one announcement ducks and rises exactly once.
+    private long accessibilityDuckUntil;
     private long focusFallbackUntil;
     private Runnable announceFallbackRunnable;
     private Runnable announceGraceRunnable;
@@ -188,8 +201,15 @@ public class BcwCallService extends InCallService {
 
     @Override public void onCallAdded(Call call) {
         super.onCallAdded(call);
-        if (!calls.contains(call)) calls.add(call);
-        call.registerCallback(callback);
+        // Register the callback only for a call seen for
+        // the first time. Re-registering the same callback
+        // on a call already tracked can deliver every state
+        // change twice, and each duplicate ringing report
+        // restarted the ringtone and the announcer.
+        if (!calls.contains(call)) {
+            calls.add(call);
+            call.registerCallback(callback);
+        }
         int state = call.getState();
         if (state == Call.STATE_RINGING) {
             onRinging(call);
@@ -203,6 +223,16 @@ public class BcwCallService extends InCallService {
         super.onCallRemoved(call);
         call.unregisterCallback(callback);
         calls.remove(call);
+        if (ringingFor == call && !calls.isEmpty()) {
+            // The ringing call ended while another call
+            // remains (call waiting declined/expired): its
+            // ringtone and announcer must stop too, not keep
+            // repeating and ducking over the remaining call,
+            // and the stale guard must not block a later
+            // ringing call.
+            stopRinging();
+            stopAnnouncer();
+        }
         if (calls.isEmpty()) {
             stopRinging();
             stopAnnouncer();
@@ -221,14 +251,22 @@ public class BcwCallService extends InCallService {
             } else if (state == Call.STATE_ACTIVE
                     || state == Call.STATE_DIALING
                     || state == Call.STATE_CONNECTING) {
-                stopRinging();
-                stopAnnouncer();
+                // Only the ringing call leaving RINGING stops
+                // the ringtone/announcer. Another call's state
+                // change must not kill (or, via a later ringing
+                // re-report, restart) this call's announcement.
+                if (ringingFor == null || ringingFor == call) {
+                    stopRinging();
+                    stopAnnouncer();
+                }
                 showCallUi();
                 maybeAutoRecord(call);
             } else if (state == Call.STATE_DISCONNECTED
                     || state == Call.STATE_DISCONNECTING) {
-                stopRinging();
-                stopAnnouncer();
+                if (ringingFor == null || ringingFor == call) {
+                    stopRinging();
+                    stopAnnouncer();
+                }
             }
             refreshNotification();
             BcwCallActivity.refresh();
@@ -279,7 +317,16 @@ public class BcwCallService extends InCallService {
         // screen reader spoke "Incoming call" again over the
         // announcer, and each notification update could be
         // announced again by the phone system.
-        if (ringingFor == call && ringPlayer != null) {
+        // The guard is ringingFor alone, never ringPlayer:
+        // if the player failed to start, a duplicate report
+        // must still not restart the announcer (resetting
+        // its repeat count and gap, so extra announcements
+        // duck the ringtone again). Proven root cause of
+        // the guard never holding: startRinging() called
+        // stopRinging(), which cleared ringingFor, so every
+        // duplicate report passed this check. startRinging
+        // now preserves it (see there).
+        if (ringingFor == call) {
             return;
         }
         ringingFor = call;
@@ -303,7 +350,16 @@ public class BcwCallService extends InCallService {
 
     // ---------- ringtone + ducking ----------
     private void startRinging() {
+        // Preserve ringingFor across the internal stop:
+        // stopRinging() clears it, which silently disarmed
+        // the duplicate-ringing guard in onRinging, so a
+        // second report of the same call restarted the
+        // ringtone from the beginning and reset the
+        // announcer. Only a call actually leaving RINGING
+        // (answered, ended, removed) clears the guard.
+        Call keepRingingFor = ringingFor;
         stopRinging();
+        ringingFor = keepRingingFor;
         try {
             Uri uri;
             if ("bcw".equals(BcwPhone.pref(this, "ringtone", "bcw"))) {
@@ -341,6 +397,7 @@ public class BcwCallService extends InCallService {
         ringingFor = null;
         unregisterPlaybackCallback();
         accessibilityAudioActive = false;
+        accessibilityDuckUntil = 0;
         announcerAwaitingEnd = false;
         announceSpeechSeen = false;
         announceDeferCount = 0;
@@ -371,7 +428,9 @@ public class BcwCallService extends InCallService {
         long now = System.currentTimeMillis();
         boolean duck = quickReplyOpen
             || announcerDuckHeld
-            || (accessibilityAudioActive && now >= ringFullUntil)
+            || ((accessibilityAudioActive
+                    || now < accessibilityDuckUntil)
+                && now >= ringFullUntil)
             || (now < focusFallbackUntil
                 && now >= ringFullUntil);
         try {
@@ -512,6 +571,19 @@ public class BcwCallService extends InCallService {
             }
             scheduleAnnouncementFinish(awaitingGeneration,
                 announceEstimateMs + 6000);
+        }
+        if (was && !active) {
+            // Hold the duck briefly across a possible
+            // between-sentence gap in the same speech, so
+            // the ringtone does not blast up and duck again
+            // mid-announcement. If no speech resumes, the
+            // delayed re-apply raises it once, still well
+            // before the announcer's own finish grace ends.
+            accessibilityDuckUntil =
+                System.currentTimeMillis() + 500;
+            handler.postDelayed(new Runnable() {
+                public void run() { applyRingVolume(); }
+            }, 550);
         }
         applyRingVolume();
         if (was && !active && announcerAwaitingEnd
@@ -939,6 +1011,20 @@ public class BcwCallService extends InCallService {
         String name = BcwPhone.contactNameFor(this, number);
         int slot = slotOf(this, call);
         boolean ringing = call.getState() == Call.STATE_RINGING;
+        // One ringing notification per ringing call, full
+        // stop: even a genuine details refinement (SIM slot
+        // or contact name arriving after the first post)
+        // must not re-post while this call is still ringing,
+        // or the screen reader speaks the updated
+        // notification as a second announcement. Name and
+        // slot are read synchronously before the first post,
+        // so the one notification already carries the settled
+        // identity. Leaving RINGING clears the guard so the
+        // ongoing-call notification can replace it.
+        if (ringing && ringingNotifiedFor == call) {
+            return;
+        }
+        if (!ringing) ringingNotifiedFor = null;
         String title = ringing
             ? "Incoming call" + (slot > 0 ? " SIM " + slot : "")
             : "BCW Phone call";
@@ -985,6 +1071,7 @@ public class BcwCallService extends InCallService {
         NotificationManager nm = (NotificationManager)
             getSystemService(Context.NOTIFICATION_SERVICE);
         nm.notify(NOTIF_ID, builder.build());
+        if (ringing) ringingNotifiedFor = call;
     }
     private Notification.Action actionIntent(String label, String action,
             int requestCode) {
@@ -999,6 +1086,7 @@ public class BcwCallService extends InCallService {
     }
     private void cancelNotification() {
         lastNotificationSignature = "";
+        ringingNotifiedFor = null;
         NotificationManager nm = (NotificationManager)
             getSystemService(Context.NOTIFICATION_SERVICE);
         nm.cancel(NOTIF_ID);

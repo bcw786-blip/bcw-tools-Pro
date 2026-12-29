@@ -1985,19 +1985,23 @@ public final class PersonalMessages {
                             }
                         }
                         if (focusTarget != null) {
-                            Ui.focusView(PublicScreens
-                                .firstMessageStop(focusTarget));
+                            PublicScreens.focusChatTarget(act,
+                                screen, PublicScreens
+                                    .firstMessageStop(focusTarget));
                         } else if (firstUnread != null) {
-                            Ui.focusView(firstUnread);
+                            PublicScreens.focusChatTarget(act,
+                                screen, PublicScreens
+                                    .firstMessageStop(firstUnread));
                         } else if (unreadCount > 0
                                 && !conv.messageViews.isEmpty()) {
                             // Unread messages are older than
                             // the loaded page: land on the
                             // first loaded message, never the
                             // edit box or the chat start.
-                            Ui.focusView(PublicScreens
-                                .firstMessageStop(
-                                    conv.messageViews.get(0)));
+                            PublicScreens.focusChatTarget(act,
+                                screen, PublicScreens
+                                    .firstMessageStop(
+                                        conv.messageViews.get(0)));
                         } else {
                             // No unread: end of chat, last
                             // message above the edit box,
@@ -2006,16 +2010,19 @@ public final class PersonalMessages {
                             // is not open here).
                             act.scrollToBottom();
                             if (compose.isEnabled()) {
-                                Ui.focusView(compose);
+                                PublicScreens.focusChatTarget(
+                                    act, screen, compose);
                             } else if (!conv.messageViews
                                     .isEmpty()) {
-                                Ui.focusView(PublicScreens
-                                    .firstMessageStop(
-                                        conv.messageViews.get(
-                                            conv.messageViews
-                                                .size() - 1)));
+                                PublicScreens.focusChatTarget(
+                                    act, screen, PublicScreens
+                                        .firstMessageStop(
+                                            conv.messageViews.get(
+                                                conv.messageViews
+                                                    .size() - 1)));
                             } else {
-                                Ui.focusView(compose);
+                                PublicScreens.focusChatTarget(
+                                    act, screen, compose);
                             }
                         }
                     }

@@ -19,7 +19,12 @@ import java.util.List;
  * and the mic opens only after the whole cue has finished
  * (each cue is 340 ms; the wait below is 370 ms), so the cue
  * is not sent live or recorded; the close cue plays only
- * after the mic closes. If a cue is ever missing from the
+ * after the mic closes. Owner phone test 2026-12-29
+ * evening proved that was not enough when the baseline mic
+ * was already open, so both cues now also gate the stream
+ * mic in LiveStudioEngine for exactly the cue, whatever the
+ * baseline was, then restore it untouched. The cue sounds
+ * themselves are unchanged. If a cue is ever missing from the
  * protected pack, the mic opens immediately exactly as
  * before and no substitute sound plays.
  */
@@ -37,23 +42,56 @@ public final class HoldTalkSounds {
         return ProtectedSounds.available(ctx, CLOSE);
     }
 
-    /** Play open cue first (mic still closed), then open. */
-    public static void playOpenThen(Context ctx,
+    /** Play open cue first (stream mic gated, music already
+     *  ducking), then open. */
+    public static void playOpenThen(final Context ctx,
             final Runnable openMic) {
+        final int token = gate(ctx, true);
         if (!openAvailable(ctx)
                 || !ProtectedSounds.play(ctx, OPEN)) {
-            openMic.run();
+            try { openMic.run(); } finally { ungate(ctx, token); }
             return;
         }
         new Handler(Looper.getMainLooper()).postDelayed(
-            openMic, 370);
+            new Runnable() {
+                public void run() {
+                    try { openMic.run(); }
+                    finally { ungate(ctx, token); }
+                }
+            }, 370);
     }
 
-    /** Play close cue after the caller has closed the mic. */
-    public static void playClose(Context ctx) {
-        if (closeAvailable(ctx)) {
-            ProtectedSounds.play(ctx, CLOSE);
+    /** Play close cue after the caller has closed the mic;
+     *  the stream mic stays gated for the cue even when the
+     *  baseline mic is open, then returns exactly as it was. */
+    public static void playClose(final Context ctx) {
+        // Gate first: no part of the cue may reach the stream.
+        final int token = gate(ctx, false);
+        if (!closeAvailable(ctx)
+                || !ProtectedSounds.play(ctx, CLOSE)) {
+            ungate(ctx, token);
+            return;
         }
+        new Handler(Looper.getMainLooper()).postDelayed(
+            new Runnable() {
+                public void run() { ungate(ctx, token); }
+            }, 400);
+    }
+
+    private static int gate(Context ctx, boolean duckNow) {
+        try {
+            return LiveStudioEngine.get(ctx)
+                .beginHoldCueGate(duckNow);
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    private static void ungate(Context ctx, int token) {
+        if (token < 0) return;
+        try {
+            LiveStudioEngine.get(ctx).endHoldCueGate(token);
+        } catch (Throwable ignored) {}
     }
 
     /**

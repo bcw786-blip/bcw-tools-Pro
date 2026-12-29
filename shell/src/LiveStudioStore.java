@@ -496,6 +496,12 @@ public final class LiveStudioStore {
          *  phone gets hot or battery runs low while live. */
         public boolean batterySaver = true;
         public String activeSceneId = "";
+        /** One-time removal of the exact untouched old starter
+         *  scenes (owner, 2026-12-29 evening). Set on the new
+         *  simple starter and after that one migration, so
+         *  ready-made scenes added later from Templates are
+         *  never removed. */
+        public boolean starterMigrationDone = false;
         // Guests (separate feature control, Hidden/Off ordinary,
         // Owner+Admin testing, For testers Off initially).
         public int maxGuests = 3;          // hard cap 4
@@ -537,6 +543,7 @@ public final class LiveStudioStore {
             o.put("previewOn", previewOn);
             o.put("batterySaver", batterySaver);
             o.put("activeSceneId", activeSceneId);
+            o.put("starterMigrationDone", starterMigrationDone);
             o.put("maxGuests", maxGuests);
             o.put("guestVideoAllowed", guestVideoAllowed);
             o.put("guestVideoHeight", guestVideoHeight);
@@ -591,6 +598,8 @@ public final class LiveStudioStore {
             s.previewOn = o.optBoolean("previewOn", true);
             s.batterySaver = o.optBoolean("batterySaver", true);
             s.activeSceneId = o.optString("activeSceneId", "");
+            s.starterMigrationDone =
+                o.optBoolean("starterMigrationDone", false);
             s.maxGuests = Math.max(1, Math.min(4,
                 o.optInt("maxGuests", 3)));
             s.guestVideoAllowed =
@@ -661,9 +670,38 @@ public final class LiveStudioStore {
         }
     }
 
-    /** First-open starter scenes so the member can go live with
-     *  one scene and never has to build anything first. */
+    /** First-open starter (owner, 2026-12-29 evening): ONE
+     *  simple scene only, a background colour plus an optional
+     *  hidden logo picture. No camera is forced and no
+     *  ready-made scenes confuse the start; those live only
+     *  under Templates. */
     public static State starterState() {
+        State st = new State();
+        Scene scene = new Scene();
+        scene.name = "My scene";
+        Source bg = new Source();
+        bg.name = "Background colour";
+        bg.type = SRC_COLOR;
+        bg.backColor = 0xFF10243E;
+        scene.sources.add(bg);
+        Source logo = new Source();
+        logo.name = "Logo picture";
+        logo.type = SRC_IMAGE;
+        logo.x = 25; logo.y = 20; logo.w = 50; logo.h = 50;
+        logo.visible = false;
+        scene.sources.add(logo);
+        st.scenes.add(scene);
+        st.settings.activeSceneId = scene.id;
+        st.settings.starterMigrationDone = true;
+        return st;
+    }
+
+    /** The old three ready-made scenes, now only added when
+     *  the member asks for them in Templates. Also the exact
+     *  reference for the one-time untouched-starter removal:
+     *  a scene counts as untouched only when every field
+     *  except ids still matches one of these. */
+    public static State templateStandardState() {
         State st = new State();
         Scene talk = new Scene();
         talk.name = "Camera talk";
@@ -732,7 +770,104 @@ public final class LiveStudioStore {
         st.scenes.add(brb);
 
         st.settings.activeSceneId = talk.id;
+        st.settings.starterMigrationDone = true;
         return st;
+    }
+
+    private static boolean sameSource(Source a, Source b) {
+        return a.name.equals(b.name) && a.type.equals(b.type)
+            && a.uri.equals(b.uri) && a.text.equals(b.text)
+            && a.visible == b.visible && a.locked == b.locked
+            && a.x == b.x && a.y == b.y && a.w == b.w
+            && a.h == b.h && a.cropLeft == b.cropLeft
+            && a.cropTop == b.cropTop
+            && a.cropRight == b.cropRight
+            && a.cropBottom == b.cropBottom
+            && a.opacity == b.opacity
+            && a.rotation == b.rotation
+            && a.flipHorizontal == b.flipHorizontal
+            && a.volume == b.volume && a.muted == b.muted
+            && a.loop == b.loop
+            && a.trimStartSec == b.trimStartSec
+            && a.trimEndSec == b.trimEndSec
+            && a.textColor == b.textColor
+            && a.backColor == b.backColor
+            && a.fontSizePct == b.fontSizePct
+            && a.countdownSec == b.countdownSec
+            && a.tickerSpeed == b.tickerSpeed
+            && a.playing == b.playing
+            && a.guestId.equals(b.guestId)
+            && a.backgroundAudio == b.backgroundAudio;
+    }
+
+    private static boolean isUntouchedOldStarter(Scene scene) {
+        for (Scene ref : templateStandardState().scenes) {
+            if (!scene.name.equals(ref.name)
+                    || !scene.transition.equals(ref.transition)
+                    || scene.transitionMs != ref.transitionMs
+                    || !scene.audioBehaviour.equals(
+                        ref.audioBehaviour)
+                    || scene.sources.size()
+                        != ref.sources.size()) {
+                continue;
+            }
+            boolean same = true;
+            for (int i = 0; i < ref.sources.size(); i++) {
+                if (!sameSource(scene.sources.get(i),
+                        ref.sources.get(i))) {
+                    same = false;
+                    break;
+                }
+            }
+            if (same) return true;
+        }
+        return false;
+    }
+
+    /** One-time migration for existing installs: remove only
+     *  the exact untouched old starter scenes. Any scene the
+     *  member created or changed in any way (for example his
+     *  own BCW logo and music scene) never matches and always
+     *  survives. If nothing else remains, the new simple
+     *  starter replaces them; if the removed scene was the
+     *  current one, the first remaining scene becomes
+     *  current. Returns true when anything changed. */
+    static boolean migrateOldStarters(State st) {
+        if (st.settings.starterMigrationDone) return false;
+        st.settings.starterMigrationDone = true;
+        String wasActive = st.settings.activeSceneId;
+        java.util.List<Scene> kept = new ArrayList<Scene>();
+        boolean removedAny = false;
+        boolean removedActive = false;
+        for (Scene scene : st.scenes) {
+            if (isUntouchedOldStarter(scene)) {
+                removedAny = true;
+                if (scene.id.equals(wasActive)) {
+                    removedActive = true;
+                }
+            } else {
+                kept.add(scene);
+            }
+        }
+        if (!removedAny) return true; // flag itself is new
+        if (kept.isEmpty()) {
+            State fresh = starterState();
+            st.scenes.clear();
+            st.scenes.addAll(fresh.scenes);
+            st.settings.activeSceneId =
+                fresh.settings.activeSceneId;
+            return true;
+        }
+        st.scenes.clear();
+        st.scenes.addAll(kept);
+        boolean activeKept = false;
+        for (Scene scene : kept) {
+            if (scene.id.equals(wasActive)) activeKept = true;
+        }
+        if (removedActive || !activeKept) {
+            st.settings.activeSceneId = kept.get(0).id;
+        }
+        return true;
     }
 
     // ------------------------------------------ encrypted storage
@@ -779,6 +914,9 @@ public final class LiveStudioStore {
                     new String(plain, StandardCharsets.UTF_8)));
                 if (cached.scenes.isEmpty()) {
                     cached = starterState();
+                    save(ctx, cached);
+                } else if (migrateOldStarters(cached)) {
+                    save(ctx, cached);
                 }
                 return cached;
             }
@@ -862,8 +1000,13 @@ public final class LiveStudioStore {
         cipher.init(Cipher.DECRYPT_MODE, passwordKey(password, salt),
             new GCMParameterSpec(128, iv));
         byte[] plain = cipher.doFinal(all, 28, all.length - 28);
-        return State.fromJson(new JSONObject(
+        State imported = State.fromJson(new JSONObject(
             new String(plain, StandardCharsets.UTF_8)));
+        // An imported backup is kept exactly as imported; the
+        // untouched-starter removal is only for the scenes an
+        // old install created by itself.
+        imported.settings.starterMigrationDone = true;
+        return imported;
     }
 
     private static SecretKey passwordKey(String password, byte[] salt)
