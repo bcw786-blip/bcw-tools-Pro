@@ -3887,6 +3887,28 @@ var init_changelog = __esm({
   "src/changelog.js"() {
     CHANGELOG = [
       {
+        version: "2.12.2",
+        versionCode: 81,
+        seq: 92,
+        date: "29 Dec 2026",
+        app: "admin",
+        changes: "Live Voice Rooms open as a direct rooms list in the Admin panel with only Create official room at the bottom. Entering a room is Admin monitoring: hidden from the listener list, Take mic for the Owner in every room and for Admins only when Admin default mic is on. Announcements and settings has Clear announcement, and there is no default announcement. Returning to the app refreshes properly without closing it from Recents. The tagline now stays on main screens and sections only, including BCW Phone Messages, Contacts and Recent, and is removed from Public chat, small screens and history. While an update is downloading there is no Check connection button; it appears only if the download stops, and then resumes from the same place. No sound has changed.",
+        changesUr: "Admin panel \u0645\u06CC\u06BA Live Voice Rooms \u0633\u06CC\u062F\u06BE\u06CC \u0631\u0648\u0645\u0648\u06BA \u06A9\u06CC \u0641\u06C1\u0631\u0633\u062A \u06A9\u06BE\u0644\u062A\u06CC \u06C1\u06D2 \u0627\u0648\u0631 \u0646\u06CC\u0686\u06D2 \u0635\u0631\u0641 Create official room \u06C1\u06D2\u06D4 \u0631\u0648\u0645 \u0645\u06CC\u06BA \u062C\u0627\u0646\u0627 Admin monitoring \u06C1\u06D2: \u0633\u0646\u0646\u06D2 \u0648\u0627\u0644\u0648\u06BA \u06A9\u06CC \u0641\u06C1\u0631\u0633\u062A \u0645\u06CC\u06BA \u0646\u0627\u0645 \u0646\u06C1\u06CC\u06BA \u062F\u06A9\u06BE\u062A\u0627\u060C Owner \u06A9\u0648 \u06C1\u0631 \u0631\u0648\u0645 \u0645\u06CC\u06BA Take mic \u0645\u0644\u062A\u0627 \u06C1\u06D2 \u0627\u0648\u0631 Admin \u06A9\u0648 \u0635\u0631\u0641 \u062A\u0628 \u062C\u0628 Admin default mic \u0622\u0646 \u06C1\u0648\u06D4 Announcements and settings \u0645\u06CC\u06BA Clear announcement \u06C1\u06D2\u060C \u0627\u0648\u0631 \u06A9\u0648\u0626\u06CC default announcement \u0646\u06C1\u06CC\u06BA \u06C1\u06D2\u06D4 \u0627\u06CC\u067E \u0645\u06CC\u06BA \u0648\u0627\u067E\u0633 \u0622\u0646\u06D2 \u067E\u0631 Recents \u0633\u06D2 \u0628\u0646\u062F \u06A9\u06CC\u06D2 \u0628\u063A\u06CC\u0631 \u062A\u0627\u0632\u06C1 \u0645\u0639\u0644\u0648\u0645\u0627\u062A \u0622 \u062C\u0627\u062A\u06CC \u06C1\u06CC\u06BA\u06D4 Tagline \u0627\u0628 \u0635\u0631\u0641 \u0645\u0631\u06A9\u0632\u06CC \u0627\u0633\u06A9\u0631\u06CC\u0646\u0648\u06BA \u0627\u0648\u0631 \u062D\u0635\u0648\u06BA \u067E\u0631 \u06C1\u06D2\u060C BCW Phone \u06A9\u06D2 Messages\u060C Contacts \u0627\u0648\u0631 Recent \u0633\u0645\u06CC\u062A\u060C \u0627\u0648\u0631 Public chat\u060C \u0686\u06BE\u0648\u0679\u06CC \u0627\u0633\u06A9\u0631\u06CC\u0646\u0648\u06BA \u0627\u0648\u0631 history \u0633\u06D2 \u06C1\u0679 \u06AF\u0626\u06CC \u06C1\u06D2\u06D4 \u0627\u067E\u0688\u06CC\u0679 \u0688\u0627\u0624\u0646 \u0644\u0648\u0688 \u06C1\u0648\u062A\u06D2 \u0648\u0642\u062A Check connection \u0628\u0679\u0646 \u0646\u06C1\u06CC\u06BA \u0622\u062A\u0627\u061B \u06CC\u06C1 \u0635\u0631\u0641 \u0688\u0627\u0624\u0646 \u0644\u0648\u0688 \u0631\u06A9\u0646\u06D2 \u067E\u0631 \u0622\u062A\u0627 \u06C1\u06D2 \u0627\u0648\u0631 \u067E\u06BE\u0631 \u0648\u06C1\u06CC\u06BA \u0633\u06D2 \u062C\u0627\u0631\u06CC \u06C1\u0648\u062A\u0627 \u06C1\u06D2\u06D4 \u06A9\u0648\u0626\u06CC \u0622\u0648\u0627\u0632 \u0646\u06C1\u06CC\u06BA \u0628\u062F\u0644\u06CC\u06D4",
+        testerChanges: "Live Voice Rooms open as a direct rooms list in the Admin panel with only Create official room at the bottom. Entering a room is Admin monitoring: hidden from the listener list, Take mic for the Owner in every room and for Admins only when Admin default mic is on. Announcements and settings has Clear announcement, and there is no default announcement. Returning to the app refreshes properly without closing it from Recents. The tagline now stays on main screens and sections only, including BCW Phone Messages, Contacts and Recent, and is removed from Public chat, small screens and history. While an update is downloading there is no Check connection button; it appears only if the download stops, and then resumes from the same place. No sound has changed. Please test the rooms list, Create official room, monitoring a private room, Take mic rules, and Clear announcement.",
+        testerChangesUr: "Admin panel \u0645\u06CC\u06BA Live Voice Rooms \u0633\u06CC\u062F\u06BE\u06CC \u0631\u0648\u0645\u0648\u06BA \u06A9\u06CC \u0641\u06C1\u0631\u0633\u062A \u06A9\u06BE\u0644\u062A\u06CC \u06C1\u06D2 \u0627\u0648\u0631 \u0646\u06CC\u0686\u06D2 \u0635\u0631\u0641 Create official room \u06C1\u06D2\u06D4 \u0631\u0648\u0645 \u0645\u06CC\u06BA \u062C\u0627\u0646\u0627 Admin monitoring \u06C1\u06D2: \u0633\u0646\u0646\u06D2 \u0648\u0627\u0644\u0648\u06BA \u06A9\u06CC \u0641\u06C1\u0631\u0633\u062A \u0645\u06CC\u06BA \u0646\u0627\u0645 \u0646\u06C1\u06CC\u06BA \u062F\u06A9\u06BE\u062A\u0627\u060C Owner \u06A9\u0648 \u06C1\u0631 \u0631\u0648\u0645 \u0645\u06CC\u06BA Take mic \u0645\u0644\u062A\u0627 \u06C1\u06D2 \u0627\u0648\u0631 Admin \u06A9\u0648 \u0635\u0631\u0641 \u062A\u0628 \u062C\u0628 Admin default mic \u0622\u0646 \u06C1\u0648\u06D4 Announcements and settings \u0645\u06CC\u06BA Clear announcement \u06C1\u06D2\u060C \u0627\u0648\u0631 \u06A9\u0648\u0626\u06CC default announcement \u0646\u06C1\u06CC\u06BA \u06C1\u06D2\u06D4 \u0627\u06CC\u067E \u0645\u06CC\u06BA \u0648\u0627\u067E\u0633 \u0622\u0646\u06D2 \u067E\u0631 Recents \u0633\u06D2 \u0628\u0646\u062F \u06A9\u06CC\u06D2 \u0628\u063A\u06CC\u0631 \u062A\u0627\u0632\u06C1 \u0645\u0639\u0644\u0648\u0645\u0627\u062A \u0622 \u062C\u0627\u062A\u06CC \u06C1\u06CC\u06BA\u06D4 Tagline \u0627\u0628 \u0635\u0631\u0641 \u0645\u0631\u06A9\u0632\u06CC \u0627\u0633\u06A9\u0631\u06CC\u0646\u0648\u06BA \u0627\u0648\u0631 \u062D\u0635\u0648\u06BA \u067E\u0631 \u06C1\u06D2\u060C BCW Phone \u06A9\u06D2 Messages\u060C Contacts \u0627\u0648\u0631 Recent \u0633\u0645\u06CC\u062A\u060C \u0627\u0648\u0631 Public chat\u060C \u0686\u06BE\u0648\u0679\u06CC \u0627\u0633\u06A9\u0631\u06CC\u0646\u0648\u06BA \u0627\u0648\u0631 history \u0633\u06D2 \u06C1\u0679 \u06AF\u0626\u06CC \u06C1\u06D2\u06D4 \u0627\u067E\u0688\u06CC\u0679 \u0688\u0627\u0624\u0646 \u0644\u0648\u0688 \u06C1\u0648\u062A\u06D2 \u0648\u0642\u062A Check connection \u0628\u0679\u0646 \u0646\u06C1\u06CC\u06BA \u0622\u062A\u0627\u061B \u06CC\u06C1 \u0635\u0631\u0641 \u0688\u0627\u0624\u0646 \u0644\u0648\u0688 \u0631\u06A9\u0646\u06D2 \u067E\u0631 \u0622\u062A\u0627 \u06C1\u06D2 \u0627\u0648\u0631 \u067E\u06BE\u0631 \u0648\u06C1\u06CC\u06BA \u0633\u06D2 \u062C\u0627\u0631\u06CC \u06C1\u0648\u062A\u0627 \u06C1\u06D2\u06D4 \u06A9\u0648\u0626\u06CC \u0622\u0648\u0627\u0632 \u0646\u06C1\u06CC\u06BA \u0628\u062F\u0644\u06CC\u06D4 \u0628\u0631\u0627\u06C1 \u06A9\u0631\u0645 \u0631\u0648\u0645\u0648\u06BA \u06A9\u06CC \u0641\u06C1\u0631\u0633\u062A\u060C Create official room\u060C \u0646\u062C\u06CC \u0631\u0648\u0645 \u06A9\u06CC \u0646\u06AF\u0631\u0627\u0646\u06CC\u060C Take mic \u06A9\u06D2 \u0627\u0635\u0648\u0644 \u0627\u0648\u0631 Clear announcement \u0622\u0632\u0645\u0627\u0626\u06CC\u06BA\u06D4"
+      },
+      {
+        version: "2.13.2",
+        versionCode: 81,
+        seq: 91,
+        date: "29 Dec 2026",
+        app: "public",
+        changes: "Live Studio is simpler and clearer: it starts with one simple scene you make your own, ready-made scenes are only in Templates, and the screen plainly tells the current scene, mic, background music and ducking normal and while-speaking volumes. Your voice is clearer and louder, music lowers while you speak normally or hold Hold to talk and rises again in silence, and the Hold to talk sound no longer goes into the stream. The screen stays awake while live, in a Voice Room and while holding Hold to talk. While live, duration and viewers stay at the top, comments refresh by themselves in the middle, and Hold to talk stays fixed at the bottom. Home no longer shows a present count. An approved event now appears in Live Voice Rooms only when its host starts it on the chosen date, and recording is only in the Official room and approved live events. There is no default announcement. Returning to the app refreshes properly without closing it from Recents. The tagline now stays on main screens and sections only, including BCW Phone Messages, Contacts and Recent, and is removed from Public chat, small screens and history. While an update is downloading there is no Check connection button; it appears only if the download stops, and then resumes from the same place. Every existing sound is unchanged. Consecutive voice messages now play one after another by themselves, even with the screen off, until a text, file or other item interrupts; tapping the next voice message starts its run again. This is On by default and can be turned Off in Settings. Two new BCW sounds mark the next voice message and the end of autoplay; every existing sound is unchanged. Chats open at the first unread message or the end, unread counts clear when read, and tapping a message notification opens that message directly. An incoming SIM call is announced once, without disturbing the ringtone. Home Latest videos load below Settings properly. BCW App Manager, BCW Screen Recorder and BCW Map open and swipe more quickly. Screen Recorder shade Start asks Start now or Cancel, the shade closes, and recording starts after a delay, 3 seconds by default, changeable to 10, 15 or 20 seconds; its shade has Record and Close, and while recording Stop, Pause and Resume.",
+        changesUr: "Live Studio \u0622\u0633\u0627\u0646 \u0627\u0648\u0631 \u0648\u0627\u0636\u062D \u06C1\u06D2: \u06CC\u06C1 \u0627\u06CC\u06A9 \u0633\u0627\u062F\u06C1 scene \u0633\u06D2 \u0634\u0631\u0648\u0639 \u06C1\u0648\u062A\u0627 \u06C1\u06D2 \u062C\u0633\u06D2 \u0622\u067E \u0627\u067E\u0646\u0627 \u0628\u0646\u0627\u062A\u06D2 \u06C1\u06CC\u06BA\u060C \u062A\u06CC\u0627\u0631 scenes \u0635\u0631\u0641 Templates \u0645\u06CC\u06BA \u06C1\u06CC\u06BA\u060C \u0627\u0648\u0631 \u0627\u0633\u06A9\u0631\u06CC\u0646 \u0635\u0627\u0641 \u0628\u062A\u0627\u062A\u06CC \u06C1\u06D2 \u06A9\u06C1 \u0645\u0648\u062C\u0648\u062F\u06C1 scene\u060C \u0645\u0627\u0626\u06CC\u06A9\u060C \u067E\u0633 \u0645\u0646\u0638\u0631 \u0645\u0648\u0633\u06CC\u0642\u06CC \u0627\u0648\u0631 ducking \u06A9\u06CC \u0639\u0627\u0645 \u0627\u0648\u0631 \u0628\u0648\u0644\u062A\u06D2 \u0648\u0642\u062A \u06A9\u06CC \u0622\u0648\u0627\u0632 \u06A9\u06CC\u0627 \u06C1\u06D2\u06D4 \u0622\u067E \u06A9\u06CC \u0622\u0648\u0627\u0632 \u0648\u0627\u0636\u062D \u0627\u0648\u0631 \u0628\u0644\u0646\u062F \u06C1\u06D2\u060C \u0645\u0648\u0633\u06CC\u0642\u06CC \u0639\u0627\u0645 \u0628\u0648\u0644\u0646\u06D2 \u06CC\u0627 Hold to talk \u062F\u0628\u0627\u0626\u06D2 \u0631\u06A9\u06BE\u0646\u06D2 \u067E\u0631 \u06A9\u0645 \u06C1\u0648 \u062C\u0627\u062A\u06CC \u06C1\u06D2 \u0627\u0648\u0631 \u062E\u0627\u0645\u0648\u0634\u06CC \u0645\u06CC\u06BA \u0648\u0627\u067E\u0633 \u0628\u0691\u06BE \u062C\u0627\u062A\u06CC \u06C1\u06D2\u060C \u0627\u0648\u0631 Hold to talk \u06A9\u06CC \u0622\u0648\u0627\u0632 \u0627\u0628 stream \u0645\u06CC\u06BA \u0646\u06C1\u06CC\u06BA \u062C\u0627\u062A\u06CC\u06D4 \u0644\u0627\u0626\u06CC\u0648\u060C Voice Room \u0627\u0648\u0631 Hold to talk \u062F\u0628\u0627\u0626\u06D2 \u0631\u06A9\u06BE\u0646\u06D2 \u06A9\u06D2 \u062F\u0648\u0631\u0627\u0646 \u0627\u0633\u06A9\u0631\u06CC\u0646 \u062C\u0627\u06AF\u062A\u06CC \u0631\u06C1\u062A\u06CC \u06C1\u06D2\u06D4 \u0644\u0627\u0626\u06CC\u0648 \u06A9\u06D2 \u062F\u0648\u0631\u0627\u0646 \u0645\u062F\u062A \u0627\u0648\u0631 \u062F\u06CC\u06A9\u06BE\u0646\u06D2 \u0648\u0627\u0644\u06D2 \u0627\u0648\u067E\u0631 \u0631\u06C1\u062A\u06D2 \u06C1\u06CC\u06BA\u060C comments \u062F\u0631\u0645\u06CC\u0627\u0646 \u0645\u06CC\u06BA \u062E\u0648\u062F \u062A\u0627\u0632\u06C1 \u06C1\u0648\u062A\u06D2 \u06C1\u06CC\u06BA\u060C \u0627\u0648\u0631 Hold to talk \u0646\u06CC\u0686\u06D2 \u0645\u0642\u0631\u0631 \u0631\u06C1\u062A\u0627 \u06C1\u06D2\u06D4 Home \u067E\u0631 \u062D\u0627\u0636\u0631 \u062A\u0639\u062F\u0627\u062F \u0646\u06C1\u06CC\u06BA \u0622\u062A\u06CC\u06D4 \u0645\u0646\u0638\u0648\u0631 \u0634\u062F\u06C1 event \u0627\u0628 Live Voice Rooms \u0645\u06CC\u06BA \u0635\u0631\u0641 \u062A\u0628 \u0622\u062A\u0627 \u06C1\u06D2 \u062C\u0628 host \u0645\u0646\u062A\u062E\u0628 \u062A\u0627\u0631\u06CC\u062E \u067E\u0631 \u0627\u0633\u06D2 \u0634\u0631\u0648\u0639 \u06A9\u0631\u06D2\u060C \u0627\u0648\u0631 \u0631\u06CC\u06A9\u0627\u0631\u0688\u0646\u06AF \u0635\u0631\u0641 Official room \u0627\u0648\u0631 \u0645\u0646\u0638\u0648\u0631 \u0634\u062F\u06C1 live event \u0645\u06CC\u06BA \u06C1\u0648\u062A\u06CC \u06C1\u06D2\u06D4 \u06A9\u0648\u0626\u06CC default announcement \u0646\u06C1\u06CC\u06BA \u06C1\u06D2\u06D4 \u0627\u06CC\u067E \u0645\u06CC\u06BA \u0648\u0627\u067E\u0633 \u0622\u0646\u06D2 \u067E\u0631 Recents \u0633\u06D2 \u0628\u0646\u062F \u06A9\u06CC\u06D2 \u0628\u063A\u06CC\u0631 \u062A\u0627\u0632\u06C1 \u0645\u0639\u0644\u0648\u0645\u0627\u062A \u0622 \u062C\u0627\u062A\u06CC \u06C1\u06CC\u06BA\u06D4 Tagline \u0627\u0628 \u0635\u0631\u0641 \u0645\u0631\u06A9\u0632\u06CC \u0627\u0633\u06A9\u0631\u06CC\u0646\u0648\u06BA \u0627\u0648\u0631 \u062D\u0635\u0648\u06BA \u067E\u0631 \u06C1\u06D2\u060C BCW Phone \u06A9\u06D2 Messages\u060C Contacts \u0627\u0648\u0631 Recent \u0633\u0645\u06CC\u062A\u060C \u0627\u0648\u0631 Public chat\u060C \u0686\u06BE\u0648\u0679\u06CC \u0627\u0633\u06A9\u0631\u06CC\u0646\u0648\u06BA \u0627\u0648\u0631 history \u0633\u06D2 \u06C1\u0679 \u06AF\u0626\u06CC \u06C1\u06D2\u06D4 \u0627\u067E\u0688\u06CC\u0679 \u0688\u0627\u0624\u0646 \u0644\u0648\u0688 \u06C1\u0648\u062A\u06D2 \u0648\u0642\u062A Check connection \u0628\u0679\u0646 \u0646\u06C1\u06CC\u06BA \u0622\u062A\u0627\u061B \u06CC\u06C1 \u0635\u0631\u0641 \u0688\u0627\u0624\u0646 \u0644\u0648\u0688 \u0631\u06A9\u0646\u06D2 \u067E\u0631 \u0622\u062A\u0627 \u06C1\u06D2 \u0627\u0648\u0631 \u067E\u06BE\u0631 \u0648\u06C1\u06CC\u06BA \u0633\u06D2 \u062C\u0627\u0631\u06CC \u06C1\u0648\u062A\u0627 \u06C1\u06D2\u06D4 \u06C1\u0631 \u0645\u0648\u062C\u0648\u062F\u06C1 \u0622\u0648\u0627\u0632 \u0648\u06CC\u0633\u06D2 \u06C1\u06CC \u06C1\u06D2\u06D4 \u0644\u06AF\u0627\u062A\u0627\u0631 voice messages \u0627\u0628 \u062E\u0648\u062F \u0627\u06CC\u06A9 \u06A9\u06D2 \u0628\u0639\u062F \u0627\u06CC\u06A9 \u0686\u0644\u062A\u06D2 \u06C1\u06CC\u06BA\u060C \u0627\u0633\u06A9\u0631\u06CC\u0646 \u0628\u0646\u062F \u06C1\u0648 \u062A\u0628 \u0628\u06BE\u06CC\u060C \u06CC\u06C1\u0627\u06BA \u062A\u06A9 \u06A9\u06C1 text\u060C file \u06CC\u0627 \u06A9\u0648\u0626\u06CC \u0627\u0648\u0631 \u0686\u06CC\u0632 \u062F\u0631\u0645\u06CC\u0627\u0646 \u0622 \u062C\u0627\u0626\u06D2\u061B \u0627\u06AF\u0644\u06D2 voice message \u06A9\u0648 \u0686\u06BE\u0648\u0646\u06D2 \u0633\u06D2 \u0627\u0633 \u06A9\u0627 \u0633\u0644\u0633\u0644\u06C1 \u067E\u06BE\u0631 \u0634\u0631\u0648\u0639 \u06C1\u0648\u062A\u0627 \u06C1\u06D2\u06D4 \u06CC\u06C1 default On \u06C1\u06D2 \u0627\u0648\u0631 Settings \u0633\u06D2 Off \u06A9\u06CC\u0627 \u062C\u0627 \u0633\u06A9\u062A\u0627 \u06C1\u06D2\u06D4 \u062F\u0648 \u0646\u0626\u06CC BCW \u0622\u0648\u0627\u0632\u06CC\u06BA \u0627\u06AF\u0644\u06D2 voice message \u0627\u0648\u0631 autoplay \u06A9\u06D2 \u0627\u062E\u062A\u062A\u0627\u0645 \u06A9\u0648 \u0628\u062A\u0627\u062A\u06CC \u06C1\u06CC\u06BA\u061B \u06C1\u0631 \u0645\u0648\u062C\u0648\u062F\u06C1 \u0622\u0648\u0627\u0632 \u0648\u06CC\u0633\u06D2 \u06C1\u06CC \u06C1\u06D2\u06D4 Chats \u067E\u06C1\u0644\u06D2 unread message \u06CC\u0627 \u0622\u062E\u0631 \u0633\u06D2 \u06A9\u06BE\u0644\u062A\u06D2 \u06C1\u06CC\u06BA\u060C \u067E\u0691\u06BE\u0646\u06D2 \u067E\u0631 unread \u062A\u0639\u062F\u0627\u062F \u0635\u0627\u0641 \u06C1\u0648 \u062C\u0627\u062A\u06CC \u06C1\u06D2\u060C \u0627\u0648\u0631 message notification \u0686\u06BE\u0648\u0646\u06D2 \u0633\u06D2 \u0648\u06C1\u06CC message \u0628\u0631\u0627\u06C1 \u0631\u0627\u0633\u062A \u06A9\u06BE\u0644\u062A\u0627 \u06C1\u06D2\u06D4 \u0622\u0646\u06D2 \u0648\u0627\u0644\u06CC SIM call \u0627\u06CC\u06A9 \u0628\u0627\u0631 \u0628\u062A\u0627\u0626\u06CC \u062C\u0627\u062A\u06CC \u06C1\u06D2 \u0627\u0648\u0631 ringtone \u062E\u0631\u0627\u0628 \u0646\u06C1\u06CC\u06BA \u06C1\u0648\u062A\u0627\u06D4 Home Latest videos Settings \u06A9\u06D2 \u0646\u06CC\u0686\u06D2 \u0679\u06BE\u06CC\u06A9 \u0622\u062A\u06D2 \u06C1\u06CC\u06BA\u06D4 BCW App Manager\u060C BCW Screen Recorder \u0627\u0648\u0631 BCW Map \u062A\u06CC\u0632\u06CC \u0633\u06D2 \u06A9\u06BE\u0644\u062A\u06D2 \u0627\u0648\u0631 swipe \u06C1\u0648\u062A\u06D2 \u06C1\u06CC\u06BA\u06D4 Screen Recorder shade Start \u067E\u0631 Start now \u06CC\u0627 Cancel \u067E\u0648\u0686\u06BE\u062A\u0627 \u06C1\u06D2\u060C shade \u0628\u0646\u062F \u06C1\u0648 \u062C\u0627\u062A\u0627 \u06C1\u06D2\u060C \u0627\u0648\u0631 \u0631\u06CC\u06A9\u0627\u0631\u0688\u0646\u06AF \u0648\u0642\u0641\u06D2 \u06A9\u06D2 \u0628\u0639\u062F \u0634\u0631\u0648\u0639 \u06C1\u0648\u062A\u06CC \u06C1\u06D2\u060C default 3 seconds\u060C 10\u060C 15 \u06CC\u0627 20 seconds \u0628\u06BE\u06CC \u0631\u06A9\u06BE \u0633\u06A9\u062A\u06D2 \u06C1\u06CC\u06BA\u061B shade \u0645\u06CC\u06BA Record \u0627\u0648\u0631 Close \u06C1\u06CC\u06BA\u060C \u0627\u0648\u0631 \u0631\u06CC\u06A9\u0627\u0631\u0688\u0646\u06AF \u06A9\u06D2 \u062F\u0648\u0631\u0627\u0646 Stop\u060C Pause \u0627\u0648\u0631 Resume\u06D4",
+        testerChanges: "Live Studio is simpler and clearer: it starts with one simple scene you make your own, ready-made scenes are only in Templates, and the screen plainly tells the current scene, mic, background music and ducking normal and while-speaking volumes. Your voice is clearer and louder, music lowers while you speak normally or hold Hold to talk and rises again in silence, and the Hold to talk sound no longer goes into the stream. The screen stays awake while live, in a Voice Room and while holding Hold to talk. While live, duration and viewers stay at the top, comments refresh by themselves in the middle, and Hold to talk stays fixed at the bottom. Home no longer shows a present count. An approved event now appears in Live Voice Rooms only when its host starts it on the chosen date, and recording is only in the Official room and approved live events. There is no default announcement. Returning to the app refreshes properly without closing it from Recents. The tagline now stays on main screens and sections only, including BCW Phone Messages, Contacts and Recent, and is removed from Public chat, small screens and history. While an update is downloading there is no Check connection button; it appears only if the download stops, and then resumes from the same place. Every existing sound is unchanged. Consecutive voice messages now play one after another by themselves, even with the screen off, until a text, file or other item interrupts; tapping the next voice message starts its run again. This is On by default and can be turned Off in Settings. Two new BCW sounds mark the next voice message and the end of autoplay; every existing sound is unchanged. Chats open at the first unread message or the end, unread counts clear when read, and tapping a message notification opens that message directly. An incoming SIM call is announced once, without disturbing the ringtone. Home Latest videos load below Settings properly. BCW App Manager, BCW Screen Recorder and BCW Map open and swipe more quickly. Screen Recorder shade Start asks Start now or Cancel, the shade closes, and recording starts after a delay, 3 seconds by default, changeable to 10, 15 or 20 seconds; its shade has Record and Close, and while recording Stop, Pause and Resume. Please test a short live: your scene and music state, voice level, music ducking while speaking normally and with Hold, Hold sound not in the stream, comments and viewers, Hide and Show screen, and screen staying awake.",
+        testerChangesUr: "Live Studio \u0622\u0633\u0627\u0646 \u0627\u0648\u0631 \u0648\u0627\u0636\u062D \u06C1\u06D2: \u06CC\u06C1 \u0627\u06CC\u06A9 \u0633\u0627\u062F\u06C1 scene \u0633\u06D2 \u0634\u0631\u0648\u0639 \u06C1\u0648\u062A\u0627 \u06C1\u06D2 \u062C\u0633\u06D2 \u0622\u067E \u0627\u067E\u0646\u0627 \u0628\u0646\u0627\u062A\u06D2 \u06C1\u06CC\u06BA\u060C \u062A\u06CC\u0627\u0631 scenes \u0635\u0631\u0641 Templates \u0645\u06CC\u06BA \u06C1\u06CC\u06BA\u060C \u0627\u0648\u0631 \u0627\u0633\u06A9\u0631\u06CC\u0646 \u0635\u0627\u0641 \u0628\u062A\u0627\u062A\u06CC \u06C1\u06D2 \u06A9\u06C1 \u0645\u0648\u062C\u0648\u062F\u06C1 scene\u060C \u0645\u0627\u0626\u06CC\u06A9\u060C \u067E\u0633 \u0645\u0646\u0638\u0631 \u0645\u0648\u0633\u06CC\u0642\u06CC \u0627\u0648\u0631 ducking \u06A9\u06CC \u0639\u0627\u0645 \u0627\u0648\u0631 \u0628\u0648\u0644\u062A\u06D2 \u0648\u0642\u062A \u06A9\u06CC \u0622\u0648\u0627\u0632 \u06A9\u06CC\u0627 \u06C1\u06D2\u06D4 \u0622\u067E \u06A9\u06CC \u0622\u0648\u0627\u0632 \u0648\u0627\u0636\u062D \u0627\u0648\u0631 \u0628\u0644\u0646\u062F \u06C1\u06D2\u060C \u0645\u0648\u0633\u06CC\u0642\u06CC \u0639\u0627\u0645 \u0628\u0648\u0644\u0646\u06D2 \u06CC\u0627 Hold to talk \u062F\u0628\u0627\u0626\u06D2 \u0631\u06A9\u06BE\u0646\u06D2 \u067E\u0631 \u06A9\u0645 \u06C1\u0648 \u062C\u0627\u062A\u06CC \u06C1\u06D2 \u0627\u0648\u0631 \u062E\u0627\u0645\u0648\u0634\u06CC \u0645\u06CC\u06BA \u0648\u0627\u067E\u0633 \u0628\u0691\u06BE \u062C\u0627\u062A\u06CC \u06C1\u06D2\u060C \u0627\u0648\u0631 Hold to talk \u06A9\u06CC \u0622\u0648\u0627\u0632 \u0627\u0628 stream \u0645\u06CC\u06BA \u0646\u06C1\u06CC\u06BA \u062C\u0627\u062A\u06CC\u06D4 \u0644\u0627\u0626\u06CC\u0648\u060C Voice Room \u0627\u0648\u0631 Hold to talk \u062F\u0628\u0627\u0626\u06D2 \u0631\u06A9\u06BE\u0646\u06D2 \u06A9\u06D2 \u062F\u0648\u0631\u0627\u0646 \u0627\u0633\u06A9\u0631\u06CC\u0646 \u062C\u0627\u06AF\u062A\u06CC \u0631\u06C1\u062A\u06CC \u06C1\u06D2\u06D4 \u0644\u0627\u0626\u06CC\u0648 \u06A9\u06D2 \u062F\u0648\u0631\u0627\u0646 \u0645\u062F\u062A \u0627\u0648\u0631 \u062F\u06CC\u06A9\u06BE\u0646\u06D2 \u0648\u0627\u0644\u06D2 \u0627\u0648\u067E\u0631 \u0631\u06C1\u062A\u06D2 \u06C1\u06CC\u06BA\u060C comments \u062F\u0631\u0645\u06CC\u0627\u0646 \u0645\u06CC\u06BA \u062E\u0648\u062F \u062A\u0627\u0632\u06C1 \u06C1\u0648\u062A\u06D2 \u06C1\u06CC\u06BA\u060C \u0627\u0648\u0631 Hold to talk \u0646\u06CC\u0686\u06D2 \u0645\u0642\u0631\u0631 \u0631\u06C1\u062A\u0627 \u06C1\u06D2\u06D4 Home \u067E\u0631 \u062D\u0627\u0636\u0631 \u062A\u0639\u062F\u0627\u062F \u0646\u06C1\u06CC\u06BA \u0622\u062A\u06CC\u06D4 \u0645\u0646\u0638\u0648\u0631 \u0634\u062F\u06C1 event \u0627\u0628 Live Voice Rooms \u0645\u06CC\u06BA \u0635\u0631\u0641 \u062A\u0628 \u0622\u062A\u0627 \u06C1\u06D2 \u062C\u0628 host \u0645\u0646\u062A\u062E\u0628 \u062A\u0627\u0631\u06CC\u062E \u067E\u0631 \u0627\u0633\u06D2 \u0634\u0631\u0648\u0639 \u06A9\u0631\u06D2\u060C \u0627\u0648\u0631 \u0631\u06CC\u06A9\u0627\u0631\u0688\u0646\u06AF \u0635\u0631\u0641 Official room \u0627\u0648\u0631 \u0645\u0646\u0638\u0648\u0631 \u0634\u062F\u06C1 live event \u0645\u06CC\u06BA \u06C1\u0648\u062A\u06CC \u06C1\u06D2\u06D4 \u06A9\u0648\u0626\u06CC default announcement \u0646\u06C1\u06CC\u06BA \u06C1\u06D2\u06D4 \u0627\u06CC\u067E \u0645\u06CC\u06BA \u0648\u0627\u067E\u0633 \u0622\u0646\u06D2 \u067E\u0631 Recents \u0633\u06D2 \u0628\u0646\u062F \u06A9\u06CC\u06D2 \u0628\u063A\u06CC\u0631 \u062A\u0627\u0632\u06C1 \u0645\u0639\u0644\u0648\u0645\u0627\u062A \u0622 \u062C\u0627\u062A\u06CC \u06C1\u06CC\u06BA\u06D4 Tagline \u0627\u0628 \u0635\u0631\u0641 \u0645\u0631\u06A9\u0632\u06CC \u0627\u0633\u06A9\u0631\u06CC\u0646\u0648\u06BA \u0627\u0648\u0631 \u062D\u0635\u0648\u06BA \u067E\u0631 \u06C1\u06D2\u060C BCW Phone \u06A9\u06D2 Messages\u060C Contacts \u0627\u0648\u0631 Recent \u0633\u0645\u06CC\u062A\u060C \u0627\u0648\u0631 Public chat\u060C \u0686\u06BE\u0648\u0679\u06CC \u0627\u0633\u06A9\u0631\u06CC\u0646\u0648\u06BA \u0627\u0648\u0631 history \u0633\u06D2 \u06C1\u0679 \u06AF\u0626\u06CC \u06C1\u06D2\u06D4 \u0627\u067E\u0688\u06CC\u0679 \u0688\u0627\u0624\u0646 \u0644\u0648\u0688 \u06C1\u0648\u062A\u06D2 \u0648\u0642\u062A Check connection \u0628\u0679\u0646 \u0646\u06C1\u06CC\u06BA \u0622\u062A\u0627\u061B \u06CC\u06C1 \u0635\u0631\u0641 \u0688\u0627\u0624\u0646 \u0644\u0648\u0688 \u0631\u06A9\u0646\u06D2 \u067E\u0631 \u0622\u062A\u0627 \u06C1\u06D2 \u0627\u0648\u0631 \u067E\u06BE\u0631 \u0648\u06C1\u06CC\u06BA \u0633\u06D2 \u062C\u0627\u0631\u06CC \u06C1\u0648\u062A\u0627 \u06C1\u06D2\u06D4 \u06C1\u0631 \u0645\u0648\u062C\u0648\u062F\u06C1 \u0622\u0648\u0627\u0632 \u0648\u06CC\u0633\u06D2 \u06C1\u06CC \u06C1\u06D2\u06D4 \u0644\u06AF\u0627\u062A\u0627\u0631 voice messages \u0627\u0628 \u062E\u0648\u062F \u0627\u06CC\u06A9 \u06A9\u06D2 \u0628\u0639\u062F \u0627\u06CC\u06A9 \u0686\u0644\u062A\u06D2 \u06C1\u06CC\u06BA\u060C \u0627\u0633\u06A9\u0631\u06CC\u0646 \u0628\u0646\u062F \u06C1\u0648 \u062A\u0628 \u0628\u06BE\u06CC\u060C \u06CC\u06C1\u0627\u06BA \u062A\u06A9 \u06A9\u06C1 text\u060C file \u06CC\u0627 \u06A9\u0648\u0626\u06CC \u0627\u0648\u0631 \u0686\u06CC\u0632 \u062F\u0631\u0645\u06CC\u0627\u0646 \u0622 \u062C\u0627\u0626\u06D2\u061B \u0627\u06AF\u0644\u06D2 voice message \u06A9\u0648 \u0686\u06BE\u0648\u0646\u06D2 \u0633\u06D2 \u0627\u0633 \u06A9\u0627 \u0633\u0644\u0633\u0644\u06C1 \u067E\u06BE\u0631 \u0634\u0631\u0648\u0639 \u06C1\u0648\u062A\u0627 \u06C1\u06D2\u06D4 \u06CC\u06C1 default On \u06C1\u06D2 \u0627\u0648\u0631 Settings \u0633\u06D2 Off \u06A9\u06CC\u0627 \u062C\u0627 \u0633\u06A9\u062A\u0627 \u06C1\u06D2\u06D4 \u062F\u0648 \u0646\u0626\u06CC BCW \u0622\u0648\u0627\u0632\u06CC\u06BA \u0627\u06AF\u0644\u06D2 voice message \u0627\u0648\u0631 autoplay \u06A9\u06D2 \u0627\u062E\u062A\u062A\u0627\u0645 \u06A9\u0648 \u0628\u062A\u0627\u062A\u06CC \u06C1\u06CC\u06BA\u061B \u06C1\u0631 \u0645\u0648\u062C\u0648\u062F\u06C1 \u0622\u0648\u0627\u0632 \u0648\u06CC\u0633\u06D2 \u06C1\u06CC \u06C1\u06D2\u06D4 Chats \u067E\u06C1\u0644\u06D2 unread message \u06CC\u0627 \u0622\u062E\u0631 \u0633\u06D2 \u06A9\u06BE\u0644\u062A\u06D2 \u06C1\u06CC\u06BA\u060C \u067E\u0691\u06BE\u0646\u06D2 \u067E\u0631 unread \u062A\u0639\u062F\u0627\u062F \u0635\u0627\u0641 \u06C1\u0648 \u062C\u0627\u062A\u06CC \u06C1\u06D2\u060C \u0627\u0648\u0631 message notification \u0686\u06BE\u0648\u0646\u06D2 \u0633\u06D2 \u0648\u06C1\u06CC message \u0628\u0631\u0627\u06C1 \u0631\u0627\u0633\u062A \u06A9\u06BE\u0644\u062A\u0627 \u06C1\u06D2\u06D4 \u0622\u0646\u06D2 \u0648\u0627\u0644\u06CC SIM call \u0627\u06CC\u06A9 \u0628\u0627\u0631 \u0628\u062A\u0627\u0626\u06CC \u062C\u0627\u062A\u06CC \u06C1\u06D2 \u0627\u0648\u0631 ringtone \u062E\u0631\u0627\u0628 \u0646\u06C1\u06CC\u06BA \u06C1\u0648\u062A\u0627\u06D4 Home Latest videos Settings \u06A9\u06D2 \u0646\u06CC\u0686\u06D2 \u0679\u06BE\u06CC\u06A9 \u0622\u062A\u06D2 \u06C1\u06CC\u06BA\u06D4 BCW App Manager\u060C BCW Screen Recorder \u0627\u0648\u0631 BCW Map \u062A\u06CC\u0632\u06CC \u0633\u06D2 \u06A9\u06BE\u0644\u062A\u06D2 \u0627\u0648\u0631 swipe \u06C1\u0648\u062A\u06D2 \u06C1\u06CC\u06BA\u06D4 Screen Recorder shade Start \u067E\u0631 Start now \u06CC\u0627 Cancel \u067E\u0648\u0686\u06BE\u062A\u0627 \u06C1\u06D2\u060C shade \u0628\u0646\u062F \u06C1\u0648 \u062C\u0627\u062A\u0627 \u06C1\u06D2\u060C \u0627\u0648\u0631 \u0631\u06CC\u06A9\u0627\u0631\u0688\u0646\u06AF \u0648\u0642\u0641\u06D2 \u06A9\u06D2 \u0628\u0639\u062F \u0634\u0631\u0648\u0639 \u06C1\u0648\u062A\u06CC \u06C1\u06D2\u060C default 3 seconds\u060C 10\u060C 15 \u06CC\u0627 20 seconds \u0628\u06BE\u06CC \u0631\u06A9\u06BE \u0633\u06A9\u062A\u06D2 \u06C1\u06CC\u06BA\u061B shade \u0645\u06CC\u06BA Record \u0627\u0648\u0631 Close \u06C1\u06CC\u06BA\u060C \u0627\u0648\u0631 \u0631\u06CC\u06A9\u0627\u0631\u0688\u0646\u06AF \u06A9\u06D2 \u062F\u0648\u0631\u0627\u0646 Stop\u060C Pause \u0627\u0648\u0631 Resume\u06D4 \u0628\u0631\u0627\u06C1 \u06A9\u0631\u0645 \u0686\u06BE\u0648\u0679\u06CC \u0644\u0627\u0626\u06CC\u0648 \u0622\u0632\u0645\u0627\u0626\u06CC\u06BA: \u0627\u067E\u0646\u0627 scene \u0627\u0648\u0631 \u0645\u0648\u0633\u06CC\u0642\u06CC \u06A9\u06CC \u062D\u0627\u0644\u062A\u060C \u0622\u0648\u0627\u0632 \u06A9\u06CC \u0633\u0637\u062D\u060C \u0639\u0627\u0645 \u0628\u0648\u0644\u0646\u06D2 \u0627\u0648\u0631 Hold \u06A9\u06D2 \u0633\u0627\u062A\u06BE \u0645\u0648\u0633\u06CC\u0642\u06CC \u06A9\u0627 \u06A9\u0645 \u06C1\u0648\u0646\u0627\u060C Hold \u06A9\u06CC \u0622\u0648\u0627\u0632 stream \u0645\u06CC\u06BA \u0646\u06C1 \u062C\u0627\u0646\u0627\u060C comments \u0627\u0648\u0631 \u062F\u06CC\u06A9\u06BE\u0646\u06D2 \u0648\u0627\u0644\u06D2\u060C Hide \u0627\u0648\u0631 Show screen\u060C \u0627\u0648\u0631 \u0627\u0633\u06A9\u0631\u06CC\u0646 \u06A9\u0627 \u062C\u0627\u06AF\u062A\u06D2 \u0631\u06C1\u0646\u0627\u06D4"
+      },
+      {
         version: "2.12.1",
         versionCode: 80,
         seq: 90,
@@ -4789,8 +4811,8 @@ var init_changelog = __esm({
       }
     ];
     INSTALLED_SEQ = {
-      public: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33, 37: 34, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56, 60: 57, 61: 58, 62: 59, 63: 60, 64: 61, 65: 62, 66: 63, 67: 65, 68: 67, 69: 69, 70: 71, 71: 73, 72: 75, 73: 77, 74: 79, 75: 81, 76: 82, 77: 83, 78: 85, 79: 87, 80: 89 },
-      admin: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 23: 20, 24: 23, 25: 25, 26: 26, 27: 27, 28: 28, 29: 29, 30: 30, 31: 31, 32: 32, 33: 33, 34: 34, 38: 35, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56, 60: 57, 61: 58, 62: 59, 63: 60, 64: 61, 65: 62, 66: 64, 67: 66, 68: 68, 69: 70, 70: 72, 71: 74, 72: 76, 73: 78, 74: 80, 75: 82, 76: 82, 77: 84, 78: 86, 79: 88, 80: 90 }
+      public: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 22: 19, 23: 20, 24: 21, 25: 22, 26: 23, 27: 24, 28: 25, 29: 26, 30: 27, 31: 28, 32: 29, 33: 30, 34: 31, 35: 32, 36: 33, 37: 34, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56, 60: 57, 61: 58, 62: 59, 63: 60, 64: 61, 65: 62, 66: 63, 67: 65, 68: 67, 69: 69, 70: 71, 71: 73, 72: 75, 73: 77, 74: 79, 75: 81, 76: 82, 77: 83, 78: 85, 79: 87, 80: 89, 81: 91 },
+      admin: { 5: 1, 6: 1, 7: 4, 8: 5, 9: 6, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11, 15: 12, 16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 21: 18, 23: 20, 24: 23, 25: 25, 26: 26, 27: 27, 28: 28, 29: 29, 30: 30, 31: 31, 32: 32, 33: 33, 34: 34, 38: 35, 39: 36, 40: 37, 41: 38, 42: 39, 43: 40, 44: 41, 45: 42, 46: 43, 47: 44, 48: 45, 49: 46, 50: 47, 51: 48, 52: 49, 53: 50, 54: 51, 55: 52, 56: 53, 57: 54, 58: 55, 59: 56, 60: 57, 61: 58, 62: 59, 63: 60, 64: 61, 65: 62, 66: 64, 67: 66, 68: 68, 69: 70, 70: 72, 71: 74, 72: 76, 73: 78, 74: 80, 75: 82, 76: 82, 77: 84, 78: 86, 79: 88, 80: 90, 81: 92 }
     };
     FEATURE_NOTE_NAMES = {
       "tool:document-reader": ["Document Reader", "Document Reader"],
@@ -7754,6 +7776,9 @@ __export(chat_exports, {
   ensureChatTables: () => ensureChatTables,
   getAdminSeenSeq: () => getAdminSeenSeq,
   getSeenSeq: () => getSeenSeq,
+  markAdminFeedRead: () => markAdminFeedRead,
+  markThreadReadByAdmin: () => markThreadReadByAdmin,
+  markThreadReadByUser: () => markThreadReadByUser,
   onlineMembersList: () => onlineMembersList,
   publicChatAttachDownload: () => publicChatAttachDownload,
   publicChatAttachSend: () => publicChatAttachSend,
@@ -8604,6 +8629,7 @@ async function adminThreadAttachSend(request, env, ctx) {
     ...attachInsertValues(cols)
   );
   const summary = attachmentSummary(cols);
+  await markThreadReadByUser(env, user.id);
   await schedulePush(ctx, notifyAdminThreadFromUser(
     env,
     { user, text: summary || "Attachment", messageId: id }
@@ -8682,6 +8708,7 @@ async function adminChatAttachReply(request, env, userId, ctx) {
     ...attachInsertValues(cols)
   );
   const summary = attachmentSummary(cols);
+  await markThreadReadByAdmin(env, userId);
   await schedulePush(ctx, notifyAdminReplyToUser(env, {
     userId,
     adminRole: admin.role,
@@ -9493,6 +9520,7 @@ async function adminThreadSend(request, env, ctx) {
     now,
     now
   );
+  await markThreadReadByUser(env, user.id);
   await schedulePush(ctx, notifyAdminThreadFromUser(
     env,
     { user, text, messageId: id }
@@ -9855,6 +9883,87 @@ async function requireChatAdmin(request, env, mode = "moderation") {
   await ensureChatTables(env);
   return admin;
 }
+async function notifyReportsSeen(env, admin, target, count, ctx) {
+  const seenText = "Your report has been seen by the admin team. Action will be taken as needed, and the outcome will be told here. \u0622\u067E \u06A9\u06CC \u0631\u067E\u0648\u0631\u0679 \u0627\u06CC\u0688\u0645\u0646 \u0679\u06CC\u0645 \u0646\u06D2 \u062F\u06CC\u06A9\u06BE \u0644\u06CC \u06C1\u06D2\u06D4 \u06A9\u0627\u0631\u0631\u0648\u0627\u0626\u06CC \u06C1\u0648\u06AF\u06CC \u0627\u0648\u0631 \u0646\u062A\u06CC\u062C\u06C1 \u06CC\u06C1\u06CC\u06BA \u0628\u062A\u0627\u06CC\u0627 \u062C\u0627\u0626\u06D2 \u06AF\u0627\u06D4";
+  await run(
+    env,
+    `INSERT INTO admin_thread_messages
+       (id, user_id, sender_type, sender_admin_id, sender_name,
+        body, created_at, read_by_admin_at)
+     VALUES (?, ?, 'admin', ?, 'Admin team', ?, ?, ?)`,
+    crypto.randomUUID(),
+    target.id,
+    admin.id,
+    seenText,
+    nowIso(),
+    nowIso()
+  );
+  await schedulePush(ctx, notifyUserApproval(env, {
+    userId: target.id,
+    title: "Report seen",
+    message: "Your report has been seen by the admin team. Action will be taken as needed.",
+    target: "admin-thread"
+  }));
+  await logSecurityEvent(
+    env,
+    "message_report_seen",
+    `${count} report(s) of ${target.name} <${target.email}> by ${admin.email}`,
+    "",
+    target.id
+  );
+}
+async function markThreadReadByAdmin(env, userId) {
+  await run(
+    env,
+    `UPDATE admin_thread_messages SET read_by_admin_at = ?
+     WHERE user_id = ? AND sender_type = 'user'
+       AND read_by_admin_at IS NULL
+       AND COALESCE(kind, '') != 'report'`,
+    nowIso(),
+    userId
+  );
+}
+async function markThreadReadByUser(env, userId) {
+  await run(
+    env,
+    `UPDATE admin_thread_messages SET read_by_user_at = ?
+     WHERE user_id = ? AND sender_type = 'admin'
+       AND read_by_user_at IS NULL`,
+    nowIso(),
+    userId
+  );
+}
+async function markAdminFeedRead(env, admin, rows, ctx) {
+  if (!rows || !rows.length) return;
+  const seqs = rows.map((r) => Number(r.seq) || 0).filter((n) => n > 0);
+  if (!seqs.length) return;
+  const seePersonal = canSeePersonalReports(admin);
+  const reportCounts = /* @__PURE__ */ new Map();
+  for (const r of rows) {
+    if (r.kind === "report" && r.sender_type === "user" && !r.read_by_admin_at && (seePersonal || r.report_source !== "personal")) {
+      reportCounts.set(
+        r.user_id,
+        (reportCounts.get(r.user_id) || 0) + 1
+      );
+    }
+  }
+  await run(
+    env,
+    `UPDATE admin_thread_messages SET read_by_admin_at = ?
+     WHERE sender_type = 'user' AND read_by_admin_at IS NULL
+       AND seq >= ? AND seq <= ?
+       ${seePersonal ? "" : "AND NOT (kind = 'report' AND COALESCE(report_source,'') = 'personal')"}`,
+    nowIso(),
+    Math.min(...seqs),
+    Math.max(...seqs)
+  );
+  for (const [userId, count] of reportCounts) {
+    const target = await getUserById(env, userId);
+    if (target) {
+      await notifyReportsSeen(env, admin, target, count, ctx);
+    }
+  }
+}
 async function adminChatThreads(request, env) {
   const admin = await requireChatAdmin(request, env, "reply");
   const rows = await all(
@@ -9962,32 +10071,12 @@ async function adminChatThread(request, env, url, userId, ctx) {
     userId
   );
   if (unseenReports.length) {
-    const seenText = "Your report has been seen by the admin team. Action will be taken as needed, and the outcome will be told here. \u0622\u067E \u06A9\u06CC \u0631\u067E\u0648\u0631\u0679 \u0627\u06CC\u0688\u0645\u0646 \u0679\u06CC\u0645 \u0646\u06D2 \u062F\u06CC\u06A9\u06BE \u0644\u06CC \u06C1\u06D2\u06D4 \u0636\u0631\u0648\u0631\u062A \u06A9\u06D2 \u0645\u0637\u0627\u0628\u0642 \u06A9\u0627\u0631\u0631\u0648\u0627\u0626\u06CC \u06C1\u0648\u06AF\u06CC \u0627\u0648\u0631 \u0646\u062A\u06CC\u062C\u06C1 \u06CC\u06C1\u06CC\u06BA \u0628\u062A\u0627\u06CC\u0627 \u062C\u0627\u0626\u06D2 \u06AF\u0627\u06D4";
-    await run(
+    await notifyReportsSeen(
       env,
-      `INSERT INTO admin_thread_messages
-         (id, user_id, sender_type, sender_admin_id, sender_name,
-          body, created_at, read_by_admin_at)
-       VALUES (?, ?, 'admin', ?, 'Admin team', ?, ?, ?)`,
-      crypto.randomUUID(),
-      userId,
-      admin.id,
-      seenText,
-      nowIso(),
-      nowIso()
-    );
-    await schedulePush(ctx, notifyUserApproval(env, {
-      userId,
-      title: "Report seen",
-      message: "Your report has been seen by the admin team. Action will be taken as needed.",
-      target: "admin-thread"
-    }));
-    await logSecurityEvent(
-      env,
-      "message_report_seen",
-      `${unseenReports.length} report(s) of ${target.name} <${target.email}> by ${admin.email}`,
-      "",
-      userId
+      admin,
+      target,
+      unseenReports.length,
+      ctx
     );
   }
   let hasOlder = false;
@@ -10066,6 +10155,7 @@ async function adminChatReply(request, env, userId, ctx) {
     quote.body
   );
   const row = { seq: inserted?.seq || 0, id, user_id: userId, sender_type: "admin", sender_admin_role: admin.role, body: text, created_at: now, reply_to_id: quote.id, reply_to_name: quote.name, reply_to_body: quote.body };
+  await markThreadReadByAdmin(env, userId);
   const logPromise = logSecurityEvent(
     env,
     "chat_admin_reply",
@@ -10610,6 +10700,11 @@ async function insertVoice(env, userId, senderType, senderAdminId, senderName, v
     voice.sizeBytes
   );
   const row = { seq: inserted?.seq || 0, id, user_id: userId, sender_type: senderType, sender_name: senderName, body: voice.caption, created_at: now, audio_mime: voice.mime, audio_duration_ms: voice.durationMs, audio_size_bytes: voice.sizeBytes, has_audio: 1 };
+  if (senderType === "admin") {
+    await markThreadReadByAdmin(env, userId);
+  } else {
+    await markThreadReadByUser(env, userId);
+  }
   if (notify) await schedulePush(ctx, notify(id));
   return ok({ message: threadOut(row) }, 201);
 }
@@ -10965,7 +11060,7 @@ async function deleteAllThreadMessages(env) {
     inboxes: Number(count?.inboxes) || 0
   };
 }
-async function adminChatFeed(request, env, url) {
+async function adminChatFeed(request, env, url, ctx) {
   const admin = await requireChatAdmin(request, env, "read");
   const after = Number.parseInt(url.searchParams.get("after") || "", 10);
   const before = Number.parseInt(url.searchParams.get("before") || "", 10);
@@ -11022,6 +11117,7 @@ async function adminChatFeed(request, env, url) {
     );
     hasOlder = Boolean(older);
   }
+  await markAdminFeedRead(env, admin, rows, ctx);
   return ok({
     messages: rows.map((r) => {
       const official = Boolean(r.broadcast_id);
@@ -16343,6 +16439,7 @@ __export(voiceroom_exports, {
   voiceRoomEndCreatedRoom: () => voiceRoomEndCreatedRoom,
   voiceRoomEndRoom: () => voiceRoomEndRoom,
   voiceRoomEventRequestCreate: () => voiceRoomEventRequestCreate,
+  voiceRoomEventStart: () => voiceRoomEventStart,
   voiceRoomHand: () => voiceRoomHand,
   voiceRoomHeartbeat: () => voiceRoomHeartbeat,
   voiceRoomJoin: () => voiceRoomJoin,
@@ -16607,7 +16704,12 @@ async function ensureVoiceRoomTables(env) {
     "visibility TEXT NOT NULL DEFAULT 'public'",
     "password_hash TEXT NOT NULL DEFAULT ''",
     "kind TEXT NOT NULL DEFAULT 'member'",
-    "ended_at TEXT"
+    "ended_at TEXT",
+    // Event visibility (owner 2026-12-29 evening): an
+    // approved event room exists for its host from approval,
+    // but reaches the public list only when the host starts
+    // it on the chosen date (started_at set then).
+    "started_at TEXT"
   ]) {
     await run(
       env,
@@ -16969,7 +17071,17 @@ async function sweepRoom(env, room) {
       );
     }
   }
+  let emptyGrace = false;
   if (presentIds.size === 0 && event.enabled) {
+    const reg = await first(
+      env,
+      "SELECT created_at, started_at FROM voice_rooms WHERE id = ?",
+      roomIdOf(env)
+    ).catch(() => null);
+    const since = Date.parse(reg?.started_at || reg?.created_at || "");
+    emptyGrace = Number.isFinite(since) && nowMs - since < 15 * 6e4;
+  }
+  if (presentIds.size === 0 && event.enabled && !emptyGrace) {
     await run(
       env,
       `UPDATE voice_room_state SET event_enabled = 0,
@@ -16980,6 +17092,12 @@ async function sweepRoom(env, room) {
     );
     room.event_enabled = 0;
     room.recording_active = 0;
+    await run(
+      env,
+      "DELETE FROM voice_rooms WHERE id = ?",
+      roomIdOf(env)
+    ).catch(() => {
+    });
     await run(
       env,
       `UPDATE voice_mic_requests SET status = 'rejected',
@@ -17468,7 +17586,8 @@ async function buildState(env, room, actor) {
   const standing = await hostStanding(env, actor);
   const bans = actor.kind === "admin" ? {} : await banMap(env, actor.id);
   const micMuted = Boolean(mySeat?.mic_muted) || Boolean(bans.mic_mute);
-  const canMic = !actor.listenOnly && !bans.mic && !micMuted && (!event.active || standing.isHost);
+  const adminPanelTakeMic = actor.kind === "admin" && (actor.admin?.role === "owner" || await adminDefaultMic(env));
+  const canMic = !actor.listenOnly && !bans.mic && !micMuted && (!event.active || standing.isHost) && (actor.kind !== "admin" || adminPanelTakeMic || Boolean(mySeat));
   const latestChat = await first(
     env,
     `SELECT COALESCE(MAX(seq), 0) AS seq FROM voice_room_messages
@@ -17529,6 +17648,9 @@ async function buildState(env, room, actor) {
       micBanned: Boolean(bans.mic),
       canMic,
       canMusic: standing.musicAllowed && canMic,
+      // Admin panel Take mic: Owner always, Admin only when
+      // Owner turned Admin default mic On.
+      adminPanelTakeMic,
       canChat: !bans.chat_mute,
       ...mySeat ? idleOf(mySeat) : { idleWarning: false, idleSecondsRemaining: null },
       notice: myPresence?.notice || ""
@@ -18574,6 +18696,15 @@ async function voiceRoomReport(request, env, messageId = null, ctx) {
     targetName = target.name || "Member";
     snapshotBody = String(target.body || "") + (attachmentSummary(target) ? " [" + attachmentSummary(target) + "]" : "");
     kind = "message";
+  } else if (kind === "room") {
+    const reg = await first(
+      env,
+      "SELECT * FROM voice_rooms WHERE id = ?",
+      roomIdOf(env)
+    ).catch(() => null);
+    targetUserId = reg?.host_user_id || "room";
+    targetName = reg ? `${reg.title} (${reg.kind || "room"})` : "Voice room";
+    snapshotBody = `Whole voice room report: ${targetName}`;
   } else {
     if (!["user", "mic"].includes(kind)) kind = "user";
     if (!targetUserId) {
@@ -18590,7 +18721,7 @@ async function voiceRoomReport(request, env, messageId = null, ctx) {
     }
     targetName = presence?.name || user?.name || "Admin team";
   }
-  if (targetUserId === actor.id) {
+  if (kind !== "room" && targetUserId === actor.id) {
     throw new ApiError(
       400,
       "report_own_message",
@@ -19405,13 +19536,16 @@ async function adminVoiceRoomEvent(request, env) {
       env,
       `INSERT INTO voice_rooms
          (id, title, description, host_user_id, host_name,
-          created_at, visibility, password_hash, kind)
+          created_at, visibility, password_hash, kind,
+          started_at)
        VALUES (?, 'Official room', '', ?, 'Official BCW room',
-          ?, 'public', '', 'official')
+          ?, 'public', '', 'official', ?)
        ON CONFLICT(id) DO UPDATE SET title = 'Official room',
-         kind = 'official', ended_at = NULL`,
+         kind = 'official', ended_at = NULL,
+         started_at = excluded.created_at`,
       OFFICIAL_ROOM_ID,
       `admin:${admin.id}`,
+      nowIso(),
       nowIso()
     );
   } else {
@@ -20204,6 +20338,7 @@ function eventRequestOut(r) {
     startsAt: r.starts_at,
     endsAt: r.ends_at || null,
     status: r.status,
+    roomId: r.room_id || null,
     decidedBy: r.decided_by || null,
     decidedAt: r.decided_at || null,
     createdAt: r.created_at
@@ -20384,7 +20519,7 @@ async function adminEventRequestDecide(request, env, id, approve, ctx) {
     await roomRow(env);
     await run(
       env,
-      `UPDATE voice_room_state SET event_enabled = 1,
+      `UPDATE voice_room_state SET event_enabled = 0,
          event_title = ?, event_starts_at = ?, event_ends_at = ?,
          title = ?, updated_at = ?, updated_by = ?
        WHERE room_id = ?`,
@@ -20452,7 +20587,86 @@ async function adminEventRequestDecide(request, env, id, approve, ctx) {
   );
   return ok({
     request: eventRequestOut(freshRow),
-    message: approve ? `Event "${row.title}" approved and scheduled. Server auto-recording is not available; recording stays on the Admin phone as before.` : `Event request "${row.title}" rejected. The member has been told.`
+    message: approve ? `Event "${row.title}" approved. It stays hidden from the public list until the host starts it on the chosen date.` : `Event request "${row.title}" rejected. The member has been told.`
+  });
+}
+async function voiceRoomEventStart(request, env, id) {
+  const actor = await requireRoomActor(request, env);
+  await ensureVoiceRoomTables(env);
+  const row = await first(
+    env,
+    "SELECT * FROM voice_room_event_requests WHERE id = ?",
+    id
+  );
+  if (!row || row.status !== "approved" || !row.room_id) {
+    throw new ApiError(
+      404,
+      "event_not_approved",
+      "This event is not approved yet."
+    );
+  }
+  if (row.user_id !== actor.id && actor.kind !== "admin") {
+    throw new ApiError(
+      403,
+      "event_host_only",
+      "Only the approved event host can start this event."
+    );
+  }
+  const pkDate = (iso) => new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Karachi",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).format(new Date(iso));
+  if (pkDate(nowIso()) < pkDate(row.starts_at)) {
+    throw new ApiError(
+      409,
+      "event_date_not_reached",
+      "This event can be started on its chosen date, " + pkDate(row.starts_at) + ". It stays hidden from the public list until you start it."
+    );
+  }
+  if (row.ends_at && row.ends_at <= nowIso()) {
+    throw new ApiError(
+      409,
+      "event_time_passed",
+      "This event time has already passed."
+    );
+  }
+  const now = nowIso();
+  await run(
+    env,
+    "UPDATE voice_rooms SET started_at = ? WHERE id = ?",
+    now,
+    row.room_id
+  );
+  env = scopedEnv(env, row.room_id);
+  await roomRow(env);
+  await run(
+    env,
+    `UPDATE voice_room_state SET event_enabled = 1,
+       event_title = ?, event_starts_at = ?, event_ends_at = ?,
+       title = ?, updated_at = ?, updated_by = ?
+     WHERE room_id = ?`,
+    row.title,
+    now,
+    row.ends_at,
+    row.title,
+    now,
+    actor.id,
+    row.room_id
+  );
+  await logSecurityEvent(
+    env,
+    "voice_room_event_started",
+    `${row.title} by ${actor.name}`,
+    "",
+    actor.id
+  );
+  return ok({
+    started: true,
+    roomId: row.room_id,
+    title: row.title,
+    message: `Event "${row.title}" is now live in Live Voice Rooms. Listeners can join and listen; only you as host use the mic.`
   });
 }
 function createdRoomOut(r) {
@@ -20463,7 +20677,11 @@ function createdRoomOut(r) {
     kind: r.kind || "member",
     visibility: r.visibility || "public",
     isPrivate: (r.visibility || "public") === "private",
-    createdAt: r.created_at
+    createdAt: r.created_at,
+    startedAt: r.started_at || null,
+    eventStartsAt: r.event_starts_at || null,
+    eventEndsAt: r.event_ends_at || null,
+    requestId: r.request_id || null
   };
 }
 async function voiceRoomCreateRoom(request, env) {
@@ -20553,11 +20771,16 @@ async function voiceRoomMyRooms(request, env) {
   await ensureVoiceRoomTables(env);
   const rows = await all(
     env,
-    `SELECT r.*,
+    `SELECT r.*, st.event_starts_at, st.event_ends_at,
+       (SELECT er.id FROM voice_room_event_requests er
+         WHERE er.room_id = r.id AND er.status = 'approved'
+         ORDER BY er.created_at DESC LIMIT 1) AS request_id,
        (SELECT COUNT(*) FROM voice_room_presence p
          WHERE p.room_id = r.id AND p.is_admin = 0)
          AS listeners_count
-     FROM voice_rooms r WHERE r.host_user_id = ?
+     FROM voice_rooms r
+     LEFT JOIN voice_room_state st ON st.room_id = r.id
+     WHERE r.host_user_id = ?
        AND r.ended_at IS NULL
      ORDER BY r.created_at DESC LIMIT 50`,
     actor.id
@@ -20573,13 +20796,18 @@ async function voiceRoomAllRooms(request, env) {
   await assertRoomOpenFor(env, actor);
   const rows = await all(
     env,
-    `SELECT r.*,
+    `SELECT r.*, st.event_starts_at, st.event_ends_at,
        (SELECT COUNT(*) FROM voice_room_presence p
          WHERE p.room_id = r.id AND p.is_admin = 0)
          AS listeners_count
-     FROM voice_rooms r WHERE r.ended_at IS NULL
+     FROM voice_rooms r
+     LEFT JOIN voice_room_state st ON st.room_id = r.id
+     WHERE r.ended_at IS NULL
+       AND (? = 1 OR r.kind <> 'event'
+         OR r.started_at IS NOT NULL)
      ORDER BY CASE WHEN r.kind IN ('official','event')
-       THEN 0 ELSE 1 END, r.created_at DESC LIMIT 100`
+       THEN 0 ELSE 1 END, r.created_at DESC LIMIT 100`,
+    actor.kind === "admin" ? 1 : 0
   );
   const rooms = rows.map((r) => ({
     ...createdRoomOut(r),
@@ -20684,6 +20912,13 @@ async function voiceRoomJoinCreatedRoom(request, env, roomId) {
     );
   }
   await assertRoomOpenFor(env, actor);
+  if ((row.kind || "") === "event" && !row.started_at && row.host_user_id !== actor.id && actor.kind !== "admin") {
+    throw new ApiError(
+      403,
+      "event_not_started",
+      "This event has not started yet. It will appear in Live Voice Rooms when the host starts it on the chosen date."
+    );
+  }
   const body = await readBody(request, 4096).catch(() => ({}));
   const isPrivate = (row.visibility || "public") === "private";
   if (isPrivate && row.host_user_id !== actor.id && actor.kind !== "admin") {
@@ -29116,6 +29351,9 @@ async function adminSetSettings(request, env, ctx) {
     const title = cleanString(body.announcementTitle ?? await getSetting(env, "announcement_title", ""), 200);
     const text = cleanString(body.announcementBody ?? await getSetting(env, "announcement_body", ""), 2e3);
     await setSetting(env, "announcement", [title, text].filter(Boolean).join("\n"));
+    if (!title && !text) {
+      await setSetting(env, "feature_opening_notes", "{}");
+    }
   }
   if (body.emailVerificationEnabled !== void 0 && actor.role !== "owner") {
     throw new ApiError(
@@ -31138,7 +31376,7 @@ async function me(request, env) {
       const older = cur[0] !== next[0] ? cur[0] < next[0] : cur[1] !== next[1] ? cur[1] < next[1] : cur[2] < next[2];
       if (older && (isTester || adminRole)) {
         const notice = "BCW test update " + info.versionName + " is ready for you. Your installed app is an older version, so this first test update cannot appear inside it. Please ask the owner or Admin team for this first test update. After that, test updates will arrive inside the app by themselves. \u0622\u067E \u06A9\u06D2 \u0644\u06CC\u06D2 BCW \u0679\u06CC\u0633\u0679 \u0627\u067E\u0688\u06CC\u0679 " + info.versionName + " \u062A\u06CC\u0627\u0631 \u06C1\u06D2\u06D4 \u0622\u067E \u06A9\u06CC \u0645\u0648\u062C\u0648\u062F\u06C1 \u0627\u06CC\u067E \u067E\u0631\u0627\u0646\u0627 \u0648\u0631\u0698\u0646 \u06C1\u06D2\u060C \u0627\u0633 \u0644\u06CC\u06D2 \u06CC\u06C1 \u067E\u06C1\u0644\u06CC \u0679\u06CC\u0633\u0679 \u0627\u067E\u0688\u06CC\u0679 \u0627\u06CC\u067E \u06A9\u06D2 \u0627\u0646\u062F\u0631 \u0646\u06C1\u06CC\u06BA \u0622 \u0633\u06A9\u062A\u06CC\u06D4 \u06CC\u06C1 \u067E\u06C1\u0644\u06CC \u0679\u06CC\u0633\u0679 \u0627\u067E\u0688\u06CC\u0679 \u0645\u0627\u0644\u06A9 \u06CC\u0627 Admin \u0679\u06CC\u0645 \u0633\u06D2 \u0645\u0627\u0646\u06AF\u06CC\u06BA\u06D4 \u0627\u0633 \u06A9\u06D2 \u0628\u0639\u062F \u0679\u06CC\u0633\u0679 \u0627\u067E\u0688\u06CC\u0679\u0633 \u0627\u06CC\u067E \u06A9\u06D2 \u0627\u0646\u062F\u0631 \u062E\u0648\u062F \u0622\u0626\u06CC\u06BA \u06AF\u06CC\u06D4";
-        settings.announcement = settings.announcement ? notice + "\n" + settings.announcement : notice;
+        settings.testerUpdateNotice = notice;
       }
     }
   } catch {
@@ -34434,16 +34672,35 @@ async function youtubeLiveComments(request, env) {
     return ok({
       broadcastId,
       comments: [],
+      viewerCount: null,
       nextPageToken: pageToken,
       pollingIntervalMillis: 1e4,
       message: "YouTube has not opened live chat for this stream yet. Comments will appear here when it does."
     });
   }
+  let viewerCount = null;
+  try {
+    const video = await youtubeApi(
+      accessToken,
+      YT + "/videos?part=liveStreamingDetails&id=" + encodeURIComponent(broadcastId)
+    );
+    const raw = video.items?.[0]?.liveStreamingDetails?.concurrentViewers;
+    if (raw !== void 0 && raw !== null && raw !== "") {
+      const n = Number(raw);
+      if (Number.isFinite(n)) viewerCount = n;
+    }
+  } catch {
+    viewerCount = null;
+  }
   const data = await youtubeApi(
     accessToken,
     YT + "/liveChat/messages?part=snippet,authorDetails&liveChatId=" + encodeURIComponent(liveChatId) + "&maxResults=200" + (pageToken ? "&pageToken=" + encodeURIComponent(pageToken) : "")
   );
-  return ok({ broadcastId, ...liveCommentsOut(data) });
+  return ok({
+    broadcastId,
+    viewerCount,
+    ...liveCommentsOut(data)
+  });
 }
 
 // src/index.js
@@ -36903,7 +37160,7 @@ var routes = [
   ["POST", /^\/api\/admin\/chat\/public\/clear$/, (req, env, url, m, ctx) => adminClearPublicChat(req, env, ctx)],
   ["POST", /^\/api\/admin\/chat\/threads\/([^/]+)\/clear$/, (req, env, url, m, ctx) => adminClearThread(req, env, decodeURIComponent(m[1]), ctx)],
   ["POST", /^\/api\/admin\/chat\/threads-clear-all$/, (req, env, url, m, ctx) => adminClearAllThreads(req, env, ctx)],
-  ["GET", /^\/api\/admin\/chat\/feed$/, adminChatFeed],
+  ["GET", /^\/api\/admin\/chat\/feed$/, (req, env, url, m, ctx) => adminChatFeed(req, env, url, ctx)],
   ["POST", /^\/api\/admin\/chat\/feed\/send$/, (req, env, url, m, ctx) => adminChatBroadcast(req, env, ctx)],
   ["POST", /^\/api\/admin\/chat\/feed\/voice$/, (req, env, url, m, ctx) => adminChatBroadcastVoice(req, env, ctx)],
   ["POST", /^\/api\/admin\/chat\/feed\/attach$/, (req, env, url, m, ctx) => adminChatBroadcastAttach(req, env, ctx)],
@@ -36970,6 +37227,7 @@ var routes = [
   ["POST", /^\/api\/voice-room\/report$/, (req, env, url, m, ctx) => voiceRoomReport(req, env, null, ctx)],
   ["POST", /^\/api\/voice-room\/event-requests$/, (req, env, url, m, ctx) => voiceRoomEventRequestCreate(req, env, ctx)],
   ["GET", /^\/api\/voice-room\/event-requests\/mine$/, voiceRoomMyEventRequests],
+  ["POST", /^\/api\/voice-room\/event-requests\/([^/]+)\/start$/, (req, env, url, m) => voiceRoomEventStart(req, env, decodeURIComponent(m[1]))],
   ["GET", /^\/api\/admin\/voice-room\/event-requests$/, adminEventRequests],
   ["POST", /^\/api\/admin\/voice-room\/event-requests\/([^/]+)\/approve$/, (req, env, url, m, ctx) => adminEventRequestDecide(req, env, decodeURIComponent(m[1]), true, ctx)],
   ["POST", /^\/api\/admin\/voice-room\/event-requests\/([^/]+)\/reject$/, (req, env, url, m, ctx) => adminEventRequestDecide(req, env, decodeURIComponent(m[1]), false, ctx)],
