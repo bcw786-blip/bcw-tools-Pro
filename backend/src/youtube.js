@@ -1055,17 +1055,34 @@ export async function youtubeLiveComments(request, env) {
     broadcast.items?.[0]?.snippet?.liveChatId || "");
   if (!liveChatId) {
     return ok({
-      broadcastId, comments: [], nextPageToken: pageToken,
+      broadcastId, comments: [], viewerCount: null,
+      nextPageToken: pageToken,
       pollingIntervalMillis: 10000,
       message: "YouTube has not opened live chat for this "
         + "stream yet. Comments will appear here when it does.",
     });
   }
+  // Live viewers (owner 2026-12-29 evening): concurrent
+  // viewers from the broadcast video, best-effort; null
+  // when YouTube does not give a count yet.
+  let viewerCount = null;
+  try {
+    const video = await youtubeApi(accessToken,
+      YT + "/videos?part=liveStreamingDetails&id="
+      + encodeURIComponent(broadcastId));
+    const raw = video.items?.[0]?.liveStreamingDetails
+      ?.concurrentViewers;
+    if (raw !== undefined && raw !== null && raw !== "") {
+      const n = Number(raw);
+      if (Number.isFinite(n)) viewerCount = n;
+    }
+  } catch { viewerCount = null; }
   const data = await youtubeApi(accessToken,
     YT + "/liveChat/messages?part=snippet,authorDetails"
     + "&liveChatId=" + encodeURIComponent(liveChatId)
     + "&maxResults=200"
     + (pageToken
       ? "&pageToken=" + encodeURIComponent(pageToken) : ""));
-  return ok({ broadcastId, ...liveCommentsOut(data) });
+  return ok({ broadcastId, viewerCount,
+    ...liveCommentsOut(data) });
 }

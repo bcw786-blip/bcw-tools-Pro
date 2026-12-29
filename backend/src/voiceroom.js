@@ -368,7 +368,12 @@ export async function ensureVoiceRoomTables(env) {
       "visibility TEXT NOT NULL DEFAULT 'public'",
       "password_hash TEXT NOT NULL DEFAULT ''",
       "kind TEXT NOT NULL DEFAULT 'member'",
-      "ended_at TEXT"]) {
+      "ended_at TEXT",
+      // Event visibility (owner 2026-12-29 evening): an
+      // approved event room exists for its host from approval,
+      // but reaches the public list only when the host starts
+      // it on the chosen date (started_at set then).
+      "started_at TEXT"]) {
     await run(env,
       `ALTER TABLE voice_rooms ADD COLUMN ${col}`)
       .catch(() => {});
@@ -730,13 +735,28 @@ async function sweepRoom(env, room) {
   // Empty room auto-ends (owner 2026-12-29): when nobody
   // is present, the Official/event room ends by itself and
   // must be recreated; mic requests are cleared.
+  // Grace: a just-created Official/event room is empty
+  // until the Owner/host joins; never sweep it in its
+  // first 15 minutes.
+  let emptyGrace = false;
   if (presentIds.size === 0 && event.enabled) {
+    const reg = await first(env,
+      "SELECT created_at, started_at FROM voice_rooms "
+      + "WHERE id = ?", roomIdOf(env)).catch(() => null);
+    const since = Date.parse(reg?.started_at
+      || reg?.created_at || "");
+    emptyGrace = Number.isFinite(since)
+      && nowMs - since < 15 * 60_000;
+  }
+  if (presentIds.size === 0 && event.enabled && !emptyGrace) {
     await run(env,
       `UPDATE voice_room_state SET event_enabled = 0,
           recording_active = 0, updated_at = ?
         WHERE room_id = ?`, nowIso(), roomIdOf(env));
     room.event_enabled = 0;
     room.recording_active = 0;
+    await run(env, "DELETE FROM voice_rooms WHERE id = ?",
+      roomIdOf(env)).catch(() => {});
     await run(env,
       `UPDATE voice_mic_requests SET status = 'rejected',
           decided_at = ?
@@ -1273,8 +1293,13 @@ async function buildState(env, room, actor) {
   const bans = actor.kind === "admin"
     ? {} : await banMap(env, actor.id);
   const micMuted = Boolean(mySeat?.mic_muted) || Boolean(bans.mic_mute);
+  const adminPanelTakeMic = actor.kind === "admin"
+    && (actor.admin?.role === "owner"
+      || await adminDefaultMic(env));
   const canMic = !actor.listenOnly && !bans.mic && !micMuted
-    && (!event.active || standing.isHost);
+    && (!event.active || standing.isHost)
+    && (actor.kind !== "admin" || adminPanelTakeMic
+      || Boolean(mySeat));
   const latestChat = await first(env,
     `SELECT COALESCE(MAX(seq), 0) AS seq FROM voice_room_messages
       WHERE room_id = ? AND deleted_at IS NULL`, roomIdOf(env));
@@ -1326,6 +1351,9 @@ async function buildState(env, room, actor) {
       micMuted, chatMuted: Boolean(bans.chat_mute),
       micBanned: Boolean(bans.mic),
       canMic, canMusic: standing.musicAllowed && canMic,
+      // Admin panel Take mic: Owner always, Admin only when
+      // Owner turned Admin default mic On.
+      adminPanelTakeMic,
       canChat: !bans.chat_mute,
       ...(mySeat ? idleOf(mySeat)
         : { idleWarning: false, idleSecondsRemaining: null }),
@@ -2192,6 +2220,18 @@ export async function voiceRoomReport(request, env, messageId = null, ctx) {
       + (attachmentSummary(target)
         ? " [" + attachmentSummary(target) + "]" : "");
     kind = "message";
+  } else if (kind === "room") {
+    // Whole-room report (owner 2026-12-29): anyone in the
+    // room, host included, and Admin monitoring, can report
+    // the room itself with written matter. Evidence snapshot
+    // below keeps room title/kind and recent messages.
+    const reg = await first(env,
+      "SELECT * FROM voice_rooms WHERE id = ?", roomIdOf(env))
+      .catch(() => null);
+    targetUserId = reg?.host_user_id || "room";
+    targetName = reg ? `${reg.title} (${reg.kind || "room"})`
+      : "Voice room";
+    snapshotBody = `Whole voice room report: ${targetName}`;
   } else {
     if (!["user", "mic"].includes(kind)) kind = "user";
     if (!targetUserId) {
@@ -2206,7 +2246,7 @@ export async function voiceRoomReport(request, env, messageId = null, ctx) {
     }
     targetName = presence?.name || user?.name || "Admin team";
   }
-  if (targetUserId === actor.id) {
+  if (kind !== "room" && targetUserId === actor.id) {
     throw new ApiError(400, "report_own_message",
       "You cannot report yourself. آپ اپنی رپورٹ نہیں کر سکتے۔");
   }
@@ -2913,12 +2953,15 @@ export async function adminVoiceRoomEvent(request, env) {
     await run(env,
       `INSERT INTO voice_rooms
          (id, title, description, host_user_id, host_name,
-          created_at, visibility, password_hash, kind)
+          created_at, visibility, password_hash, kind,
+          started_at)
        VALUES (?, 'Official room', '', ?, 'Official BCW room',
-          ?, 'public', '', 'official')
+          ?, 'public', '', 'official', ?)
        ON CONFLICT(id) DO UPDATE SET title = 'Official room',
-         kind = 'official', ended_at = NULL`,
-      OFFICIAL_ROOM_ID, `admin:${admin.id}`, nowIso());
+         kind = 'official', ended_at = NULL,
+         started_at = excluded.created_at`,
+      OFFICIAL_ROOM_ID, `admin:${admin.id}`, nowIso(),
+      nowIso());
   } else {
     for (const t of ["voice_room_presence", "voice_room_seats",
         "voice_room_hosts", "voice_room_moderators",
@@ -3548,7 +3591,8 @@ function eventRequestOut(r) {
     id: r.id, userId: r.user_id, userName: r.user_name || "",
     title: r.title, description: r.description || "",
     startsAt: r.starts_at, endsAt: r.ends_at || null,
-    status: r.status, decidedBy: r.decided_by || null,
+    status: r.status, roomId: r.room_id || null,
+    decidedBy: r.decided_by || null,
     decidedAt: r.decided_at || null, createdAt: r.created_at,
   };
 }
@@ -3664,7 +3708,7 @@ export async function adminEventRequestDecide(request, env, id,
     env = scopedEnv(env, eventRoomId);
     await roomRow(env);
     await run(env,
-      `UPDATE voice_room_state SET event_enabled = 1,
+      `UPDATE voice_room_state SET event_enabled = 0,
          event_title = ?, event_starts_at = ?, event_ends_at = ?,
          title = ?, updated_at = ?, updated_by = ?
        WHERE room_id = ?`,
@@ -3713,11 +3757,63 @@ export async function adminEventRequestDecide(request, env, id,
     "SELECT * FROM voice_room_event_requests WHERE id = ?", id);
   return ok({ request: eventRequestOut(freshRow),
     message: approve
-      ? `Event "${row.title}" approved and scheduled. `
-        + "Server auto-recording is not available; recording "
-        + "stays on the Admin phone as before."
+      ? `Event "${row.title}" approved. It stays hidden `
+        + "from the public list until the host starts it on "
+        + "the chosen date."
       : `Event request "${row.title}" rejected. `
         + "The member has been told." });
+}
+
+/** Host starts an approved event on/after its chosen date
+ *  (Pakistan date). Only then: event live, listeners-only for
+ *  the public, pinned in the rooms list, recording allowed. */
+export async function voiceRoomEventStart(request, env, id) {
+  const actor = await requireRoomActor(request, env);
+  await ensureVoiceRoomTables(env);
+  const row = await first(env,
+    "SELECT * FROM voice_room_event_requests WHERE id = ?", id);
+  if (!row || row.status !== "approved" || !row.room_id) {
+    throw new ApiError(404, "event_not_approved",
+      "This event is not approved yet.");
+  }
+  if (row.user_id !== actor.id && actor.kind !== "admin") {
+    throw new ApiError(403, "event_host_only",
+      "Only the approved event host can start this event.");
+  }
+  const pkDate = (iso) => new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Karachi", year: "numeric",
+    month: "2-digit", day: "2-digit",
+  }).format(new Date(iso));
+  if (pkDate(nowIso()) < pkDate(row.starts_at)) {
+    throw new ApiError(409, "event_date_not_reached",
+      "This event can be started on its chosen date, "
+      + pkDate(row.starts_at) + ". It stays hidden from "
+      + "the public list until you start it.");
+  }
+  if (row.ends_at && row.ends_at <= nowIso()) {
+    throw new ApiError(409, "event_time_passed",
+      "This event time has already passed.");
+  }
+  const now = nowIso();
+  await run(env,
+    "UPDATE voice_rooms SET started_at = ? WHERE id = ?",
+    now, row.room_id);
+  env = scopedEnv(env, row.room_id);
+  await roomRow(env);
+  await run(env,
+    `UPDATE voice_room_state SET event_enabled = 1,
+       event_title = ?, event_starts_at = ?, event_ends_at = ?,
+       title = ?, updated_at = ?, updated_by = ?
+     WHERE room_id = ?`,
+    row.title, now, row.ends_at, row.title, now, actor.id,
+    row.room_id);
+  await logSecurityEvent(env, "voice_room_event_started",
+    `${row.title} by ${actor.name}`, "", actor.id);
+  return ok({ started: true, roomId: row.room_id,
+    title: row.title,
+    message: `Event "${row.title}" is now live in Live `
+      + "Voice Rooms. Listeners can join and listen; only "
+      + "you as host use the mic." });
 }
 
 // ---------- Member-created rooms + event-host recording ----------
@@ -3733,6 +3829,10 @@ function createdRoomOut(r) {
     visibility: r.visibility || "public",
     isPrivate: (r.visibility || "public") === "private",
     createdAt: r.created_at,
+    startedAt: r.started_at || null,
+    eventStartsAt: r.event_starts_at || null,
+    eventEndsAt: r.event_ends_at || null,
+    requestId: r.request_id || null,
   };
 }
 
@@ -3795,11 +3895,16 @@ export async function voiceRoomMyRooms(request, env) {
   const actor = await requireRoomActor(request, env);
   await ensureVoiceRoomTables(env);
   const rows = await all(env,
-    `SELECT r.*,
+    `SELECT r.*, st.event_starts_at, st.event_ends_at,
+       (SELECT er.id FROM voice_room_event_requests er
+         WHERE er.room_id = r.id AND er.status = 'approved'
+         ORDER BY er.created_at DESC LIMIT 1) AS request_id,
        (SELECT COUNT(*) FROM voice_room_presence p
          WHERE p.room_id = r.id AND p.is_admin = 0)
          AS listeners_count
-     FROM voice_rooms r WHERE r.host_user_id = ?
+     FROM voice_rooms r
+     LEFT JOIN voice_room_state st ON st.room_id = r.id
+     WHERE r.host_user_id = ?
        AND r.ended_at IS NULL
      ORDER BY r.created_at DESC LIMIT 50`, actor.id);
   return ok({ rooms: rows.map((r) => ({
@@ -3812,13 +3917,18 @@ export async function voiceRoomAllRooms(request, env) {
   await ensureVoiceRoomTables(env);
   await assertRoomOpenFor(env, actor);
   const rows = await all(env,
-    `SELECT r.*,
+    `SELECT r.*, st.event_starts_at, st.event_ends_at,
        (SELECT COUNT(*) FROM voice_room_presence p
          WHERE p.room_id = r.id AND p.is_admin = 0)
          AS listeners_count
-     FROM voice_rooms r WHERE r.ended_at IS NULL
+     FROM voice_rooms r
+     LEFT JOIN voice_room_state st ON st.room_id = r.id
+     WHERE r.ended_at IS NULL
+       AND (? = 1 OR r.kind <> 'event'
+         OR r.started_at IS NOT NULL)
      ORDER BY CASE WHEN r.kind IN ('official','event')
-       THEN 0 ELSE 1 END, r.created_at DESC LIMIT 100`);
+       THEN 0 ELSE 1 END, r.created_at DESC LIMIT 100`,
+    actor.kind === "admin" ? 1 : 0);
   const rooms = rows.map((r) => ({
     ...createdRoomOut(r),
     listenersCount: Number(r.listeners_count || 0) }));
@@ -3890,6 +4000,14 @@ export async function voiceRoomJoinCreatedRoom(request, env,
       "That room was not found.");
   }
   await assertRoomOpenFor(env, actor);
+  if ((row.kind || "") === "event" && !row.started_at
+      && row.host_user_id !== actor.id
+      && actor.kind !== "admin") {
+    throw new ApiError(403, "event_not_started",
+      "This event has not started yet. It will appear in "
+      + "Live Voice Rooms when the host starts it on the "
+      + "chosen date.");
+  }
   const body = await readBody(request, 4096).catch(() => ({}));
   const isPrivate = (row.visibility || "public") === "private";
   if (isPrivate && row.host_user_id !== actor.id

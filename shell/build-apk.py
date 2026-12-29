@@ -39,8 +39,8 @@ OUT_DIR = Path(os.environ.get(
 # see no update prompt at all. Version names may drift apart;
 # that is fine and expected.
 VERSIONS = {
-    "public": (80, "2.13.1"),
-    "admin": (80, "2.12.1"),
+    "public": (81, "2.13.2"),
+    "admin": (81, "2.12.2"),
 }
 
 APPS = {
@@ -252,6 +252,17 @@ def assemble_assets(kind, dest):
         b64 = SHELL / "sounds" / "bcw_hold_pack.bin.b64"
         assert b64.is_file(), "bcw_hold_pack missing"
         (dest / "bcw_hold.pack").write_bytes(
+            base64.b64decode(b64.read_text()))
+    # Protected voice autoplay sounds (owner approved
+    # 2026-12-29 evening, permanent): between consecutive
+    # voice messages and autoplay ending, same pack rule.
+    va_pack = SHELL / "sounds" / "bcw_voice_autoplay_pack.bin"
+    if va_pack.is_file():
+        shutil.copy2(va_pack, dest / "bcw_voice_autoplay.pack")
+    else:
+        b64 = SHELL / "sounds" / "bcw_voice_autoplay_pack.bin.b64"
+        assert b64.is_file(), "bcw_voice_autoplay_pack missing"
+        (dest / "bcw_voice_autoplay.pack").write_bytes(
             base64.b64decode(b64.read_text()))
     assert (public / "index.html").is_file(), "index.html missing from bundle"
     if kind == "public":

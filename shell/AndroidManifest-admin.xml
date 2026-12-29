@@ -50,6 +50,15 @@
             android:name=".VoiceRecordService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
+        <!-- Consecutive voice messages autoplay, also
+             background / screen off (owner order
+             2026-12-29): media-playback foreground
+             service, only while a voice message run is
+             playing or paused. -->
+        <service
+            android:name=".VoicePlayService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
         <!-- Same sources as the public app: declare the Live
              Studio service so it can never crash on a missing
              manifest entry. No Live Studio entry is offered

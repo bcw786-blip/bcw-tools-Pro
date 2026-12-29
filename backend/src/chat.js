@@ -833,6 +833,7 @@ export async function adminThreadAttachSend(request, env, ctx) {
     id, user.id, user.name, caption, now, now,
     ...attachInsertValues(cols));
   const summary = attachmentSummary(cols);
+  await markThreadReadByUser(env, user.id);
   await schedulePush(ctx, notifyAdminThreadFromUser(env,
     { user, text: summary || "Attachment", messageId: id }));
   return ok({ message: threadOut({
@@ -888,6 +889,7 @@ export async function adminChatAttachReply(request, env, userId,
     id, userId, admin.id, caption, now, now,
     ...attachInsertValues(cols));
   const summary = attachmentSummary(cols);
+  await markThreadReadByAdmin(env, userId);
   await schedulePush(ctx, notifyAdminReplyToUser(env, {
     userId, adminRole: admin.role,
     text: summary || "Attachment", messageId: id,
@@ -1596,6 +1598,7 @@ export async function adminThreadSend(request, env, ctx) {
        (id, user_id, sender_type, sender_name, body, created_at, read_by_user_at)
      VALUES (?, ?, 'user', ?, ?, ?, ?) RETURNING seq`,
     id, user.id, user.name, text, now, now);
+  await markThreadReadByUser(env, user.id);
   await schedulePush(ctx, notifyAdminThreadFromUser(env,
     { user, text, messageId: id }));
   return ok({ message: threadOut({seq:inserted?.seq||0,id,user_id:user.id,sender_type:"user",sender_name:user.name,body:text,created_at:now}) }, 201);
@@ -1912,6 +1915,99 @@ async function requireChatAdmin(request, env, mode = "moderation") {
   return admin;
 }
 
+/** Tell a reporter their report was seen: a thread message so
+ *  it stays readable, plus a push. Shared by the per-member
+ *  thread open and the combined feed open, so reading a
+ *  report in either place sends the same notice once (the
+ *  read mark below is what stops it repeating). */
+async function notifyReportsSeen(env, admin, target, count, ctx) {
+  const seenText = "Your report has been seen by the admin "
+    + "team. Action will be taken as needed, and the outcome "
+    + "will be told here. \u0622\u067e \u06a9\u06cc \u0631\u067e\u0648\u0631\u0679 \u0627\u06cc\u0688\u0645\u0646 \u0679\u06cc\u0645 \u0646\u06d2 \u062f\u06cc\u06a9\u06be \u0644\u06cc "
+    + "\u06c1\u06d2\u06d4 \u06a9\u0627\u0631\u0631\u0648\u0627\u0626\u06cc \u06c1\u0648\u06af\u06cc \u0627\u0648\u0631 \u0646\u062a\u06cc\u062c\u06c1 \u06cc\u06c1\u06cc\u06ba "
+    + "\u0628\u062a\u0627\u06cc\u0627 \u062c\u0627\u0626\u06d2 \u06af\u0627\u06d4";
+  await run(env,
+    `INSERT INTO admin_thread_messages
+       (id, user_id, sender_type, sender_admin_id, sender_name,
+        body, created_at, read_by_admin_at)
+     VALUES (?, ?, 'admin', ?, 'Admin team', ?, ?, ?)`,
+    crypto.randomUUID(), target.id, admin.id, seenText,
+    nowIso(), nowIso());
+  await schedulePush(ctx, notifyUserApproval(env, {
+    userId: target.id, title: "Report seen",
+    message: "Your report has been seen by the admin team. "
+      + "Action will be taken as needed.",
+    target: "admin-thread",
+  }));
+  await logSecurityEvent(env, "message_report_seen",
+    `${count} report(s) of ${target.name} `
+    + `<${target.email}> by ${admin.email}`, "", target.id);
+}
+
+/** Replying in a member's thread means the member's messages
+ *  there have been read (owner fault 2026-12-29: unread stayed
+ *  after read/reply). Reports are left for the thread/feed
+ *  open, which sends the report-seen notice above. */
+export async function markThreadReadByAdmin(env, userId) {
+  await run(env,
+    `UPDATE admin_thread_messages SET read_by_admin_at = ?
+     WHERE user_id = ? AND sender_type = 'user'
+       AND read_by_admin_at IS NULL
+       AND COALESCE(kind, '') != 'report'`,
+    nowIso(), userId);
+}
+
+/** Member writing in Message Admin team has read the Admin
+ *  team's replies there; clear their unread at once. */
+export async function markThreadReadByUser(env, userId) {
+  await run(env,
+    `UPDATE admin_thread_messages SET read_by_user_at = ?
+     WHERE user_id = ? AND sender_type = 'admin'
+       AND read_by_user_at IS NULL`,
+    nowIso(), userId);
+}
+
+/** Reading the combined Admin-team feed marks the shown
+ *  member messages read (owner fault 2026-12-29: the feed
+ *  never marked anything, so Admin unread stayed after
+ *  reading and after replying from the feed; only opening
+ *  one member's own thread cleared it). Only the seq range
+ *  actually returned is marked, so older unread beyond the
+ *  loaded page stays unread until Load older shows it.
+ *  Personal-message reports stay unread for admins who may
+ *  not see them, exactly as in the per-member thread. The
+ *  caller builds its response from the pre-mark rows, so
+ *  first-unread focus still lands on the first unread. */
+export async function markAdminFeedRead(env, admin, rows, ctx) {
+  if (!rows || !rows.length) return;
+  const seqs = rows.map((r) => Number(r.seq) || 0)
+    .filter((n) => n > 0);
+  if (!seqs.length) return;
+  const seePersonal = canSeePersonalReports(admin);
+  const reportCounts = new Map();
+  for (const r of rows) {
+    if (r.kind === "report" && r.sender_type === "user"
+        && !r.read_by_admin_at
+        && (seePersonal || r.report_source !== "personal")) {
+      reportCounts.set(r.user_id,
+        (reportCounts.get(r.user_id) || 0) + 1);
+    }
+  }
+  await run(env,
+    `UPDATE admin_thread_messages SET read_by_admin_at = ?
+     WHERE sender_type = 'user' AND read_by_admin_at IS NULL
+       AND seq >= ? AND seq <= ?
+       ${seePersonal ? ""
+         : "AND NOT (kind = 'report' AND COALESCE(report_source,'') = 'personal')"}`,
+    nowIso(), Math.min(...seqs), Math.max(...seqs));
+  for (const [userId, count] of reportCounts) {
+    const target = await getUserById(env, userId);
+    if (target) {
+      await notifyReportsSeen(env, admin, target, count, ctx);
+    }
+  }
+}
+
 export async function adminChatThreads(request, env) {
   const admin = await requireChatAdmin(request, env, "reply");
   const rows = await all(env,
@@ -2001,30 +2097,10 @@ export async function adminChatThread(request, env, url, userId, ctx) {
          : "AND NOT (kind = 'report' AND COALESCE(report_source,'') = 'personal')"}`,
     nowIso(), userId);
   if (unseenReports.length) {
-    // Tell the reporter their report was seen (thread message so
-    // it stays readable, plus a push). Resolution/action wording
-    // follows in the admin reply itself.
-    const seenText = "Your report has been seen by the admin "
-      + "team. Action will be taken as needed, and the outcome "
-      + "will be told here. آپ کی رپورٹ ایڈمن ٹیم نے دیکھ لی "
-      + "ہے۔ ضرورت کے مطابق کارروائی ہوگی اور نتیجہ یہیں "
-      + "بتایا جائے گا۔";
-    await run(env,
-      `INSERT INTO admin_thread_messages
-         (id, user_id, sender_type, sender_admin_id, sender_name,
-          body, created_at, read_by_admin_at)
-       VALUES (?, ?, 'admin', ?, 'Admin team', ?, ?, ?)`,
-      crypto.randomUUID(), userId, admin.id, seenText,
-      nowIso(), nowIso());
-    await schedulePush(ctx, notifyUserApproval(env, {
-      userId, title: "Report seen",
-      message: "Your report has been seen by the admin team. "
-        + "Action will be taken as needed.",
-      target: "admin-thread",
-    }));
-    await logSecurityEvent(env, "message_report_seen",
-      `${unseenReports.length} report(s) of ${target.name} `
-      + `<${target.email}> by ${admin.email}`, "", userId);
+    // Tell the reporter their report was seen; resolution/
+    // action wording follows in the admin reply itself.
+    await notifyReportsSeen(env, admin, target,
+      unseenReports.length, ctx);
   }
   let hasOlder = false;
   if (rows.length) {
@@ -2086,6 +2162,7 @@ export async function adminChatReply(request, env, userId, ctx) {
     id, userId, admin.id, text, now, now,
     quote.id, quote.name, quote.body);
   const row = {seq:inserted?.seq||0,id,user_id:userId,sender_type:"admin",sender_admin_role:admin.role,body:text,created_at:now,reply_to_id:quote.id,reply_to_name:quote.name,reply_to_body:quote.body};
+  await markThreadReadByAdmin(env, userId);
   const logPromise = logSecurityEvent(env, "chat_admin_reply",
     `to ${target.name} <${target.email}> by ${admin.email}: ${text.slice(0, 200)}`,
     "", userId);
@@ -2504,6 +2581,11 @@ async function insertVoice(env, userId, senderType, senderAdminId,
     now, now, stored.base64, stored.key, voice.mime, voice.durationMs,
     voice.sizeBytes);
   const row = {seq:inserted?.seq||0,id,user_id:userId,sender_type:senderType,sender_name:senderName,body:voice.caption,created_at:now,audio_mime:voice.mime,audio_duration_ms:voice.durationMs,audio_size_bytes:voice.sizeBytes,has_audio:1};
+  if (senderType === "admin") {
+    await markThreadReadByAdmin(env, userId);
+  } else {
+    await markThreadReadByUser(env, userId);
+  }
   if (notify) await schedulePush(ctx, notify(id));
   return ok({ message: threadOut(row) }, 201);
 }
@@ -2828,7 +2910,7 @@ async function deleteAllThreadMessages(env) {
  * approved users (adminChatBroadcast); long-press Reply goes
  * through the per-member thread endpoint, only to that member.
  */
-export async function adminChatFeed(request, env, url) {
+export async function adminChatFeed(request, env, url, ctx) {
   const admin = await requireChatAdmin(request, env, "read");
   const after = Number.parseInt(url.searchParams.get("after") || "", 10);
   const before = Number.parseInt(url.searchParams.get("before") || "", 10);
@@ -2878,6 +2960,10 @@ export async function adminChatFeed(request, env, url) {
       rows[0].seq);
     hasOlder = Boolean(older);
   }
+  // Reading the feed is reading these messages: clear their
+  // unread now (response below still carries the pre-mark
+  // unread flags for first-unread focus).
+  await markAdminFeedRead(env, admin, rows, ctx);
   return ok({
     messages: rows.map((r) => {
       const official = Boolean(r.broadcast_id);

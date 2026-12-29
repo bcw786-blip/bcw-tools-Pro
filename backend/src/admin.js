@@ -2578,6 +2578,12 @@ export async function adminSetSettings(request, env, ctx) {
     const title = cleanString(body.announcementTitle ?? await getSetting(env, "announcement_title", ""), 200);
     const text = cleanString(body.announcementBody ?? await getSetting(env, "announcement_body", ""), 2000);
     await setSetting(env, "announcement", [title, text].filter(Boolean).join("\n"));
+    if (!title && !text) {
+      // Direct clear (owner 2026-12-29 evening): no default
+      // announcement may remain behind. Feature opening
+      // notes are wiped too so nothing reappears on Home.
+      await setSetting(env, "feature_opening_notes", "{}");
+    }
   }
   if (body.emailVerificationEnabled !== undefined
       && actor.role !== "owner") {

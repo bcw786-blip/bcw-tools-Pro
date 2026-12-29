@@ -23,8 +23,11 @@ import org.json.JSONObject;
  * when that count has grown since the last check:
  *  - "1 new user waiting for approval"      -> Users, waiting
  *  - "1 profile approval waiting"           -> Profile approvals
- *  - "2 new chat messages"                  -> Chat
- *  - "1 new message report"                 -> Chat (reports are
+ *  - "2 new chat messages"                  -> that member's
+ *    thread directly (newest unread; Chat list only when the
+ *    thread is not named in the answer)
+ *  - "1 new message report"                 -> the reporter's
+ *    thread directly (reports are
  *    counted separately from plain chat messages, so one report
  *    alerts once as a report, not again as a chat message)
  *  - "1 WhatsApp group submission waiting"  -> WhatsApp groups
@@ -218,6 +221,8 @@ public class AdminNotify extends JobService {
         Integer youtube = null;
         Integer chat = null;
         Integer reports = null;
+        String chatThreadId = "";
+        String reportThreadId = "";
         if (wantWaiting || wantProfile || wantCommunity) {
             try {
                 JSONObject stats = ApiClient.request(
@@ -256,6 +261,33 @@ public class AdminNotify extends JobService {
                     reports = Integer.valueOf(
                         threads.optInt("unreadReports", 0));
                 }
+                // Newest unread thread for each kind (the list
+                // is newest first), so tapping the alert opens
+                // that member's messages directly, never just
+                // the section list (owner fault 2026-12-29).
+                org.json.JSONArray threadRows =
+                    threads.optJSONArray("threads");
+                if (threadRows != null) {
+                    for (int i = 0; i < threadRows.length(); i++) {
+                        JSONObject row =
+                            threadRows.optJSONObject(i);
+                        if (row == null) continue;
+                        int unread = row.optInt("unread", 0);
+                        int unreadReports =
+                            row.optInt("unreadReports", 0);
+                        String userId =
+                            row.optString("userId", "");
+                        if (userId.isEmpty()) continue;
+                        if (chatThreadId.isEmpty()
+                                && unread - unreadReports > 0) {
+                            chatThreadId = userId;
+                        }
+                        if (reportThreadId.isEmpty()
+                                && unreadReports > 0) {
+                            reportThreadId = userId;
+                        }
+                    }
+                }
             } catch (Exception ignored) {
                 /* retry next period */
             }
@@ -273,7 +305,8 @@ public class AdminNotify extends JobService {
             "profile approval waiting",
             "profile approvals waiting");
         checkKind(ctx, allowed, LAST_CHAT, chat, ID_CHAT,
-            "chat",
+            chatThreadId.isEmpty() ? "chat" : "chat-thread",
+            chatThreadId,
             "new chat message", "new chat messages");
         checkKind(ctx, allowed, LAST_WHATSAPP, whatsapp, ID_WHATSAPP,
             "whatsapp-groups",
@@ -284,7 +317,8 @@ public class AdminNotify extends JobService {
             "YouTube channel submission waiting",
             "YouTube channel submissions waiting");
         checkKind(ctx, allowed, LAST_REPORT, reports, ID_REPORT,
-            "chat",
+            reportThreadId.isEmpty() ? "chat" : "chat-thread",
+            reportThreadId,
             "new message report", "new message reports");
     }
 
@@ -292,13 +326,22 @@ public class AdminNotify extends JobService {
                                   String key, Integer current,
                                   int notificationId, String section,
                                   String singular, String plural) {
+        checkKind(ctx, allowed, key, current, notificationId,
+            section, "", singular, plural);
+    }
+
+    private static void checkKind(Context ctx, boolean allowed,
+                                  String key, Integer current,
+                                  int notificationId, String section,
+                                  String chat, String singular,
+                                  String plural) {
         if (current == null) return;
         int last = ApiClient.prefs(ctx).getInt(key, -1);
         if (last >= 0) {
             int delta = current.intValue() - last;
             if (delta > 0) {
                 if (!allowed) return; // keep baseline, alert later
-                postNotification(ctx, notificationId, section,
+                postNotification(ctx, notificationId, section, chat,
                     delta + " " + (delta == 1 ? singular : plural));
             }
         }
@@ -307,9 +350,11 @@ public class AdminNotify extends JobService {
     }
 
     private static void postNotification(Context ctx, int id,
-                                         String section, String text) {
+                                         String section, String chat,
+                                         String text) {
         // Grouped display (InboxStyle summary + tap extras) lives
         // in BcwNotifications; ids/sections/wording stay here.
-        BcwNotifications.showAdminAlert(ctx, id, section, text);
+        BcwNotifications.showAdminAlert(ctx, id, section, chat,
+            text);
     }
 }

@@ -680,8 +680,11 @@ export async function me(request, env) {
           + "آ سکتی۔ یہ پہلی ٹیسٹ اپڈیٹ مالک یا Admin ٹیم سے "
           + "مانگیں۔ اس کے بعد ٹیسٹ اپڈیٹس ایپ کے اندر خود "
           + "آئیں گی۔";
-        settings.announcement = settings.announcement
-          ? notice + "\n" + settings.announcement : notice;
+        // Separate field, never mixed into the owner's
+        // announcement (owner 2026-12-29 evening: a tester
+        // notice inside Announcement read as a default
+        // announcement he could not clear).
+        settings.testerUpdateNotice = notice;
       }
     }
   } catch { /* notice is best-effort; /api/me must still answer */ }

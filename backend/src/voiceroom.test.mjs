@@ -377,8 +377,10 @@ await call("POST", "/api/admin/voice-room/users/u2/room-unban",
   { as: "mod1", body: {} });
 await call("POST", "/api/voice-room/join", { as: "u2", body: {} });
 
-// 11. Recording state + consent notice. Recording is only
-// during an approved event (owner note): denied without one.
+// 11. Recording state + consent notice. Recording only
+// in Official room / approved live event: denied without.
+sqlite.prepare(`UPDATE voice_room_state SET event_enabled = 0
+  WHERE room_id = 'official'`).run();
 r = await call("POST", "/api/admin/voice-room/recording/start",
   { as: "__admin__", body: {} });
 check("recording denied without approved event",
@@ -985,6 +987,62 @@ check("host ends alpha", r.status === 200);
 r = await call("GET", "/api/voice-room/rooms", { as: "u1" });
 check("ended room gone from list",
   !r.json.rooms.some((x) => x.id === alpha));
+
+// 14. Evening 2026-12-29: event visibility/start, direct
+// announcement clear, whole-room report, ordinary recording.
+const evStart = new Date(Date.now() + 3600_000).toISOString();
+r = await call("POST", "/api/voice-room/event-requests",
+  { as: "u3", body: { title: "Evening Mehfil",
+    startsAt: evStart } });
+check("event request sent", r.status === 201, JSON.stringify(r.json));
+const evReq = r.json.request.id;
+r = await call("POST",
+  `/api/admin/voice-room/event-requests/${evReq}/approve`,
+  { as: "__admin__", body: {} });
+check("event approved", r.status === 200, JSON.stringify(r.json));
+r = await call("GET", "/api/voice-room/rooms", { as: "u1" });
+check("approved event hidden before host start",
+  !r.json.rooms.some((x) => x.title === "Evening Mehfil"));
+r = await call("GET", "/api/voice-room/event-requests/mine",
+  { as: "u3" });
+check("host sees approved request with room",
+  r.json.requests.some((x) => x.id === evReq
+    && x.status === "approved" && x.roomId));
+r = await call("POST",
+  `/api/voice-room/event-requests/${evReq}/start`,
+  { as: "u1", body: {} });
+check("non-host cannot start event", r.status === 403);
+r = await call("POST",
+  `/api/voice-room/event-requests/${evReq}/start`,
+  { as: "u3", body: {} });
+check("host starts event on chosen date", r.status === 200,
+  JSON.stringify(r.json));
+const evRoom = r.json.roomId;
+r = await call("GET", "/api/voice-room/rooms", { as: "u1" });
+check("started event pinned in public list",
+  r.json.rooms.some((x) => x.id === evRoom
+    && x.kind === "event" && x.startedAt));
+r = await call("POST", "/api/voice-room/recording",
+  { as: "u3", body: { active: true }, room: beta });
+check("ordinary room recording denied",
+  r.status === 409
+  && r.json.error.code === "recording_event_only");
+r = await call("POST", "/api/voice-room/report",
+  { as: "u3", body: { kind: "room",
+    reason: "Whole room misuse test" }, room: beta });
+check("whole-room report by host", r.status === 201,
+  JSON.stringify(r.json));
+await call("PUT", "/api/admin/settings", { as: "__admin__",
+  body: { announcementTitle: "Hello",
+    announcementBody: "Members note" } });
+r = await call("GET", "/api/settings", { as: "u1" });
+check("announcement shows when set",
+  /Members note/.test(r.json.announcement || ""));
+await call("PUT", "/api/admin/settings", { as: "__admin__",
+  body: { announcementTitle: "", announcementBody: "" } });
+r = await call("GET", "/api/settings", { as: "u1" });
+check("announcement clear leaves no default",
+  (r.json.announcement || "") === "");
 
 console.log(failures ? `\n${failures} FAILURES` : "\nALL PASS");
 process.exit(failures ? 1 : 0);

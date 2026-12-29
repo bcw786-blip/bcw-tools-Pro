@@ -1374,6 +1374,15 @@
             android:name=".VoiceRecordService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
+        <!-- Consecutive voice messages autoplay, also
+             background / screen off (owner order
+             2026-12-29): media-playback foreground
+             service, only while a voice message run is
+             playing or paused. -->
+        <service
+            android:name=".VoicePlayService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
         <!-- BCW Live Studio (owner order 2026-12-25): runs
              ONLY while live or recording, never idle. Hidden
              for ordinary members by Feature control; Owner
