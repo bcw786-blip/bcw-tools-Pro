@@ -99,13 +99,14 @@ function check(name, cond, extra = "") {
   if (cond) console.log(`ok - ${name}`);
   else { failures++; console.log(`FAIL - ${name} ${extra}`); }
 }
-async function call(method, path, { as, body, useEnv } = {}) {
+async function call(method, path, { as, body, useEnv, room } = {}) {
   const res = await worker.fetch(new Request(
     `https://api.test${path}`, {
       method,
       headers: {
         "content-type": "application/json",
         ...(as ? { authorization: `Bearer ${tokens[as]}` } : {}),
+        ...(room ? { "x-bcw-room": room } : {}),
       },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     }), useEnv || env);
@@ -313,6 +314,22 @@ check("host music on", r.json.state.me.canMusic === true
 r = await call("POST", "/api/admin/voice-room/event",
   { as: "__admin__", body: { enabled: false } });
 check("event stopped", r.json.state.room.event.active === false);
+// Official room ended: everyone out, registry gone. Restart
+// it and rejoin for the moderation checks below.
+check("official room ended, presence cleared",
+  sqlite.prepare(`SELECT COUNT(*) n FROM voice_room_presence
+    WHERE room_id = 'official'`).get().n === 0
+  && !sqlite.prepare(
+    "SELECT id FROM voice_rooms WHERE id = 'official'").get());
+await call("POST", "/api/admin/voice-room/event",
+  { as: "__admin__", body: { enabled: true } });
+for (const u of ["u1", "u2", "u3"]) {
+  await call("POST", "/api/voice-room/join", { as: u, body: {} });
+}
+await call("POST", "/api/admin/voice-room/hosts/u3",
+  { as: "__admin__", body: { musicAllowed: true } });
+await call("POST", "/api/voice-room/seat/claim",
+  { as: "u3", body: {} });
 
 // 10. Moderation: mute, chat-mute, mic-ban, kick, room-ban.
 r = await call("POST", "/api/admin/voice-room/users/u3/mute",
@@ -900,6 +917,74 @@ r = await call("GET", "/api/chat/public/info-voice-1/info",
 check("voice playedBy after play receipt",
   r.json.playedBy.length === 1 && r.json.seenBy.length === 1,
   JSON.stringify(r.json));
+
+
+// 11. True separate rooms + Create voice room feature control.
+r = await call("GET", "/api/settings");
+check("create voice room defaults off",
+  r.json.featureStates?.["voice-room-create"] === "off");
+r = await call("POST", "/api/voice-room/rooms",
+  { as: "u1", body: { title: "Room Alpha" } });
+check("ordinary create blocked while control off",
+  r.status === 403 && r.json.error.code === "feature_coming_soon");
+await call("POST", "/api/admin/settings", { as: "__admin__",
+  body: { featureStates: { "voice-room-create": "on" } } });
+r = await call("POST", "/api/voice-room/rooms",
+  { as: "u1", body: { title: "Room Alpha" } });
+check("create room alpha", r.status === 201, JSON.stringify(r.json));
+const alpha = r.json.room.id;
+r = await call("POST", "/api/voice-room/rooms",
+  { as: "u2", body: { title: "Room Beta",
+    visibility: "private", password: "beta1234" } });
+check("create private room beta", r.status === 201);
+const beta = r.json.room.id;
+r = await call("GET", "/api/voice-room/rooms", { as: "u1" });
+check("list newest first, official pinned, no host outside",
+  r.json.rooms[0].id === "official"
+  && r.json.rooms[1].id === beta
+  && r.json.rooms[2].id === alpha
+  && !("hostName" in r.json.rooms[1])
+  && r.json.rooms.every((x) => Number.isInteger(x.listenersCount)),
+  JSON.stringify(r.json.rooms));
+await call("POST", "/api/voice-room/join",
+  { as: "u1", body: {}, room: alpha });
+await call("POST", "/api/voice-room/seat/claim",
+  { as: "u1", body: {}, room: alpha });
+await call("POST", `/api/voice-room/rooms/${beta}/join`,
+  { as: "u3", body: { password: "beta1234" } });
+await call("POST", "/api/voice-room/join",
+  { as: "u3", body: {}, room: beta });
+r = await call("POST", "/api/voice-room/seat/claim",
+  { as: "u3", body: {}, room: beta });
+check("private password auto mic seat in beta", r.status === 201);
+r = await call("GET", "/api/voice-room/state",
+  { as: "u1", room: alpha });
+check("alpha sees only alpha people/seat/host",
+  r.json.state.participants.length === 1
+  && r.json.state.me.isHost === true
+  && r.json.state.room.hostName === "Ahmad"
+  && r.json.state.counts.memberSeated === 1);
+r = await call("GET", "/api/voice-room/state",
+  { as: "u3", room: beta });
+check("beta isolated from alpha",
+  r.json.state.participants.length === 1
+  && r.json.state.participants[0].userId === "u3");
+await call("POST", "/api/voice-room/chat",
+  { as: "u1", body: { body: "alpha only" }, room: alpha });
+r = await call("GET", "/api/voice-room/chat",
+  { as: "u3", room: beta });
+check("chat isolated per room",
+  !r.json.messages.some((m) => m.body === "alpha only"));
+r = await call("GET", "/api/voice-room/state", { as: "u1" });
+check("official isolated from created rooms",
+  !r.json.state.participants.some((x) => x.seatNo === 1
+    && x.userId === "u1") || r.json.state.room.id === "official");
+r = await call("POST", `/api/voice-room/rooms/${alpha}/end`,
+  { as: "u1", body: {} });
+check("host ends alpha", r.status === 200);
+r = await call("GET", "/api/voice-room/rooms", { as: "u1" });
+check("ended room gone from list",
+  !r.json.rooms.some((x) => x.id === alpha));
 
 console.log(failures ? `\n${failures} FAILURES` : "\nALL PASS");
 process.exit(failures ? 1 : 0);

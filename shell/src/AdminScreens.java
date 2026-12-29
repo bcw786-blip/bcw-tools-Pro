@@ -758,7 +758,7 @@ public final class AdminScreens {
                         });
                     }
                 });
-            ApiClient.get(act, "/api/voice-room/state", true,
+            ApiClient.get(act, "/api/voice-room/rooms", true,
                 new ApiClient.Callback() {
                     public void onOk(JSONObject data) {
                         if (act.isCurrent(screen)) {
@@ -9269,6 +9269,12 @@ public final class AdminScreens {
         // Voice, Live Studio and cricket
         {"live-voice-room", "Voice, Live Studio and cricket",
             "live voice room seats talk"},
+        {FeatureStates.VOICE_ROOM_CREATE,
+            "Voice, Live Studio and cricket",
+            "create voice room public private room creation"},
+        {FeatureStates.CHAT_VOICE_VOICEROOM,
+            "Voice, Live Studio and cricket",
+            "voice messages voice room audio note"},
         {FeatureStates.CHAT_FILES_VOICEROOM,
             "Voice, Live Studio and cricket",
             "send files attach voice room"},

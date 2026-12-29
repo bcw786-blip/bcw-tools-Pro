@@ -180,6 +180,10 @@ public final class FeatureStates {
     public static final String SCREEN_RECORDER =
         "tool:screen-recorder";
     public static final String APP_MANAGER = "tool:app-manager";
+    /** Create voice room: own Feature control, Off / Coming
+     *  soon ordinary, Owner/Admin + testers test first. */
+    public static final String VOICE_ROOM_CREATE =
+        "voice-room-create";
 
     /** True for the new-bundle keys that start Off for ordinary
      *  members but On for update testers by default. */
@@ -192,6 +196,7 @@ public final class FeatureStates {
             || BCW_MAP.equals(key)
             || SCREEN_RECORDER.equals(key)
             || APP_MANAGER.equals(key)
+            || VOICE_ROOM_CREATE.equals(key)
             // WhatsApp Channels list (owner order 2026-12-24):
             // new section, tester default On like the bundle.
             || "community-whatsapp-channels".equals(key)
@@ -241,6 +246,7 @@ public final class FeatureStates {
         {PUBLIC_CHAT_POLLS, "Polls in Public chat",
             "App features"},
         {"live-voice-room", "Live Voice Room", "App features"},
+        {VOICE_ROOM_CREATE, "Create voice room", "App features"},
         {CHAT_FILES_VOICEROOM, "Send files in Voice Rooms",
             "App features"},
         {CHAT_VOICE_VOICEROOM,

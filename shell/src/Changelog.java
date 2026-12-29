@@ -88,14 +88,14 @@ public final class Changelog {
         {18, 15}, {19, 16}, {20, 17}, {21, 18}, {22, 19}, {23, 20},
         {24, 21}, {25, 22}, {26, 23}, {27, 24}, {28, 25}, {29, 26},
         {30, 27}, {31, 28}, {32, 29}, {33, 30}, {34, 31}, {35, 32},
-        {36, 33}, {37, 34}, {39, 36}, {40, 37}, {41, 38}, {42, 39}, {43, 40}, {44, 41}, {45, 42}, {46, 43}, {47, 44}, {48, 45}, {49, 46}, {50, 47}, {51, 48}, {52, 49}, {53, 50}, {54, 51}, {55, 52}, {56, 53}, {57, 54}, {58, 55}, {59, 56}, {60, 57}, {61, 58}, {62, 59}, {63, 60}, {64, 61}, {65, 62}, {66, 63}, {67, 65}, {68, 67}, {69, 69}, {70, 71}, {71, 73}, {72, 75}, {73, 77}, {74, 79}, {75, 81}, {76, 82}, {77, 83}, {78, 85}, {79, 87},
+        {36, 33}, {37, 34}, {39, 36}, {40, 37}, {41, 38}, {42, 39}, {43, 40}, {44, 41}, {45, 42}, {46, 43}, {47, 44}, {48, 45}, {49, 46}, {50, 47}, {51, 48}, {52, 49}, {53, 50}, {54, 51}, {55, 52}, {56, 53}, {57, 54}, {58, 55}, {59, 56}, {60, 57}, {61, 58}, {62, 59}, {63, 60}, {64, 61}, {65, 62}, {66, 63}, {67, 65}, {68, 67}, {69, 69}, {70, 71}, {71, 73}, {72, 75}, {73, 77}, {74, 79}, {75, 81}, {76, 82}, {77, 83}, {78, 85}, {79, 87}, {80, 89},
     };
     private static final int[][] ADMIN_SEQ = {
         {5, 1}, {6, 1}, {7, 4}, {8, 5}, {9, 6}, {10, 7}, {11, 8},
         {12, 9}, {13, 10}, {14, 11}, {15, 12}, {16, 13}, {17, 14},
         {18, 15}, {19, 16}, {20, 17}, {21, 18}, {23, 20}, {24, 23},
         {25, 25}, {26, 26}, {27, 27}, {28, 28}, {29, 29}, {30, 30},
-        {31, 31}, {32, 32}, {33, 33}, {34, 34}, {38, 35}, {39, 36}, {40, 37}, {41, 38}, {42, 39}, {43, 40}, {44, 41}, {45, 42}, {46, 43}, {47, 44}, {48, 45}, {49, 46}, {50, 47}, {51, 48}, {52, 49}, {53, 50}, {54, 51}, {55, 52}, {56, 53}, {57, 54}, {58, 55}, {59, 56}, {60, 57}, {61, 58}, {62, 59}, {63, 60}, {64, 61}, {65, 62}, {66, 64}, {67, 66}, {68, 68}, {69, 70}, {70, 72}, {71, 74}, {72, 76}, {73, 78}, {74, 80}, {75, 82}, {76, 82}, {77, 84}, {78, 86}, {79, 88},
+        {31, 31}, {32, 32}, {33, 33}, {34, 34}, {38, 35}, {39, 36}, {40, 37}, {41, 38}, {42, 39}, {43, 40}, {44, 41}, {45, 42}, {46, 43}, {47, 44}, {48, 45}, {49, 46}, {50, 47}, {51, 48}, {52, 49}, {53, 50}, {54, 51}, {55, 52}, {56, 53}, {57, 54}, {58, 55}, {59, 56}, {60, 57}, {61, 58}, {62, 59}, {63, 60}, {64, 61}, {65, 62}, {66, 64}, {67, 66}, {68, 68}, {69, 70}, {70, 72}, {71, 74}, {72, 76}, {73, 78}, {74, 80}, {75, 82}, {76, 82}, {77, 84}, {78, 86}, {79, 88}, {80, 90},
     };
 
     /**
@@ -268,6 +268,12 @@ public final class Changelog {
     static JSONArray bundled(MainActivity act) {
         JSONArray a = new JSONArray();
         try {
+            a.put(entry("2.12.1", 90, "29 Dec 2026",
+                "Live Voice Rooms are fixed: the rooms list opens first, Create room and Create event are at the bottom of the list, every room is separate, and Hold to talk always stays visible. Feature control has a new Create voice room control with On, Off coming soon, Hidden and For testers; it starts Off coming soon for ordinary members. No sound has changed.",
+                "Live Voice Rooms ٹھیک ہو گئے: رومز کی فہرست پہلے کھلتی ہے، Create room اور Create event فہرست کے نیچے ہیں، ہر روم الگ ہے، اور Hold to talk ہمیشہ نظر آتا ہے۔ Feature control میں نیا Create voice room کنٹرول ہے جس میں On، Off coming soon، Hidden اور For testers ہیں؛ عام ممبران کے لیے یہ شروع میں Off coming soon ہے۔ کوئی آواز نہیں بدلی۔"));
+            a.put(entry("2.13.1", 89, "29 Dec 2026",
+                "New Live Voice Rooms: tapping Live Voice Room now opens the rooms list first. Official and event rooms stay on top and other rooms are newest first; each room is one swipe with its name, listeners and creation time. Create room and Create event are at the bottom of the list. You can create a public room or a private room with a password; entering a private room with its password gives a mic while mics are free. Every room is separate: people, mics, chat and music in one room do not mix with another room. The old single room has ended. Hold to talk now always stays in the room control line; without a mic it tells you to request a mic first, and with a mic press and hold to speak and release to mute. No sound has changed.",
+                "نئے Live Voice Rooms: اب Live Voice Room دبانے سے پہلے رومز کی فہرست کھلتی ہے۔ سرکاری اور ایونٹ روم اوپر رہتے ہیں اور باقی روم نئے سے پرانے کی ترتیب میں ہیں؛ ہر روم ایک سوائپ میں اس کے نام، سننے والوں اور بننے کے وقت کے ساتھ آتا ہے۔ Create room اور Create event فہرست کے نیچے ہیں۔ آپ عوامی روم یا پاس ورڈ والا نجی روم بنا سکتے ہیں؛ پاس ورڈ سے نجی روم میں داخل ہونے پر مائیک مل جاتا ہے جب تک مائیک خالی ہوں۔ ہر روم الگ ہے: ایک روم کے لوگ، مائیک، چیٹ اور موسیقی دوسرے روم سے نہیں ملتے۔ پرانا ایک ہی روم ختم ہو گیا ہے۔ Hold to talk اب ہمیشہ روم کی کنٹرول لائن میں رہتا ہے؛ مائیک نہ ہو تو یہ پہلے مائیک مانگنے کو کہتا ہے، اور مائیک ہو تو دبا کر رکھیں اور بولیں، چھوڑیں تو آواز بند۔ کوئی آواز نہیں بدلی۔"));
             a.put(entry("2.12.0", 88, "29 Dec 2026",
                 "Member Permissions are added in each member profile: Default, Always On or Always Off for each facility, with Reset all to Default. Feature control has BCW Map, BCW Screen Recorder and BCW App Manager, Coming soon for ordinary members, and tool names carry the BCW name. Voice Room settings include whether an Admin seat is counted. No sound has changed.",
                 "ہر ممبر پروفائل میں Member Permissions شامل ہیں: ہر سہولت کے لیے Default، Always On یا Always Off، اور Reset all to Default۔ Feature control میں BCW Map، BCW Screen Recorder اور BCW App Manager ہیں، عام ممبران کے لیے Coming soon، اور ٹول ناموں کے ساتھ BCW نام ہے۔ Voice Room settings میں یہ بھی ہے کہ Admin seat گنی جائے یا نہیں۔ کوئی آواز نہیں بدلی۔"));

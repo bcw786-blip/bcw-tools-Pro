@@ -61,7 +61,50 @@ import {
   ensureAttachColumns, cleanupOldAttachments,
 } from "./attachments.js";
 
-export const VOICE_ROOM_ID = "main";
+export const VOICE_ROOM_ID = "official";
+export const OFFICIAL_ROOM_ID = "official";
+export const CREATE_ROOM_FEATURE_KEY = "voice-room-create";
+// True multi-room (owner phone-test fail 2026-12-29): every
+// created/official/event room is isolated. The room id travels
+// on a per-request scoped env clone (prototype = real env, so
+// bindings/secrets resolve normally; the shared env object is
+// never mutated, so concurrent rooms cannot leak into each
+// other). All presence/seats/chat/RTC/host/ban/report queries
+// below key on roomIdOf(env).
+export function roomIdOf(env) {
+  return (env && env.__bcwRoomId) || OFFICIAL_ROOM_ID;
+}
+export function scopedEnv(env, roomId) {
+  const e = Object.create(env || {});
+  e.__bcwRoomId = roomId || OFFICIAL_ROOM_ID;
+  return e;
+}
+function requestRoomId(request) {
+  try {
+    const u = new URL(request.url);
+    const q = u.searchParams.get("room")
+      || u.searchParams.get("roomId");
+    if (q) return q;
+  } catch {}
+  const h = request.headers
+    && request.headers.get("x-bcw-room");
+  return h || "";
+}
+async function scopedRequestEnv(request, env, forcedId) {
+  await ensureVoiceRoomTables(env);
+  const id = cleanString(forcedId || requestRoomId(request), 80)
+    || OFFICIAL_ROOM_ID;
+  if (!/^[A-Za-z0-9_-]{1,80}$/.test(id)) {
+    throw new ApiError(400, "room_id_invalid", "Room not found.");
+  }
+  if (id !== OFFICIAL_ROOM_ID) {
+    const reg = await first(env,
+      "SELECT id FROM voice_rooms WHERE id = ?", id);
+    if (!reg) throw new ApiError(404, "room_not_found",
+      "That room was not found. It may have ended.");
+  }
+  return scopedEnv(env, id);
+}
 export const VOICE_FEATURE_KEY = "live-voice-room";
 export const VOICE_CHAT_MAX_LENGTH = 1000;
 // Presence is poll-based: no heartbeat/state poll for this long
@@ -323,21 +366,29 @@ export async function ensureVoiceRoomTables(env) {
   )`);
   for (const col of [
       "visibility TEXT NOT NULL DEFAULT 'public'",
-      "password_hash TEXT NOT NULL DEFAULT ''"]) {
+      "password_hash TEXT NOT NULL DEFAULT ''",
+      "kind TEXT NOT NULL DEFAULT 'member'",
+      "ended_at TEXT"]) {
     await run(env,
       `ALTER TABLE voice_rooms ADD COLUMN ${col}`)
       .catch(() => {});
   }
-  await run(env,
-    `INSERT OR IGNORE INTO voice_room_state (room_id, updated_at)
-     VALUES (?, ?)`, VOICE_ROOM_ID, nowIso());
+  // Old permanent room ended (owner 2026-12-29): clear its
+  // live presence/seats so nobody is left inside it; history
+  // rows (messages/reports) stay for Admin records.
+  for (const t of ["voice_room_presence", "voice_room_seats",
+      "voice_room_hosts", "voice_room_moderators",
+      "voice_mic_requests"]) {
+    await run(env, `DELETE FROM ${t} WHERE room_id = 'main'`)
+      .catch(() => {});
+  }
   // Default 8 mics per room (owner 2026-12-29, was 12).
   // One-time move to 8; after this the Owner/Admin
   // seat-count setting is respected exactly.
   if ((await getSetting(env, "voice_seats_8_done", "")) !== "1") {
     await run(env,
       `UPDATE voice_room_state SET seat_count = 8
-        WHERE room_id = ?`, VOICE_ROOM_ID);
+        WHERE room_id = ?`, OFFICIAL_ROOM_ID);
     await setSetting(env, "voice_seats_8_done", "1");
     await setSetting(env, "voice_seats_12_done", "1");
   }
@@ -346,8 +397,15 @@ export async function ensureVoiceRoomTables(env) {
 
 async function roomRow(env) {
   await ensureVoiceRoomTables(env);
+  const id = roomIdOf(env);
+  await run(env,
+    `INSERT OR IGNORE INTO voice_room_state
+       (room_id, title, seat_count, updated_at)
+     VALUES (?, ?, 8, ?)`, id,
+    id === OFFICIAL_ROOM_ID ? "Official room" : "Voice room",
+    nowIso());
   return first(env,
-    "SELECT * FROM voice_room_state WHERE room_id = ?", VOICE_ROOM_ID);
+    "SELECT * FROM voice_room_state WHERE room_id = ?", id);
 }
 
 // ---------- Actors (approved member OR admin token) ----------
@@ -413,13 +471,13 @@ async function activeBan(env, userId, kind) {
   const row = await first(env,
     `SELECT * FROM voice_room_bans
       WHERE room_id = ? AND user_id = ? AND kind = ?`,
-    VOICE_ROOM_ID, userId, kind);
+    roomIdOf(env), userId, kind);
   if (!row) return null;
   if (row.expires_at && row.expires_at <= nowIso()) {
     await run(env,
       `DELETE FROM voice_room_bans
         WHERE room_id = ? AND user_id = ? AND kind = ?`,
-      VOICE_ROOM_ID, userId, kind);
+      roomIdOf(env), userId, kind);
     return null;
   }
   return row;
@@ -436,12 +494,12 @@ async function banMap(env, userId) {
 async function hostRow(env, userId) {
   const row = await first(env,
     `SELECT * FROM voice_room_hosts WHERE room_id = ? AND user_id = ?`,
-    VOICE_ROOM_ID, userId);
+    roomIdOf(env), userId);
   if (!row) return null;
   if (row.expires_at && row.expires_at <= nowIso()) {
     await run(env,
       "DELETE FROM voice_room_hosts WHERE room_id = ? AND user_id = ?",
-      VOICE_ROOM_ID, userId);
+      roomIdOf(env), userId);
     return null;
   }
   return row;
@@ -450,13 +508,13 @@ async function hostRow(env, userId) {
 async function moderatorRow(env, userId) {
   return first(env,
     `SELECT * FROM voice_room_moderators
-      WHERE room_id = ? AND user_id = ?`, VOICE_ROOM_ID, userId);
+      WHERE room_id = ? AND user_id = ?`, roomIdOf(env), userId);
 }
 
 async function clearModerator(env, userId) {
   await run(env,
     "DELETE FROM voice_room_moderators WHERE room_id = ? AND user_id = ?",
-    VOICE_ROOM_ID, userId);
+    roomIdOf(env), userId);
 }
 
 /**
@@ -504,8 +562,20 @@ async function hostStanding(env, actor) {
   if (actor.kind === "admin") {
     return { isHost: true, musicAllowed: true, host: null };
   }
-  if (actor.adminTag) {
+  if (actor.adminRole === "owner") {
     return { isHost: true, musicAllowed: true, host: null };
+  }
+  if (actor.adminTag && roomIdOf(env) === OFFICIAL_ROOM_ID) {
+    return { isHost: true, musicAllowed: true, host: null };
+  }
+  // Creator is host of their own room (transfer updates
+  // voice_rooms.host_user_id, so this follows the transfer).
+  const reg = await first(env,
+    "SELECT host_user_id FROM voice_rooms WHERE id = ?",
+    roomIdOf(env)).catch(() => null);
+  if (reg && reg.host_user_id === actor.id) {
+    return { isHost: true, musicAllowed: true, host: null,
+      creator: true };
   }
   const host = await hostRow(env, actor.id);
   const granted = Boolean(host && host.music_allowed);
@@ -564,25 +634,25 @@ async function releaseSeatRow(env, seat, reason, notice = "") {
   await closeMicSession(env, seat.mic_session_id, reason);
   await run(env,
     "DELETE FROM voice_room_seats WHERE room_id = ? AND seat_no = ?",
-    VOICE_ROOM_ID, seat.seat_no);
+    roomIdOf(env), seat.seat_no);
   if (notice) {
     await run(env,
       `UPDATE voice_room_presence SET notice = ?, speaking = 0
         WHERE room_id = ? AND user_id = ?`,
-      notice, VOICE_ROOM_ID, seat.user_id);
+      notice, roomIdOf(env), seat.user_id);
   }
 }
 
 async function seatOf(env, userId) {
   return first(env,
     "SELECT * FROM voice_room_seats WHERE room_id = ? AND user_id = ?",
-    VOICE_ROOM_ID, userId);
+    roomIdOf(env), userId);
 }
 
 async function presenceOf(env, userId) {
   return first(env,
     "SELECT * FROM voice_room_presence WHERE room_id = ? AND user_id = ?",
-    VOICE_ROOM_ID, userId);
+    roomIdOf(env), userId);
 }
 
 /**
@@ -596,9 +666,9 @@ async function sweepRoom(env, room) {
   const nowMs = Date.now();
   const event = eventState(room, nowMs);
   const presences = await all(env,
-    "SELECT * FROM voice_room_presence WHERE room_id = ?", VOICE_ROOM_ID);
+    "SELECT * FROM voice_room_presence WHERE room_id = ?", roomIdOf(env));
   const seats = await all(env,
-    "SELECT * FROM voice_room_seats WHERE room_id = ?", VOICE_ROOM_ID);
+    "SELECT * FROM voice_room_seats WHERE room_id = ?", roomIdOf(env));
   const seatByUser = new Map(seats.map((s) => [s.user_id, s]));
   for (const p of presences) {
     if (secondsSince(p.last_seen_at, nowMs) > PRESENCE_TTL_SECONDS) {
@@ -606,7 +676,7 @@ async function sweepRoom(env, room) {
       if (seat) await releaseSeatRow(env, seat, "disconnected");
       await run(env,
         "DELETE FROM voice_room_presence WHERE room_id = ? AND user_id = ?",
-        VOICE_ROOM_ID, p.user_id);
+        roomIdOf(env), p.user_id);
       seatByUser.delete(p.user_id);
     }
   }
@@ -619,7 +689,7 @@ async function sweepRoom(env, room) {
       .map((p) => p.user_id));
   const moderators = await all(env,
     "SELECT user_id FROM voice_room_moderators WHERE room_id = ?",
-    VOICE_ROOM_ID);
+    roomIdOf(env));
   for (const m of moderators) {
     if (!presentIds.has(m.user_id)) {
       await clearModerator(env, m.user_id);
@@ -664,24 +734,24 @@ async function sweepRoom(env, room) {
     await run(env,
       `UPDATE voice_room_state SET event_enabled = 0,
           recording_active = 0, updated_at = ?
-        WHERE room_id = ?`, nowIso(), VOICE_ROOM_ID);
+        WHERE room_id = ?`, nowIso(), roomIdOf(env));
     room.event_enabled = 0;
     room.recording_active = 0;
     await run(env,
       `UPDATE voice_mic_requests SET status = 'rejected',
           decided_at = ?
         WHERE room_id = ? AND status = 'pending'`,
-      nowIso(), VOICE_ROOM_ID).catch(() => {});
+      nowIso(), roomIdOf(env)).catch(() => {});
     await run(env,
       `DELETE FROM voice_room_bans
         WHERE room_id = ? AND kind = 'kick'`,
-      VOICE_ROOM_ID);
+      roomIdOf(env));
   }
   // Expired event / recording flags tidy themselves.
   if (event.ended) {
     await run(env,
       `UPDATE voice_room_state SET event_enabled = 0, updated_at = ?
-        WHERE room_id = ?`, nowIso(), VOICE_ROOM_ID);
+        WHERE room_id = ?`, nowIso(), roomIdOf(env));
     room.event_enabled = 0;
   }
   if (room.recording_active
@@ -690,7 +760,7 @@ async function sweepRoom(env, room) {
       `UPDATE voice_room_state SET recording_active = 0,
          recording_started_by = NULL, recording_started_at = NULL,
          updated_at = ? WHERE room_id = ?`,
-      nowIso(), VOICE_ROOM_ID);
+      nowIso(), roomIdOf(env));
     room.recording_active = 0;
     room.recording_started_at = null;
   }
@@ -720,7 +790,7 @@ async function addUsage(env, room, delta = {}) {
        joins = joins + excluded.joins,
        messages = messages + excluded.messages,
        updated_at = excluded.updated_at`,
-    pakistanDate(), VOICE_ROOM_ID, room.provider || "cloudflare",
+    pakistanDate(), roomIdOf(env), room.provider || "cloudflare",
     delta.participantSeconds || 0, delta.micSeconds || 0,
     delta.spokeSeconds || 0, delta.egressBytes || 0,
     delta.peakParticipants || 0, delta.peakSeats || 0,
@@ -757,7 +827,7 @@ async function usageSummary(env, room, days = 30) {
   const rows = await all(env,
     `SELECT * FROM voice_room_usage_daily
       WHERE room_id = ? ORDER BY date_pk DESC LIMIT ?`,
-    VOICE_ROOM_ID, Math.min(366, Math.max(1, days)));
+    roomIdOf(env), Math.min(366, Math.max(1, days)));
   const month = await first(env,
     `SELECT COALESCE(SUM(participant_seconds), 0) AS participant_seconds,
        COALESCE(SUM(mic_seconds), 0) AS mic_seconds,
@@ -767,7 +837,7 @@ async function usageSummary(env, room, days = 30) {
        COALESCE(SUM(messages), 0) AS messages
      FROM voice_room_usage_daily
      WHERE room_id = ? AND date_pk LIKE ?`,
-    VOICE_ROOM_ID, `${monthPrefix}-%`);
+    roomIdOf(env), `${monthPrefix}-%`);
   const egressGB = (Number(month?.egress_bytes_estimate) || 0) / 1e9;
   const percent = Math.round(
     (egressGB / FREE_EGRESS_LIMIT_GB) * 1000) / 10;
@@ -1050,14 +1120,14 @@ async function buildState(env, room, actor) {
   const event = eventState(room, nowMs);
   const presences = await all(env,
     `SELECT * FROM voice_room_presence WHERE room_id = ?
-      ORDER BY joined_at ASC`, VOICE_ROOM_ID);
+      ORDER BY joined_at ASC`, roomIdOf(env));
   const seats = await all(env,
     `SELECT * FROM voice_room_seats WHERE room_id = ?
-      ORDER BY seat_no ASC`, VOICE_ROOM_ID);
+      ORDER BY seat_no ASC`, roomIdOf(env));
   const hosts = await all(env,
     `SELECT * FROM voice_room_hosts WHERE room_id = ?
        AND (expires_at IS NULL OR expires_at > ?)`,
-    VOICE_ROOM_ID, nowIso());
+    roomIdOf(env), nowIso());
   // Admin-tagged members (owner-confirmed identity link, tag ON):
   // shown as own name plus Admin tag, name never replaced.
   await ensureAdminsTable(env);
@@ -1072,7 +1142,7 @@ async function buildState(env, room, actor) {
   const hostByUser = new Map(hosts.map((h) => [h.user_id, h]));
   const moderatorRows = await all(env,
     "SELECT user_id FROM voice_room_moderators WHERE room_id = ?",
-    VOICE_ROOM_ID);
+    roomIdOf(env));
   const moderatorIds = new Set(moderatorRows.map((m) => m.user_id));
   const presenceByUser = new Map(presences.map((p) => [p.user_id, p]));
   const seatByUser = new Map(seats.map((s) => [s.user_id, s]));
@@ -1094,6 +1164,9 @@ async function buildState(env, room, actor) {
   // Admin/Owner from Admin panel: hidden in the listener
   // list for everyone else, but sees the full list. Public
   // app presence is normal/visible.
+  const registryHostId = (await first(env,
+    "SELECT host_user_id FROM voice_rooms WHERE id = ?",
+    roomIdOf(env)).catch(() => null))?.host_user_id || null;
   const visiblePresences = presences.filter((p) =>
     !p.is_admin || actor.kind === "admin"
     || p.user_id === actor.id
@@ -1113,7 +1186,8 @@ async function buildState(env, room, actor) {
       handRaised: Boolean(p.hand_raised_at),
       handRaisedAt: p.hand_raised_at || null,
       speaking: speakingOf(p),
-      isHost: Boolean(p.is_admin) || Boolean(host),
+      isHost: Boolean(p.is_admin) || Boolean(host)
+        || p.user_id === registryHostId,
       isModerator: moderatorIds.has(p.user_id),
       musicAllowed: Boolean(host && host.music_allowed),
       musicOn: Boolean(seat && seat.music_on),
@@ -1203,12 +1277,22 @@ async function buildState(env, room, actor) {
     && (!event.active || standing.isHost);
   const latestChat = await first(env,
     `SELECT COALESCE(MAX(seq), 0) AS seq FROM voice_room_messages
-      WHERE room_id = ? AND deleted_at IS NULL`, VOICE_ROOM_ID);
+      WHERE room_id = ? AND deleted_at IS NULL`, roomIdOf(env));
   const featureStates = await getFeatureStates(env);
+  const registry = await first(env,
+    "SELECT * FROM voice_rooms WHERE id = ?",
+    roomIdOf(env)).catch(() => null);
   return {
     room: {
-      id: VOICE_ROOM_ID,
-      title: room.title || "Live Voice Room",
+      id: roomIdOf(env),
+      title: registry?.title || room.title || "Live Voice Room",
+      kind: registry?.kind || (roomIdOf(env) === OFFICIAL_ROOM_ID
+        ? "official" : "member"),
+      visibility: registry?.visibility || "public",
+      // Host name is known inside the room only.
+      hostName: registry?.host_name || "",
+      hostUserId: registry?.host_user_id || null,
+      createdAt: registry?.created_at || null,
       provider: room.provider || "cloudflare",
       featureState: featureStates[VOICE_FEATURE_KEY] || "off",
       seatCount: room.seat_count,
@@ -1296,7 +1380,7 @@ async function touchPresence(env, room, actor, { speaking } = {}) {
            ON p.room_id = s.room_id AND p.user_id = s.user_id
         WHERE s.room_id = ? AND s.user_id != ?
           AND p.speaking = 1 AND p.last_speaking_at > ?`,
-      VOICE_ROOM_ID, actor.id,
+      roomIdOf(env), actor.id,
       new Date(nowMs - SPEAKING_FRESH_SECONDS * 1000).toISOString());
     const streams = Number(speakingPublishers?.n) || 0;
     egressBytes = delta * streams
@@ -1307,7 +1391,7 @@ async function touchPresence(env, room, actor, { speaking } = {}) {
                 WHERE room_id = ?) AS participants,
               (SELECT COUNT(*) FROM voice_room_seats
                 WHERE room_id = ?) AS seats`,
-      VOICE_ROOM_ID, VOICE_ROOM_ID);
+      roomIdOf(env), roomIdOf(env));
     await addUsage(env, room, {
       participantSeconds: delta,
       micSeconds: seat ? delta : 0,
@@ -1324,12 +1408,12 @@ async function touchPresence(env, room, actor, { speaking } = {}) {
               last_speaking_at = CASE WHEN ? THEN ? ELSE last_speaking_at END
         WHERE room_id = ? AND user_id = ?`,
       now, speaking ? 1 : 0, speaking ? 1 : 0, now,
-      VOICE_ROOM_ID, actor.id);
+      roomIdOf(env), actor.id);
   } else {
     await run(env,
       `UPDATE voice_room_presence SET last_seen_at = ?
         WHERE room_id = ? AND user_id = ?`,
-      now, VOICE_ROOM_ID, actor.id);
+      now, roomIdOf(env), actor.id);
   }
   return presence;
 }
@@ -1358,17 +1442,18 @@ async function assertNotRoomBanned(env, actor) {
 
 /** Common entry: actor + feature gate + room row + sweep. */
 async function roomContext(request, env, { gate = true } = {}) {
+  env = await scopedRequestEnv(request, env);
   const actor = await requireRoomActor(request, env);
   if (gate) await assertRoomOpenFor(env, actor);
   const room = await roomRow(env);
   await sweepRoom(env, room);
-  return { actor, room };
+  return { actor, room, env };
 }
 
 // ---------- Member endpoints ----------
 
 export async function voiceRoomState(request, env) {
-  const { actor, room } = await roomContext(request, env);
+  const __ctx = await roomContext(request, env); env = __ctx.env; const { actor, room } = __ctx;
   await assertNotRoomBanned(env, actor);
   // Polling the state also keeps presence alive.
   await touchPresence(env, room, actor);
@@ -1376,7 +1461,7 @@ export async function voiceRoomState(request, env) {
 }
 
 export async function voiceRoomJoin(request, env) {
-  const { actor, room } = await roomContext(request, env);
+  const __ctx = await roomContext(request, env); env = __ctx.env; const { actor, room } = __ctx;
   await assertNotRoomBanned(env, actor);
   await rateLimit(env, `voice-join:${actor.id}`, 30, 60);
   const existing = await presenceOf(env, actor.id);
@@ -1385,20 +1470,20 @@ export async function voiceRoomJoin(request, env) {
     await run(env,
       `UPDATE voice_room_presence SET last_seen_at = ?, name = ?
         WHERE room_id = ? AND user_id = ?`,
-      now, actor.name, VOICE_ROOM_ID, actor.id);
+      now, actor.name, roomIdOf(env), actor.id);
   } else {
     await run(env,
       `INSERT INTO voice_room_presence
          (room_id, user_id, name, is_admin, joined_at, last_seen_at)
        VALUES (?, ?, ?, ?, ?, ?)`,
-      VOICE_ROOM_ID, actor.id, actor.name,
+      roomIdOf(env), actor.id, actor.name,
       actor.kind === "admin" ? 1 : 0, now, now);
     const counts = await first(env,
       `SELECT (SELECT COUNT(*) FROM voice_room_presence
                 WHERE room_id = ?) AS participants,
               (SELECT COUNT(*) FROM voice_room_seats
                 WHERE room_id = ?) AS seats`,
-      VOICE_ROOM_ID, VOICE_ROOM_ID);
+      roomIdOf(env), roomIdOf(env));
     await addUsage(env, room, {
       joins: 1,
       peakParticipants: counts?.participants || 0,
@@ -1410,13 +1495,13 @@ export async function voiceRoomJoin(request, env) {
 }
 
 export async function voiceRoomLeave(request, env) {
-  const { actor, room } = await roomContext(request, env);
+  const __ctx = await roomContext(request, env); env = __ctx.env; const { actor, room } = __ctx;
   const seat = await seatOf(env, actor.id);
   if (seat) await releaseSeatRow(env, seat, "left");
   await clearModerator(env, actor.id);
   await run(env,
     "DELETE FROM voice_room_presence WHERE room_id = ? AND user_id = ?",
-    VOICE_ROOM_ID, actor.id);
+    roomIdOf(env), actor.id);
   return ok({ left: true, message: "You left the Live Voice Room." });
 }
 
@@ -1427,7 +1512,7 @@ export async function voiceRoomLeave(request, env) {
  * Spoke seconds accumulate here for the admin mic report.
  */
 export async function voiceRoomHeartbeat(request, env) {
-  const { actor, room } = await roomContext(request, env);
+  const __ctx = await roomContext(request, env); env = __ctx.env; const { actor, room } = __ctx;
   await assertNotRoomBanned(env, actor);
   const body = await readBody(request, 4096);
   const presence = await presenceOf(env, actor.id);
@@ -1472,13 +1557,13 @@ export async function voiceRoomHeartbeat(request, env) {
       `UPDATE voice_room_seats SET last_spoke_at = ?,
           music_on = CASE WHEN ? THEN 1 ELSE music_on END
         WHERE room_id = ? AND user_id = ?`,
-      nowIso(), musicPlaying ? 1 : 0, VOICE_ROOM_ID, actor.id);
+      nowIso(), musicPlaying ? 1 : 0, roomIdOf(env), actor.id);
   }
   if (body.musicPlaying !== undefined && seat && !musicPlaying) {
     await run(env,
       `UPDATE voice_room_seats SET music_on = 0
         WHERE room_id = ? AND user_id = ?`,
-      VOICE_ROOM_ID, actor.id);
+      roomIdOf(env), actor.id);
   }
   await touchPresence(env, room, actor, { speaking });
   // A notice (idle release, event start, ...) is delivered once.
@@ -1487,7 +1572,7 @@ export async function voiceRoomHeartbeat(request, env) {
     await run(env,
       `UPDATE voice_room_presence SET notice = ''
         WHERE room_id = ? AND user_id = ?`,
-      VOICE_ROOM_ID, actor.id);
+      roomIdOf(env), actor.id);
   }
   return ok({ state });
 }
@@ -1537,7 +1622,7 @@ async function assertCanTakeSeat(env, room, actor) {
  * winner; the loser gets 409 seat_taken / room_full with state.
  */
 export async function voiceRoomSeatClaim(request, env) {
-  const { actor, room } = await roomContext(request, env);
+  const __ctx = await roomContext(request, env); env = __ctx.env; const { actor, room } = __ctx;
   // Mic request flow (owner 2026-12-29), Official and public
   // rooms alike: tapping a mic sends a request to the
   // Owner/host at once; the mic opens only on accept.
@@ -1578,13 +1663,13 @@ export async function voiceRoomSeatClaim(request, env) {
       `SELECT id FROM voice_mic_requests
         WHERE room_id = ? AND user_id = ?
           AND status = 'pending' LIMIT 1`,
-      VOICE_ROOM_ID, actor.id);
+      roomIdOf(env), actor.id);
     if (!pending) {
       await run(env,
         `INSERT INTO voice_mic_requests
            (id, room_id, user_id, name, status, created_at)
          VALUES (?, ?, ?, ?, 'pending', ?)`,
-        crypto.randomUUID(), VOICE_ROOM_ID, actor.id,
+        crypto.randomUUID(), roomIdOf(env), actor.id,
         actor.name, nowIso());
     }
     await run(env,
@@ -1592,7 +1677,7 @@ export async function voiceRoomSeatClaim(request, env) {
           SET hand_raised_at = COALESCE(hand_raised_at, ?),
               last_seen_at = ?
         WHERE room_id = ? AND user_id = ?`,
-      nowIso(), nowIso(), VOICE_ROOM_ID, actor.id);
+      nowIso(), nowIso(), roomIdOf(env), actor.id);
     return ok({
       micRequested: true,
       message: "Mic request sent to the Owner/host. "
@@ -1645,7 +1730,7 @@ export async function voiceRoomSeatClaim(request, env) {
          (room_id, seat_no, user_id, claimed_at, last_spoke_at,
           mic_muted, mic_session_id)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      VOICE_ROOM_ID, seatNo, actor.id, now, now,
+      roomIdOf(env), seatNo, actor.id, now, now,
       micMuted ? 1 : 0, micSessionId);
     const inserted = Number(result?.meta?.changes ?? 0) > 0;
     if (inserted) {
@@ -1654,17 +1739,17 @@ export async function voiceRoomSeatClaim(request, env) {
            (id, room_id, user_id, name, seat_no, started_at,
             last_heartbeat_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        micSessionId, VOICE_ROOM_ID, actor.id, actor.name,
+        micSessionId, roomIdOf(env), actor.id, actor.name,
         seatNo, now, now);
       // Taking a seat answers a raised hand.
       await run(env,
         `UPDATE voice_room_presence
             SET hand_raised_at = NULL, last_seen_at = ?, notice = ''
           WHERE room_id = ? AND user_id = ?`,
-        now, VOICE_ROOM_ID, actor.id);
+        now, roomIdOf(env), actor.id);
       const counts = await first(env,
         "SELECT COUNT(*) AS n FROM voice_room_seats WHERE room_id = ?",
-        VOICE_ROOM_ID);
+        roomIdOf(env));
       await addUsage(env, room, { peakSeats: counts?.n || 0 });
       return ok({
         seatNo, alreadySeated: false,
@@ -1696,7 +1781,7 @@ export async function voiceRoomSeatClaim(request, env) {
 }
 
 export async function voiceRoomSeatRelease(request, env) {
-  const { actor, room } = await roomContext(request, env);
+  const __ctx = await roomContext(request, env); env = __ctx.env; const { actor, room } = __ctx;
   const seat = await seatOf(env, actor.id);
   if (seat) await releaseSeatRow(env, seat, "released");
   await touchPresence(env, room, actor, { speaking: false });
@@ -1708,7 +1793,7 @@ export async function voiceRoomSeatRelease(request, env) {
 }
 
 export async function voiceRoomHand(request, env) {
-  const { actor, room } = await roomContext(request, env);
+  const __ctx = await roomContext(request, env); env = __ctx.env; const { actor, room } = __ctx;
   await assertNotRoomBanned(env, actor);
   const body = await readBody(request, 4096);
   const raised = body.raised === undefined
@@ -1724,7 +1809,7 @@ export async function voiceRoomHand(request, env) {
         last_seen_at = ?
       WHERE room_id = ? AND user_id = ?`,
     raised ? (presence.hand_raised_at || nowIso()) : null,
-    nowIso(), VOICE_ROOM_ID, actor.id);
+    nowIso(), roomIdOf(env), actor.id);
   return ok({
     handRaised: raised,
     state: await buildState(env, room, actor),
@@ -1753,7 +1838,7 @@ const ROOM_CHAT_SELECT = `SELECT seq, id, user_id, name, body, created_at,
   WHERE room_id = ? AND deleted_at IS NULL`;
 
 export async function voiceRoomChatList(request, env, url) {
-  const { actor, room } = await roomContext(request, env);
+  const __ctx = await roomContext(request, env); env = __ctx.env; const { actor, room } = __ctx;
   await cleanupOldAttachments(env, "voice_room_messages");
   await assertNotRoomBanned(env, actor);
   const after = Number.parseInt(url.searchParams.get("after") || "", 10);
@@ -1762,15 +1847,15 @@ export async function voiceRoomChatList(request, env, url) {
   if (Number.isFinite(after) && after > 0) {
     rows = await all(env,
       `${ROOM_CHAT_SELECT} AND seq > ? ORDER BY seq ASC LIMIT 100`,
-      VOICE_ROOM_ID, after);
+      roomIdOf(env), after);
   } else if (Number.isFinite(before) && before > 0) {
     rows = await all(env,
       `${ROOM_CHAT_SELECT} AND seq < ? ORDER BY seq DESC LIMIT 50`,
-      VOICE_ROOM_ID, before);
+      roomIdOf(env), before);
     rows.reverse();
   } else {
     rows = await all(env,
-      `${ROOM_CHAT_SELECT} ORDER BY seq DESC LIMIT 50`, VOICE_ROOM_ID);
+      `${ROOM_CHAT_SELECT} ORDER BY seq DESC LIMIT 50`, roomIdOf(env));
     rows.reverse();
   }
   let hasOlder = false;
@@ -1778,7 +1863,7 @@ export async function voiceRoomChatList(request, env, url) {
     const older = await first(env,
       `SELECT seq FROM voice_room_messages
         WHERE room_id = ? AND deleted_at IS NULL AND seq < ? LIMIT 1`,
-      VOICE_ROOM_ID, rows[0].seq);
+      roomIdOf(env), rows[0].seq);
     hasOlder = Boolean(older);
   }
   const chatMuted = actor.kind !== "admin"
@@ -1791,7 +1876,7 @@ export async function voiceRoomChatList(request, env, url) {
 }
 
 export async function voiceRoomChatSend(request, env) {
-  const { actor, room } = await roomContext(request, env);
+  const __ctx = await roomContext(request, env); env = __ctx.env; const { actor, room } = __ctx;
   await assertNotRoomBanned(env, actor);
   if (!(await presenceOf(env, actor.id))) {
     throw new ApiError(409, "not_joined",
@@ -1823,7 +1908,7 @@ export async function voiceRoomChatSend(request, env) {
     `INSERT INTO voice_room_messages
        (id, room_id, user_id, name, body, created_at)
      VALUES (?, ?, ?, ?, ?, ?)`,
-    id, VOICE_ROOM_ID, actor.id, actor.name, text, nowIso());
+    id, roomIdOf(env), actor.id, actor.name, text, nowIso());
   await addUsage(env, room, { messages: 1 });
   await touchPresence(env, room, actor);
   // Next-1: first message after a report joins its snapshot
@@ -1845,7 +1930,7 @@ export async function voiceRoomChatSend(request, env) {
     }
   } catch { /* chat must still send */ }
   const row = await first(env,
-    `${ROOM_CHAT_SELECT} AND id = ?`, VOICE_ROOM_ID, id);
+    `${ROOM_CHAT_SELECT} AND id = ?`, roomIdOf(env), id);
   return ok({ message: roomMessageOut(row, actor.id) }, 201);
 }
 
@@ -1854,7 +1939,7 @@ export async function voiceRoomChatSend(request, env) {
  *  Public chat. Mic seat is NOT needed; joined listeners can send.
  *  Chat mute and room ban still block it. */
 export async function voiceRoomChatAttachSend(request, env) {
-  const { actor, room } = await roomContext(request, env);
+  const __ctx = await roomContext(request, env); env = __ctx.env; const { actor, room } = __ctx;
   await assertNotRoomBanned(env, actor);
   if (!(await presenceOf(env, actor.id))) {
     throw new ApiError(409, "not_joined",
@@ -1928,7 +2013,7 @@ export async function voiceRoomChatAttachSend(request, env) {
         attach_name, attach_mime, attach_size, attach_duration_ms,
         attach_key, attach_base64, contact_name, contact_phone)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    id, VOICE_ROOM_ID, actor.id, actor.name, caption, nowIso(),
+    id, roomIdOf(env), actor.id, actor.name, caption, nowIso(),
     cols.attach_kind, cols.attach_name, cols.attach_mime,
     cols.attach_size, cols.attach_duration_ms ?? null,
     cols.attach_key, cols.attach_base64,
@@ -1936,7 +2021,7 @@ export async function voiceRoomChatAttachSend(request, env) {
   await addUsage(env, room, { messages: 1 });
   await touchPresence(env, room, actor);
   const row = await first(env,
-    `${ROOM_CHAT_SELECT} AND id = ?`, VOICE_ROOM_ID, id);
+    `${ROOM_CHAT_SELECT} AND id = ?`, roomIdOf(env), id);
   return ok({ message: roomMessageOut(row, actor.id) }, 201);
 }
 
@@ -1949,7 +2034,7 @@ export async function voiceRoomChatAttachSend(request, env) {
  *  rooms get it). Stored as an audio attachment so Play,
  *  download, delete and reports work the settled way. */
 export async function voiceRoomChatVoiceSend(request, env) {
-  const { actor, room } = await roomContext(request, env);
+  const __ctx = await roomContext(request, env); env = __ctx.env; const { actor, room } = __ctx;
   await assertNotRoomBanned(env, actor);
   if (!(await presenceOf(env, actor.id))) {
     throw new ApiError(409, "not_joined",
@@ -1981,21 +2066,21 @@ export async function voiceRoomChatVoiceSend(request, env) {
         attach_name, attach_mime, attach_size, attach_duration_ms,
         attach_key, attach_base64, contact_name, contact_phone)
      VALUES (?, ?, ?, ?, '', ?, 'audio', ?, ?, ?, ?, ?, ?, '', '')`,
-    id, VOICE_ROOM_ID, actor.id, actor.name, nowIso(),
+    id, roomIdOf(env), actor.id, actor.name, nowIso(),
     valid.name, valid.mime, bytes.length,
     attachDurationFromRequest(request),
     stored.key, stored.base64);
   await addUsage(env, room, { messages: 1 });
   await touchPresence(env, room, actor);
   const row = await first(env,
-    `${ROOM_CHAT_SELECT} AND id = ?`, VOICE_ROOM_ID, id);
+    `${ROOM_CHAT_SELECT} AND id = ?`, roomIdOf(env), id);
   return ok({ message: roomMessageOut(row, actor.id) }, 201);
 }
 
 /** Download one room-chat attachment (room members/admins). */
 export async function voiceRoomChatAttachDownload(request, env,
     messageId) {
-  const { actor } = await roomContext(request, env);
+  const __ctx = await roomContext(request, env); env = __ctx.env; const { actor } = __ctx;
   await assertNotRoomBanned(env, actor);
   const row = await first(env,
     `SELECT attach_kind, attach_name, attach_mime, attach_size,
@@ -2004,7 +2089,7 @@ export async function voiceRoomChatAttachDownload(request, env,
      FROM voice_room_messages
      WHERE id = ? AND room_id = ? AND deleted_at IS NULL
        AND attach_kind != '' AND attach_kind != 'contact'`,
-    messageId, VOICE_ROOM_ID);
+    messageId, roomIdOf(env));
   if (!row) {
     throw new ApiError(404, "attachment_not_found",
       "This file was not found.");
@@ -2015,7 +2100,7 @@ export async function voiceRoomChatAttachDownload(request, env,
 /** Play one room-chat audio attachment in place (2026-12-22
  *  bundle: voice-style Play for audio files in the room). */
 export async function voiceRoomChatAudio(request, env, messageId) {
-  const { actor } = await roomContext(request, env);
+  const __ctx = await roomContext(request, env); env = __ctx.env; const { actor } = __ctx;
   await assertNotRoomBanned(env, actor);
   const row = await first(env,
     `SELECT attach_kind, attach_name, attach_mime, attach_size,
@@ -2024,7 +2109,7 @@ export async function voiceRoomChatAudio(request, env, messageId) {
      FROM voice_room_messages
      WHERE id = ? AND room_id = ? AND deleted_at IS NULL
        AND attach_kind = 'audio'`,
-    messageId, VOICE_ROOM_ID);
+    messageId, roomIdOf(env));
   if (!row) {
     throw new ApiError(404, "voice_not_found",
       "This audio was not found.");
@@ -2042,11 +2127,11 @@ export async function voiceRoomChatAudio(request, env, messageId) {
 
 /** Delete my own room message (admins use the admin endpoint). */
 export async function voiceRoomChatDelete(request, env, messageId) {
-  const { actor } = await roomContext(request, env);
+  const __ctx = await roomContext(request, env); env = __ctx.env; const { actor } = __ctx;
   const row = await first(env,
     `SELECT * FROM voice_room_messages
       WHERE id = ? AND room_id = ? AND deleted_at IS NULL`,
-    messageId, VOICE_ROOM_ID);
+    messageId, roomIdOf(env));
   if (!row) {
     throw new ApiError(404, "message_not_found", "Message not found.");
   }
@@ -2076,7 +2161,7 @@ export async function voiceRoomChatDelete(request, env, messageId) {
 export async function voiceRoomReport(request, env, messageId = null, ctx) {
   // No feature gate: a safety report must work even if the room was
   // just switched off.
-  const { actor } = await roomContext(request, env, { gate: false });
+  const __ctx = await roomContext(request, env, { gate: false }); env = __ctx.env; const { actor } = __ctx;
   const body = await readBody(request, 8192);
   const reason = cleanString(pick(body, "reason", "body", "text"),
     VOICE_CHAT_MAX_LENGTH + 1);
@@ -2095,7 +2180,7 @@ export async function voiceRoomReport(request, env, messageId = null, ctx) {
   if (msgId) {
     const target = await first(env,
       `SELECT * FROM voice_room_messages
-        WHERE id = ? AND room_id = ?`, msgId, VOICE_ROOM_ID);
+        WHERE id = ? AND room_id = ?`, msgId, roomIdOf(env));
     if (!target) {
       throw new ApiError(404, "report_message_not_found",
         "That message is no longer available. "
@@ -2169,11 +2254,11 @@ export async function voiceRoomReport(request, env, messageId = null, ctx) {
     const seat = await first(env,
       `SELECT seat_no FROM voice_room_seats
         WHERE room_id = ? AND user_id = ?`,
-      VOICE_ROOM_ID, targetUserId);
+      roomIdOf(env), targetUserId);
     const recentMsgs = await all(env,
       `SELECT name, body FROM voice_room_messages
         WHERE room_id = ? AND deleted_at IS NULL
-        ORDER BY seq DESC LIMIT 5`, VOICE_ROOM_ID);
+        ORDER BY seq DESC LIMIT 5`, roomIdOf(env));
     const context = [
       "Report window: 2 minutes before + 1 minute after "
         + "= 3 minutes total; previous 5 room messages "
@@ -2201,7 +2286,7 @@ export async function voiceRoomReport(request, env, messageId = null, ctx) {
           target_name, kind, message_id, snapshot_body, reason,
           status, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)`,
-      id, VOICE_ROOM_ID, actor.id, actor.name, targetUserId,
+      id, roomIdOf(env), actor.id, actor.name, targetUserId,
       targetName, kind, msgId, snapshotBody, reason, nowIso());
   } catch (err) {
     if (/unique|constraint/i.test(String(err?.message || err))) {
@@ -2298,7 +2383,7 @@ function providerTracksOut(data) {
  * credentials when TURN is set up, STUN otherwise).
  */
 export async function voiceRoomRtcSession(request, env) {
-  const { actor, room } = await roomContext(request, env);
+  const __ctx = await roomContext(request, env); env = __ctx.env; const { actor, room } = __ctx;
   await assertNotRoomBanned(env, actor);
   if (!(await presenceOf(env, actor.id))) {
     throw new ApiError(409, "not_joined",
@@ -2313,13 +2398,13 @@ export async function voiceRoomRtcSession(request, env) {
     `UPDATE voice_room_presence SET sfu_session_id = ?,
         sfu_session_at = ?, last_seen_at = ?
       WHERE room_id = ? AND user_id = ?`,
-    sessionId, nowIso(), nowIso(), VOICE_ROOM_ID, actor.id);
+    sessionId, nowIso(), nowIso(), roomIdOf(env), actor.id);
   // A fresh session has published nothing yet.
   await run(env,
     `UPDATE voice_room_seats SET published_mic = 0,
         published_music = 0, music_on = 0
       WHERE room_id = ? AND user_id = ?`,
-    VOICE_ROOM_ID, actor.id);
+    roomIdOf(env), actor.id);
   const ice = await provider.iceServers(env, actor);
   return ok({
     provider: room.provider || "cloudflare",
@@ -2335,7 +2420,7 @@ export async function voiceRoomRtcSession(request, env) {
 }
 
 export async function voiceRoomRtcIceServers(request, env) {
-  const { actor, room } = await roomContext(request, env);
+  const __ctx = await roomContext(request, env); env = __ctx.env; const { actor, room } = __ctx;
   await assertNotRoomBanned(env, actor);
   assertSfuConfigured(env);
   const ice = await providerFor(room).iceServers(env, actor);
@@ -2355,7 +2440,7 @@ export async function voiceRoomRtcIceServers(request, env) {
  * by the server ("mic" / "music") so subscribers can rely on them.
  */
 export async function voiceRoomRtcPublish(request, env) {
-  const { actor, room } = await roomContext(request, env);
+  const __ctx = await roomContext(request, env); env = __ctx.env; const { actor, room } = __ctx;
   await assertNotRoomBanned(env, actor);
   const body = await readBody(request, 262_144);
   const { sessionId } = await requireOwnSfuSession(env, actor, body);
@@ -2421,13 +2506,13 @@ export async function voiceRoomRtcPublish(request, env) {
       await run(env,
         `UPDATE voice_room_seats SET published_mic = 1
           WHERE room_id = ? AND user_id = ?`,
-        VOICE_ROOM_ID, actor.id);
+        roomIdOf(env), actor.id);
     }
     if (t.kind === "music") {
       await run(env,
         `UPDATE voice_room_seats SET published_music = 1
           WHERE room_id = ? AND user_id = ?`,
-        VOICE_ROOM_ID, actor.id);
+        roomIdOf(env), actor.id);
     }
   }
   await touchPresence(env, room, actor);
@@ -2450,7 +2535,7 @@ export async function voiceRoomRtcPublish(request, env) {
  * /rtc/renegotiate. Map received tracks by mid.
  */
 export async function voiceRoomRtcSubscribe(request, env) {
-  const { actor, room } = await roomContext(request, env);
+  const __ctx = await roomContext(request, env); env = __ctx.env; const { actor, room } = __ctx;
   await assertNotRoomBanned(env, actor);
   const body = await readBody(request, 65_536);
   const { sessionId } = await requireOwnSfuSession(env, actor, body);
@@ -2466,7 +2551,7 @@ export async function voiceRoomRtcSubscribe(request, env) {
        JOIN voice_room_presence p
          ON p.room_id = s.room_id AND p.user_id = s.user_id
       WHERE s.room_id = ? AND p.sfu_session_id IS NOT NULL`,
-    VOICE_ROOM_ID);
+    roomIdOf(env));
   const wanted = [];
   for (const t of rawTracks) {
     const kind = cleanString(t?.kind || t?.trackName, 20).toLowerCase();
@@ -2526,7 +2611,7 @@ export async function voiceRoomRtcSubscribe(request, env) {
 }
 
 export async function voiceRoomRtcRenegotiate(request, env) {
-  const { actor, room } = await roomContext(request, env);
+  const __ctx = await roomContext(request, env); env = __ctx.env; const { actor, room } = __ctx;
   await assertNotRoomBanned(env, actor);
   const body = await readBody(request, 262_144);
   const { sessionId } = await requireOwnSfuSession(env, actor, body);
@@ -2548,7 +2633,7 @@ export async function voiceRoomRtcRenegotiate(request, env) {
  * flag so other clients stop subscribing to it.
  */
 export async function voiceRoomRtcCloseTracks(request, env) {
-  const { actor, room } = await roomContext(request, env);
+  const __ctx = await roomContext(request, env); env = __ctx.env; const { actor, room } = __ctx;
   const body = await readBody(request, 65_536);
   const { sessionId } = await requireOwnSfuSession(env, actor, body);
   const rawTracks = Array.isArray(body.tracks) ? body.tracks : [];
@@ -2579,7 +2664,7 @@ export async function voiceRoomRtcCloseTracks(request, env) {
            ELSE published_music END,
          music_on = CASE WHEN ? = 'music' THEN 0 ELSE music_on END
        WHERE room_id = ? AND user_id = ?`,
-      kind, kind, kind, VOICE_ROOM_ID, actor.id);
+      kind, kind, kind, roomIdOf(env), actor.id);
   }
   return ok({
     provider: room.provider || "cloudflare",
@@ -2597,11 +2682,12 @@ const VOICE_RIGHTS = [
 ];
 
 async function adminRoomContext(request, env, ...rights) {
+  env = await scopedRequestEnv(request, env);
   const admin = await requirePermission(request, env,
     ...(rights.length ? rights : VOICE_RIGHTS));
   const room = await roomRow(env);
   await sweepRoom(env, room);
-  return { admin, room };
+  return { admin, room, env };
 }
 
 function adminActor(admin) {
@@ -2619,13 +2705,13 @@ async function adminStatePayload(env, room, admin) {
        LEFT JOIN users u ON u.id = h.user_id
       WHERE h.room_id = ?
         AND (h.expires_at IS NULL OR h.expires_at > ?)
-      ORDER BY h.granted_at ASC`, VOICE_ROOM_ID, nowIso());
+      ORDER BY h.granted_at ASC`, roomIdOf(env), nowIso());
   const bans = await all(env,
     `SELECT b.*, u.name AS user_name FROM voice_room_bans b
        LEFT JOIN users u ON u.id = b.user_id
       WHERE b.room_id = ?
         AND (b.expires_at IS NULL OR b.expires_at > ?)
-      ORDER BY b.created_at DESC`, VOICE_ROOM_ID, nowIso());
+      ORDER BY b.created_at DESC`, roomIdOf(env), nowIso());
   return {
     state,
     settings: {
@@ -2659,7 +2745,7 @@ async function adminStatePayload(env, room, admin) {
       `SELECT m.*, u.name AS user_name FROM voice_room_moderators m
          LEFT JOIN users u ON u.id = m.user_id
         WHERE m.room_id = ? ORDER BY m.granted_at ASC`,
-      VOICE_ROOM_ID)).map((m) => ({
+      roomIdOf(env))).map((m) => ({
         userId: m.user_id, name: m.user_name || "Member",
         grantedBy: m.granted_by, grantedAt: m.granted_at,
       })),
@@ -2691,8 +2777,8 @@ export async function adminVoiceRoom(request, env) {
 }
 
 export async function adminVoiceRoomSettings(request, env) {
-  const { admin, room } = await adminRoomContext(
-    request, env, "voiceRoomSettings");
+  const __ctx = await adminRoomContext(
+    request, env, "voiceRoomSettings"); env = __ctx.env; const { admin, room } = __ctx;
   const body = await readBody(request, 8192);
   const provider = body.provider === undefined
     ? room.provider
@@ -2756,7 +2842,7 @@ export async function adminVoiceRoomSettings(request, env) {
         updated_by = ?
       WHERE room_id = ?`,
     provider, title, seatCount, idleRelease, idleWarning, bitrate,
-    warningPercent, nowIso(), admin.id, VOICE_ROOM_ID);
+    warningPercent, nowIso(), admin.id, roomIdOf(env));
   const fresh = await roomRow(env);
   await sweepRoom(env, fresh); // releases seats above a shrunk count
   await logSecurityEvent(env, "voice_room_settings_changed",
@@ -2776,8 +2862,10 @@ export async function adminVoiceRoomSettings(request, env) {
  * restricting the room until it begins.
  */
 export async function adminVoiceRoomEvent(request, env) {
-  const { admin, room } = await adminRoomContext(
-    request, env, "voiceRoomEvent");
+  const __ctx = await adminRoomContext(
+    request, env, "voiceRoomEvent"); env = __ctx.env; const { admin } = __ctx;
+  env = scopedEnv(env, OFFICIAL_ROOM_ID);
+  const room = await roomRow(env);
   const body = await readBody(request, 8192);
   const enabled = body.enabled === undefined
     ? true : boolVal(body.enabled);
@@ -2820,7 +2908,27 @@ export async function adminVoiceRoomEvent(request, env) {
       WHERE room_id = ?`,
     enabled ? 1 : 0, enabled ? title : (title || room.event_title || ""),
     enabled ? startsAt : null, enabled ? endsAt : null,
-    nowIso(), admin.id, VOICE_ROOM_ID);
+    nowIso(), admin.id, roomIdOf(env));
+  if (enabled) {
+    await run(env,
+      `INSERT INTO voice_rooms
+         (id, title, description, host_user_id, host_name,
+          created_at, visibility, password_hash, kind)
+       VALUES (?, 'Official room', '', ?, 'Official BCW room',
+          ?, 'public', '', 'official')
+       ON CONFLICT(id) DO UPDATE SET title = 'Official room',
+         kind = 'official', ended_at = NULL`,
+      OFFICIAL_ROOM_ID, `admin:${admin.id}`, nowIso());
+  } else {
+    for (const t of ["voice_room_presence", "voice_room_seats",
+        "voice_room_hosts", "voice_room_moderators",
+        "voice_mic_requests"]) {
+      await run(env, `DELETE FROM ${t} WHERE room_id = ?`,
+        OFFICIAL_ROOM_ID);
+    }
+    await run(env, "DELETE FROM voice_rooms WHERE id = ?",
+      OFFICIAL_ROOM_ID);
+  }
   const fresh = await roomRow(env);
   await sweepRoom(env, fresh); // releases non-host seats if active
   await logSecurityEvent(env,
@@ -2840,8 +2948,8 @@ export async function adminVoiceRoomEvent(request, env) {
 
 /** Grant/update a host: { musicAllowed, minutes? | expiresAt? }. */
 export async function adminVoiceRoomHostGrant(request, env, userId) {
-  const { admin, room } = await adminRoomContext(
-    request, env, "voiceRoomHostGrant");
+  const __ctx = await adminRoomContext(
+    request, env, "voiceRoomHostGrant"); env = __ctx.env; const { admin, room } = __ctx;
   const target = await getUserById(env, userId);
   if (!target) throw new ApiError(404, "user_not_found", "User not found.");
   const body = await readBody(request, 8192);
@@ -2867,7 +2975,7 @@ export async function adminVoiceRoomHostGrant(request, env, userId) {
        granted_by = excluded.granted_by,
        granted_at = excluded.granted_at,
        expires_at = excluded.expires_at`,
-    VOICE_ROOM_ID, userId, musicAllowed ? 1 : 0, admin.id,
+    roomIdOf(env), userId, musicAllowed ? 1 : 0, admin.id,
     nowIso(), expiresAt || null);
   await logSecurityEvent(env, "voice_room_host_granted",
     `${target.name} music=${musicAllowed ? "on" : "off"} `
@@ -2880,13 +2988,13 @@ export async function adminVoiceRoomHostGrant(request, env, userId) {
 }
 
 export async function adminVoiceRoomHostRevoke(request, env, userId) {
-  const { admin, room } = await adminRoomContext(
-    request, env, "voiceRoomHostGrant");
+  const __ctx = await adminRoomContext(
+    request, env, "voiceRoomHostGrant"); env = __ctx.env; const { admin, room } = __ctx;
   const target = await getUserById(env, userId);
   if (!target) throw new ApiError(404, "user_not_found", "User not found.");
   await run(env,
     "DELETE FROM voice_room_hosts WHERE room_id = ? AND user_id = ?",
-    VOICE_ROOM_ID, userId);
+    roomIdOf(env), userId);
   // During an active event a revoked host also loses the seat.
   const fresh = await roomRow(env);
   await sweepRoom(env, fresh);
@@ -2905,8 +3013,8 @@ export async function adminVoiceRoomHostRevoke(request, env, userId) {
  * Body { active: true|false } (start/stop aliases in the router).
  */
 export async function adminVoiceRoomRecording(request, env, forced) {
-  const { admin, room } = await adminRoomContext(
-    request, env, "voiceRoomRecording");
+  const __ctx = await adminRoomContext(
+    request, env, "voiceRoomRecording"); env = __ctx.env; const { admin, room } = __ctx;
   const body = forced === undefined
     ? await readBody(request, 4096) : {};
   const active = forced !== undefined ? forced
@@ -2923,7 +3031,7 @@ export async function adminVoiceRoomRecording(request, env, forced) {
         updated_at = ?, updated_by = ?
       WHERE room_id = ?`,
     active ? 1 : 0, active ? admin.id : null,
-    active ? nowIso() : null, nowIso(), admin.id, VOICE_ROOM_ID);
+    active ? nowIso() : null, nowIso(), admin.id, roomIdOf(env));
   const fresh = await roomRow(env);
   await logSecurityEvent(env,
     active ? "voice_room_recording_started"
@@ -2973,21 +3081,21 @@ async function applyModeration(env, room, by, userId, action, body) {
          reason = excluded.reason, banned_by = excluded.banned_by,
          created_at = excluded.created_at,
          expires_at = excluded.expires_at`,
-      VOICE_ROOM_ID, userId, kind, reason, by.id, nowIso(),
+      roomIdOf(env), userId, kind, reason, by.id, nowIso(),
       expiresAt);
   };
   const clearBan = async (kind) => {
     await run(env,
       `DELETE FROM voice_room_bans
         WHERE room_id = ? AND user_id = ? AND kind = ?`,
-      VOICE_ROOM_ID, userId, kind);
+      roomIdOf(env), userId, kind);
   };
   const removeFromRoom = async (seatReason, notice) => {
     const seat = await seatOf(env, userId);
     if (seat) await releaseSeatRow(env, seat, seatReason);
     await run(env,
       "DELETE FROM voice_room_presence WHERE room_id = ? AND user_id = ?",
-      VOICE_ROOM_ID, userId);
+      roomIdOf(env), userId);
     await clearModerator(env, userId);
     void notice;
   };
@@ -2998,13 +3106,13 @@ async function applyModeration(env, room, by, userId, action, body) {
       await run(env,
         `UPDATE voice_room_seats SET mic_muted = 1, published_mic = 0
           WHERE room_id = ? AND user_id = ?`,
-        VOICE_ROOM_ID, userId);
+        roomIdOf(env), userId);
       await run(env,
         `UPDATE voice_room_presence SET speaking = 0, notice = ?
           WHERE room_id = ? AND user_id = ?`,
         "Your mic was muted by the admin team. "
         + "ایڈمن ٹیم نے آپ کا مائیک خاموش کر دیا ہے۔",
-        VOICE_ROOM_ID, userId);
+        roomIdOf(env), userId);
       message = `${target.name}'s mic is muted.`;
       break;
     }
@@ -3013,7 +3121,7 @@ async function applyModeration(env, room, by, userId, action, body) {
       await run(env,
         `UPDATE voice_room_seats SET mic_muted = 0
           WHERE room_id = ? AND user_id = ?`,
-        VOICE_ROOM_ID, userId);
+        roomIdOf(env), userId);
       message = `${target.name}'s mic is unmuted.`;
       break;
     }
@@ -3080,7 +3188,7 @@ async function applyModeration(env, room, by, userId, action, body) {
       await run(env,
         `UPDATE voice_room_presence SET hand_raised_at = NULL
           WHERE room_id = ? AND user_id = ?`,
-        VOICE_ROOM_ID, userId);
+        roomIdOf(env), userId);
       message = `${target.name}'s raised hand was cleared.`;
       break;
     default:
@@ -3093,8 +3201,8 @@ async function applyModeration(env, room, by, userId, action, body) {
 }
 
 export async function adminVoiceRoomModerate(request, env, userId, action) {
-  const { admin, room } = await adminRoomContext(
-    request, env, "voiceRoomModeration");
+  const __ctx = await adminRoomContext(
+    request, env, "voiceRoomModeration"); env = __ctx.env; const { admin, room } = __ctx;
   const body = await readBody(request, 8192).catch(() => ({}));
   const { message } = await applyModeration(env, room,
     { id: admin.id, label: admin.email }, userId, action, body);
@@ -3113,8 +3221,8 @@ export async function adminVoiceRoomModerate(request, env, userId, action) {
  */
 export async function adminVoiceRoomModerator(request, env, userId,
     remove) {
-  const { admin, room } = await adminRoomContext(
-    request, env, "voiceRoomModeration");
+  const __ctx = await adminRoomContext(
+    request, env, "voiceRoomModeration"); env = __ctx.env; const { admin, room } = __ctx;
   if (isAdminActorId(userId)) {
     throw new ApiError(403, "admin_protected",
       "Admin team members already run the room.");
@@ -3143,13 +3251,13 @@ export async function adminVoiceRoomModerator(request, env, userId,
      ON CONFLICT(room_id, user_id) DO UPDATE SET
        granted_by = excluded.granted_by,
        granted_at = excluded.granted_at`,
-    VOICE_ROOM_ID, userId, admin.id, nowIso());
+    roomIdOf(env), userId, admin.id, nowIso());
   await run(env,
     `UPDATE voice_room_presence SET notice = ?
       WHERE room_id = ? AND user_id = ?`,
     "You are now a moderator in this voice room. "
     + "آپ اب اس وائس روم کے ماڈریٹر ہیں۔",
-    VOICE_ROOM_ID, userId);
+    roomIdOf(env), userId);
   await logSecurityEvent(env, "voice_room_moderator_granted",
     `${target.name} by ${admin.email}`, "", userId);
   return ok({
@@ -3171,7 +3279,7 @@ const MODERATOR_ACTIONS = [
  * is already gone if they left or went offline (sweepRoom).
  */
 export async function voiceRoomModerate(request, env, userId, action) {
-  const { actor, room } = await roomContext(request, env);
+  const __ctx = await roomContext(request, env); env = __ctx.env; const { actor, room } = __ctx;
   if (!MODERATOR_ACTIONS.includes(action)) {
     throw new ApiError(403, "moderator_action_not_allowed",
       "That action is for the Admin team only.");
@@ -3216,7 +3324,7 @@ export async function voiceRoomModerate(request, env, userId, action) {
 
 function reportOut(row) {
   return {
-    id: row.id, kind: row.kind,
+    id: row.id, kind: row.kind, roomId: row.room_id,
     reporterId: row.reporter_id, reporterName: row.reporter_name,
     targetUserId: row.target_user_id, targetName: row.target_name,
     messageId: row.message_id || "",
@@ -3231,8 +3339,8 @@ function reportOut(row) {
 
 /** Reports list; opening it marks open reports read (not resolved). */
 export async function adminVoiceRoomReports(request, env, url, ctx) {
-  const { admin } = await adminRoomContext(
-    request, env, "voiceRoomModeration");
+  const __ctx = await adminRoomContext(
+    request, env, "voiceRoomModeration"); env = __ctx.env; const { admin } = __ctx;
   const status = cleanString(url.searchParams.get("status"), 20)
     .toLowerCase();
   const rows = ["open", "resolved"].includes(status)
@@ -3267,8 +3375,8 @@ export async function adminVoiceRoomReports(request, env, url, ctx) {
 }
 
 export async function adminVoiceRoomReportResolve(request, env, id, resolve, ctx) {
-  const { admin } = await adminRoomContext(
-    request, env, "voiceRoomModeration");
+  const __ctx = await adminRoomContext(
+    request, env, "voiceRoomModeration"); env = __ctx.env; const { admin } = __ctx;
   const row = await first(env,
     "SELECT * FROM voice_room_reports WHERE id = ?", id);
   if (!row) throw new ApiError(404, "report_not_found", "Report not found.");
@@ -3310,7 +3418,7 @@ export async function adminVoiceRoomReportResolve(request, env, id, resolve, ctx
 }
 
 export async function adminVoiceRoomUsage(request, env, url) {
-  const { room } = await adminRoomContext(request, env);
+  const __ctx = await adminRoomContext(request, env); env = __ctx.env; const { room } = __ctx;
   const days = intIn(url.searchParams.get("days"), 1, 366, 30);
   return ok({ usage: await usageSummary(env, room, days) });
 }
@@ -3322,8 +3430,8 @@ export async function adminVoiceRoomUsage(request, env, url) {
  * today). Open sessions count up to now.
  */
 export async function adminVoiceRoomMicReport(request, env, url) {
-  await adminRoomContext(
-    request, env, "voiceRoomModeration", "voiceRoomSettings");
+  env = (await adminRoomContext(
+    request, env, "voiceRoomModeration", "voiceRoomSettings")).env;
   const today = pakistanDate();
   const dateOk = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s || "") ? s : null;
   const from = dateOk(url.searchParams.get("from"))
@@ -3342,7 +3450,7 @@ export async function adminVoiceRoomMicReport(request, env, url) {
      GROUP BY user_id
      ORDER BY spoke_seconds DESC, held_seconds DESC
      LIMIT 500`,
-    nowIso(), VOICE_ROOM_ID, from, to);
+    nowIso(), roomIdOf(env), from, to);
   const members = rows.map((r) => ({
     userId: r.user_id, name: r.name || "Member",
     sessions: r.sessions || 0,
@@ -3364,17 +3472,17 @@ export async function adminVoiceRoomMicReport(request, env, url) {
 // ---------- Admin room chat moderation ----------
 
 export async function adminVoiceRoomChatList(request, env, url) {
-  await adminRoomContext(request, env, "voiceRoomModeration");
+  env = (await adminRoomContext(request, env, "voiceRoomModeration")).env;
   const before = Number.parseInt(url.searchParams.get("before") || "", 10);
   let rows;
   if (Number.isFinite(before) && before > 0) {
     rows = await all(env,
       `${ROOM_CHAT_SELECT} AND seq < ? ORDER BY seq DESC LIMIT 50`,
-      VOICE_ROOM_ID, before);
+      roomIdOf(env), before);
     rows.reverse();
   } else {
     rows = await all(env,
-      `${ROOM_CHAT_SELECT} ORDER BY seq DESC LIMIT 50`, VOICE_ROOM_ID);
+      `${ROOM_CHAT_SELECT} ORDER BY seq DESC LIMIT 50`, roomIdOf(env));
     rows.reverse();
   }
   return ok({
@@ -3384,12 +3492,12 @@ export async function adminVoiceRoomChatList(request, env, url) {
 }
 
 export async function adminVoiceRoomChatDelete(request, env, messageId) {
-  const { admin } = await adminRoomContext(
-    request, env, "voiceRoomModeration");
+  const __ctx = await adminRoomContext(
+    request, env, "voiceRoomModeration"); env = __ctx.env; const { admin } = __ctx;
   const row = await first(env,
     `SELECT * FROM voice_room_messages
       WHERE id = ? AND room_id = ? AND deleted_at IS NULL`,
-    messageId, VOICE_ROOM_ID);
+    messageId, roomIdOf(env));
   if (!row) {
     throw new ApiError(404, "message_not_found", "Message not found.");
   }
@@ -3404,21 +3512,21 @@ export async function adminVoiceRoomChatDelete(request, env, messageId) {
 }
 
 export async function adminVoiceRoomChatClear(request, env) {
-  const { admin } = await adminRoomContext(
-    request, env, "voiceRoomModeration");
+  const __ctx = await adminRoomContext(
+    request, env, "voiceRoomModeration"); env = __ctx.env; const { admin } = __ctx;
   const count = await first(env,
     `SELECT COUNT(*) AS n FROM voice_room_messages
-      WHERE room_id = ? AND deleted_at IS NULL`, VOICE_ROOM_ID);
+      WHERE room_id = ? AND deleted_at IS NULL`, roomIdOf(env));
   const fileRows = await all(env,
     `SELECT attach_key FROM voice_room_messages
       WHERE room_id = ? AND deleted_at IS NULL
-        AND attach_key IS NOT NULL`, VOICE_ROOM_ID);
+        AND attach_key IS NOT NULL`, roomIdOf(env));
   for (const r of fileRows) await deleteAttachmentObject(env, r);
   await run(env,
     `UPDATE voice_room_messages SET deleted_at = ?, deleted_by = ?,
        attach_base64 = NULL, attach_key = NULL
       WHERE room_id = ? AND deleted_at IS NULL`,
-    nowIso(), `admin:${admin.id}`, VOICE_ROOM_ID);
+    nowIso(), `admin:${admin.id}`, roomIdOf(env));
   await logSecurityEvent(env, "voice_room_chat_cleared",
     `${count?.n || 0} messages by ${admin.email}`, "");
   return ok({
@@ -3479,7 +3587,7 @@ export async function voiceRoomEventRequestCreate(request, env, ctx) {
        (id, room_id, user_id, user_name, title, description,
         starts_at, ends_at, status, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
-    id, VOICE_ROOM_ID, actor.id, actor.name, title, description,
+    id, roomIdOf(env), actor.id, actor.name, title, description,
     startsAt, endsAt, nowIso());
   await logSecurityEvent(env, "voice_room_event_requested",
     `${title} by ${actor.name}`, "", actor.id);
@@ -3518,7 +3626,7 @@ export async function pendingEventRequestCount(env) {
 }
 
 export async function adminEventRequests(request, env) {
-  await adminRoomContext(request, env, "voiceRoomEvent");
+  env = (await adminRoomContext(request, env, "voiceRoomEvent")).env;
   const rows = await all(env,
     `SELECT * FROM voice_room_event_requests
      ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END,
@@ -3529,8 +3637,8 @@ export async function adminEventRequests(request, env) {
 
 export async function adminEventRequestDecide(request, env, id,
     approve, ctx) {
-  const { admin, room } = await adminRoomContext(
-    request, env, "voiceRoomEvent");
+  const __ctx = await adminRoomContext(
+    request, env, "voiceRoomEvent"); env = __ctx.env; const { admin, room } = __ctx;
   const row = await first(env,
     "SELECT * FROM voice_room_event_requests WHERE id = ?", id);
   if (!row) throw new ApiError(404, "event_request_not_found",
@@ -3545,12 +3653,26 @@ export async function adminEventRequestDecide(request, env, id,
       throw new ApiError(400, "event_time_invalid",
         "This event time has already passed.");
     }
+    const eventRoomId = crypto.randomUUID();
+    await run(env,
+      `INSERT INTO voice_rooms
+         (id, title, description, host_user_id, host_name,
+          created_at, visibility, password_hash, kind)
+       VALUES (?, ?, ?, ?, ?, ?, 'public', '', 'event')`,
+      eventRoomId, row.title, row.description || "",
+      row.user_id, row.user_name || "", now);
+    env = scopedEnv(env, eventRoomId);
+    await roomRow(env);
     await run(env,
       `UPDATE voice_room_state SET event_enabled = 1,
          event_title = ?, event_starts_at = ?, event_ends_at = ?,
-         updated_at = ?, updated_by = ? WHERE room_id = ?`,
-      row.title, row.starts_at, row.ends_at, now, admin.id,
-      VOICE_ROOM_ID);
+         title = ?, updated_at = ?, updated_by = ?
+       WHERE room_id = ?`,
+      row.title, row.starts_at, row.ends_at, row.title,
+      now, admin.id, eventRoomId);
+    await run(env,
+      "UPDATE voice_room_event_requests SET room_id = ? WHERE id = ?",
+      eventRoomId, id);
     // Requester hosts their approved event (mic and music).
     await run(env,
       `INSERT INTO voice_room_hosts
@@ -3562,7 +3684,7 @@ export async function adminEventRequestDecide(request, env, id,
          granted_by = excluded.granted_by,
          granted_at = excluded.granted_at,
          expires_at = excluded.expires_at`,
-      VOICE_ROOM_ID, row.user_id, admin.id, now,
+      roomIdOf(env), row.user_id, admin.id, now,
       row.ends_at || new Date(Date.parse(row.starts_at)
         + 12 * 3600_000).toISOString());
     const fresh = await roomRow(env);
@@ -3599,19 +3721,15 @@ export async function adminEventRequestDecide(request, env, id,
 }
 
 // ---------- Member-created rooms + event-host recording ----------
-// Everyone can create a room: it is registered with the creator
-// as host and listed under My rooms. NOTE (honest limit): the
-// live audio space is still the one main room -- presence,
-// seats, chat and RTC are keyed to VOICE_ROOM_ID throughout
-// this file and the client, so a created room does not yet
-// have its own separate simultaneous audio. Threading a room
-// id through every endpoint/client screen is the remaining
-// work; nothing here pretends otherwise.
+// True separate rooms: presence, seats, chat, RTC publishers,
+// hosts, bans, music and reports are all keyed by the scoped
+// room id, so rooms run simultaneously without hearing or
+// seeing each other. The old permanent main room is ended.
 function createdRoomOut(r) {
   return {
     id: r.id, title: r.title,
     description: r.description || "",
-    hostUserId: r.host_user_id, hostName: r.host_name || "",
+    kind: r.kind || "member",
     visibility: r.visibility || "public",
     isPrivate: (r.visibility || "public") === "private",
     createdAt: r.created_at,
@@ -3621,6 +3739,11 @@ function createdRoomOut(r) {
 export async function voiceRoomCreateRoom(request, env) {
   const actor = await requireRoomActor(request, env);
   await ensureVoiceRoomTables(env);
+  await assertRoomOpenFor(env, actor);
+  if (actor.kind !== "admin") {
+    await assertFeatureOn(env, CREATE_ROOM_FEATURE_KEY,
+      "Create voice room", actor.id);
+  }
   await rateLimit(env, `create-room:${actor.id}`, 10, 86400);
   const body = await readBody(request, 8192);
   const title = cleanString(pick(body, "title", "name"), 120);
@@ -3648,14 +3771,23 @@ export async function voiceRoomCreateRoom(request, env) {
     visibility,
     visibility === "private"
       ? await sha256Hex(`room:${id}:${password}`) : "");
+  env = scopedEnv(env, id);
+  await roomRow(env);
+  await run(env,
+    `UPDATE voice_room_state SET title = ? WHERE room_id = ?`,
+    title, id);
+  await run(env,
+    `INSERT OR REPLACE INTO voice_room_hosts
+       (room_id, user_id, music_allowed, granted_by, granted_at,
+        expires_at) VALUES (?, ?, 1, 'creator', ?, NULL)`,
+    id, actor.id, nowIso());
   await logSecurityEvent(env, "voice_room_created",
     `${title} by ${actor.name}`, "", actor.id);
   const row = await first(env,
     "SELECT * FROM voice_rooms WHERE id = ?", id);
   return ok({
     room: createdRoomOut(row),
-    message: `Room "${title}" created. You are its host. `
-      + "It is saved under Create, My rooms.",
+    message: `Room "${title}" created. You are its host.`,
   }, 201);
 }
 
@@ -3663,32 +3795,40 @@ export async function voiceRoomMyRooms(request, env) {
   const actor = await requireRoomActor(request, env);
   await ensureVoiceRoomTables(env);
   const rows = await all(env,
-    `SELECT * FROM voice_rooms WHERE host_user_id = ?
-     ORDER BY created_at DESC LIMIT 50`, actor.id);
-  return ok({ rooms: rows.map(createdRoomOut) });
+    `SELECT r.*,
+       (SELECT COUNT(*) FROM voice_room_presence p
+         WHERE p.room_id = r.id AND p.is_admin = 0)
+         AS listeners_count
+     FROM voice_rooms r WHERE r.host_user_id = ?
+       AND r.ended_at IS NULL
+     ORDER BY r.created_at DESC LIMIT 50`, actor.id);
+  return ok({ rooms: rows.map((r) => ({
+    ...createdRoomOut(r),
+    listenersCount: Number(r.listeners_count || 0) })) });
 }
 
 export async function voiceRoomAllRooms(request, env) {
-  await requireRoomActor(request, env);
+  const actor = await requireRoomActor(request, env);
   await ensureVoiceRoomTables(env);
+  await assertRoomOpenFor(env, actor);
   const rows = await all(env,
-    `SELECT * FROM voice_rooms
-     ORDER BY created_at DESC LIMIT 100`);
-  const present = await first(env,
-    `SELECT COUNT(*) AS n FROM voice_room_presence
-      WHERE room_id = ? AND is_admin = 0`, VOICE_ROOM_ID);
-  const listenersCount = Number(present?.n || 0);
-  // A running official/event room is pinned at the top of the
-  // rooms list; created rooms follow, newest first.
-  const room = await roomRow(env);
-  const event = eventState(room);
+    `SELECT r.*,
+       (SELECT COUNT(*) FROM voice_room_presence p
+         WHERE p.room_id = r.id AND p.is_admin = 0)
+         AS listeners_count
+     FROM voice_rooms r WHERE r.ended_at IS NULL
+     ORDER BY CASE WHEN r.kind IN ('official','event')
+       THEN 0 ELSE 1 END, r.created_at DESC LIMIT 100`);
+  const rooms = rows.map((r) => ({
+    ...createdRoomOut(r),
+    listenersCount: Number(r.listeners_count || 0) }));
   return ok({
-    pinnedEvent: event.active
-      ? { title: "Official room",
-          startsAt: event.startsAt, endsAt: event.endsAt }
-      : null,
-    rooms: rows.map((r) => ({
-      ...createdRoomOut(r), listenersCount })),
+    rooms,
+    totalListeners: rooms.reduce(
+      (n, r) => n + r.listenersCount, 0),
+    pinnedEvent: rooms.find(
+      (r) => r.kind === "official" || r.kind === "event")
+      || null,
   });
 }
 
@@ -3696,7 +3836,7 @@ export async function voiceRoomAllRooms(request, env) {
  *  (everyone out, seats/presence cleared, event off).
  *  Owner/host/Admin-tagged only. */
 export async function voiceRoomEndRoom(request, env) {
-  const { actor, room } = await roomContext(request, env);
+  const __ctx = await roomContext(request, env); env = __ctx.env; const { actor, room } = __ctx;
   const standing = await hostStanding(env, actor);
   if (actor.kind !== "admin" && !standing.isHost) {
     throw new ApiError(403, "end_room_host_only",
@@ -3705,27 +3845,29 @@ export async function voiceRoomEndRoom(request, env) {
   }
   await run(env,
     "DELETE FROM voice_room_seats WHERE room_id = ?",
-    VOICE_ROOM_ID);
+    roomIdOf(env));
   await run(env,
     `UPDATE voice_room_presence
         SET notice = 'The host ended the room.'
-      WHERE room_id = ?`, VOICE_ROOM_ID);
+      WHERE room_id = ?`, roomIdOf(env));
   await run(env,
     "DELETE FROM voice_room_presence WHERE room_id = ?",
-    VOICE_ROOM_ID);
+    roomIdOf(env));
   await run(env,
     `DELETE FROM voice_room_bans
-      WHERE room_id = ? AND kind = 'kick'`, VOICE_ROOM_ID);
+      WHERE room_id = ? AND kind = 'kick'`, roomIdOf(env));
   await run(env,
     `UPDATE voice_mic_requests SET status = 'rejected',
         decided_at = ?, decided_by = ?
       WHERE room_id = ? AND status = 'pending'`,
-    nowIso(), actor.id, VOICE_ROOM_ID).catch(() => {});
+    nowIso(), actor.id, roomIdOf(env)).catch(() => {});
   await run(env,
     `UPDATE voice_room_state SET event_enabled = 0,
         recording_active = 0, updated_at = ?, updated_by = ?
       WHERE room_id = ?`,
-    nowIso(), actor.id, VOICE_ROOM_ID);
+    nowIso(), actor.id, roomIdOf(env));
+  await run(env, "DELETE FROM voice_rooms WHERE id = ?",
+    roomIdOf(env)).catch(() => {});
   await logSecurityEvent(env, "voice_room_ended",
     `by ${actor.name}`, "", actor.kind === "user"
       ? actor.id : null);
@@ -3740,13 +3882,14 @@ export async function voiceRoomEndRoom(request, env) {
 export async function voiceRoomJoinCreatedRoom(request, env,
     roomId) {
   const actor = await requireRoomActor(request, env);
-  await ensureVoiceRoomTables(env);
+  env = await scopedRequestEnv(request, env, roomId);
   const row = await first(env,
     "SELECT * FROM voice_rooms WHERE id = ?", roomId);
   if (!row) {
     throw new ApiError(404, "room_not_found",
       "That room was not found.");
   }
+  await assertRoomOpenFor(env, actor);
   const body = await readBody(request, 4096).catch(() => ({}));
   const isPrivate = (row.visibility || "public") === "private";
   if (isPrivate && row.host_user_id !== actor.id
@@ -3762,7 +3905,7 @@ export async function voiceRoomJoinCreatedRoom(request, env,
     const seated = await first(env,
       `SELECT COUNT(*) AS n FROM voice_room_seats
         WHERE room_id = ? AND seat_no < 1000`,
-      VOICE_ROOM_ID);
+      roomIdOf(env));
     if (Number(seated?.n || 0) >= Number(room.seat_count || 8)
         && !(await seatOf(env, actor.id))) {
       throw new ApiError(409, "room_mics_full",
@@ -3778,7 +3921,7 @@ export async function voiceRoomJoinCreatedRoom(request, env,
        VALUES (?, ?, 0, ?, ?, ?)
        ON CONFLICT(room_id, user_id) DO UPDATE SET
          expires_at = excluded.expires_at`,
-      VOICE_ROOM_ID, actor.id, `private-room:${roomId}`,
+      roomIdOf(env), actor.id, `private-room:${roomId}`,
       nowIso(),
       new Date(Date.now() + 12 * 3600_000).toISOString());
     return ok({ joined: true, autoMic: true,
@@ -3794,7 +3937,7 @@ export async function voiceRoomJoinCreatedRoom(request, env,
 export async function voiceRoomEndCreatedRoom(request, env,
     roomId) {
   const actor = await requireRoomActor(request, env);
-  await ensureVoiceRoomTables(env);
+  env = await scopedRequestEnv(request, env, roomId);
   const row = await first(env,
     "SELECT * FROM voice_rooms WHERE id = ?", roomId);
   if (!row) {
@@ -3807,6 +3950,11 @@ export async function voiceRoomEndCreatedRoom(request, env,
     throw new ApiError(403, "end_room_host_only",
       "Only the room host can end this room.");
   }
+  for (const t of ["voice_room_presence", "voice_room_seats",
+      "voice_room_hosts", "voice_room_moderators",
+      "voice_mic_requests"]) {
+    await run(env, `DELETE FROM ${t} WHERE room_id = ?`, roomId);
+  }
   await run(env, "DELETE FROM voice_rooms WHERE id = ?",
     roomId);
   return ok({ ended: true,
@@ -3817,7 +3965,7 @@ export async function voiceRoomEndCreatedRoom(request, env,
  *  goes in the new host's name; outside only the room name
  *  shows, host is known inside only. */
 export async function voiceRoomTransferHost(request, env) {
-  const { actor } = await roomContext(request, env);
+  const __ctx = await roomContext(request, env); env = __ctx.env; const { actor } = __ctx;
   const standing = await hostStanding(env, actor);
   if (actor.kind === "admin" || !standing.isHost) {
     throw new ApiError(403, "transfer_host_only",
@@ -3842,24 +3990,24 @@ export async function voiceRoomTransferHost(request, env) {
      VALUES (?, ?, 1, ?, ?, ?)
      ON CONFLICT(room_id, user_id) DO UPDATE SET
        music_allowed = 1, expires_at = excluded.expires_at`,
-    VOICE_ROOM_ID, targetId, `transfer:${actor.id}`,
+    roomIdOf(env), targetId, `transfer:${actor.id}`,
     nowIso(),
     new Date(Date.now() + 12 * 3600_000).toISOString());
   // Irreversible: old host standing ends.
   await run(env,
     `DELETE FROM voice_room_hosts
       WHERE room_id = ? AND user_id = ?`,
-    VOICE_ROOM_ID, actor.id);
+    roomIdOf(env), actor.id);
   await run(env,
     `UPDATE voice_rooms SET host_user_id = ?, host_name = ?
-      WHERE host_user_id = ?`,
-    targetId, target.name || "Member", actor.id)
+      WHERE id = ?`,
+    targetId, target.name || "Member", roomIdOf(env))
     .catch(() => {});
   await run(env,
     `UPDATE voice_room_presence SET notice = ?
       WHERE room_id = ? AND user_id = ?`,
     "Hosting was transferred to you. You are now the host.",
-    VOICE_ROOM_ID, targetId);
+    roomIdOf(env), targetId);
   await logSecurityEvent(env, "voice_host_transferred",
     `${actor.name} -> ${target.name}`, "", actor.id);
   return ok({ transferred: true,
@@ -3870,7 +4018,7 @@ export async function voiceRoomTransferHost(request, env) {
 
 /** Pending mic requests, for Owner/host/Admin-tagged. */
 export async function voiceRoomMicRequests(request, env) {
-  const { actor } = await roomContext(request, env);
+  const __ctx = await roomContext(request, env); env = __ctx.env; const { actor } = __ctx;
   const standing = await hostStanding(env, actor);
   if (actor.kind !== "admin" && !standing.isHost) {
     throw new ApiError(403, "mic_requests_host_only",
@@ -3881,7 +4029,7 @@ export async function voiceRoomMicRequests(request, env) {
     `SELECT id, user_id, name, created_at
        FROM voice_mic_requests
       WHERE room_id = ? AND status = 'pending'
-      ORDER BY created_at ASC LIMIT 50`, VOICE_ROOM_ID);
+      ORDER BY created_at ASC LIMIT 50`, roomIdOf(env));
   return ok({ requests: rows.map((r) => ({
     id: r.id, userId: r.user_id, name: r.name,
     createdAt: r.created_at })) });
@@ -3893,7 +4041,7 @@ export async function voiceRoomMicRequests(request, env) {
  *  to tap the mic again to take the seat. */
 export async function voiceRoomMicRequestDecide(request, env,
     requestId) {
-  const { actor } = await roomContext(request, env);
+  const __ctx = await roomContext(request, env); env = __ctx.env; const { actor } = __ctx;
   const standing = await hostStanding(env, actor);
   if (actor.kind !== "admin" && !standing.isHost) {
     throw new ApiError(403, "mic_requests_host_only",
@@ -3906,7 +4054,7 @@ export async function voiceRoomMicRequestDecide(request, env,
   const row = await first(env,
     `SELECT * FROM voice_mic_requests
       WHERE id = ? AND room_id = ? AND status = 'pending'`,
-    requestId, VOICE_ROOM_ID);
+    requestId, roomIdOf(env));
   if (!row) {
     throw new ApiError(404, "mic_request_not_found",
       "That mic request is no longer waiting.");
@@ -3931,7 +4079,7 @@ export async function voiceRoomMicRequestDecide(request, env,
          granted_by = excluded.granted_by,
          granted_at = excluded.granted_at,
          expires_at = excluded.expires_at`,
-      VOICE_ROOM_ID, row.user_id, withMusic ? 1 : 0,
+      roomIdOf(env), row.user_id, withMusic ? 1 : 0,
       actor.id, nowIso(), expires);
   }
   await run(env,
@@ -3942,7 +4090,7 @@ export async function voiceRoomMicRequestDecide(request, env,
         + "to take it and speak."
       : "Your mic request was not accepted this time. "
         + "You can listen and write in chat.",
-    VOICE_ROOM_ID, row.user_id);
+    roomIdOf(env), row.user_id);
   return ok({ decided: true, accepted: accept,
     message: accept
       ? `Mic accepted for ${row.name}. They tap a mic seat `
@@ -3959,7 +4107,7 @@ export async function voiceRoomMicRequestDecide(request, env,
  * host (or admin-tagged member) may start it.
  */
 export async function voiceRoomRecording(request, env) {
-  const { actor, room } = await roomContext(request, env);
+  const __ctx = await roomContext(request, env); env = __ctx.env; const { actor, room } = __ctx;
   const body = await readBody(request, 4096);
   const active = boolVal(pick(body, "active", "recording"));
   if (active) {
@@ -3982,7 +4130,7 @@ export async function voiceRoomRecording(request, env) {
         updated_at = ?, updated_by = ?
       WHERE room_id = ?`,
     active ? 1 : 0, active ? actor.id : null,
-    active ? nowIso() : null, nowIso(), actor.id, VOICE_ROOM_ID);
+    active ? nowIso() : null, nowIso(), actor.id, roomIdOf(env));
   const fresh = await roomRow(env);
   await logSecurityEvent(env,
     active ? "voice_room_recording_started"

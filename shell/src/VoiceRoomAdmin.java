@@ -132,6 +132,9 @@ public final class VoiceRoomAdmin {
 
     // ---------- hub ----------
     public static Ui.Screen hub(final MainActivity act) {
+        // Hub controls below are for the Official room; any
+        // other room is entered from the rooms list first.
+        ApiClient.voiceRoomId = null;
         final Ui.Screen screen =
             new Ui.Screen(act, "Live Voice Room, admin");
         final TextView status = screen.loading();
@@ -141,7 +144,7 @@ public final class VoiceRoomAdmin {
             + "unless the Owner turns Admin default mic on; "
             + "otherwise take a seat from the public app. "
             + "The Owner has Take mic in every room.");
-        screen.button("View room as listener", new Ui.Action() {
+        screen.button("View rooms, choose a room to listen", new Ui.Action() {
             public void run() {
                 act.navShow(new Ui.Factory() {
                     public Ui.Screen create() {
@@ -151,7 +154,7 @@ public final class VoiceRoomAdmin {
             }
         });
         if (ApiClient.isOwner(act)) {
-            screen.button("Take mic, Owner, every room",
+            screen.button("Take mic, Owner, choose a room",
                 new Ui.Action() {
                     public void run() {
                         act.navShow(new Ui.Factory() {
@@ -175,7 +178,7 @@ public final class VoiceRoomAdmin {
                 });
         }
         if (ApiClient.can(act, "voiceRoomHostGrant")) {
-            screen.button("Hosts and music permission",
+            screen.button("Official room hosts and music permission",
                 new Ui.Action() {
                     public void run() {
                         act.navShow(new Ui.Factory() {
@@ -187,7 +190,7 @@ public final class VoiceRoomAdmin {
                 });
         }
         if (ApiClient.can(act, "voiceRoomModeration")) {
-            screen.button("People in the room, mute remove ban",
+            screen.button("Official room people, mute remove ban",
                 new Ui.Action() {
                     public void run() {
                         act.navShow(new Ui.Factory() {
@@ -197,7 +200,7 @@ public final class VoiceRoomAdmin {
                         });
                     }
                 });
-            screen.button("Room moderators", new Ui.Action() {
+            screen.button("Official room moderators", new Ui.Action() {
                 public void run() {
                     act.navShow(new Ui.Factory() {
                         public Ui.Screen create() {
@@ -208,7 +211,7 @@ public final class VoiceRoomAdmin {
             });
             // Reports live only in the existing Reports hub
             // (Admin Chat); no duplicate entry here.
-            screen.button("Room chat moderation", new Ui.Action() {
+            screen.button("Official room chat moderation", new Ui.Action() {
                 public void run() {
                     act.navShow(new Ui.Factory() {
                         public Ui.Screen create() {
@@ -244,7 +247,7 @@ public final class VoiceRoomAdmin {
                 });
         }
         if (ApiClient.can(act, "voiceRoomSettings")) {
-            screen.button("Room settings, seats and idle time",
+            screen.button("Official room settings, seats and idle time",
                 new Ui.Action() {
                     public void run() {
                         act.navShow(new Ui.Factory() {
@@ -466,7 +469,7 @@ public final class VoiceRoomAdmin {
     // ---------- hosts / music ----------
     private static Ui.Screen hostsMusic(final MainActivity act) {
         final Ui.Screen screen = new Ui.Screen(act,
-            "Hosts and music permission");
+            "Official room hosts and music permission");
         screen.hint("Hosts can use the mic during an event. "
             + "Music permission also lets a host play music. "
             + "Granting music makes the person a host too.");
@@ -585,7 +588,7 @@ public final class VoiceRoomAdmin {
     /** Current room moderators, with remove buttons. */
     private static Ui.Screen moderators(final MainActivity act) {
         final Ui.Screen screen =
-            new Ui.Screen(act, "Room moderators");
+            new Ui.Screen(act, "Official room moderators");
         screen.hint("A moderator can mute, chat-mute, release "
             + "a mic seat, clear a raised hand and remove a "
             + "member while the Admin team is not in the room. "
@@ -969,7 +972,7 @@ public final class VoiceRoomAdmin {
     private static Ui.Screen chatModeration(
             final MainActivity act) {
         final Ui.Screen screen =
-            new Ui.Screen(act, "Room chat moderation");
+            new Ui.Screen(act, "Official room chat moderation");
         final LinearLayout box = new LinearLayout(act);
         box.setOrientation(LinearLayout.VERTICAL);
         screen.add(box);
@@ -1227,7 +1230,7 @@ public final class VoiceRoomAdmin {
     // ---------- settings ----------
     private static Ui.Screen settings(final MainActivity act) {
         final Ui.Screen screen = new Ui.Screen(act,
-            "Room settings, seats and idle time");
+            "Official room settings, seats and idle time");
         final EditText title = screen.field("Room title",
             Ui.INPUT_TEXT);
         final EditText seats = screen.field("Mic seats",

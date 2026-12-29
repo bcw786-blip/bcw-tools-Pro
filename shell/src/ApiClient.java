@@ -83,6 +83,10 @@ public final class ApiClient {
     private ApiClient() {}
 
     public static boolean isAdmin() { return "admin".equals(APP_KIND); }
+    /** Current Voice Room id: every voice-room request carries
+     *  it, so rooms are truly separate (presence/seats/chat/
+     *  audio of one room never reach another). */
+    public static volatile String voiceRoomId = "";
 
     public static SharedPreferences prefs(Context ctx) {
         return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
@@ -948,6 +952,11 @@ public final class ApiClient {
                 c.setRequestMethod("GET");
                 c.setRequestProperty("X-BCW-Client",
                     APP_KIND + "/" + VERSION_NAME);
+                if (!voiceRoomId.isEmpty()
+                        && path.contains("voice-room")) {
+                    c.setRequestProperty("X-BCW-Room",
+                        voiceRoomId);
+                }
                 String authToken = token(act);
                 if (authToken != null && !authToken.isEmpty()) {
                     c.setRequestProperty("Authorization",
@@ -1135,6 +1144,10 @@ public final class ApiClient {
             c.setRequestMethod(method);
             c.setRequestProperty("Accept", "application/json");
             c.setRequestProperty("X-BCW-Client", APP_KIND + "/" + VERSION_NAME);
+            if (!voiceRoomId.isEmpty()
+                    && path.contains("voice-room")) {
+                c.setRequestProperty("X-BCW-Room", voiceRoomId);
+            }
             if (authToken != null && !authToken.isEmpty()) {
                 c.setRequestProperty("Authorization",
                     "Bearer " + authToken);

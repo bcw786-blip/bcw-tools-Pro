@@ -690,6 +690,12 @@ export const FEATURE_KEYS = [
   // Live Voice Room (voiceroom.js): starts OFF (coming soon) until
   // the owner finishes the voice server setup and turns it on.
   "live-voice-room",
+  // Create voice room (owner 2026-12-29): its OWN control for
+  // public room creation, separate from entering Live Voice
+  // Rooms. New-bundle rule: Off / Coming soon ordinary,
+  // Owner/Admin testing, For testers default On; the owner
+  // turns it On when making the update public.
+  "voice-room-create",
   // Live Blind Cricket Matches: starts OFF (coming soon);
   // Admin-tagged admins test in public app, owner turns On later.
   "live-blind-cricket",
@@ -720,6 +726,7 @@ export const NEW_BUNDLE_FEATURE_KEYS = [
   "tool:media-player", "tool:package-installer",
   "share-open-with", "tool:bcw-phone", "tool:help-centre",
   "tool:bcw-map", "tool:screen-recorder", "tool:app-manager",
+  "voice-room-create",
   "personal-messages", "chat-files-personal",
   "chat-voice-personal",
   // WhatsApp Channels list (owner order 2026-12-24): new
