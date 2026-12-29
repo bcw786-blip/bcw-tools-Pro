@@ -993,3 +993,79 @@ export async function youtubeStopBroadcast(request, env) {
       + "destination settings are saved for the next stream.",
   });
 }
+
+// ---------- live comments (connected channel only) ----------
+// A stream key alone gives BCW no way to read comments: only a
+// connected YouTube channel (OAuth, youtube.force-ssl) can read
+// the live chat of its own broadcast. The phone polls with the
+// pageToken; comments return oldest first so new ones append at
+// the bottom of the swipe list. Quota: liveChatMessages.list is
+// a small read; pollingIntervalMillis from YouTube is honoured
+// by the phone (never faster than 5 seconds there).
+export function liveCommentsOut(data) {
+  const items = Array.isArray(data?.items) ? data.items : [];
+  const comments = items.map((item) => ({
+    id: String(item.id || ""),
+    author: String(
+      item.authorDetails?.displayName || "Viewer"),
+    message: String(
+      item.snippet?.displayMessage
+      || item.snippet?.textMessageDetails?.messageText || ""),
+    publishedAt: String(item.snippet?.publishedAt || ""),
+    isOwner: Boolean(item.authorDetails?.isChatOwner),
+    isModerator: Boolean(item.authorDetails?.isChatModerator),
+  })).filter((c) => c.id && c.message);
+  comments.sort((a, b) =>
+    a.publishedAt.localeCompare(b.publishedAt));
+  return {
+    comments,
+    nextPageToken: String(data?.nextPageToken || ""),
+    pollingIntervalMillis:
+      Math.max(5000, Number(data?.pollingIntervalMillis) || 5000),
+  };
+}
+
+export async function youtubeLiveComments(request, env) {
+  const user = await requireYouTubeMember(request, env);
+  await rateLimit(env, `youtube-comments:${user.id}`, 600, 3600);
+  const body = await readBody(request, 10000);
+  let broadcastId = cleanString(pick(body, "broadcastId"), 100);
+  const pageToken = cleanString(pick(body, "pageToken"), 500);
+  if (!broadcastId) {
+    const row = await first(env,
+      `SELECT broadcast_id FROM youtube_broadcasts
+        WHERE user_id = ? AND status IN ('live','starting')
+        ORDER BY created_at DESC LIMIT 1`, user.id);
+    broadcastId = row?.broadcast_id || "";
+  }
+  if (!broadcastId) {
+    throw new ApiError(409, "youtube_no_live_broadcast",
+      "No connected YouTube live is running, so there are no "
+      + "comments to read. Live comments work only with a "
+      + "connected YouTube channel; a stream key alone cannot "
+      + "read comments.");
+  }
+  await ownedBroadcast(env, user.id, broadcastId);
+  const { accessToken } = await accessTokenFor(env, user.id,
+    cleanString(pick(body, "accessToken"), 4000));
+  const broadcast = await youtubeApi(accessToken,
+    YT + "/liveBroadcasts?part=snippet&id="
+    + encodeURIComponent(broadcastId));
+  const liveChatId = String(
+    broadcast.items?.[0]?.snippet?.liveChatId || "");
+  if (!liveChatId) {
+    return ok({
+      broadcastId, comments: [], nextPageToken: pageToken,
+      pollingIntervalMillis: 10000,
+      message: "YouTube has not opened live chat for this "
+        + "stream yet. Comments will appear here when it does.",
+    });
+  }
+  const data = await youtubeApi(accessToken,
+    YT + "/liveChat/messages?part=snippet,authorDetails"
+    + "&liveChatId=" + encodeURIComponent(liveChatId)
+    + "&maxResults=200"
+    + (pageToken
+      ? "&pageToken=" + encodeURIComponent(pageToken) : ""));
+  return ok({ broadcastId, ...liveCommentsOut(data) });
+}

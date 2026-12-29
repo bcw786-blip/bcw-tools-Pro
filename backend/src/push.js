@@ -477,6 +477,7 @@ export function pushDataPayload(input = {}) {
     conversationId: input.conversationId,
     presenceState: input.presenceState,
     clearAll: input.clearAll,
+    flash: input.flash ? "1" : "",
     app: input.app,
   };
   for (const [key, value] of Object.entries(fields)) {
@@ -717,17 +718,60 @@ export async function adminTokenRows(env, permissionKey, prefKey,
     && (r.role === "owner" || !prefColumn || Number(r.pref_on) === 1));
 }
 
-/** Every token for one app (update broadcast), honoring 'updates'. */
+/**
+ * Every token for one app (update broadcast), honoring
+ * 'updates' -- with one exception, proven missing when the
+ * Owner did not receive the gone-public notification
+ * (2026-12-27): the Owner's own tokens are ALWAYS included,
+ * whatever their updates preference says, exactly like Admin
+ * alerts (adminTokenRows). Owner rows sort first so the
+ * recipient cap can never cut the Owner out. The periodic
+ * phone check is no fallback for the Owner either: it stands
+ * down while push is active and only notifies a version
+ * newer than the installed one, and the Owner is already on
+ * the new version when he makes it public.
+ */
 export async function broadcastTokenRows(env, app) {
   await ensurePushTables(env);
   return all(env,
-    `SELECT t.id, t.token, t.app_version FROM push_tokens t
+    `SELECT t.id, t.token, t.app_version,
+       CASE WHEN EXISTS (
+         SELECT 1 FROM admins a
+          WHERE a.role = 'owner' AND a.status = 'active'
+            AND ((t.owner_type = 'admin' AND a.id = t.owner_id)
+              OR (t.owner_type = 'user'
+                AND a.linked_user_id = t.owner_id))
+       ) THEN 1 ELSE 0 END AS is_owner_token
+      FROM push_tokens t
       LEFT JOIN push_preferences p
         ON p.owner_type = t.owner_type AND p.owner_id = t.owner_id
         AND p.app = t.app
-      WHERE t.app = ? AND ${prefClause("updates")}
+      WHERE t.app = ?
+        AND (${prefClause("updates")} OR EXISTS (
+          SELECT 1 FROM admins a
+           WHERE a.role = 'owner' AND a.status = 'active'
+             AND ((t.owner_type = 'admin' AND a.id = t.owner_id)
+               OR (t.owner_type = 'user'
+                 AND a.linked_user_id = t.owner_id))))
+      ORDER BY is_owner_token DESC, t.updated_at DESC
       LIMIT ?`,
     app, PUSH_MAX_RECIPIENTS);
+}
+
+/** The Owner's own tokens for one app, preference ignored. */
+export async function ownerTokenRows(env, app) {
+  await ensurePushTables(env);
+  try {
+    return await all(env,
+      `SELECT t.id, t.token, t.app_version FROM push_tokens t
+        JOIN admins a ON a.role = 'owner' AND a.status = 'active'
+          AND ((t.owner_type = 'admin' AND a.id = t.owner_id)
+            OR (t.owner_type = 'user'
+              AND a.linked_user_id = t.owner_id))
+        WHERE t.app = ?
+        ORDER BY t.updated_at DESC LIMIT ?`,
+      app, PUSH_MAX_RECIPIENTS);
+  } catch { return []; }
 }
 
 // ---------- Trigger helpers (one per event; all best-effort) ----------
@@ -811,7 +855,7 @@ export async function notifyAdminThreadFromUser(env, { user, text, voice = false
   }, opts);
 }
 
-export async function notifyAdminReplyToUser(env, { userId, adminRole, text, voice = false, official = false, messageId }, opts = {}) {
+export async function notifyAdminReplyToUser(env, { userId, adminRole, text, voice = false, official = false, flash = false, messageId }, opts = {}) {
   const rows = await userTokenRows(env, userId, "adminThread");
   // Owner rule: replies show "Owner" or "Admin team", never a name.
   const name = official ? "Official message from BCW"
@@ -819,7 +863,7 @@ export async function notifyAdminReplyToUser(env, { userId, adminRole, text, voi
   return sendPushToTokens(env, rows, {
     kind: "admin_reply", group: "admin-team", target: "admin-thread",
     name, message: voice ? "Voice note" : shortMessage(text),
-    title: "Message Admin team", messageId,
+    title: "Message Admin team", messageId, flash: Boolean(flash),
     createdAt: nowIso(), app: "public",
   }, opts);
 }
@@ -906,10 +950,21 @@ export async function notifyUserApproval(env, { userId, title, message, target }
   }, opts);
 }
 
-/** App-update broadcast to one app's tokens ('updates' preference). */
+/**
+ * App-update broadcast to one app's tokens ('updates'
+ * preference, Owner always included -- broadcastTokenRows).
+ * opts.ownerConfirmation (making an update public): after
+ * the broadcast, the Owner ALSO gets a separate confirmation
+ * copy on both apps, preference ignored, with its own
+ * collapse key. The broadcast alone could silently miss him
+ * (updates preference Off, or his still-pending tester push
+ * collapsing into the same bcw-app-update key), and he must
+ * always hear that the update went public with its What's
+ * new, even though his own app is already updated.
+ */
 export async function notifyAppUpdate(env, { app, version = "", title, message }, opts = {}) {
   const rows = await broadcastTokenRows(env, app);
-  return sendPushToTokens(env, rows, {
+  const result = await sendPushToTokens(env, rows, {
     kind: "app_update", group: "app-update", target: "update",
     name: title || "BCW Tools Pro update",
     message: shortMessage(message,
@@ -918,6 +973,32 @@ export async function notifyAppUpdate(env, { app, version = "", title, message }
     title: title || "BCW Tools Pro update",
     version, createdAt: nowIso(), app,
   }, { ttl: "604800s", collapseKey: "bcw-app-update", ...opts });
+  if (!opts.ownerConfirmation) return result;
+  const confirmTitle = opts.ownerTitle
+    || (version
+      ? `BCW version ${version} is now public`
+      : "BCW update is now public");
+  const confirmMessage = shortMessage(
+    opts.ownerMessage || message,
+    "The update is now public for everyone. "
+      + "Open What's new to read what changed.");
+  let ownerConfirmation = { attempted: 0, sent: 0, failed: 0 };
+  for (const ownerApp of ["public", "admin"]) {
+    const ownerRows = await ownerTokenRows(env, ownerApp);
+    if (!ownerRows.length) continue;
+    const sent = await sendPushToTokens(env, ownerRows, {
+      kind: "app_update_public", group: "app-update-public",
+      target: "update", name: confirmTitle,
+      message: confirmMessage, title: confirmTitle,
+      version, createdAt: nowIso(), app: ownerApp,
+    }, { ttl: "604800s",
+      collapseKey: `bcw-public-release-${version || "latest"}`,
+      ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}) });
+    ownerConfirmation.attempted += sent.attempted;
+    ownerConfirmation.sent += sent.sent;
+    ownerConfirmation.failed += sent.failed;
+  }
+  return { ...result, ownerConfirmation };
 }
 
 
@@ -1077,9 +1158,13 @@ export async function notifyDeletedAllAdminThreads(env, opts = {}) {
 export async function notifyPersonalMessage(env,
     { sender, recipientId, text, voice = false,
       messageId, conversationId }, opts = {}) {
-  const rows = deletionCapable(
-    await userTokenRows(env, recipientId, "personalMessages"),
-    "public");
+  // NOT deletionCapable: that filter is only for shade-removal
+  // pushes. Applying it here silently dropped the notification
+  // for any token whose stored app_version was missing or
+  // older than the deletion-push build, although the message
+  // itself arrived (owner report 2026-12-27).
+  const rows = await userTokenRows(
+    env, recipientId, "personalMessages");
   return sendPushToTokens(env, rows, {
     kind: "personal_message", group: `personal:${conversationId}`,
     target: `personal:${conversationId}`,
@@ -1105,9 +1190,10 @@ export async function notifyDeletedAllPersonal(env, opts = {}) {
 /** Friend request sent / accepted (preference honoured). */
 export async function notifyFriendEvent(env,
     { sender, recipientId, accepted = false }, opts = {}) {
-  const rows = deletionCapable(
-    await userTokenRows(env, recipientId, "personalMessages"),
-    "public");
+  // Same fix as notifyPersonalMessage: no deletion-version
+  // gate on an ordinary notification.
+  const rows = await userTokenRows(
+    env, recipientId, "personalMessages");
   return sendPushToTokens(env, rows, {
     kind: accepted ? "friend_accepted" : "friend_request",
     group: "personal-friends", target: "personal-friends",

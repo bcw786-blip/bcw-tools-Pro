@@ -36,11 +36,12 @@
 // announce/show while recording is active. No audio is uploaded.
 import {
   ApiError, ok, readBody, cleanString, pick, nowIso, pakistanDate,
-  bearerToken,
+  bearerToken, sha256Hex,
 } from "./util.js";
 import {
   all, first, run, getSession, getUserById, rateLimit,
   logSecurityEvent, assertFeatureOn, getFeatureStates,
+  featureAllowedForUser,
   getSetting, setSetting,
 } from "./db.js";
 import { requireApprovedUser } from "./auth.js";
@@ -71,7 +72,7 @@ export const SPEAKING_FRESH_SECONDS = 15;
 // Heartbeat deltas are capped so a long gap cannot inflate the
 // spoke-seconds report or the usage estimate.
 const MAX_HEARTBEAT_DELTA_SECONDS = 20;
-export const DEFAULT_SEAT_COUNT = 12;
+export const DEFAULT_SEAT_COUNT = 8;
 export const DEFAULT_IDLE_RELEASE_SECONDS = 180;
 export const DEFAULT_IDLE_WARNING_SECONDS = 30;
 export const DEFAULT_AUDIO_BITRATE_KBPS = 32;
@@ -299,16 +300,45 @@ export async function ensureVoiceRoomTables(env) {
     granted_at TEXT NOT NULL,
     PRIMARY KEY (room_id, user_id)
   )`);
+  // Member-created rooms (owner note: everyone can create a
+  // room). Registry + host standing; see voiceRoomCreateRoom.
+  await run(env, `CREATE TABLE IF NOT EXISTS voice_mic_requests (
+    id TEXT PRIMARY KEY,
+    room_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    seat_no INTEGER,
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at TEXT NOT NULL,
+    decided_at TEXT,
+    decided_by TEXT
+  )`);
+  await run(env, `CREATE TABLE IF NOT EXISTS voice_rooms (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    host_user_id TEXT NOT NULL,
+    host_name TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+  )`);
+  for (const col of [
+      "visibility TEXT NOT NULL DEFAULT 'public'",
+      "password_hash TEXT NOT NULL DEFAULT ''"]) {
+    await run(env,
+      `ALTER TABLE voice_rooms ADD COLUMN ${col}`)
+      .catch(() => {});
+  }
   await run(env,
     `INSERT OR IGNORE INTO voice_room_state (room_id, updated_at)
      VALUES (?, ?)`, VOICE_ROOM_ID, nowIso());
-  // One-time move from 10 to 12 member mics (4 per row x 3 rows).
-  // After this the Owner/Admin seat-count setting is respected
-  // exactly, including choosing fewer seats again later.
-  if ((await getSetting(env, "voice_seats_12_done", "")) !== "1") {
+  // Default 8 mics per room (owner 2026-12-29, was 12).
+  // One-time move to 8; after this the Owner/Admin
+  // seat-count setting is respected exactly.
+  if ((await getSetting(env, "voice_seats_8_done", "")) !== "1") {
     await run(env,
-      `UPDATE voice_room_state SET seat_count = 12
-        WHERE room_id = ? AND seat_count <= 10`, VOICE_ROOM_ID);
+      `UPDATE voice_room_state SET seat_count = 8
+        WHERE room_id = ?`, VOICE_ROOM_ID);
+    await setSetting(env, "voice_seats_8_done", "1");
     await setSetting(env, "voice_seats_12_done", "1");
   }
   voiceTablesReady = true;
@@ -357,13 +387,24 @@ async function assertRoomOpenFor(env, actor) {
   // assertCanTakeSeat and publish checks).
   // Ordinary members: plain coming-soon answer while off.
   if (actor.kind === "admin") return;
+  // Per-member Member Permissions win over global/Admin/tester.
+  if (await featureAllowedForUser(env, VOICE_FEATURE_KEY,
+      actor.id)) return;
   const states = await getFeatureStates(env);
-  if ((states[VOICE_FEATURE_KEY] || "off") === "on") return;
+  if ((states[VOICE_FEATURE_KEY] || "off") === "on") {
+    await assertFeatureOn(env, VOICE_FEATURE_KEY,
+      "Live Voice Room", actor.id);
+    return;
+  }
   // Owner final order 2026-12-20: Owner/Admin-tagged members in
   // the public app (linked identity) have mic + music at all
   // times, even while the room is Off for ordinary members.
-  if (actor.adminTag) return;
-  await assertFeatureOn(env, VOICE_FEATURE_KEY, "Live Voice Room");
+  if (actor.adminTag) {
+    await assertFeatureOn(env, VOICE_FEATURE_KEY,
+      "Live Voice Room", actor.id);
+    return;
+  }
+  await assertFeatureOn(env, VOICE_FEATURE_KEY, "Live Voice Room", actor.id);
 }
 
 // ---------- Bans / hosts ----------
@@ -428,6 +469,31 @@ async function clearModerator(env, userId) {
 export async function musicMembersAllowed(env) {
   // Ordinary-member music: Admin/Owner backend switch, default OFF.
   return (await getSetting(env, "voice_music_members", "off")) === "on";
+}
+
+/** Admin mic seat counted in the seated total? Default NO:
+ *  admin mics (seat_no >= 1000) never take a member seat and
+ *  are not counted unless the Owner/Admin turns this on. */
+/** Official room mic requests allowed? Owner-host control,
+ *  default ON. Public-room hosts cannot disable mic requests
+ *  fully: outside the Official room requests always work. */
+export async function officialMicRequestsAllowed(env) {
+  return (await getSetting(env,
+    "voice_official_mic_requests", "on")) === "on";
+}
+
+/** Owner default mic for Admin panel: when On, Admin panel
+ *  gets a Take mic button; when Off Admin panel is listener
+ *  only and seat is taken from the public app. Owner always
+ *  has Take mic in every room. Default Off. */
+export async function adminDefaultMic(env) {
+  return (await getSetting(env,
+    "voice_admin_default_mic", "off")) === "on";
+}
+
+export async function adminSeatCounted(env) {
+  return (await getSetting(env, "voice_admin_seat_counted", "off"))
+    === "on";
 }
 
 async function hostStanding(env, actor) {
@@ -590,6 +656,26 @@ async function sweepRoom(env, room) {
         + "speak. خاموشی کی وجہ سے آپ کی مائیک سیٹ خالی کر دی گئی ہے۔ "
         + "بولنا ہو تو دوبارہ سیٹ لے سکتے ہیں۔");
     }
+  }
+  // Empty room auto-ends (owner 2026-12-29): when nobody
+  // is present, the Official/event room ends by itself and
+  // must be recreated; mic requests are cleared.
+  if (presentIds.size === 0 && event.enabled) {
+    await run(env,
+      `UPDATE voice_room_state SET event_enabled = 0,
+          recording_active = 0, updated_at = ?
+        WHERE room_id = ?`, nowIso(), VOICE_ROOM_ID);
+    room.event_enabled = 0;
+    room.recording_active = 0;
+    await run(env,
+      `UPDATE voice_mic_requests SET status = 'rejected',
+          decided_at = ?
+        WHERE room_id = ? AND status = 'pending'`,
+      nowIso(), VOICE_ROOM_ID).catch(() => {});
+    await run(env,
+      `DELETE FROM voice_room_bans
+        WHERE room_id = ? AND kind = 'kick'`,
+      VOICE_ROOM_ID);
   }
   // Expired event / recording flags tidy themselves.
   if (event.ended) {
@@ -1005,7 +1091,14 @@ async function buildState(env, room, actor) {
       idleWarning: remaining <= room.idle_warning_seconds,
     };
   };
-  const participants = presences.map((p) => {
+  // Admin/Owner from Admin panel: hidden in the listener
+  // list for everyone else, but sees the full list. Public
+  // app presence is normal/visible.
+  const visiblePresences = presences.filter((p) =>
+    !p.is_admin || actor.kind === "admin"
+    || p.user_id === actor.id
+    || seatByUser.has(p.user_id));
+  const participants = visiblePresences.map((p) => {
     const seat = seatByUser.get(p.user_id);
     const host = hostByUser.get(p.user_id);
     return {
@@ -1125,6 +1218,8 @@ async function buildState(env, room, actor) {
       idleWarningSeconds: room.idle_warning_seconds,
       audioBitrateKbps: room.audio_bitrate_kbps,
       musicMembersAllowed: await musicMembersAllowed(env),
+      adminSeatCounted: await adminSeatCounted(env),
+      officialMicRequestsAllowed: await officialMicRequestsAllowed(env),
       event, recording: recordingState(room, nowMs),
       rtc: rtcStatus(env, room),
       serverTime: new Date(nowMs).toISOString(),
@@ -1158,10 +1253,12 @@ async function buildState(env, room, actor) {
     hands,
     counts: {
       participants: participants.length,
-      seated: seats.length,
+      seated: (await adminSeatCounted(env))
+        ? seats.length : memberSeats.length,
       memberSeated: memberSeats.length,
       adminMics: seats.length - memberSeats.length,
-      listening: Math.max(0, participants.length - seats.length),
+      listening: Math.max(0, participants.filter(
+        (p) => !p.seatNo).length),
       handsRaised: hands.length,
       moderators: moderatorIds.size,
     },
@@ -1441,6 +1538,69 @@ async function assertCanTakeSeat(env, room, actor) {
  */
 export async function voiceRoomSeatClaim(request, env) {
   const { actor, room } = await roomContext(request, env);
+  // Mic request flow (owner 2026-12-29), Official and public
+  // rooms alike: tapping a mic sends a request to the
+  // Owner/host at once; the mic opens only on accept.
+  // Owner/Admin-tagged/hosts (Admins join from the public app
+  // with the same Gmail; Owner grants Rights/mic there) take
+  // a seat directly, Official room mics remain for them.
+  const standing0 = await hostStanding(env, actor);
+  if (actor.kind === "admin"
+      && actor.admin?.role !== "owner"
+      && !(await adminDefaultMic(env))
+      && !(await seatOf(env, actor.id))) {
+    throw new ApiError(403, "admin_panel_listener_only",
+      "Admin panel is listener only. Take a mic seat from "
+      + "the public app with the same Gmail. The Owner can "
+      + "turn on Admin default mic to allow Take mic here.");
+  }
+  if (actor.kind !== "admin" && !standing0.isHost
+      && !(await seatOf(env, actor.id))) {
+    await assertNotRoomBanned(env, actor);
+    if (!(await presenceOf(env, actor.id))) {
+      throw new ApiError(409, "not_joined",
+        "Join the voice room first.");
+    }
+    if (await activeBan(env, actor.id, "mic")) {
+      throw new ApiError(403, "voice_mic_banned",
+        "You are not allowed to use the mic in this room. "
+        + "You can still listen and write in chat.");
+    }
+    if (eventState(room).active
+        && !(await officialMicRequestsAllowed(env))) {
+      throw new ApiError(403, "official_listeners_only",
+        "The Official room is listeners only right now. "
+        + "Mic requests are off. You can listen and write "
+        + "in chat.");
+    }
+    await ensureVoiceRoomTables(env);
+    const pending = await first(env,
+      `SELECT id FROM voice_mic_requests
+        WHERE room_id = ? AND user_id = ?
+          AND status = 'pending' LIMIT 1`,
+      VOICE_ROOM_ID, actor.id);
+    if (!pending) {
+      await run(env,
+        `INSERT INTO voice_mic_requests
+           (id, room_id, user_id, name, status, created_at)
+         VALUES (?, ?, ?, ?, 'pending', ?)`,
+        crypto.randomUUID(), VOICE_ROOM_ID, actor.id,
+        actor.name, nowIso());
+    }
+    await run(env,
+      `UPDATE voice_room_presence
+          SET hand_raised_at = COALESCE(hand_raised_at, ?),
+              last_seen_at = ?
+        WHERE room_id = ? AND user_id = ?`,
+      nowIso(), nowIso(), VOICE_ROOM_ID, actor.id);
+    return ok({
+      micRequested: true,
+      message: "Mic request sent to the Owner/host. "
+        + "Your mic will open only if it is accepted. "
+        + "You can listen and write in chat meanwhile.",
+      state: await buildState(env, room, actor),
+    }, 202);
+  }
   await assertCanTakeSeat(env, room, actor);
   await rateLimit(env, `voice-seat:${actor.id}`, 30, 60);
   const body = await readBody(request, 4096);
@@ -1666,6 +1826,24 @@ export async function voiceRoomChatSend(request, env) {
     id, VOICE_ROOM_ID, actor.id, actor.name, text, nowIso());
   await addUsage(env, room, { messages: 1 });
   await touchPresence(env, room, actor);
+  // Next-1: first message after a report joins its snapshot
+  // (report window 2 min before + 1 after = 3 total).
+  try {
+    const recent = await all(env,
+      `SELECT id, snapshot_body FROM voice_room_reports
+        WHERE status = 'open' AND created_at > ?
+          AND snapshot_body NOT LIKE '%[Next message]%'
+        ORDER BY created_at DESC LIMIT 20`,
+      new Date(Date.now() - 60_000).toISOString());
+    for (const rep of recent) {
+      await run(env,
+        `UPDATE voice_room_reports SET snapshot_body = ?
+          WHERE id = ?`,
+        String(rep.snapshot_body || "")
+          + `\n[Next message] ${actor.name}: `
+          + text.slice(0, 500), rep.id);
+    }
+  } catch { /* chat must still send */ }
   const row = await first(env,
     `${ROOM_CHAT_SELECT} AND id = ?`, VOICE_ROOM_ID, id);
   return ok({ message: roomMessageOut(row, actor.id) }, 201);
@@ -1765,6 +1943,54 @@ export async function voiceRoomChatAttachSend(request, env) {
 
 // Polls are Public chat only for now (owner correction
 // 2026-12-21 13:44): no Voice Room poll create/list/vote routes.
+
+/** Voice message in a room chat. Follows Feature Control
+ *  "chat-voice-voiceroom" (Off now; when On, people in all
+ *  rooms get it). Stored as an audio attachment so Play,
+ *  download, delete and reports work the settled way. */
+export async function voiceRoomChatVoiceSend(request, env) {
+  const { actor, room } = await roomContext(request, env);
+  await assertNotRoomBanned(env, actor);
+  if (!(await presenceOf(env, actor.id))) {
+    throw new ApiError(409, "not_joined",
+      "Join the voice room first.");
+  }
+  if (actor.kind !== "admin") {
+    await assertFeatureOn(env, "chat-voice-voiceroom",
+      "Voice messages in Voice Rooms", actor.id);
+    if (await activeBan(env, actor.id, "chat_mute")) {
+      throw new ApiError(403, "voice_chat_muted",
+        "You are muted in the voice room chat by the admin "
+        + "team. You can still listen.");
+    }
+  }
+  await rateLimit(env, `voice-chat-voice:${actor.id}`, 15, 60);
+  const bytes = new Uint8Array(await request.arrayBuffer());
+  const privileged = actor.kind === "admin";
+  assertAttachSize(bytes.length, privileged);
+  const valid = validateAttachment("voice-message.m4a", bytes,
+    false);
+  await assertAndCountAttachDaily(env, actor.id, bytes.length,
+    privileged);
+  const id = crypto.randomUUID();
+  const stored = await storeAttachment(env, id, bytes,
+    valid.mime);
+  await run(env,
+    `INSERT INTO voice_room_messages
+       (id, room_id, user_id, name, body, created_at, attach_kind,
+        attach_name, attach_mime, attach_size, attach_duration_ms,
+        attach_key, attach_base64, contact_name, contact_phone)
+     VALUES (?, ?, ?, ?, '', ?, 'audio', ?, ?, ?, ?, ?, ?, '', '')`,
+    id, VOICE_ROOM_ID, actor.id, actor.name, nowIso(),
+    valid.name, valid.mime, bytes.length,
+    attachDurationFromRequest(request),
+    stored.key, stored.base64);
+  await addUsage(env, room, { messages: 1 });
+  await touchPresence(env, room, actor);
+  const row = await first(env,
+    `${ROOM_CHAT_SELECT} AND id = ?`, VOICE_ROOM_ID, id);
+  return ok({ message: roomMessageOut(row, actor.id) }, 201);
+}
 
 /** Download one room-chat attachment (room members/admins). */
 export async function voiceRoomChatAttachDownload(request, env,
@@ -1918,6 +2144,54 @@ export async function voiceRoomReport(request, env, messageId = null, ctx) {
       });
     }
   }
+  if (!msgId) {
+    const recent = await first(env,
+      `SELECT id FROM voice_room_reports
+        WHERE reporter_id = ? AND target_user_id = ?
+          AND kind = ? AND status = 'open'
+          AND created_at > ? LIMIT 1`,
+      actor.id, targetUserId, kind,
+      new Date(Date.now() - 3600_000).toISOString());
+    if (recent) {
+      return ok({
+        reported: true, alreadyReported: true,
+        message: "You already reported this member. The "
+          + "admin team can see your report.",
+      });
+    }
+  }
+  // Context snapshot for the admin team: event state, target
+  // presence/seat and the last few room messages, copied now
+  // so it survives deletion or the member leaving.
+  try {
+    const room = await roomRow(env);
+    const event = eventState(room);
+    const seat = await first(env,
+      `SELECT seat_no FROM voice_room_seats
+        WHERE room_id = ? AND user_id = ?`,
+      VOICE_ROOM_ID, targetUserId);
+    const recentMsgs = await all(env,
+      `SELECT name, body FROM voice_room_messages
+        WHERE room_id = ? AND deleted_at IS NULL
+        ORDER BY seq DESC LIMIT 5`, VOICE_ROOM_ID);
+    const context = [
+      "Report window: 2 minutes before + 1 minute after "
+        + "= 3 minutes total; previous 5 room messages "
+        + "below, next 1 message is added when it arrives. "
+        + "Audio files are per-mic only where a recording "
+        + "was running (event/Official room, host phone); "
+        + "no silent always-on recording is kept.",
+      event.active ? "Official room/event running: "
+        + (event.title || "Official room") : "No event running",
+      seat ? "Target on mic seat " + seat.seat_no
+        : "Target not on a mic seat",
+      "Recent room messages: " + recentMsgs.reverse()
+        .map((m) => `${m.name}: ${String(m.body || "")
+          .slice(0, 200)}`).join(" | "),
+    ].join(". ");
+    snapshotBody = (snapshotBody
+      ? snapshotBody + "\n" : "") + "[Context] " + context;
+  } catch { /* report must still send without context */ }
   await rateLimit(env, `voice-report:${actor.id}`, 5, 3600);
   const id = crypto.randomUUID();
   try {
@@ -2364,6 +2638,9 @@ async function adminStatePayload(env, room, admin) {
       audioBitrateKbps: room.audio_bitrate_kbps,
       freeLimitWarningPercent: room.free_limit_warning_percent,
       musicMembersAllowed: await musicMembersAllowed(env),
+      adminSeatCounted: await adminSeatCounted(env),
+      officialMicRequestsAllowed: await officialMicRequestsAllowed(env),
+      adminDefaultMic: await adminDefaultMic(env),
       featureState: state.room.featureState,
     },
     hosts: hosts.map((h) => ({
@@ -2449,6 +2726,28 @@ export async function adminVoiceRoomSettings(request, env) {
     await setSetting(env, "voice_music_members",
       boolVal(body.musicMembersAllowed) ? "on" : "off");
   }
+  if (body.officialMicRequestsAllowed !== undefined) {
+    if (admin.role !== "owner") {
+      throw new ApiError(403, "official_room_owner_only",
+        "Only the Owner can allow or disallow mic requests "
+        + "in the Official room.");
+    }
+    await setSetting(env, "voice_official_mic_requests",
+      boolVal(body.officialMicRequestsAllowed)
+        ? "on" : "off");
+  }
+  if (body.adminSeatCounted !== undefined) {
+    await setSetting(env, "voice_admin_seat_counted",
+      boolVal(body.adminSeatCounted) ? "on" : "off");
+  }
+  if (body.adminDefaultMic !== undefined) {
+    if (admin.role !== "owner") {
+      throw new ApiError(403, "admin_default_mic_owner_only",
+        "Only the Owner can turn Admin default mic on or off.");
+    }
+    await setSetting(env, "voice_admin_default_mic",
+      boolVal(body.adminDefaultMic) ? "on" : "off");
+  }
   await run(env,
     `UPDATE voice_room_state SET provider = ?, title = ?,
         seat_count = ?, idle_release_seconds = ?,
@@ -2482,21 +2781,24 @@ export async function adminVoiceRoomEvent(request, env) {
   const body = await readBody(request, 8192);
   const enabled = body.enabled === undefined
     ? true : boolVal(body.enabled);
-  const title = cleanString(pick(body, "title"), 160);
+  const title = enabled ? "Official room"
+    : cleanString(pick(body, "title"), 160);
   const startsAt = parseIso(pick(body, "startsAt", "starts_at"));
   const endsAt = parseIso(pick(body, "endsAt", "ends_at"));
   if (startsAt === undefined || endsAt === undefined) {
     throw new ApiError(400, "event_time_invalid",
       "Event start and end must be valid dates and times.");
   }
-  if (enabled) {
-    // Owner order: no direct admin event add/schedule. Events
-    // come only from approved member event requests; admins with
-    // the event right approve/reject and may end an event early.
-    throw new ApiError(403, "event_request_only",
-      "Events are added only by approving a member event request "
-      + "in Approvals, Event requests. Direct event scheduling "
-      + "is off.");
+  // Owner order 2026-12-29: the Official room is made only
+  // by the Owner from the Admin panel, is named "Official
+  // room" (never the Owner's name), and the Owner can end it
+  // any time. Admins make normal public rooms like everyone.
+  // Member event requests are still approved in Approvals.
+  if (admin.role !== "owner") {
+    throw new ApiError(403, "official_room_owner_only",
+      "Only the Owner can start or end the Official room. "
+      + "Admins can create a normal public room like "
+      + "everyone else.");
   }
   if (enabled && !title) {
     throw new ApiError(400, "event_title_required",
@@ -2609,6 +2911,12 @@ export async function adminVoiceRoomRecording(request, env, forced) {
     ? await readBody(request, 4096) : {};
   const active = forced !== undefined ? forced
     : boolVal(pick(body, "active", "recording"));
+  if (active && !eventState(room).active) {
+    throw new ApiError(409, "recording_event_only",
+      "Recording is only during an approved event. No "
+      + "approved event is live right now, so recording "
+      + "cannot start.");
+  }
   await run(env,
     `UPDATE voice_room_state SET recording_active = ?,
         recording_started_by = ?, recording_started_at = ?,
@@ -2718,9 +3026,14 @@ async function applyModeration(env, room, by, userId, action, body) {
       message = `${target.name} can write in room chat again.`;
       break;
     case "kick": {
-      await setBan("kick", expiry(10));
+      // Kick bans from this room until it ends; a new room
+      // can be joined again (owner 2026-12-29). Cleared on
+      // End room / empty-room auto-end.
+      await setBan("kick", null);
       await removeFromRoom("kicked");
-      message = `${target.name} was removed from the room.`;
+      message = `${target.name} was removed from the room `
+        + "and cannot rejoin this room. A new room can be "
+        + "joined again.";
       break;
     }
     case "room-ban": {
@@ -2865,9 +3178,12 @@ export async function voiceRoomModerate(request, env, userId, action) {
   }
   const adminActor = actor.kind === "admin"
     && Boolean(actor.permissions?.voiceRoomModeration);
-  if (!adminActor && !(await moderatorRow(env, actor.id))) {
+  const standing = await hostStanding(env, actor);
+  if (!adminActor && !standing.isHost
+      && !(await moderatorRow(env, actor.id))) {
     throw new ApiError(403, "not_moderator",
-      "Only a room moderator or the Admin team can do that.");
+      "Only the host, a room moderator or the Admin team "
+      + "can do that.");
   }
   if (userId === actor.id) {
     throw new ApiError(403, "moderator_self",
@@ -2888,8 +3204,8 @@ export async function voiceRoomModerate(request, env, userId, action) {
   const body = await readBody(request, 8192).catch(() => ({}));
   const by = adminActor
     ? { id: actor.admin.id, label: actor.admin.email }
-    : { id: `moderator:${actor.id}`,
-        label: `moderator ${actor.name}` };
+    : { id: `host:${actor.id}`,
+        label: `host ${actor.name}` };
   const { message } = await applyModeration(
     env, room, by, userId, action, body);
   return ok({
@@ -3235,14 +3551,14 @@ export async function adminEventRequestDecide(request, env, id,
          updated_at = ?, updated_by = ? WHERE room_id = ?`,
       row.title, row.starts_at, row.ends_at, now, admin.id,
       VOICE_ROOM_ID);
-    // Requester hosts their approved event (mic, no music unless
-    // separately granted).
+    // Requester hosts their approved event (mic and music).
     await run(env,
       `INSERT INTO voice_room_hosts
          (room_id, user_id, music_allowed, granted_by, granted_at,
           expires_at)
-       VALUES (?, ?, 0, ?, ?, ?)
+       VALUES (?, ?, 1, ?, ?, ?)
        ON CONFLICT(room_id, user_id) DO UPDATE SET
+         music_allowed = 1,
          granted_by = excluded.granted_by,
          granted_at = excluded.granted_at,
          expires_at = excluded.expires_at`,
@@ -3280,4 +3596,404 @@ export async function adminEventRequestDecide(request, env, id,
         + "stays on the Admin phone as before."
       : `Event request "${row.title}" rejected. `
         + "The member has been told." });
+}
+
+// ---------- Member-created rooms + event-host recording ----------
+// Everyone can create a room: it is registered with the creator
+// as host and listed under My rooms. NOTE (honest limit): the
+// live audio space is still the one main room -- presence,
+// seats, chat and RTC are keyed to VOICE_ROOM_ID throughout
+// this file and the client, so a created room does not yet
+// have its own separate simultaneous audio. Threading a room
+// id through every endpoint/client screen is the remaining
+// work; nothing here pretends otherwise.
+function createdRoomOut(r) {
+  return {
+    id: r.id, title: r.title,
+    description: r.description || "",
+    hostUserId: r.host_user_id, hostName: r.host_name || "",
+    visibility: r.visibility || "public",
+    isPrivate: (r.visibility || "public") === "private",
+    createdAt: r.created_at,
+  };
+}
+
+export async function voiceRoomCreateRoom(request, env) {
+  const actor = await requireRoomActor(request, env);
+  await ensureVoiceRoomTables(env);
+  await rateLimit(env, `create-room:${actor.id}`, 10, 86400);
+  const body = await readBody(request, 8192);
+  const title = cleanString(pick(body, "title", "name"), 120);
+  const description = cleanString(pick(body, "description"), 1000);
+  const visibility = cleanString(pick(body, "visibility"), 20)
+    .toLowerCase() === "private" ? "private" : "public";
+  const password = String(pick(body, "password") || "");
+  if (visibility === "private" && password.length < 4) {
+    throw new ApiError(400, "room_password_required",
+      "A private room needs a password of at least "
+      + "4 characters. Members entering with the password "
+      + "get the mic automatically.");
+  }
+  if (title.length < 3) {
+    throw new ApiError(400, "room_title_required",
+      "Write a room name of at least 3 characters first.");
+  }
+  const id = crypto.randomUUID();
+  await run(env,
+    `INSERT INTO voice_rooms
+       (id, title, description, host_user_id, host_name,
+        created_at, visibility, password_hash)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    id, title, description, actor.id, actor.name, nowIso(),
+    visibility,
+    visibility === "private"
+      ? await sha256Hex(`room:${id}:${password}`) : "");
+  await logSecurityEvent(env, "voice_room_created",
+    `${title} by ${actor.name}`, "", actor.id);
+  const row = await first(env,
+    "SELECT * FROM voice_rooms WHERE id = ?", id);
+  return ok({
+    room: createdRoomOut(row),
+    message: `Room "${title}" created. You are its host. `
+      + "It is saved under Create, My rooms.",
+  }, 201);
+}
+
+export async function voiceRoomMyRooms(request, env) {
+  const actor = await requireRoomActor(request, env);
+  await ensureVoiceRoomTables(env);
+  const rows = await all(env,
+    `SELECT * FROM voice_rooms WHERE host_user_id = ?
+     ORDER BY created_at DESC LIMIT 50`, actor.id);
+  return ok({ rooms: rows.map(createdRoomOut) });
+}
+
+export async function voiceRoomAllRooms(request, env) {
+  await requireRoomActor(request, env);
+  await ensureVoiceRoomTables(env);
+  const rows = await all(env,
+    `SELECT * FROM voice_rooms
+     ORDER BY created_at DESC LIMIT 100`);
+  const present = await first(env,
+    `SELECT COUNT(*) AS n FROM voice_room_presence
+      WHERE room_id = ? AND is_admin = 0`, VOICE_ROOM_ID);
+  const listenersCount = Number(present?.n || 0);
+  // A running official/event room is pinned at the top of the
+  // rooms list; created rooms follow, newest first.
+  const room = await roomRow(env);
+  const event = eventState(room);
+  return ok({
+    pinnedEvent: event.active
+      ? { title: "Official room",
+          startsAt: event.startsAt, endsAt: event.endsAt }
+      : null,
+    rooms: rows.map((r) => ({
+      ...createdRoomOut(r), listenersCount })),
+  });
+}
+
+/** Host: Leave (own exit, room continues) or End room
+ *  (everyone out, seats/presence cleared, event off).
+ *  Owner/host/Admin-tagged only. */
+export async function voiceRoomEndRoom(request, env) {
+  const { actor, room } = await roomContext(request, env);
+  const standing = await hostStanding(env, actor);
+  if (actor.kind !== "admin" && !standing.isHost) {
+    throw new ApiError(403, "end_room_host_only",
+      "Only the host can end the room. You can leave "
+      + "the room yourself with Leave.");
+  }
+  await run(env,
+    "DELETE FROM voice_room_seats WHERE room_id = ?",
+    VOICE_ROOM_ID);
+  await run(env,
+    `UPDATE voice_room_presence
+        SET notice = 'The host ended the room.'
+      WHERE room_id = ?`, VOICE_ROOM_ID);
+  await run(env,
+    "DELETE FROM voice_room_presence WHERE room_id = ?",
+    VOICE_ROOM_ID);
+  await run(env,
+    `DELETE FROM voice_room_bans
+      WHERE room_id = ? AND kind = 'kick'`, VOICE_ROOM_ID);
+  await run(env,
+    `UPDATE voice_mic_requests SET status = 'rejected',
+        decided_at = ?, decided_by = ?
+      WHERE room_id = ? AND status = 'pending'`,
+    nowIso(), actor.id, VOICE_ROOM_ID).catch(() => {});
+  await run(env,
+    `UPDATE voice_room_state SET event_enabled = 0,
+        recording_active = 0, updated_at = ?, updated_by = ?
+      WHERE room_id = ?`,
+    nowIso(), actor.id, VOICE_ROOM_ID);
+  await logSecurityEvent(env, "voice_room_ended",
+    `by ${actor.name}`, "", actor.kind === "user"
+      ? actor.id : null);
+  return ok({ ended: true,
+    message: "Room ended. Everyone has been taken out." });
+}
+
+/** Enter a created room. Private: password entry gives the
+ *  mic automatically (host standing, tap mic takes seat);
+ *  when all 8 mics are full, entry is blocked. Public rooms
+ *  use the normal mic-request flow. */
+export async function voiceRoomJoinCreatedRoom(request, env,
+    roomId) {
+  const actor = await requireRoomActor(request, env);
+  await ensureVoiceRoomTables(env);
+  const row = await first(env,
+    "SELECT * FROM voice_rooms WHERE id = ?", roomId);
+  if (!row) {
+    throw new ApiError(404, "room_not_found",
+      "That room was not found.");
+  }
+  const body = await readBody(request, 4096).catch(() => ({}));
+  const isPrivate = (row.visibility || "public") === "private";
+  if (isPrivate && row.host_user_id !== actor.id
+      && actor.kind !== "admin") {
+    const password = String(pick(body, "password") || "");
+    const hash = await sha256Hex(`room:${roomId}:${password}`);
+    if (!password || hash !== row.password_hash) {
+      throw new ApiError(403, "room_password_wrong",
+        "Wrong room password. Ask the host for the "
+        + "private room password.");
+    }
+    const room = await roomRow(env);
+    const seated = await first(env,
+      `SELECT COUNT(*) AS n FROM voice_room_seats
+        WHERE room_id = ? AND seat_no < 1000`,
+      VOICE_ROOM_ID);
+    if (Number(seated?.n || 0) >= Number(room.seat_count || 8)
+        && !(await seatOf(env, actor.id))) {
+      throw new ApiError(409, "room_mics_full",
+        `All ${room.seat_count || 8} mics are full, so `
+        + "entry to this private room is blocked right now. "
+        + "Try again when a mic is free.");
+    }
+    // Auto mic: host standing without music, 12 hours.
+    await run(env,
+      `INSERT INTO voice_room_hosts
+         (room_id, user_id, music_allowed, granted_by,
+          granted_at, expires_at)
+       VALUES (?, ?, 0, ?, ?, ?)
+       ON CONFLICT(room_id, user_id) DO UPDATE SET
+         expires_at = excluded.expires_at`,
+      VOICE_ROOM_ID, actor.id, `private-room:${roomId}`,
+      nowIso(),
+      new Date(Date.now() + 12 * 3600_000).toISOString());
+    return ok({ joined: true, autoMic: true,
+      message: `Entered private room "${row.title}". `
+        + "Your mic is automatic: tap a mic seat to speak." });
+  }
+  return ok({ joined: true, autoMic: false,
+    message: `Entered room "${row.title}". Tap a mic to `
+      + "request it from the host." });
+}
+
+/** End a created room (its host, or Owner/Admin). */
+export async function voiceRoomEndCreatedRoom(request, env,
+    roomId) {
+  const actor = await requireRoomActor(request, env);
+  await ensureVoiceRoomTables(env);
+  const row = await first(env,
+    "SELECT * FROM voice_rooms WHERE id = ?", roomId);
+  if (!row) {
+    throw new ApiError(404, "room_not_found",
+      "That room was not found.");
+  }
+  const standing = await hostStanding(env, actor);
+  if (row.host_user_id !== actor.id
+      && actor.kind !== "admin" && !standing.isHost) {
+    throw new ApiError(403, "end_room_host_only",
+      "Only the room host can end this room.");
+  }
+  await run(env, "DELETE FROM voice_rooms WHERE id = ?",
+    roomId);
+  return ok({ ended: true,
+    message: `Room "${row.title}" ended and removed.` });
+}
+
+/** Host transfer to a present person: irreversible. Room
+ *  goes in the new host's name; outside only the room name
+ *  shows, host is known inside only. */
+export async function voiceRoomTransferHost(request, env) {
+  const { actor } = await roomContext(request, env);
+  const standing = await hostStanding(env, actor);
+  if (actor.kind === "admin" || !standing.isHost) {
+    throw new ApiError(403, "transfer_host_only",
+      "Only the current host can transfer hosting.");
+  }
+  const body = await readBody(request, 4096);
+  const targetId = cleanString(pick(body, "userId", "user_id"), 200);
+  if (!targetId || targetId === actor.id) {
+    throw new ApiError(400, "transfer_target_required",
+      "Choose a present person to transfer hosting to.");
+  }
+  const target = await presenceOf(env, targetId);
+  if (!target) {
+    throw new ApiError(409, "transfer_target_not_present",
+      "That person is not in the room now. Hosting can "
+      + "only be transferred to a present person.");
+  }
+  await run(env,
+    `INSERT INTO voice_room_hosts
+       (room_id, user_id, music_allowed, granted_by,
+        granted_at, expires_at)
+     VALUES (?, ?, 1, ?, ?, ?)
+     ON CONFLICT(room_id, user_id) DO UPDATE SET
+       music_allowed = 1, expires_at = excluded.expires_at`,
+    VOICE_ROOM_ID, targetId, `transfer:${actor.id}`,
+    nowIso(),
+    new Date(Date.now() + 12 * 3600_000).toISOString());
+  // Irreversible: old host standing ends.
+  await run(env,
+    `DELETE FROM voice_room_hosts
+      WHERE room_id = ? AND user_id = ?`,
+    VOICE_ROOM_ID, actor.id);
+  await run(env,
+    `UPDATE voice_rooms SET host_user_id = ?, host_name = ?
+      WHERE host_user_id = ?`,
+    targetId, target.name || "Member", actor.id)
+    .catch(() => {});
+  await run(env,
+    `UPDATE voice_room_presence SET notice = ?
+      WHERE room_id = ? AND user_id = ?`,
+    "Hosting was transferred to you. You are now the host.",
+    VOICE_ROOM_ID, targetId);
+  await logSecurityEvent(env, "voice_host_transferred",
+    `${actor.name} -> ${target.name}`, "", actor.id);
+  return ok({ transferred: true,
+    message: `Hosting transferred to ${target.name}. `
+      + "This cannot be undone. The room is now in the "
+      + "new host's name." });
+}
+
+/** Pending mic requests, for Owner/host/Admin-tagged. */
+export async function voiceRoomMicRequests(request, env) {
+  const { actor } = await roomContext(request, env);
+  const standing = await hostStanding(env, actor);
+  if (actor.kind !== "admin" && !standing.isHost) {
+    throw new ApiError(403, "mic_requests_host_only",
+      "Only the Owner or host can see mic requests.");
+  }
+  await ensureVoiceRoomTables(env);
+  const rows = await all(env,
+    `SELECT id, user_id, name, created_at
+       FROM voice_mic_requests
+      WHERE room_id = ? AND status = 'pending'
+      ORDER BY created_at ASC LIMIT 50`, VOICE_ROOM_ID);
+  return ok({ requests: rows.map((r) => ({
+    id: r.id, userId: r.user_id, name: r.name,
+    createdAt: r.created_at })) });
+}
+
+/** Accept/reject a mic request. Accept grants mic (host
+ *  standing without music; music permission is granted
+ *  separately by the host) for 12 hours and tells the member
+ *  to tap the mic again to take the seat. */
+export async function voiceRoomMicRequestDecide(request, env,
+    requestId) {
+  const { actor } = await roomContext(request, env);
+  const standing = await hostStanding(env, actor);
+  if (actor.kind !== "admin" && !standing.isHost) {
+    throw new ApiError(403, "mic_requests_host_only",
+      "Only the Owner or host can decide mic requests.");
+  }
+  const body = await readBody(request, 4096);
+  const accept = boolVal(pick(body, "accept", "accepted"));
+  const withMusic = boolVal(pick(body, "music", "musicAllowed"));
+  await ensureVoiceRoomTables(env);
+  const row = await first(env,
+    `SELECT * FROM voice_mic_requests
+      WHERE id = ? AND room_id = ? AND status = 'pending'`,
+    requestId, VOICE_ROOM_ID);
+  if (!row) {
+    throw new ApiError(404, "mic_request_not_found",
+      "That mic request is no longer waiting.");
+  }
+  await run(env,
+    `UPDATE voice_mic_requests
+        SET status = ?, decided_at = ?, decided_by = ?
+      WHERE id = ?`,
+    accept ? "accepted" : "rejected", nowIso(), actor.id,
+    requestId);
+  if (accept) {
+    const expires = new Date(Date.now() + 12 * 3600_000)
+      .toISOString();
+    await run(env,
+      `INSERT INTO voice_room_hosts
+         (room_id, user_id, music_allowed, granted_by,
+          granted_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(room_id, user_id) DO UPDATE SET
+         music_allowed = MAX(music_allowed,
+           excluded.music_allowed),
+         granted_by = excluded.granted_by,
+         granted_at = excluded.granted_at,
+         expires_at = excluded.expires_at`,
+      VOICE_ROOM_ID, row.user_id, withMusic ? 1 : 0,
+      actor.id, nowIso(), expires);
+  }
+  await run(env,
+    `UPDATE voice_room_presence SET notice = ?
+      WHERE room_id = ? AND user_id = ?`,
+    accept
+      ? "Your mic request was accepted. Tap a mic seat "
+        + "to take it and speak."
+      : "Your mic request was not accepted this time. "
+        + "You can listen and write in chat.",
+    VOICE_ROOM_ID, row.user_id);
+  return ok({ decided: true, accepted: accept,
+    message: accept
+      ? `Mic accepted for ${row.name}. They tap a mic seat `
+        + "to take it."
+      : `Mic request rejected for ${row.name}.` });
+}
+
+/**
+ * Recording by the approved event's host on their own phone.
+ * Same server flag/announcement as admin recording: every
+ * client announces "Recording has started" and shows the
+ * consent notice; the file stays on the host phone. Only
+ * while the approved event is actually live, only a granted
+ * host (or admin-tagged member) may start it.
+ */
+export async function voiceRoomRecording(request, env) {
+  const { actor, room } = await roomContext(request, env);
+  const body = await readBody(request, 4096);
+  const active = boolVal(pick(body, "active", "recording"));
+  if (active) {
+    if (!eventState(room).active) {
+      throw new ApiError(409, "recording_event_only",
+        "Recording is only during an approved event. No "
+        + "approved event is live right now, so recording "
+        + "cannot start.");
+    }
+    const standing = await hostStanding(env, actor);
+    if (!standing.isHost) {
+      throw new ApiError(403, "recording_host_only",
+        "Only the approved event host can start recording "
+        + "on their phone.");
+    }
+  }
+  await run(env,
+    `UPDATE voice_room_state SET recording_active = ?,
+        recording_started_by = ?, recording_started_at = ?,
+        updated_at = ?, updated_by = ?
+      WHERE room_id = ?`,
+    active ? 1 : 0, active ? actor.id : null,
+    active ? nowIso() : null, nowIso(), actor.id, VOICE_ROOM_ID);
+  const fresh = await roomRow(env);
+  await logSecurityEvent(env,
+    active ? "voice_room_recording_started"
+      : "voice_room_recording_stopped",
+    `event host ${actor.name}`, "", actor.id);
+  return ok({
+    state: await buildState(env, fresh, actor),
+    recording: recordingState(fresh),
+    message: active
+      ? "Recording has started. The whole room has been told. "
+        + "The file saves on this phone only."
+      : "Recording stopped.",
+  });
 }

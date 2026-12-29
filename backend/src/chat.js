@@ -29,7 +29,7 @@
 import {
   ApiError, ok, readBody, cleanString, pick, nowIso, pakistanDate,
 } from "./util.js";
-import { all, first, run, rateLimit, logSecurityEvent, getUserById, assertFeatureOn, getFeatureStates, ownerUserId } from "./db.js";
+import { all, first, run, rateLimit, logSecurityEvent, getUserById, assertFeatureOn, getFeatureStates, ownerUserId, featureAllowedForUser, memberFeatureOverride } from "./db.js";
 import { requireApprovedUser } from "./auth.js";
 import { requirePermission, ensureAdminsTable, alertOwnerOfAdminAction, effectivePermissions, hasPermission } from "./admin.js";
 import { resolveCountry, countryFields } from "./country.js";
@@ -281,6 +281,10 @@ export async function ensureChatTables(env) {
     // one copy in every approved member's private thread,
     // shared broadcast_id so the feed shows it once.
     broadcast_id: "TEXT NOT NULL DEFAULT ''",
+    // Flash official message: shown at once on the member's
+    // phone (client decides presentation); data support only
+    // here -- stored per copy, sent in thread output + push.
+    flash: "INTEGER NOT NULL DEFAULT 0",
     // Report category (owner order 2026-12-24): '' public
     // message, 'personal' personal-message report. Personal
     // reports are Owner + personalReports right only.
@@ -670,8 +674,18 @@ export async function publicChatVoiceSend(request, env, ctx) {
   const { user } = await requireApprovedUser(request, env);
   await ensureChatTables(env);
   const role = await linkedAdminRole(env, user);
-  const states = await getFeatureStates(env);
-  if (!role && states["public-chat-voice"] !== "on") {
+  // Member Permissions: Always On lets this one member send
+  // public-chat voice while it is closed for members; Always
+  // Off closes it for them even if they are Admin-tagged
+  // (the Owner is never excluded).
+  const voiceOverride = await memberFeatureOverride(
+    env, "public-chat-voice", user.id);
+  const voiceAllowed = role === "owner"
+    || voiceOverride === "always-on"
+    || (voiceOverride !== "always-off" && (Boolean(role)
+      || await featureAllowedForUser(
+        env, "public-chat-voice", user.id)));
+  if (!voiceAllowed) {
     throw new ApiError(403, "public_voice_admin_only",
       "Voice messages in Public chat are only for the Owner "
       + "and Admin team. Members can write text here, and send "
@@ -1309,7 +1323,7 @@ const THREAD_COLS = "seq, id, user_id, sender_type, sender_admin_id, "
   + "AS sender_admin_role, "
   + "audio_mime, audio_duration_ms, audio_size_bytes, "
   + "kind, report_status, report_source, report_message_id, report_author_id, report_author_name, "
-  + "reply_to_id, reply_to_name, reply_to_body, broadcast_id, "
+  + "reply_to_id, reply_to_name, reply_to_body, broadcast_id, flash, "
   + "report_body, report_message_at, "
   + "attach_kind, attach_name, attach_mime, attach_size, "
   + "attach_duration_ms, "
@@ -1351,6 +1365,7 @@ function threadOut(row) {
     kind: row.kind || "",
     broadcast: Boolean(row.broadcast_id),
     broadcastId: row.broadcast_id || "",
+    flash: Boolean(row.flash),
     isReport: row.kind === "report",
     reportMessageId: row.report_message_id || "",
     reportAuthorId: row.report_author_id || "",
@@ -2124,6 +2139,13 @@ async function insertBroadcastCopies(env, admin, broadcastId,
     representative };
 }
 
+/** Flash flag from a broadcast request: JSON body flash:true
+ *  (text) or x-bcw-flash: 1 header (voice/attachment uploads). */
+function flashRequested(request, body = null) {
+  if (body && (body.flash === true || body.flash === 1
+      || body.flash === "1")) return true;
+  return request.headers.get("x-bcw-flash") === "1";
+}
 function broadcastMessageOut(admin, broadcastId, now, bodyText,
     representative, extra = {}) {
   return threadOut({
@@ -2148,11 +2170,13 @@ export async function adminChatBroadcast(request, env, ctx) {
   const body = await readBody(request, 8192);
   await rateLimit(env, `chat-admin-broadcast:${admin.id}`, 10, 3600);
   const text = cleanBody(body);
+  const flash = flashRequested(request, body);
   const broadcastId = crypto.randomUUID();
   const now = nowIso();
   const { sent, notified, representative } =
     await insertBroadcastCopies(
-      env, admin, broadcastId, now, text);
+      env, admin, broadcastId, now, text,
+      flash ? { flash: 1 } : {});
   const logPromise = logSecurityEvent(env, "chat_admin_broadcast",
     `to ${sent.length} approved users by ${admin.email}: `
     + text.slice(0, 200), "", null);
@@ -2160,12 +2184,14 @@ export async function adminChatBroadcast(request, env, ctx) {
   await schedulePush(ctx, Promise.all(notified.map((r) =>
     notifyAdminReplyToUser(env, {
       userId: r.userId, adminRole: admin.role, text,
-      official: true, messageId: r.messageId,
+      official: true, flash, messageId: r.messageId,
     }).catch(() => {}))));
   return ok({ sent: true, recipients: sent.length,
     notified: notified.length, broadcastId,
+    flash,
     message: broadcastMessageOut(
-      admin, broadcastId, now, text, representative) }, 201);
+      admin, broadcastId, now, text, representative,
+      flash ? { flash: 1 } : {}) }, 201);
 }
 
 
@@ -2176,10 +2202,12 @@ export async function adminChatBroadcastVoice(request, env, ctx) {
   const admin = await requireChatAdmin(request, env, "broadcast");
   await rateLimit(env, `chat-admin-broadcast:${admin.id}`, 10, 3600);
   const voice = await readVoiceUpload(request, true);
+  const flash = flashRequested(request);
   const broadcastId = crypto.randomUUID();
   const now = nowIso();
   const stored = await storeVoiceAudio(env, broadcastId, voice);
   const extra = {
+    ...(flash ? { flash: 1 } : {}),
     audio_base64: stored.base64, audio_key: stored.key,
     audio_mime: voice.mime,
     audio_duration_ms: voice.durationMs,
@@ -2191,11 +2219,12 @@ export async function adminChatBroadcastVoice(request, env, ctx) {
   await schedulePush(ctx, Promise.all(notified.map((r) =>
     notifyAdminReplyToUser(env, {
       userId: r.userId, adminRole: admin.role, voice: true,
-      official: true,
+      official: true, flash,
       messageId: r.messageId,
     }).catch(() => {}))));
   return ok({ sent: true, recipients: sent.length,
     notified: notified.length, broadcastId,
+    flash,
     message: broadcastMessageOut(admin, broadcastId, now,
       voice.caption, representative,
       { ...extra, has_audio: 1 }) }, 201);
@@ -2209,8 +2238,10 @@ export async function adminChatBroadcastAttach(request, env, ctx) {
     true, "chat-files-adminteam", admin.role || "");
   await rateLimit(env, `chat-admin-broadcast:${admin.id}`, 10, 3600);
   const broadcastId = crypto.randomUUID();
+  const flash = flashRequested(request);
   const { caption, cols } = await readAttachCols(request, env,
     broadcastId, true, null);
+  if (flash) cols.flash = 1;
   const now = nowIso();
   const { sent, notified, representative } =
     await insertBroadcastCopies(
@@ -2219,10 +2250,12 @@ export async function adminChatBroadcastAttach(request, env, ctx) {
   await schedulePush(ctx, Promise.all(notified.map((r) =>
     notifyAdminReplyToUser(env, {
       userId: r.userId, adminRole: admin.role, official: true,
-      text: summary || "Attachment", messageId: r.messageId,
+      flash, text: summary || "Attachment",
+      messageId: r.messageId,
     }).catch(() => {}))));
   return ok({ sent: true, recipients: sent.length,
     notified: notified.length, broadcastId,
+    flash,
     message: broadcastMessageOut(admin, broadcastId, now,
       caption, representative,
       { ...cols,

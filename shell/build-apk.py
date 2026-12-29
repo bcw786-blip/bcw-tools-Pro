@@ -39,8 +39,8 @@ OUT_DIR = Path(os.environ.get(
 # see no update prompt at all. Version names may drift apart;
 # that is fine and expected.
 VERSIONS = {
-    "public": (78, "2.12.3"),
-    "admin": (78, "2.11.3"),
+    "public": (79, "2.13.0"),
+    "admin": (79, "2.12.0"),
 }
 
 APPS = {

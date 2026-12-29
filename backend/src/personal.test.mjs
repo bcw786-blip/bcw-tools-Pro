@@ -189,9 +189,14 @@ sqlite.prepare(`UPDATE users SET presence_state='offline',
 r = await call("POST", "/api/personal/friends/u3/request",
   { as: "u1", body: { source: "online" } });
 assert.equal(r.status, 403);
+// The app announces this message in place under Send, so it
+// must always carry the real reason, never an empty error.
+assert.equal(r.data.error.code, "friend_request_online_only");
+assert.match(r.data.error.message, /online right now/);
 r = await call("POST", "/api/personal/friends/u3/request",
   { as: "u1", body: { source: "find-member" } });
 assert.equal(r.status, 403);
+assert.match(r.data.error.message, /online/);
 // Tester CAN friend-request an ordinary member who is online.
 sqlite.prepare(`UPDATE users SET presence_state='online',
   presence_visibility='everyone', last_seen_at=? WHERE id='u3'`)

@@ -50,11 +50,11 @@ export const EXTRA_CONTROL_DEFS = [
     label: "Member voice note size per day",
     help: "Daily voice note size for ordinary members in Message Admin team, in MB. 0 means no daily size limit." },
   // Cricket
-  { key: "cricketMatchRequestsOpen", group: "Live Blind Cricket Matches",
+  { key: "cricketMatchRequestsOpen", group: "Live Cricket Matches",
     type: "boolean", def: true,
     label: "New cricket event requests",
     help: "Off pauses new event requests. Matches and scores stay visible." },
-  { key: "cricketScoringOpen", group: "Live Blind Cricket Matches",
+  { key: "cricketScoringOpen", group: "Live Cricket Matches",
     type: "boolean", def: true,
     label: "Cricket scoring changes",
     help: "Off pauses scoring and match changes by managers and scorers. Everyone can still view matches and scores." },

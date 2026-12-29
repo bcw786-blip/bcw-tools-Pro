@@ -1,4 +1,4 @@
-// Live Blind Cricket Matches test (2026-12-19): feature gate
+// Live Cricket Matches test (2026-12-19): feature gate
 // (Off public, Admin-tagged testing), request, call verification,
 // Owner-only approval, scorer setup, ball-by-ball English
 // commentary, extras/strike, wicket, duplicate guard, undo,
@@ -11,7 +11,8 @@ import { sha256Hex } from "./util.js";
 import {
   formatOvers, ballLabel, englishCommentary, nextStrike, awardedBatRuns,
   matchDelayed, formatOversFor, BLIND_NO_BALL_REASONS,
-  BLIND_DISMISSAL_TYPES, DISMISSAL_TYPES,
+  BLIND_DISMISSAL_TYPES, DISMISSAL_TYPES, CRICKET_LABEL,
+  BLIND_BOWLING_STYLES, BOWLING_STYLES, cleanBowlingStyle,
 } from "./cricket.js";
 
 class Stmt {
@@ -1374,7 +1375,8 @@ r = await call("POST", "/api/cricket/requests", { as: "organizer",
     teams: [
       { name: "Pakistan", country: "Pakistan", players: [
         { name: "P1", category: "B1", role: "All-rounder",
-          bowlingStyle: "Spinner", bowlingAction: "Standing bowler" },
+          bowlingStyle: "Right-arm underarm",
+          bowlingAction: "Standing bowler" },
         { name: "P2", category: "B2" }] },
       { name: "India", country: "India", players: [
         { name: "I1", category: "B1" }, { name: "I2", category: "B3" }] }],
@@ -1436,4 +1438,137 @@ for (const action of ["match_added", "match_schedule_updated",
   "innings_ended_early"]) {
   assert.ok(auditActions.has(action), `audit action ${action}`);
 }
+// ---- 2026-12-28 owner orders: section name, Blind/Sighted
+// inside, blind bowling only, optional planned matches,
+// event-name rule told clearly, matches after approval,
+// live on top and upcoming separate in order.
+assert.equal(CRICKET_LABEL, "Live Cricket Matches");
+for (const sighted of ["Fast", "Medium-fast", "Medium",
+    "Spinner", "Off-spin", "Leg-spin", "Left-arm orthodox",
+    "Left-arm wrist-spin", "Slow left-arm"]) {
+  assert.ok(!BLIND_BOWLING_STYLES.includes(sighted),
+    `blind styles must not include ${sighted}`);
+  assert.ok(BOWLING_STYLES.includes(sighted),
+    `sighted styles keep ${sighted}`);
+}
+assert.deepEqual(BLIND_BOWLING_STYLES, ["Does not bowl",
+  "Right-arm underarm", "Left-arm underarm",
+  "Other bowling style"]);
+assert.equal(cleanBowlingStyle("Fast", "blind"), "",
+  "stored sighted style never shown on a blind player");
+assert.equal(cleanBowlingStyle("Left-arm underarm", "blind"),
+  "Left-arm underarm");
+assert.equal(cleanBowlingStyle("Fast", "open"), "Fast");
+
+const req20261228 = (over) => ({
+  eventName: "Optional Cup", contactPhone: "+923001234567",
+  matchType: "blind", format: "t20",
+  managerEmails: ["scorer@gmail.com"],
+  teams: [
+    { name: "Opt Alpha", players: [
+      { name: "OA1", category: "B1",
+        bowlingStyle: "Right-arm underarm",
+        bowlingAction: "Run-up bowler" },
+      { name: "OA2", category: "B2" }] },
+    { name: "Opt Beta", players: [
+      { name: "OB1", category: "B1" },
+      { name: "OB2", category: "B3",
+        bowlingStyle: "Left-arm underarm",
+        bowlingAction: "Standing bowler" }] }],
+  matches: [],
+  ...over,
+});
+// One-letter event name: refused with the rule in the message.
+r = await call("POST", "/api/cricket/requests", { as: "taggedadminmember",
+  body: req20261228({ eventName: "Z" }) });
+assert.equal(r.status, 400, JSON.stringify(r.json));
+assert.equal(r.json.error.code, "event_name_required");
+assert.match(r.json.error.message, /at least 3 characters/);
+// Sighted bowling style in a blind event: refused, rule told.
+r = await call("POST", "/api/cricket/requests", { as: "taggedadminmember",
+  body: req20261228({ teams: [
+    { name: "Opt Alpha", players: [
+      { name: "OA1", category: "B1", bowlingStyle: "Fast" },
+      { name: "OA2", category: "B2" }] },
+    { name: "Opt Beta", players: [
+      { name: "OB1", category: "B1" },
+      { name: "OB2", category: "B3" }] }] }) });
+assert.equal(r.status, 400, JSON.stringify(r.json));
+assert.equal(r.json.error.code, "bowling_style_invalid");
+assert.match(r.json.error.message, /underarm/);
+// Filled-in planned number outside 1-100: refused, optional told.
+r = await call("POST", "/api/cricket/requests", { as: "taggedadminmember",
+  body: req20261228({ plannedMatches: 101 }) });
+assert.equal(r.status, 400, JSON.stringify(r.json));
+assert.equal(r.json.error.code, "planned_matches_invalid");
+assert.match(r.json.error.message, /optional.*Leave it empty/);
+// Optional planned matches: 0 accepted (the friend's case).
+r = await call("POST", "/api/cricket/requests", { as: "taggedadminmember",
+  body: req20261228({ plannedMatches: 0 }) });
+assert.equal(r.status, 201, JSON.stringify(r.json));
+assert.equal(r.json.request.plannedMatches, 0);
+// Optional planned matches: empty accepted, no matches yet.
+r = await call("POST", "/api/cricket/requests", { as: "taggedadminmember",
+  body: req20261228({ eventName: "Empty Planned Cup",
+    plannedMatches: "" }) });
+assert.equal(r.status, 201, JSON.stringify(r.json));
+assert.equal(r.json.request.plannedMatches, 0);
+
+// Home: live on top, upcoming separate and in date/time
+// order, Blind and Sighted events both inside.
+r = await call("GET", "/api/cricket", { as: "member" });
+assert.equal(r.status, 200, JSON.stringify(r.json));
+assert.equal(r.json.feature, "Live Cricket Matches");
+assert.ok(r.json.liveMatches.every((m) =>
+  ["live", "innings_break"].includes(m.status)));
+assert.ok(r.json.upcomingMatches.length > 0);
+assert.ok(r.json.upcomingMatches.every((m) =>
+  m.status === "scheduled"));
+const upcomingKeys = r.json.upcomingMatches.map((m) =>
+  `${m.date} ${m.time}`);
+assert.deepEqual(upcomingKeys, [...upcomingKeys].sort(),
+  "upcoming matches stay in date and time order");
+assert.ok(r.json.events.some((e) => e.matchType === "blind"
+  && e.matchTypeLabel === "Blind Cricket"));
+assert.ok(r.json.events.some((e) => e.matchType === "open"
+  && e.matchTypeLabel === "Sighted Cricket"));
+
+// Matches addable after approval, validation messages clear,
+// and the added match appears separately in Upcoming.
+r = await call("POST",
+  `/api/cricket/events/${sightedEventId}/matches`,
+  { as: "scorer", body: { teamAId: sightedTeams["Sighted Alpha"],
+    teamBId: sightedTeams["Sighted Beta"],
+    date: "25-12-2099", time: "10:00", overs: 2 } });
+assert.equal(r.status, 400, JSON.stringify(r.json));
+assert.equal(r.json.error.code, "match_date_invalid");
+assert.match(r.json.error.message, /2026-12-25/);
+r = await call("POST",
+  `/api/cricket/events/${sightedEventId}/matches`,
+  { as: "scorer", body: { teamAId: sightedTeams["Sighted Alpha"],
+    teamBId: sightedTeams["Sighted Beta"],
+    date: "2099-12-25", time: "25:00", overs: 2 } });
+assert.equal(r.status, 400, JSON.stringify(r.json));
+assert.equal(r.json.error.code, "match_time_invalid");
+assert.match(r.json.error.message, /24-hour/);
+r = await call("POST",
+  `/api/cricket/events/${sightedEventId}/matches`,
+  { as: "scorer", body: { teamAId: sightedTeams["Sighted Alpha"],
+    teamBId: sightedTeams["Sighted Beta"],
+    date: "2099-12-25", time: "10:00", overs: 2 } });
+assert.equal(r.status, 201, JSON.stringify(r.json));
+assert.equal(r.json.match.status, "scheduled");
+const addedAfterApprovalId = r.json.match.id;
+r = await call("GET", `/api/cricket/events/${sightedEventId}`,
+  { as: "member" });
+assert.ok(r.json.upcomingMatches.some((m) =>
+  m.id === addedAfterApprovalId),
+  "match added after approval is in Upcoming");
+assert.ok(r.json.completedMatches.length > 0);
+const rank = { live: 0, innings_break: 1, scheduled: 2,
+  completed: 3, abandoned: 4, cancelled: 5 };
+const ranks = r.json.matches.map((m) => rank[m.status]);
+assert.deepEqual(ranks, [...ranks].sort((a, b) => a - b),
+  "event matches: live first, then upcoming, then completed");
+
 console.log("cricket.test.mjs: all checks passed");

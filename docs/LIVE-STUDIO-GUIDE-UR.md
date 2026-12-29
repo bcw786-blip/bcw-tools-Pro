@@ -932,3 +932,12 @@ usage guard پورا ہو سکتا ہے؛ وجہ بولی جاتی ہے۔ اس �
 ## ریکارڈنگ کا نیا طریقہ (26 دسمبر 2026)
 
 **Live Studio ایک ہی جگہ اور ریکارڈنگ (26 دسمبر 2026):** BCW Live Studio اب صرف Home پر ہے، Tools کے اندر دوبارہ نہیں۔ پرانا Tools shortcut بھی اسی Home والے Live Studio کو کھولتا ہے۔ Recording and health میں live سے پہلے **Record this live, On/Off. Recording starts when live starts** ہے: آن کرنے سے preview میں کچھ ریکارڈ نہیں ہوتا، ریکارڈنگ بالکل live شروع ہوتے ہی شروع ہوتی ہے۔ Live کے دوران **Start recording from now** اسی لمحے سے شروع کرتا ہے، **Stop recording and save** روک کر محفوظ کرتا ہے، اور Stop live بھی ریکارڈنگ روک کر محفوظ کر دیتا ہے۔ ریکارڈنگ بالکل وہی منظر، sources اور mixer آواز ہے جو دیکھنے والے دیکھتے اور سنتے ہیں؛ کنٹرول اسکرین یا stream سے باہر کی آوازیں ریکارڈ نہیں ہوتیں۔
+
+## تازہ کاری 29 دسمبر 2026 (staged، فون ٹیسٹ باقی)
+
+- **Hide:** live کے دوران Hide کرنے سے stream چلتی رہتی ہے، فون دوسرے کام کے لیے آزاد، notification shade سے واپسی۔ اوپر floating لائن میں صرف ضروری بٹن: Hold، Mute، Screen، Comments، Stop، Open۔ اس کے لیے Android کی floating controls اجازت درکار ہے؛ اجازت نہ ہو تو shade سے کام چلتا ہے۔
+- **Show screen:** floating Screen یا Live now سے فون کی اسکرین stream میں آتی ہے؛ Remove کرنے سے منتخب scene واپس آتا ہے۔ اسکرین پر جو کچھ ہے، notifications سمیت، دیکھنے والوں کو دکھے گا۔
+- **Stop:** Live now کے اوپر اور More میں سب سے پہلے، تصدیق کے ساتھ؛ floating لائن اور shade میں بھی۔
+- **Internal audio:** دوسری ایپس کی آواز stream میں، mic بند ہو تو صرف internal آواز۔ حد: Android 10+، ہر session اجازت، کچھ ایپس اور کالز آواز روکتی ہیں، اسکرین ریڈر عام طور پر نہیں آتا۔
+- **Live comments:** connected YouTube اکاؤنٹ کے comments Live now کے اندر اور الگ comments اسکرین میں، پرانے اوپر نئے نیچے؛ phone Back صرف comments بند کرتا ہے، stream نہیں روکتا۔ صرف stream key سے comments نہیں آ سکتے۔
+- **Scene summary اور موسیقی:** scene بدلنے پر بولا جاتا ہے کہ اب کیا دکھ رہا ہے، mic، موسیقی اور guest کی حالت۔ پس منظر موسیقی کا monitor آن/آف اور status (چل رہی/رکی، نام، باقی وقت، volume) بولا جاتا ہے۔

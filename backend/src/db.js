@@ -617,6 +617,7 @@ export const FEATURE_KEYS = [
   // kept only so older app builds still read a sensible state
   // and an older Admin build toggling it sets all four.
   "chat-files-public", "chat-files-voiceroom",
+  "chat-voice-voiceroom",
   "chat-files-adminteam", "public-chat-polls",
   // Personal 1-to-1 messages (owner order 2026-12-24): new
   // feature, Off / Coming soon for ordinary members, open for
@@ -709,10 +710,16 @@ export const FEATURE_KEYS = [
   // BCW Phone + Help Centre (owner order 2026-12-23): new
   // bundle, Off / Coming soon ordinary, tester default On.
   "tool:bcw-phone", "tool:help-centre",
+  // New tools (owner notes 2026-12-27/28): BCW Map, BCW Screen
+  // Recorder and BCW App Manager. New-bundle rule: Off / Coming
+  // soon for ordinary members, open for Owner/Admin-tagged
+  // testing, For testers default On (see NEW_BUNDLE below).
+  "tool:bcw-map", "tool:screen-recorder", "tool:app-manager",
 ];
 export const NEW_BUNDLE_FEATURE_KEYS = [
   "tool:media-player", "tool:package-installer",
   "share-open-with", "tool:bcw-phone", "tool:help-centre",
+  "tool:bcw-map", "tool:screen-recorder", "tool:app-manager",
   "personal-messages", "chat-files-personal",
   "chat-voice-personal",
   // WhatsApp Channels list (owner order 2026-12-24): new
@@ -741,6 +748,7 @@ export const FEATURE_DEFAULTS = Object.fromEntries(
     (k === "live-studio" || k === "live-studio-guests")
       ? "hidden" : (
     k.startsWith("community-") || k === "live-voice-room" || k === "live-blind-cricket" || k === "tool:cash-reader" || k === "public-chat-voice" || k === "chat-attachments" || k === "online-members-list"
+      || k === "chat-voice-voiceroom"
       || k === "personal-find-member" || k === "personal-voice-owner" || k === "personal-attach-owner"
       || SPLIT_FEATURE_KEYS.includes(k)
       || NEW_BUNDLE_FEATURE_KEYS.includes(k)
@@ -1059,25 +1067,203 @@ export async function testerFeatureAllowed(env, key, userId) {
   } catch { return false; }
 }
 
+// ---------- Member Permissions (Admin-only, per member) ----------
+// Owner order 2026-12-27: inside each member's profile in BCW
+// Admin, one facility can be turned on for that one person
+// without making them a Tester, or turned off for that person
+// (e.g. excessive traffic). Model per facility: "default"
+// follows global Feature Control, "always-on" overrides a
+// global Off/Hidden, "always-off" overrides a global On (and
+// Admin-tag/tester testing access), and it can always be
+// returned to Default. Stored server-side only in the
+// member_feature_overrides setting { userId: { key: value } };
+// nothing about it is ever sent to other members (the member
+// themself only receives their own effective feature states).
+// The linked Owner is never excluded: overrides are refused
+// for the Owner account and the gate below passes the Owner
+// before looking at any override. Manual account approval is
+// an account rule, not a member facility, and legacy keys are
+// not offered; everything else in Feature Control is.
+export const MEMBER_PERMISSION_VALUES =
+  ["default", "always-on", "always-off"];
+const MEMBER_PERMISSION_EXCLUDED = new Set([
+  "manual-account-approval", "chat-attachments",
+  "tool:audio-editor", "tool:video-editor",
+  "tool:voice-recorder",
+]);
+export const MEMBER_PERMISSION_KEYS = FEATURE_KEYS.filter(
+  (k) => !MEMBER_PERMISSION_EXCLUDED.has(k));
+
+function cleanOverridesMap(saved) {
+  const out = {};
+  if (!saved || typeof saved !== "object"
+      || Array.isArray(saved)) return out;
+  for (const [userId, per] of Object.entries(saved)) {
+    if (!per || typeof per !== "object" || Array.isArray(per)) {
+      continue;
+    }
+    const clean = {};
+    for (const [key, value] of Object.entries(per)) {
+      if (MEMBER_PERMISSION_KEYS.includes(key)
+          && (value === "always-on" || value === "always-off")) {
+        clean[key] = value;
+      }
+    }
+    if (Object.keys(clean).length) out[String(userId)] = clean;
+  }
+  return out;
+}
+
+/** One member's overrides { key: always-on|always-off }. */
+export async function getMemberFeatureOverrides(env, userId) {
+  if (!userId) return {};
+  const saved = await getJsonSetting(
+    env, "member_feature_overrides", {});
+  return { ...(cleanOverridesMap(saved)[String(userId)] || {}) };
+}
+
+/** Every member's overrides (Admin/poll-audience use only). */
+export async function getAllMemberFeatureOverrides(env) {
+  return cleanOverridesMap(await getJsonSetting(
+    env, "member_feature_overrides", {}));
+}
+
+/**
+ * Set one member's override, or reset all of theirs.
+ * value "default" removes that facility's override.
+ * Throws for an unknown facility/value; the caller (Admin
+ * endpoint) refuses the Owner account before calling this.
+ */
+export async function setMemberFeatureOverride(env, userId,
+    key, value) {
+  if (!MEMBER_PERMISSION_KEYS.includes(key)
+      || !MEMBER_PERMISSION_VALUES.includes(value)) {
+    throw new ApiError(400, "member_permission_invalid",
+      "Choose Default, Always On or Always Off for a known "
+      + "tool or feature.");
+  }
+  const all = cleanOverridesMap(await getJsonSetting(
+    env, "member_feature_overrides", {}));
+  const per = { ...(all[String(userId)] || {}) };
+  if (value === "default") delete per[key];
+  else per[key] = value;
+  if (Object.keys(per).length) all[String(userId)] = per;
+  else delete all[String(userId)];
+  await setSetting(env, "member_feature_overrides",
+    JSON.stringify(all));
+  return { ...per };
+}
+
+export async function resetMemberFeatureOverrides(env, userId) {
+  const all = cleanOverridesMap(await getJsonSetting(
+    env, "member_feature_overrides", {}));
+  delete all[String(userId)];
+  await setSetting(env, "member_feature_overrides",
+    JSON.stringify(all));
+  return {};
+}
+
+/** "always-on" | "always-off" | null for one member+facility. */
+export async function memberFeatureOverride(env, key, userId) {
+  if (!userId || !MEMBER_PERMISSION_KEYS.includes(key)) {
+    return null;
+  }
+  const per = await getMemberFeatureOverrides(env, userId);
+  return per[key] || null;
+}
+
+/**
+ * Effective feature states for ONE signed-in member: global
+ * states with only their own overrides applied (always-on ->
+ * "on"; always-off -> "off", keeping a global "hidden"
+ * hidden). Other members and anonymous callers keep the
+ * global map, so an override leaves no public trace.
+ */
+export async function applyMemberFeatureOverrides(env, states,
+    userId) {
+  if (!userId) return states;
+  if ((await adminTaggedRole(env, userId)) === "owner") {
+    return states; // Owner: client never excludes; keep global
+  }
+  const per = await getMemberFeatureOverrides(env, userId);
+  const out = { ...states };
+  for (const [key, value] of Object.entries(per)) {
+    if (value === "always-on") out[key] = "on";
+    else if (value === "always-off" && out[key] !== "hidden") {
+      out[key] = "off";
+    }
+  }
+  // Jumbo mirrors to the legacy editor keys for older builds.
+  if (per[JUMBO_MEDIA_EDITOR_KEY]) {
+    out[LEGACY_EDITOR_KEYS[0]] = out[JUMBO_MEDIA_EDITOR_KEY];
+    out[LEGACY_EDITOR_KEYS[1]] = out[JUMBO_MEDIA_EDITOR_KEY];
+  }
+  return out;
+}
+
 /** May this member use a feature now (On, tagged, or tester)? */
 export async function featureAllowedForUser(env, key, userId) {
+  // Owner is never excluded, override or no override.
+  if ((await adminTaggedRole(env, userId)) === "owner") {
+    return true;
+  }
+  const override = await memberFeatureOverride(env, key, userId);
+  if (override === "always-on") return true;
+  if (override === "always-off") return false;
   const states = await getFeatureStates(env);
   if (states[key] === "on") return true;
   if (await isAdminTaggedUser(env, userId)) return true;
   return testerFeatureAllowed(env, key, userId);
 }
 
+/**
+ * Strict facilities (Find a member, voice/files to Owner):
+ * global state On, this member's Always On, or the Owner.
+ * Admin-tag/tester access alone never opens them, exactly as
+ * before; Always Off closes them for that member.
+ */
+export async function featureAllowedStrictForUser(env, key,
+    userId) {
+  if ((await adminTaggedRole(env, userId)) === "owner") {
+    return true;
+  }
+  const override = await memberFeatureOverride(env, key, userId);
+  if (override === "always-on") return true;
+  if (override === "always-off") return false;
+  return (await featureStateOnly(env, key)) === "on";
+}
+
 /** Throw a plain coming-soon error when a feature is not on.
  *  Admin-tagged members pass (testing access, see above). */
 export async function assertFeatureOn(env, key, label, userId = null) {
-  // Fast path for chat: one settings read, no community-mode reads.
-  const saved = await getJsonSetting(env, "feature_states", {});
-  const state = saved && saved[key] !== undefined
-    ? normalizeFeatureState(saved[key], FEATURE_DEFAULTS[key])
-    : FEATURE_DEFAULTS[key];
-  if (state !== "on"
-      && !(await isAdminTaggedUser(env, userId))
-      && !(await testerFeatureAllowed(env, key, userId))) {
+  // Owner never excluded; a member override decides before
+  // the global state (Always On opens, Always Off closes
+  // even for Admin-tagged/tester testing access).
+  if (userId) {
+    if ((await adminTaggedRole(env, userId)) === "owner") return;
+    const override = await memberFeatureOverride(env, key, userId);
+    if (override === "always-on") return;
+    if (override !== "always-off") {
+      // Fast path for chat: one settings read, no
+      // community-mode reads.
+      const saved = await getJsonSetting(env, "feature_states", {});
+      const state = saved && saved[key] !== undefined
+        ? normalizeFeatureState(saved[key], FEATURE_DEFAULTS[key])
+        : FEATURE_DEFAULTS[key];
+      if (state === "on"
+          || (await isAdminTaggedUser(env, userId))
+          || (await testerFeatureAllowed(env, key, userId))) {
+        return;
+      }
+    }
+  } else {
+    const saved = await getJsonSetting(env, "feature_states", {});
+    const state = saved && saved[key] !== undefined
+      ? normalizeFeatureState(saved[key], FEATURE_DEFAULTS[key])
+      : FEATURE_DEFAULTS[key];
+    if (state === "on") return;
+  }
+  {
     throw new ApiError(403, "feature_coming_soon",
       `${label} is coming soon. It is not open yet. `
       + "یہ سہولت جلد آ رہی ہے، ابھی کھلی نہیں ہے۔");

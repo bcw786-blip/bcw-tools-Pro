@@ -252,3 +252,11 @@ Converter ہر عملی قسم کو ہر عملی format میں بدلنے کی 
 ## فائل چننا (26 دسمبر 2026)
 
 **Jumbo میں فائل چننا (26 دسمبر 2026):** Pick an audio file پر صرف آڈیو، Pick a video file اور Edit only the sound of a video پر صرف ویڈیو، اور تصویر پر صرف تصویریں BCW File Manager میں آتی ہیں: حالیہ فائلیں پہلے، نام سے تلاش، Internal storage folders، فائل دبانے سے editor کے لیے منتخب۔ **Pick a picture** الگ ہے اور تصویر منتخب ہوتے ہی Picture editor کھلتا ہے؛ تصویریں video picker میں نہیں ملتیں۔ **Browse phone files** سے فون کا اپنا system picker بھی کھل سکتا ہے۔ یہی طریقہ insert، background music اور picture والی جگہوں پر بھی ہے۔
+
+## تازہ کاری 29 دسمبر 2026 (staged، فون ٹیسٹ باقی)
+
+- فائل/preview اوپر رہتا ہے، features categories کے تحت قطاروں (tiles) میں ہیں، ایک swipe پر ایک feature۔ Feature دبانے سے صرف اسی کے کنٹرول کھلتے ہیں؛ Back to all features یا phone Back سے واپس tiles پر آتے ہیں۔
+- Trim، Merge اور Mix الگ features ہیں۔ ویڈیو کی آواز، پس منظر موسیقی اور effects ویڈیو ایڈیٹر کے اندر Mix/Effects میں ہیں؛ باہر والا الگ sound entry نہیں رہا۔
+- Markers Trim میں پورے اور باقی features میں مختصر strip کے ساتھ موجود ہیں۔ وقت کے خانے الگ الگ: hours، minutes، seconds، milliseconds۔
+- Format، quality، size وغیرہ ایک Select قطار میں ہیں؛ دبانے سے انتخاب کھلتا ہے، چننے سے واپس اسی جگہ آتے ہیں۔
+- ہر feature کے آخر میں Preview or listen، Undo، Reset markers اور Back to all features ہے۔

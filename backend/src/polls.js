@@ -22,7 +22,8 @@
 import { ApiError, ok, readBody, cleanString, pick, nowIso }
   from "./util.js";
 import { all, first, run, rateLimit, assertFeatureOn,
-  getFeatureStates, getFeatureTesterAccess, getJsonSetting }
+  getFeatureStates, getFeatureTesterAccess, getJsonSetting,
+  getAllMemberFeatureOverrides }
   from "./db.js";
 import { notifyPollEvent, schedulePush } from "./push.js";
 import { requireApprovedUser } from "./auth.js";
@@ -109,7 +110,24 @@ export async function ensurePollTables(env) {
  *  polls). Returns null for everyone. */
 export async function pollNotifyAudience(env) {
   const states = await getFeatureStates(env);
-  if (states["public-chat-polls"] === "on") return null;
+  if (states["public-chat-polls"] === "on") {
+    // Everyone, except a member set Always Off for polls:
+    // then the audience is every approved member but them.
+    const overrides = await getAllMemberFeatureOverrides(env)
+      .catch(() => ({}));
+    const off = Object.entries(overrides)
+      .filter(([, per]) =>
+        per["public-chat-polls"] === "always-off")
+      .map(([id]) => id);
+    if (!off.length) return null;
+    try {
+      const rows = await all(env,
+        `SELECT id FROM users WHERE status = 'approved'`);
+      const offSet = new Set(off);
+      return rows.map((r) => String(r.id))
+        .filter((id) => !offSet.has(id));
+    } catch { return null; }
+  }
   const ids = new Set();
   try {
     const tagged = await all(env,
@@ -128,6 +146,14 @@ export async function pollNotifyAudience(env) {
     if (Array.isArray(testers)) {
       for (const id of testers) ids.add(String(id));
     }
+  }
+  // Member Permissions: Always On hears poll notices while
+  // polls are closed for everyone else; Always Off never does.
+  const overrides = await getAllMemberFeatureOverrides(env)
+    .catch(() => ({}));
+  for (const [id, per] of Object.entries(overrides)) {
+    if (per["public-chat-polls"] === "always-on") ids.add(id);
+    if (per["public-chat-polls"] === "always-off") ids.delete(id);
   }
   return [...ids];
 }

@@ -4,11 +4,13 @@
 // metadata CRUD, tool events and the OTA version/bundle manifest.
 import {
   ApiError, ok, fail, readBody, cleanString, pick, nowIso, clientIp,
+  bearerToken,
 } from "./util.js";
 import {
   all, first, run, getSetting, setSetting, getJsonSetting, getBoolSetting,
   getCommunityModes, getFeatureStates, getFeatureStatesForClient,
-  rateLimit, logSecurityEvent, adminTaggedRole,
+  rateLimit, logSecurityEvent, adminTaggedRole, getSession,
+  applyMemberFeatureOverrides, getMemberFeatureOverrides,
 } from "./db.js";
 import * as auth from "./auth.js";
 import * as admin from "./admin.js";
@@ -46,7 +48,7 @@ function corsHeaders(request, env) {
   return {
     "access-control-allow-origin": allowOrigin,
     "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
-    "access-control-allow-headers": "authorization, content-type, x-bcw-client, x-bcw-file-name, x-bcw-caption, x-bcw-as-document, x-bcw-media-duration-ms, range",
+    "access-control-allow-headers": "authorization, content-type, x-bcw-client, x-bcw-file-name, x-bcw-caption, x-bcw-as-document, x-bcw-media-duration-ms, x-bcw-flash, range",
     "access-control-expose-headers": "content-range, accept-ranges, content-length",
     "access-control-max-age": "86400",
     vary: "origin",
@@ -62,8 +64,19 @@ function withCors(response, request, env) {
 // ---------- Public settings / health ----------
 
 async function publicSettings(env, request) {
+  // Member Permissions: a signed-in member receives only
+  // their own effective feature states (their Always On/Off
+  // applied). Anonymous and Admin-app callers keep the global
+  // states, so an override never shows to anyone else.
+  let memberId = null;
+  try {
+    const session = request
+      ? await getSession(env, bearerToken(request)) : null;
+    if (session?.role === "user") memberId = session.user_id;
+  } catch { memberId = null; }
   const [communityModes, announcement, toolVisibility, allowVpn,
-      featureStates, openingNotes, extraControls] = await Promise.all([
+      globalFeatureStates, openingNotes, extraControls] =
+    await Promise.all([
     getCommunityModes(env),
     getSetting(env, "announcement", ""),
     getJsonSetting(env, "tool_visibility", {}),
@@ -72,6 +85,12 @@ async function publicSettings(env, request) {
     getJsonSetting(env, "feature_opening_notes", {}),
     getExtraControls(env),
   ]);
+  const featureStates = memberId
+    ? await applyMemberFeatureOverrides(
+        env, globalFeatureStates, memberId)
+    : globalFeatureStates;
+  const memberFeatureOverrides = memberId
+    ? await getMemberFeatureOverrides(env, memberId) : {};
   // Feature opening notes (owner 2026-12-21): when the owner turns a
   // feature On, the improvements made while it was closed are
   // announced here once (English + Urdu), ahead of the owner's own
@@ -107,6 +126,10 @@ async function publicSettings(env, request) {
     communityWhatsappChannelMode: communityModes.whatsapp_channel,
     communityModes,
     featureStates,
+    // This member's own overrides only ({} for everyone
+    // else); the phone uses them so Always Off also closes
+    // a facility its Admin-tag/tester access would open.
+    memberFeatureOverrides,
     // Push: only whether FCM is set up on the server (never secret
     // values). Periodic checks may stop only when this is true AND
     // this device's token is registered (POST /api/push/status).
@@ -749,6 +772,8 @@ const routes = [
   ["GET", /^\/api\/admin\/users$/, (req, env, url) => admin.adminUsers(req, env, url)],
   ["GET", /^\/api\/admin\/member-categories$/, admin.adminMemberCategories],
   ["GET", /^\/api\/admin\/users\/([^/]+)$/, (req, env, url, m) => admin.adminUserDetail(req, env, decodeURIComponent(m[1]))],
+  ["GET", /^\/api\/admin\/users\/([^/]+)\/member-permissions$/, (req, env, url, m) => admin.adminGetMemberPermissions(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/admin\/users\/([^/]+)\/member-permissions$/, (req, env, url, m) => admin.adminSetMemberPermissions(req, env, decodeURIComponent(m[1]))],
   ["POST", /^\/api\/admin\/users\/([^/]+)\/approve$/, (req, env, url, m, ctx) => admin.adminApprove(req, env, decodeURIComponent(m[1]), ctx)],
   ["POST", /^\/api\/admin\/users\/([^/]+)\/block$/, (req, env, url, m) => admin.adminBlock(req, env, decodeURIComponent(m[1]))],
   ["POST", /^\/api\/admin\/users\/([^/]+)\/unblock$/, (req, env, url, m) => admin.adminUnblock(req, env, decodeURIComponent(m[1]))],
@@ -939,15 +964,26 @@ const routes = [
   // room chat + reports, SDP proxy to the media provider, and the
   // Admin room section behind the five voiceRoom* rights.
   ["GET", /^\/api\/voice-room\/state$/, voiceroom.voiceRoomState],
+  ["POST", /^\/api\/voice-room\/rooms$/, voiceroom.voiceRoomCreateRoom],
+  ["GET", /^\/api\/voice-room\/rooms\/mine$/, voiceroom.voiceRoomMyRooms],
+  ["GET", /^\/api\/voice-room\/rooms$/, voiceroom.voiceRoomAllRooms],
+  ["POST", /^\/api\/voice-room\/recording$/, voiceroom.voiceRoomRecording],
+  ["POST", /^\/api\/voice-room\/end$/, voiceroom.voiceRoomEndRoom],
+  ["POST", /^\/api\/voice-room\/rooms\/([^/]+)\/end$/, (req, env, url, m) => voiceroom.voiceRoomEndCreatedRoom(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/voice-room\/rooms\/([^/]+)\/join$/, (req, env, url, m) => voiceroom.voiceRoomJoinCreatedRoom(req, env, decodeURIComponent(m[1]))],
+  ["POST", /^\/api\/voice-room\/host\/transfer$/, voiceroom.voiceRoomTransferHost],
   ["POST", /^\/api\/voice-room\/join$/, voiceroom.voiceRoomJoin],
   ["POST", /^\/api\/voice-room\/leave$/, voiceroom.voiceRoomLeave],
   ["POST", /^\/api\/voice-room\/heartbeat$/, voiceroom.voiceRoomHeartbeat],
   ["POST", /^\/api\/voice-room\/seat\/claim$/, voiceroom.voiceRoomSeatClaim],
+  ["GET", /^\/api\/voice-room\/mic-requests$/, voiceroom.voiceRoomMicRequests],
+  ["POST", /^\/api\/voice-room\/mic-requests\/([^/]+)\/decide$/, (req, env, url, m) => voiceroom.voiceRoomMicRequestDecide(req, env, decodeURIComponent(m[1]))],
   ["POST", /^\/api\/voice-room\/seat\/release$/, voiceroom.voiceRoomSeatRelease],
   ["POST", /^\/api\/voice-room\/hand$/, voiceroom.voiceRoomHand],
   ["GET", /^\/api\/voice-room\/chat$/, (req, env, url) => voiceroom.voiceRoomChatList(req, env, url)],
   ["POST", /^\/api\/voice-room\/chat$/, voiceroom.voiceRoomChatSend],
   ["POST", /^\/api\/voice-room\/chat\/attach$/, voiceroom.voiceRoomChatAttachSend],
+  ["POST", /^\/api\/voice-room\/chat\/voice$/, voiceroom.voiceRoomChatVoiceSend],
   ["GET", /^\/api\/voice-room\/chat\/([^/]+)\/attachment$/, (req, env, url, m) => voiceroom.voiceRoomChatAttachDownload(req, env, decodeURIComponent(m[1]))],
   ["GET", /^\/api\/voice-room\/chat\/([^/]+)\/audio$/, (req, env, url, m) => voiceroom.voiceRoomChatAudio(req, env, decodeURIComponent(m[1]))],
   ["POST", /^\/api\/voice-room\/chat\/([^/]+)\/delete$/, (req, env, url, m) => voiceroom.voiceRoomChatDelete(req, env, decodeURIComponent(m[1]))],
@@ -998,6 +1034,7 @@ const routes = [
   ["GET", /^\/api\/live-studio\/youtube\/status$/, youtube.youtubeStatus],
   ["POST", /^\/api\/live-studio\/youtube\/connect$/, youtube.youtubeConnect],
   ["POST", /^\/api\/live-studio\/youtube\/disconnect$/, youtube.youtubeDisconnect],
+  ["POST", /^\/api\/live-studio\/youtube\/comments$/, youtube.youtubeLiveComments],
   ["GET", /^\/api\/live-studio\/youtube\/categories$/, (req, env, url) => youtube.youtubeCategories(req, env, url)],
   ["POST", /^\/api\/live-studio\/youtube\/broadcasts\/prepare$/, youtube.youtubePrepareBroadcast],
   ["POST", /^\/api\/live-studio\/youtube\/broadcasts\/start$/, youtube.youtubeStartBroadcast],

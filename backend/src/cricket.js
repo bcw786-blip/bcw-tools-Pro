@@ -1,4 +1,4 @@
-// Live Blind Cricket Matches (owner order 2026-12-19).
+// Live Cricket Matches (owner order 2026-12-19).
 // Members request an event/series; only the Owner approves, after a
 // recorded call verification. Appointed event managers/scorers (approved BCW
 // members) record ball by ball; commentary is English. History is
@@ -22,7 +22,7 @@ import {
 import { assertExtraControlOpen } from "./extracontrols.js";
 
 export const CRICKET_FEATURE_KEY = "live-blind-cricket";
-export const CRICKET_LABEL = "Live Blind Cricket Matches";
+export const CRICKET_LABEL = "Live Cricket Matches";
 export const DISMISSAL_TYPES = ["Bowled", "Caught", "LBW", "Run Out",
   "Stumped", "Hit Wicket", "Obstructing the Field", "Hit the Ball Twice",
   "Timed Out", "Retired Out", "Retired Hurt"];
@@ -57,11 +57,29 @@ const EXTRA_TYPES = ["None", "Wide", "No Ball", "Bye", "Leg Bye"];
 export const PLAYER_ROLES = ["Batter", "Bowler", "All-rounder",
   "Wicketkeeper", "Wicketkeeper-batter"];
 export const BATTING_HANDS = ["Right-hand bat", "Left-hand bat"];
+// Sighted bowling styles. Blind Cricket bowling is underarm
+// (arm below the shoulder), so Fast / spin styles never occur
+// there and must not be offered or accepted in a blind event
+// (owner order 2026-12-28). Blind bowlers differ by bowling
+// hand and by run-up or standing action, both of which do
+// occur in blind cricket.
 export const BOWLING_STYLES = ["Does not bowl", "Fast", "Medium-fast",
   "Medium", "Spinner", "Off-spin", "Leg-spin", "Left-arm orthodox",
   "Left-arm wrist-spin", "Slow left-arm", "Other bowling style"];
+export const BLIND_BOWLING_STYLES = ["Does not bowl",
+  "Right-arm underarm", "Left-arm underarm", "Other bowling style"];
 export const BOWLING_ACTIONS = ["Run-up bowler", "Standing bowler"];
-function playerProfile(p, matchType) {
+export function bowlingStylesFor(matchType) {
+  return matchType === "open" ? BOWLING_STYLES : BLIND_BOWLING_STYLES;
+}
+/** A stored style that does not belong to this cricket type
+ *  (e.g. Fast saved on a blind player before 2026-12-28) is
+ *  never shown again; the row itself is left untouched. */
+export function cleanBowlingStyle(style, matchType) {
+  const value = String(style || "");
+  return bowlingStylesFor(matchType).includes(value) ? value : "";
+}
+function playerProfile(p, matchType, strict = true) {
   const role = cleanString(pick(p, "role", "playerRole"), 40);
   const battingHand = cleanString(pick(p, "battingHand",
     "batting_hand"), 40);
@@ -74,8 +92,19 @@ function playerProfile(p, matchType) {
   if (battingHand && !BATTING_HANDS.includes(battingHand)) {
     bad("batting_hand_invalid", "Choose Right-hand bat or Left-hand bat.");
   }
-  if (bowlingStyle && !BOWLING_STYLES.includes(bowlingStyle)) {
-    bad("bowling_style_invalid", "Choose a valid bowling style.");
+  const styles = bowlingStylesFor(matchType);
+  if (bowlingStyle && !styles.includes(bowlingStyle)) {
+    // Approving an older pending request must not fail because
+    // it was filled in when sighted styles were offered for a
+    // blind event: that style is dropped, never stored.
+    if (!strict) return { role, battingHand, bowlingStyle: "",
+      bowlingAction: BOWLING_ACTIONS.includes(bowlingAction)
+        ? bowlingAction : "" };
+    bad("bowling_style_invalid", matchType === "open"
+      ? "Choose a valid bowling style."
+      : "In Blind Cricket bowling is underarm. Choose Does not "
+        + "bowl, Right-arm underarm, Left-arm underarm or Other "
+        + "bowling style.");
   }
   if (bowlingAction && !BOWLING_ACTIONS.includes(bowlingAction)) {
     bad("bowling_action_invalid",
@@ -87,7 +116,7 @@ export function normalizeMatchType(value) {
   const raw = cleanString(value, 30).toLowerCase().replace(/[\s/-]+/g, "_");
   if (!raw || raw === "blind") return "blind";
   if (["open", "sighted", "open_category"].includes(raw)) return "open";
-  bad("match_type_invalid", "Choose Blind match or Open (sighted) match.");
+  bad("match_type_invalid", "Choose Blind Cricket or Sighted Cricket.");
 }
 export function normalizeFormat(value, fallback = "custom") {
   const raw = cleanString(value, 30).toLowerCase().replace(/[\s/-]+/g, "_");
@@ -471,9 +500,15 @@ function validatePayload(body) {
     "host_country"), 120);
   const plannedRaw = pick(body, "plannedMatches", "numberOfMatches",
     "matchCount");
-  const plannedMatches = plannedRaw === undefined || plannedRaw === ""
+  // Optional means optional (owner order 2026-12-28): empty,
+  // missing or 0 all mean "not decided yet" and are accepted;
+  // only a filled-in number must be 1 to 100.
+  const plannedMatches = plannedRaw === undefined
+      || plannedRaw === null || plannedRaw === ""
+      || plannedRaw === 0 || plannedRaw === "0"
     ? 0 : intIn(plannedRaw, 1, 100, "planned_matches_invalid",
-        "Number of matches must be between 1 and 100.");
+        "Number of matches planned is optional. Leave it empty, "
+        + "or write a number between 1 and 100.");
   if (level === "international" && !hostCountry) {
     bad("host_country_required",
       "For an international event, write the host country.");
@@ -488,7 +523,8 @@ function validatePayload(body) {
   const defaultOvers = formatOversFor(format, matchType,
     defaultOversRaw === undefined ? 20 : defaultOversRaw,
     "default_overs_invalid");
-  if (eventName.length < 3) bad("event_name_required", "Enter the event or series name.");
+  if (eventName.length < 3) bad("event_name_required",
+    "Write the event or series name, at least 3 characters.");
   if (!isValidWhatsapp(contactPhone)) bad("contact_phone_invalid", "Enter a valid contact number with country code.");
   if (!managerEmails.length || managerEmails.length > 10) bad("manager_emails_required", "Enter between 1 and 10 event manager or scorer BCW account emails, one on each line.");
   if (teamsIn.length < 2 || teamsIn.length > 16) bad("teams_invalid", "Add between 2 and 16 teams.");
@@ -532,8 +568,8 @@ function validatePayload(body) {
       pick(m, "scheduleNote", "schedule_note", "rescheduleReason"), 1000);
     const teamA = cleanString(pick(m, "teamA", "team_a"), 120);
     const teamB = cleanString(pick(m, "teamB", "team_b"), 120);
-    if (!validDate(date)) bad("match_date_invalid", "Match date must be YYYY-MM-DD.");
-    if (!validTime(time)) bad("match_time_invalid", "Match time must be HH:MM.");
+    if (!validDate(date)) bad("match_date_invalid", "Write the match date like 2026-12-25, year, month, day.");
+    if (!validTime(time)) bad("match_time_invalid", "Write the match time like 10:00, 24-hour clock.");
     if (!teamNames.has(teamA.toLowerCase()) || !teamNames.has(teamB.toLowerCase())
         || teamA.toLowerCase() === teamB.toLowerCase()) {
       bad("match_teams_invalid", "Every match needs two different teams from the team list.");
@@ -616,7 +652,7 @@ function matchSummary(m, isManager = false) {
     stage: normalizeStage(m.stage), stageLabel: stageLabel(m.stage),
     matchType: normalizeMatchType(m.event_match_type),
     matchTypeLabel: normalizeMatchType(m.event_match_type) === "open"
-      ? "Open (sighted) match" : "Blind match",
+      ? "Sighted Cricket" : "Blind Cricket",
     format: normalizeFormat(m.format),
     formatLabel: formatLabel(normalizeFormat(m.format),
       Number(m.overs)),
@@ -1146,7 +1182,7 @@ export async function cricketHome(request, env) {
       defaultOvers: defaultOversOf(e.default_overs),
       matchType: normalizeMatchType(e.match_type),
       matchTypeLabel: normalizeMatchType(e.match_type) === "open"
-        ? "Open (sighted) match" : "Blind match",
+        ? "Sighted Cricket" : "Blind Cricket",
       format: normalizeFormat(e.format),
       formatLabel: formatLabel(normalizeFormat(e.format),
         defaultOversOf(e.default_overs)),
@@ -1221,7 +1257,7 @@ export async function cricketEvent(request, env, eventId) {
     plannedMatches: Number(event.planned_matches || 0),
     structure: competitionStructure(teams.length, competitionType),
     matchTypeLabel: matchType === "open"
-      ? "Open (sighted) match" : "Blind match",
+      ? "Sighted Cricket" : "Blind Cricket",
     format: normalizeFormat(event.format),
     formatLabel: formatLabel(normalizeFormat(event.format),
       defaultOversOf(event.default_overs)),
@@ -1243,7 +1279,7 @@ export async function cricketEvent(request, env, eventId) {
     plannedMatches: Number(event.planned_matches || 0),
     structure: competitionStructure(teams.length, competitionType),
     matchTypeLabel: matchType === "open"
-        ? "Open (sighted) match" : "Blind match",
+        ? "Sighted Cricket" : "Blind Cricket",
       format: normalizeFormat(event.format),
       formatLabel: formatLabel(normalizeFormat(event.format),
         defaultOversOf(event.default_overs)),
@@ -1272,7 +1308,8 @@ export async function cricketEvent(request, env, eventId) {
           .map((p) => ({ id: p.id, name: p.name,
             category: matchType === "open" ? "" : (p.category || ""),
             role: p.role || "", battingHand: p.batting_hand || "",
-            bowlingStyle: p.bowling_style || "",
+            bowlingStyle: cleanBowlingStyle(p.bowling_style,
+              matchType),
             bowlingAction: p.bowling_action || "" })) };
     }),
   });
@@ -1579,7 +1616,7 @@ async function matchDetail(env, matchId, userId, afterSeq = 0) {
       name: p.name,
       category: matchType === "open" ? "" : (p.category || ""),
       role: p.role || "", battingHand: p.batting_hand || "",
-      bowlingStyle: p.bowling_style || "",
+      bowlingStyle: cleanBowlingStyle(p.bowling_style, matchType),
       bowlingAction: p.bowling_action || "" })),
     playingPlayerIds: playing.map((p) => p.player_id),
     battingCard: [...bat.values()].filter((x) => x.balls || x.dismissal),
@@ -1702,9 +1739,9 @@ export async function cricketRequestCreate(request, env, ctx) {
     const rows = await adminTokenRows(env, "cricketApprove", "adminAlerts");
     await schedulePush(ctx, sendPushToTokens(env, rows, {
       kind: "admin_alert", group: "admin-alerts",
-      target: "cricket-requests", chat: "", name: "Live Blind Cricket Matches",
+      target: "cricket-requests", chat: "", name: "Live Cricket Matches",
       message: `New event request: ${data.eventName}`,
-      title: "Live Blind Cricket Matches",
+      title: "Live Cricket Matches",
       createdAt: now, app: "admin",
     }));
   } catch { /* best effort */ }
@@ -1845,7 +1882,7 @@ export async function adminCricketDecide(request, env, requestId, ctx) {
         teamId, eventId, team.name,
         cleanString(team.country, 120), now);
       for (const player of team.players || []) {
-        const profile = playerProfile(player, matchType);
+        const profile = playerProfile(player, matchType, false);
         await run(env,
           `INSERT INTO cricket_players
              (id, team_id, name, category, role, batting_hand,
@@ -1891,11 +1928,11 @@ export async function adminCricketDecide(request, env, requestId, ctx) {
     const rows = await userTokenRows(env, row.requester_id, "approvals");
     await schedulePush(ctx, sendPushToTokens(env, rows, {
       kind: "approval", group: "account", target: "cricket",
-      name: "Live Blind Cricket Matches",
+      name: "Live Cricket Matches",
       message: decision === "approved"
         ? `${row.event_name} is approved.`
         : `${row.event_name}: ${reason}`,
-      title: "Live Blind Cricket Matches",
+      title: "Live Cricket Matches",
       createdAt: nowIso(), app: "public",
     }));
   } catch { /* best effort */ }
@@ -1958,8 +1995,8 @@ export async function cricketEventMatchAdd(request, env, eventId) {
   const scheduleNote = cleanString(
     pick(body, "scheduleNote", "schedule_note", "rescheduleReason"), 1000);
   const stage = normalizeStage(body.stage);
-  if (!validDate(date)) bad("match_date_invalid", "Match date must be YYYY-MM-DD.");
-  if (!validTime(time)) bad("match_time_invalid", "Match time must be HH:MM.");
+  if (!validDate(date)) bad("match_date_invalid", "Write the match date like 2026-12-25, year, month, day.");
+  if (!validTime(time)) bad("match_time_invalid", "Write the match time like 10:00, 24-hour clock.");
   if (!teamAId || !teamBId || teamAId === teamBId) {
     bad("match_teams_invalid", "Choose two different teams.");
   }
@@ -2094,8 +2131,8 @@ export async function cricketMatchSchedule(request, env, matchId) {
     ? cleanString(body[noteKey], 1000) : (match.schedule_note || "");
   const stage = has("stage") ? normalizeStage(body.stage)
     : normalizeStage(match.stage);
-  if (!validDate(date)) bad("match_date_invalid", "Match date must be YYYY-MM-DD.");
-  if (!validTime(time)) bad("match_time_invalid", "Match time must be HH:MM.");
+  if (!validDate(date)) bad("match_date_invalid", "Write the match date like 2026-12-25, year, month, day.");
+  if (!validTime(time)) bad("match_time_invalid", "Write the match time like 10:00, 24-hour clock.");
   await run(env,
     // Setting overs through the schedule replaces any earlier
     // rain revision for this still-scheduled match.
@@ -2244,7 +2281,7 @@ export async function cricketMatchSetup(request, env, matchId, ctx) {
     tossWinner, battingFirst, now, matchId);
   await audit(env, matchId, user.id, "match_started");
   const detail = await matchDetail(env, matchId, user.id);
-  await notifyFollowers(env, detail.match, "Live Blind Cricket Matches",
+  await notifyFollowers(env, detail.match, "Live Cricket Matches",
     `${detail.match.teamA} vs ${detail.match.teamB} is live.`, ctx);
   return ok({ ...detail, message: "Match started." }, 201);
 }
@@ -2321,7 +2358,7 @@ export async function cricketSecondInnings(request, env, matchId, ctx) {
     + (revisionNote ? `: ${revisionNote}` : "")
     + (inningsDescription ? `; ${inningsDescription}` : ""));
   const detail = await matchDetail(env, matchId, user.id);
-  await notifyFollowers(env, detail.match, "Live Blind Cricket Matches",
+  await notifyFollowers(env, detail.match, "Live Cricket Matches",
     `Second innings started. Target ${targetRuns}.`, ctx);
   return ok({ ...detail, message: "Second innings started." }, 201);
 }
@@ -2559,7 +2596,7 @@ export async function cricketBallCreate(request, env, matchId, ctx) {
     ? `Wicket. ${detail.match.battingTeam} ${newRuns}/${newWickets}.`
     : runs === 6 ? `Six. ${detail.match.battingTeam} ${newRuns}/${newWickets}.`
     : commentary);
-  await notifyFollowers(env, detail.match, "Live Blind Cricket Matches",
+  await notifyFollowers(env, detail.match, "Live Cricket Matches",
     announcement, ctx);
   return ok({ ...detail, ballId, commentary,
     message: resultText || "Ball saved." }, 201);
@@ -2612,7 +2649,7 @@ export async function cricketUndoBall(request, env, matchId, ctx) {
     nowIso(), matchId);
   await audit(env, matchId, user.id, "ball_undone", last.commentary_en);
   const detail = await matchDetail(env, matchId, user.id);
-  await notifyFollowers(env, detail.match, "Live Blind Cricket Matches",
+  await notifyFollowers(env, detail.match, "Live Cricket Matches",
     "Score corrected. Please check the latest score.", ctx);
   return ok({ ...detail, message: "Last ball undone. Score corrected." });
 }
@@ -2731,7 +2768,7 @@ async function adjustMatch(env, match, user, body, ctx) {
   const detail = await matchDetail(env, match.id, user.id);
   if (resultText || message.includes("First innings complete")) {
     await notifyFollowers(env, detail.match,
-      "Live Blind Cricket Matches", message, ctx);
+      "Live Cricket Matches", message, ctx);
   }
   return { detail, message };
 }
@@ -2978,7 +3015,7 @@ async function endInnings(env, match, user, body, ctx) {
     + (description ? `: ${description}` : ""));
   const detail = await matchDetail(env, match.id, user.id);
   await notifyFollowers(env, detail.match,
-    "Live Blind Cricket Matches", message, ctx);
+    "Live Cricket Matches", message, ctx);
   return { detail, message };
 }
 async function describeInnings(env, match, user, body) {
@@ -3062,7 +3099,7 @@ async function matchUpdate(env, match, user, body, ctx) {
     + (ground ? `; ground: ${ground}` : ""));
   const detail = await matchDetail(env, match.id, user.id);
   await notifyFollowers(env, detail.match,
-    "Live Blind Cricket Matches", text, ctx);
+    "Live Cricket Matches", text, ctx);
   return { detail, message: "Match update saved." };
 }
 
@@ -3179,7 +3216,7 @@ export async function cricketMatchControl(request, env, matchId, ctx) {
   await audit(env, matchId, user.id, `match_${status}`,
     description || "");
   const detail = await matchDetail(env, matchId, user.id);
-  await notifyFollowers(env, detail.match, "Live Blind Cricket Matches",
+  await notifyFollowers(env, detail.match, "Live Cricket Matches",
     `Match ${status}.`, ctx);
   return ok({ ...detail, message: `Match ${status}.` });
 }

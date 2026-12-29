@@ -124,7 +124,7 @@ check("member state gated while off",
   r.status === 403 && r.json.error.code === "feature_coming_soon");
 r = await call("GET", "/api/admin/voice-room", { as: "__admin__" });
 check("owner admin room view works while off", r.status === 200);
-check("default 12 seats", r.json.settings.seatCount === 12);
+check("default 8 seats", r.json.settings.seatCount === 8);
 check("missing secret names listed (names only)",
   r.json.missingSecrets.length === 4
   && r.json.missingSecrets.includes("REALTIME_SFU_SECRET"));
@@ -167,7 +167,27 @@ check("state counts 3 participants",
 check("rtc setupNeeded flagged in state",
   r.json.state.room.rtc.setupNeeded === true);
 
-// 4. Race-safe seat claim: two claims for seat 1, exactly one wins.
+// 4. Mic request flow: tap mic -> request -> Owner accepts.
+for (const u of ["u1", "u2"]) {
+  r = await call("POST", "/api/voice-room/seat/claim",
+    { as: u, body: { seatNo: 1 } });
+  check(`${u} mic request sent, no seat yet`,
+    r.status === 202 && r.json.micRequested === true);
+}
+r = await call("GET", "/api/voice-room/mic-requests",
+  { as: "__admin__" });
+check("owner sees 2 mic requests",
+  r.json.requests?.length === 2,
+  JSON.stringify(r.json.requests));
+for (const req of r.json.requests || []) {
+  const d = await call("POST",
+    `/api/voice-room/mic-requests/${req.id}/decide`,
+    { as: "__admin__", body: { accept: true } });
+  check(`mic accepted for ${req.name}`,
+    d.json.accepted === true);
+}
+
+// Race-safe seat claim: two claims for seat 1, exactly one wins.
 const [c1, c2] = await Promise.all([
   call("POST", "/api/voice-room/seat/claim",
     { as: "u1", body: { seatNo: 1 } }),
@@ -277,12 +297,12 @@ sqlite.prepare(`UPDATE voice_room_state SET event_enabled = 1,
 r = await call("GET", "/api/voice-room/state", { as: "u3" });
 check("event active", r.json.state.room.event.active === true);
 r = await call("GET", "/api/voice-room/state", { as: winner });
-check("non-host seat released at event start",
-  r.json.state.me.seatNo === null);
+check("accepted-mic seat remains at event start",
+  r.json.state.me.seatNo !== null);
 r = await call("POST", "/api/voice-room/seat/claim",
   { as: winner, body: {} });
-check("non-host claim denied during event",
-  r.status === 403 && r.json.error.code === "event_hosts_only");
+check("accepted-mic claim during event already seated",
+  r.status === 200 && r.json.alreadySeated === true);
 r = await call("POST", "/api/voice-room/seat/claim",
   { as: "u3", body: {} });
 check("host claim allowed during event", r.status === 201);
@@ -340,7 +360,16 @@ await call("POST", "/api/admin/voice-room/users/u2/room-unban",
   { as: "mod1", body: {} });
 await call("POST", "/api/voice-room/join", { as: "u2", body: {} });
 
-// 11. Recording state + consent notice.
+// 11. Recording state + consent notice. Recording is only
+// during an approved event (owner note): denied without one.
+r = await call("POST", "/api/admin/voice-room/recording/start",
+  { as: "__admin__", body: {} });
+check("recording denied without approved event",
+  r.status === 409
+  && r.json.error.code === "recording_event_only");
+sqlite.prepare(`UPDATE voice_room_state SET event_enabled = 1,
+  event_title = 'Recording Mehfil', event_starts_at = ?,
+  event_ends_at = ?`).run(ago(60), future);
 r = await call("POST", "/api/admin/voice-room/recording/start",
   { as: "__admin__", body: {} });
 check("recording start", r.json.recording.active === true);
@@ -351,6 +380,8 @@ check("members see recording + notice",
 r = await call("POST", "/api/admin/voice-room/recording/stop",
   { as: "__admin__", body: {} });
 check("recording stop", r.json.recording.active === false);
+sqlite.prepare(`UPDATE voice_room_state SET event_enabled = 0,
+  event_starts_at = NULL, event_ends_at = NULL`).run();
 
 // 12. Settings validation + provider abstraction guard.
 r = await call("POST", "/api/admin/voice-room/settings",
@@ -461,6 +492,8 @@ try {
       sessionDescription: { type: "answer", sdp: "v=0\r\n" } },
   });
   check("renegotiate answer accepted", r.status === 200);
+  await call("POST", "/api/voice-room/seat/release",
+    { as: "u1", body: {} });
   r = await call("POST", "/api/voice-room/rtc/publish", {
     as: "u1", useEnv: rtcEnv,
     body: { sessionId: u1Session,
@@ -580,9 +613,12 @@ check("moderator can mute", r.status === 200,
 r = await call("POST", "/api/voice-room/moderate/u1/mute",
   { as: "u1", body: {} });
 check("moderator cannot moderate self", r.status === 403);
-r = await call("POST", "/api/voice-room/moderate/u2/kick",
+r = await call("POST", "/api/voice-room/moderate/u2/mute",
   { as: "u3", body: {} });
-check("non-moderator denied", r.status === 403);
+check("host can mute (host controls)", r.status === 200);
+r = await call("POST", "/api/voice-room/moderate/u2/unmute",
+  { as: "u3", body: {} });
+check("host can unmute", r.status === 200);
 r = await call("POST", "/api/admin/voice-room/moderators/u5",
   { as: "mod1", body: {} });
 check("moderator grant needs presence", r.status === 409);

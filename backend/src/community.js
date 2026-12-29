@@ -25,6 +25,7 @@ import {
   getCommunityModes, normalizeCommunityType, COMMUNITY_TYPES,
   ensureUsersApprovalBlockedColumn, approvalBlockedFor,
   assertApprovalRequestsAllowed, isAdminTaggedUser,
+  featureAllowedForUser,
 } from "./db.js";
 import { requireApprovedUser } from "./auth.js";
 import { requirePermission, maskUserContact, alertOwnerOfAdminAction } from "./admin.js";
@@ -543,8 +544,14 @@ export async function submitCommunity(request, env, ctx) {
       "Choose WhatsApp group, YouTube channel or WhatsApp Channel first.");
   }
   const modes = await getCommunityModes(env);
-  if (modes[type] !== "on"
-      && !(await isAdminTaggedUser(env, user.id))) {
+  // Central gate: section state, Admin-tag/tester access and
+  // this member's Member Permissions override.
+  const featureKey = {
+    whatsapp_group: "community-whatsapp-groups",
+    youtube_channel: "community-youtube-channels",
+    whatsapp_channel: "community-whatsapp-channels",
+  }[type];
+  if (!(await featureAllowedForUser(env, featureKey, user.id))) {
     throw new ApiError(403, "community_coming_soon", COMING_SOON_MESSAGE,
       { mode: modes[type], type });
   }

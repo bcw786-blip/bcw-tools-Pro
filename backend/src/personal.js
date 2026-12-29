@@ -45,7 +45,8 @@ import {
 import {
   all, first, run, rateLimit, logSecurityEvent, getUserById,
   assertFeatureOn, featureAllowedForUser, adminTaggedRole,
-  getFeatureStates, ownerUserId, featureStateOnly,
+  ownerUserId,
+  featureAllowedStrictForUser,
 } from "./db.js";
 import {
   requirePermission, alertOwnerOfAdminAction,
@@ -240,9 +241,12 @@ export async function relationshipFor(env, meId, otherId, opts = {}) {
       featureAllowedForUser(env, PERSONAL_FEATURE, otherId),
       featureAllowedForUser(env, FRIEND_FEATURE, meId),
       featureAllowedForUser(env, FRIEND_FEATURE, otherId),
-      featureStateOnly(env, FIND_MEMBER_FEATURE),
-      featureStateOnly(env, VOICE_OWNER_FEATURE),
-      featureStateOnly(env, ATTACH_OWNER_FEATURE),
+      featureAllowedStrictForUser(env, FIND_MEMBER_FEATURE, meId)
+        .then((v) => v ? "on" : "off"),
+      featureAllowedStrictForUser(env, VOICE_OWNER_FEATURE, meId)
+        .then((v) => v ? "on" : "off"),
+      featureAllowedStrictForUser(env, ATTACH_OWNER_FEATURE, meId)
+        .then((v) => v ? "on" : "off"),
     ]);
   let state = "none";
   if (blocks.blockedByMe) state = "blocked_by_me";
@@ -400,7 +404,8 @@ export async function personalSendRequest(request, env, otherId, ctx) {
   const meIsOwner = Boolean(ownerId)
     && String(user.id) === String(ownerId);
   if (!meIsOwner
-      && (await featureStateOnly(env, FIND_MEMBER_FEATURE)) !== "on") {
+      && !(await featureAllowedStrictForUser(
+        env, FIND_MEMBER_FEATURE, user.id))) {
     if (source === "find-member") {
       throw new ApiError(403, "find_member_coming_soon",
         "Find a member is coming soon. You can send a friend "
@@ -564,10 +569,8 @@ export async function personalFriends(request, env) {
   // allowed for BOTH sides, so an accepted friend gets no
   // Message button while it is still Coming soon for either.
   const ownerId = await ownerUserId(env);
-  const states = await getFeatureStates(env);
-  const personalOnForAll = states[PERSONAL_FEATURE] === "on";
-  const meCanMessage = personalOnForAll
-    || await featureAllowedForUser(env, PERSONAL_FEATURE, user.id);
+  const meCanMessage = await featureAllowedForUser(
+    env, PERSONAL_FEATURE, user.id);
   const friends = [], sent = [], received = [];
   for (const r of rows) {
     const item = { ...memberOut(r, ownerId), since: r.updated_at,
@@ -576,9 +579,8 @@ export async function personalFriends(request, env) {
       // the Owner pair (text always open).
       canMessage: r.status === "accepted"
         && (isOwnerPair(user.id, r.user_id, ownerId)
-          || (meCanMessage && (personalOnForAll
-            || await featureAllowedForUser(
-              env, PERSONAL_FEATURE, r.user_id)))) };
+          || (meCanMessage && await featureAllowedForUser(
+              env, PERSONAL_FEATURE, r.user_id))) };
     if (r.status === "accepted") friends.push(item);
     else if (r.requester_id === user.id) sent.push(item);
     else received.push(item);
@@ -599,7 +601,8 @@ async function requireFindMember(request, env) {
   const meIsOwner = Boolean(ownerId)
     && String(user.id) === String(ownerId);
   if (!meIsOwner
-      && (await featureStateOnly(env, FIND_MEMBER_FEATURE)) !== "on") {
+      && !(await featureAllowedStrictForUser(
+        env, FIND_MEMBER_FEATURE, user.id))) {
     throw new ApiError(403, "find_member_coming_soon",
       "Find a member is coming soon. It is not open yet. "
       + "ممبران تلاش کرنا جلد آ رہا ہے، ابھی کھلا نہیں ہے۔");
@@ -929,9 +932,8 @@ export async function personalInbox(request, env) {
     pendingReceived: Number(pending?.n || 0),
     ownerUserId: ownerId || "",
     personalMessagesAllowed: personalAllowed,
-    findMemberAllowed: Boolean(ownerId)
-      && String(user.id) === String(ownerId)
-      || (await featureStateOnly(env, FIND_MEMBER_FEATURE)) === "on" });
+    findMemberAllowed: await featureAllowedStrictForUser(
+      env, FIND_MEMBER_FEATURE, user.id) });
 }
 
 /** Search chats: only my existing personal conversations,
@@ -1222,7 +1224,8 @@ export async function personalSendVoice(request, env, otherId, ctx) {
   if (rel.ownerPair && !rel.isOwner) {
     // Voice TO the Owner: its own control, default Off,
     // enforced literally (Admin team/testers do not pass).
-    if ((await featureStateOnly(env, VOICE_OWNER_FEATURE)) !== "on") {
+    if (!(await featureAllowedStrictForUser(
+        env, VOICE_OWNER_FEATURE, user.id))) {
       throw new ApiError(403, "voice_to_owner_coming_soon",
         "Voice messages to the Owner are coming soon. You "
         + "can write a text message to the Owner now. "
@@ -1267,7 +1270,8 @@ export async function personalSendAttach(request, env, otherId, ctx) {
     // Files TO the Owner: separate control, default Off,
     // enforced literally. Turning voice-to-Owner On never
     // turns this On.
-    if ((await featureStateOnly(env, ATTACH_OWNER_FEATURE)) !== "on") {
+    if (!(await featureAllowedStrictForUser(
+        env, ATTACH_OWNER_FEATURE, user.id))) {
       throw new ApiError(403, "attach_to_owner_coming_soon",
         "Sending files to the Owner is coming soon. You can "
         + "write a text message to the Owner now. "

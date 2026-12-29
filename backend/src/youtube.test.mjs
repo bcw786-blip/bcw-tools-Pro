@@ -8,7 +8,7 @@ import assert from "node:assert";
 import worker from "./index.js";
 import { sha256Hex } from "./util.js";
 import {
-  YOUTUBE_SCOPE, YOUTUBE_FALLBACK_CATEGORIES,
+  YOUTUBE_SCOPE, YOUTUBE_FALLBACK_CATEGORIES, liveCommentsOut,
 } from "./youtube.js";
 
 assert.equal(YOUTUBE_SCOPE,
@@ -433,5 +433,26 @@ assert.equal(sqlite.prepare(
   "SELECT COUNT(*) AS n FROM youtube_connections").get().n, 0);
 assert.ok(googleCalls.some((c) =>
   c.url === "https://oauth2.googleapis.com/revoke"));
+
+// Live comments: oldest first (newest appends at the bottom),
+// empty messages dropped, polling never faster than 5 seconds.
+const commentsOut = liveCommentsOut({
+  nextPageToken: "tok2", pollingIntervalMillis: 1000,
+  items: [
+    { id: "c2", snippet: { displayMessage: "second",
+        publishedAt: "2026-12-29T10:00:02Z" },
+      authorDetails: { displayName: "B" } },
+    { id: "c1", snippet: { displayMessage: "first",
+        publishedAt: "2026-12-29T10:00:01Z" },
+      authorDetails: { displayName: "A" } },
+    { id: "c3", snippet: { displayMessage: "",
+        publishedAt: "2026-12-29T10:00:03Z" },
+      authorDetails: { displayName: "C" } },
+  ],
+});
+assert.deepEqual(commentsOut.comments.map((c) => c.id),
+  ["c1", "c2"]);
+assert.equal(commentsOut.nextPageToken, "tok2");
+assert.equal(commentsOut.pollingIntervalMillis, 5000);
 
 console.log("youtube.test.mjs: all checks passed");
