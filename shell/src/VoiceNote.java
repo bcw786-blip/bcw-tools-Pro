@@ -1871,13 +1871,186 @@ public final class VoiceNote {
         new Handler(Looper.getMainLooper());
     private static Runnable playTick;
 
-    /** Stop any received voice message that is playing. The
-     *  cached file is kept, so replay is instant. */
+    // ---- consecutive voice autoplay (owner order
+    // 2026-12-29): tapping Play on a voice message plays
+    // the CONSECUTIVE voice messages after it by
+    // themselves, in order, also in the background and
+    // with the screen off (VoicePlayService). A text,
+    // file or other item between two voice messages
+    // breaks the run; tapping Play on the next voice
+    // message starts its own consecutive run. Pause
+    // pauses the run where it is; Stop (notification /
+    // media controls), leaving the chat, deleting a
+    // message or signing out ends it. A deleted or
+    // unavailable message is never autoplayed. The member
+    // can turn this Off in Settings, Voice messages
+    // (default On: the owner ordered the behaviour
+    // itself, so it works without first finding a
+    // setting). ----
+    public static final String AUTOPLAY_PREF =
+        "bcw_voice_autoplay_next";
+    public static boolean autoplayOn(Context ctx) {
+        return ApiClient.prefs(ctx)
+            .getBoolean(AUTOPLAY_PREF, true);
+    }
+    public static void setAutoplay(Context ctx, boolean on) {
+        ApiClient.prefs(ctx).edit()
+            .putBoolean(AUTOPLAY_PREF, on).apply();
+    }
+
+    // Owner-approved permanent sounds (2026-12-29
+    // evening): between consecutive voice messages, and
+    // autoplay ending. Protected pack, exact approved
+    // files, never to change.
+    private static void playBetweenSound(Context ctx) {
+        ProtectedSounds.play(ctx, "bcw_voice_next");
+    }
+    private static void playAutoplayEndSound(Context ctx) {
+        ProtectedSounds.play(ctx, "bcw_voice_autoplay_end");
+    }
+
+    /** One rendered voice message that autoplay can reach:
+     *  the same Play / progress / seek views the member
+     *  swipes to, held weakly so a left chat is never
+     *  kept alive by the queue. */
+    private static final class QueueItem {
+        java.lang.ref.WeakReference<Ui.Screen> screen;
+        java.lang.ref.WeakReference<Button> button;
+        java.lang.ref.WeakReference<TextView> progress;
+        java.lang.ref.WeakReference<SeekBar> seek;
+        String label;
+        String audioPath;
+        long durationMs;
+        long sizeBytes;
+        Runnable onPlayed;
+    }
+    private static final java.util.List<QueueItem> QUEUE =
+        new java.util.ArrayList<QueueItem>();
+    private static final java.util.Set<Ui.Screen>
+        HIDE_WRAPPED = java.util.Collections.newSetFromMap(
+            new java.util.WeakHashMap<Ui.Screen, Boolean>());
+    private static QueueItem playingItem;
+    private static Ui.Screen playingScreen;
+    private static java.lang.ref.WeakReference<MainActivity>
+        playingAct;
+    private static int chainCount;
+    private static int autoplayGeneration;
+    private static Runnable pendingAutoplay;
+
+    /** Register one rendered voice message for autoplay.
+     *  Every chat (public, personal, Message Admin team,
+     *  Admin threads and public chat, Voice Room chat)
+     *  renders through addMessageButtons, so this one
+     *  registry covers them all with no per-chat queue
+     *  code. Re-rendering the same message updates its
+     *  views in place instead of duplicating it. Order
+     *  and consecutiveness are read from the live view
+     *  tree when a message finishes, so older pages
+     *  loaded above, new arrivals below and deletions
+     *  are all honoured exactly as shown. Own waiting
+     *  (not yet sent) notes are never queued. */
+    private static QueueItem registerQueueItem(
+            final Ui.Screen screen, Button button,
+            TextView progress, SeekBar seek, String label,
+            String audioPath, long durationMs,
+            long sizeBytes, Runnable onPlayed) {
+        QueueItem item = null;
+        if (audioPath != null
+                && !audioPath.startsWith("/local-")) {
+            for (QueueItem q : QUEUE) {
+                if (q.screen.get() == screen
+                        && audioPath.equals(q.audioPath)) {
+                    item = q;
+                    break;
+                }
+            }
+            if (item == null) {
+                item = new QueueItem();
+                item.screen =
+                    new java.lang.ref.WeakReference<Ui.Screen>(
+                        screen);
+                item.audioPath = audioPath;
+                QUEUE.add(item);
+                if (QUEUE.size() > 600) {
+                    java.util.Iterator<QueueItem> it =
+                        QUEUE.iterator();
+                    while (it.hasNext()) {
+                        QueueItem q = it.next();
+                        if (q.screen.get() == null
+                                || q.button.get() == null) {
+                            it.remove();
+                        }
+                    }
+                }
+            }
+            wrapScreenHide(screen);
+        } else {
+            item = new QueueItem();
+            item.screen =
+                new java.lang.ref.WeakReference<Ui.Screen>(
+                    screen);
+            item.audioPath = audioPath;
+        }
+        item.button =
+            new java.lang.ref.WeakReference<Button>(button);
+        item.progress =
+            new java.lang.ref.WeakReference<TextView>(
+                progress);
+        item.seek =
+            new java.lang.ref.WeakReference<SeekBar>(seek);
+        item.label = label;
+        item.durationMs = durationMs;
+        item.sizeBytes = sizeBytes;
+        item.onPlayed = onPlayed;
+        return item;
+    }
+
+    /** Leaving the chat ends the run (owner order
+     *  2026-12-29). The chat's own onHide (polling, seen
+     *  receipts) is kept and still runs; this only adds
+     *  the playback stop before it. Background and
+     *  screen-off do not hide the screen, so the run
+     *  continues there. The playing tick also checks
+     *  the current screen, covering any screen whose
+     *  onHide is assigned after its messages render. */
+    private static void wrapScreenHide(
+            final Ui.Screen screen) {
+        if (screen == null || HIDE_WRAPPED.contains(screen)) {
+            return;
+        }
+        HIDE_WRAPPED.add(screen);
+        final Runnable previous = screen.onHide;
+        screen.onHide = new Runnable() {
+            public void run() {
+                if (playingScreen == screen) stopPlaying();
+                if (previous != null) previous.run();
+            }
+        };
+    }
+
+    /** End the whole run: no pending next message, and
+     *  the foreground service / wake lock are released. */
+    private static void endChain() {
+        autoplayGeneration++;
+        if (pendingAutoplay != null) {
+            playHandler.removeCallbacks(pendingAutoplay);
+            pendingAutoplay = null;
+        }
+        chainCount = 0;
+        MainActivity act = playingAct == null
+            ? null : playingAct.get();
+        if (act != null) VoicePlayService.stop(act);
+    }
+
+    /** Stop any received voice message that is playing,
+     *  and end any autoplay run. The cached file is kept,
+     *  so replay is instant. */
     public static void stopPlaying() {
         stopPlaying(false);
     }
 
     private static void stopPlaying(boolean finished) {
+        endChain();
         if (playTick != null) {
             playHandler.removeCallbacks(playTick);
             playTick = null;
@@ -1910,8 +2083,89 @@ public final class VoiceNote {
         playingProgress = null;
         playingSeek = null;
         playingPath = null;
+        playingItem = null;
+        playingScreen = null;
         playingPaused = false;
         playingDurationMs = 0;
+    }
+
+    /** Release only the finished player, keeping the run
+     *  (service, wake lock, chain) alive for the next
+     *  consecutive message. */
+    private static void releaseFinishedPlayer() {
+        if (playTick != null) {
+            playHandler.removeCallbacks(playTick);
+            playTick = null;
+        }
+        if (playingPlayer != null) {
+            if (playingPath != null) {
+                pausedPositions.remove(playingPath);
+            }
+            try { playingPlayer.stop(); } catch (Exception ignored) {}
+            try { playingPlayer.release(); } catch (Exception ignored) {}
+            playingPlayer = null;
+        }
+        if (playingButton != null) {
+            playingButton.setText("Play");
+            playingButton.setContentDescription("Play");
+        }
+        if (playingProgress != null) {
+            setProgressText(playingProgress, playingDurationMs,
+                playingDurationMs);
+        }
+        playingButton = null;
+        playingProgress = null;
+        playingSeek = null;
+        playingPath = null;
+        playingPaused = false;
+        playingDurationMs = 0;
+    }
+
+    /** Plain playback state for the notification. */
+    public static boolean playbackActive() {
+        return playingPlayer != null;
+    }
+    public static boolean playingNow() {
+        return playingPlayer != null && !playingPaused;
+    }
+
+    /** Pause control (notification / media session). */
+    public static void pauseCurrent() {
+        pausePlaying();
+    }
+
+    /** Play control (notification / media session):
+     *  resume the paused message where it paused. */
+    public static void resumePlaying() {
+        if (playingPlayer == null || !playingPaused) return;
+        try { playingPlayer.start(); }
+        catch (Exception ignored) { return; }
+        playingPaused = false;
+        if (playingButton != null) {
+            playingButton.setText("Pause");
+            playingButton.setContentDescription("Pause");
+        }
+        MainActivity act = playingAct == null
+            ? null : playingAct.get();
+        if (act != null) VoicePlayService.start(act, true);
+        if (playingProgress != null) {
+            startTick(playingPlayer, playingProgress,
+                playingSeek, playingDurationMs);
+        }
+    }
+
+    /** Pause/Play toggle (notification action). With
+     *  nothing playing (for example the short gap before
+     *  the next message, or a stale notification) it
+     *  ends the run instead of doing nothing. */
+    public static void togglePlaying() {
+        if (playingPlayer != null && !playingPaused) {
+            pausePlaying();
+        } else if (playingPlayer != null && playingPaused) {
+            resumePlaying();
+        } else {
+            stopPlaying();
+        }
     }
 
     /** Pause the playing message, keeping its exact position. */
@@ -1939,6 +2193,12 @@ public final class VoiceNote {
             setProgressText(playingProgress, pos,
                 playingDurationMs);
         }
+        // Service stays (Play from the notification or a
+        // headset resumes screen-off) but its wake lock
+        // is released while paused.
+        MainActivity act = playingAct == null
+            ? null : playingAct.get();
+        if (act != null) VoicePlayService.start(act, false);
     }
 
     /** "0:07" / "1:02:03" clock for the progress line. */
@@ -1975,6 +2235,17 @@ public final class VoiceNote {
         playTick = new Runnable() {
             public void run() {
                 if (playingPlayer != player || playingPaused) return;
+                // Leaving the chat stops the run. In the
+                // background / screen off the chat is still
+                // the current screen, so this never stops
+                // screen-off playback.
+                MainActivity act = playingAct == null
+                    ? null : playingAct.get();
+                if (act != null && playingScreen != null
+                        && !act.isCurrent(playingScreen)) {
+                    stopPlaying();
+                    return;
+                }
                 try {
                     long pos = player.getCurrentPosition();
                     setProgressText(progress, pos, totalMs);
@@ -1989,6 +2260,269 @@ public final class VoiceNote {
             }
         };
         playHandler.postDelayed(playTick, 250);
+    }
+
+    /** Ancestor chain root -> ... -> view, or null when
+     *  the view is no longer in this screen (deleted,
+     *  cleared, or the chat was left and rebuilt). */
+    private static java.util.List<View> viewPath(
+            Ui.Screen screen, View view) {
+        if (screen == null || view == null) return null;
+        java.util.List<View> path =
+            new java.util.ArrayList<View>();
+        View v = view;
+        while (v != null) {
+            path.add(0, v);
+            if (v == screen.root) return path;
+            android.view.ViewParent parent = v.getParent();
+            v = parent instanceof View ? (View) parent : null;
+        }
+        return null;
+    }
+
+    /** Child-index path of a view inside the screen, for
+     *  exact shown order (older above, newer below,
+     *  including inside the Voice Room chat box). */
+    private static java.util.List<Integer> indexPath(
+            java.util.List<View> path) {
+        java.util.List<Integer> indexes =
+            new java.util.ArrayList<Integer>();
+        for (int i = 1; i < path.size(); i++) {
+            android.view.ViewGroup parent =
+                (android.view.ViewGroup) path.get(i - 1);
+            indexes.add(parent.indexOfChild(path.get(i)));
+        }
+        return indexes;
+    }
+
+    private static int compareIndexPaths(
+            java.util.List<Integer> a,
+            java.util.List<Integer> b) {
+        int n = Math.min(a.size(), b.size());
+        for (int i = 0; i < n; i++) {
+            int cmp = a.get(i).compareTo(b.get(i));
+            if (cmp != 0) return cmp;
+        }
+        return a.size() - b.size();
+    }
+
+    /** True when nothing visible sits between the two
+     *  messages in the shown list: consecutive items.
+     *  A text, file, poll or any other item between them
+     *  makes this false and breaks the run. Link stops
+     *  and the progress/seek lines live inside their own
+     *  message block, so they never break a run. */
+    private static boolean consecutiveInList(
+            java.util.List<View> aPath,
+            java.util.List<View> bPath) {
+        int common = 0;
+        while (common < aPath.size()
+                && common < bPath.size()
+                && aPath.get(common) == bPath.get(common)) {
+            common++;
+        }
+        if (common == 0 || common >= aPath.size()
+                || common >= bPath.size()) return false;
+        android.view.ViewGroup parent =
+            (android.view.ViewGroup) aPath.get(common - 1);
+        int aIndex = parent.indexOfChild(aPath.get(common));
+        int bIndex = parent.indexOfChild(bPath.get(common));
+        if (aIndex < 0 || bIndex <= aIndex) return false;
+        for (int i = aIndex + 1; i < bIndex; i++) {
+            if (parent.getChildAt(i).getVisibility()
+                    == View.VISIBLE) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** The next consecutive voice message after this one
+     *  in the same chat, or null when the run ends: the
+     *  next shown item is not a voice message, there is
+     *  no next voice message, or this message itself is
+     *  no longer shown. Deleted voice messages (view
+     *  removed) are skipped, never autoplayed. */
+    private static QueueItem nextConsecutive(QueueItem from) {
+        if (from == null) return null;
+        Ui.Screen screen = from.screen.get();
+        Button fromBtn = from.button.get();
+        java.util.List<View> fromPath =
+            viewPath(screen, fromBtn);
+        if (fromPath == null) return null;
+        java.util.List<Integer> fromIndexes =
+            indexPath(fromPath);
+        QueueItem best = null;
+        java.util.List<View> bestPath = null;
+        java.util.List<Integer> bestIndexes = null;
+        for (QueueItem q : QUEUE) {
+            if (q == from || q.screen.get() != screen) {
+                continue;
+            }
+            java.util.List<View> path =
+                viewPath(screen, q.button.get());
+            if (path == null) continue;
+            java.util.List<Integer> indexes =
+                indexPath(path);
+            if (compareIndexPaths(indexes, fromIndexes)
+                    <= 0) {
+                continue;
+            }
+            if (best == null || compareIndexPaths(indexes,
+                    bestIndexes) < 0) {
+                best = q;
+                bestPath = path;
+                bestIndexes = indexes;
+            }
+        }
+        if (best == null
+                || !consecutiveInList(fromPath, bestPath)) {
+            return null;
+        }
+        return best;
+    }
+
+    /** A message finished by itself: autoplay the next
+     *  consecutive voice message when the setting is On,
+     *  otherwise end the run exactly as before. */
+    private static void finishCurrent(
+            final MainActivity act,
+            final Ui.Screen screen,
+            final QueueItem item) {
+        releaseFinishedPlayer();
+        QueueItem next = null;
+        if (item != null && QUEUE.contains(item)
+                && autoplayOn(act)
+                && act.isCurrent(screen)) {
+            next = nextConsecutive(item);
+        }
+        if (next == null) {
+            boolean many = chainCount > 1;
+            if (autoplayOn(act)) playAutoplayEndSound(act);
+            stopPlaying(true);
+            screen.announce(many
+                ? "Voice messages finished."
+                : "Voice message finished.");
+            return;
+        }
+        playBetweenSound(act);
+        final QueueItem target = next;
+        final int generation = autoplayGeneration;
+        pendingAutoplay = new Runnable() {
+            public void run() {
+                pendingAutoplay = null;
+                if (generation != autoplayGeneration) return;
+                if (!act.isCurrent(screen)) {
+                    stopPlaying();
+                    return;
+                }
+                // Deleted or cleared during the short gap:
+                // never autoplay it; end the run plainly.
+                if (viewPath(screen, target.button.get())
+                        == null) {
+                    stopPlaying(true);
+                    screen.announce(
+                        "Voice messages finished.");
+                    return;
+                }
+                playQueueItem(act, screen, target, true);
+            }
+        };
+        // Short plain gap between messages. The service
+        // and wake lock stay held across it, so screen-off
+        // autoplay and the next download continue.
+        playHandler.postDelayed(pendingAutoplay, 450);
+    }
+
+    /** Play one queued message, downloading it first when
+     *  it is not on the phone yet. autoplay=true is the
+     *  consecutive run continuing by itself: no spoken
+     *  download announcement over the gap, and a failure
+     *  ends the run with one plain message instead of
+     *  trying every following message. */
+    private static void playQueueItem(
+            final MainActivity act,
+            final Ui.Screen screen,
+            final QueueItem item,
+            final boolean autoplay) {
+        final Button playBtn = item.button.get();
+        final TextView progress = item.progress.get();
+        final SeekBar seek = item.seek.get();
+        if (playBtn == null || progress == null) {
+            if (autoplay) stopPlaying(true);
+            return;
+        }
+        File cached = playableFile(act, item.audioPath);
+        if (cached != null) {
+            startPlayback(act, screen, playBtn, progress,
+                seek, item, cached, autoplay);
+            return;
+        }
+        playBtn.setText("Loading");
+        playBtn.setContentDescription(
+            "Loading voice message");
+        if (!autoplay) {
+            screen.announce("Downloading voice message.");
+        }
+        final int generation = autoplayGeneration;
+        startVoiceDownload(act, item.audioPath,
+            item.sizeBytes,
+            new Attachments.TransferListener() {
+            public void onDownloaded(File file) {
+                if (generation != autoplayGeneration) {
+                    resetPlayButton(playBtn);
+                    return;
+                }
+                if (file != null && file.exists()
+                        && file.length() > 0) {
+                    if (autoplay
+                            && viewPath(screen,
+                                item.button.get()) == null) {
+                        // Deleted while downloading.
+                        resetPlayButton(playBtn);
+                        stopPlaying(true);
+                        screen.announce(
+                            "Voice messages finished.");
+                        return;
+                    }
+                    startPlayback(act, screen, playBtn,
+                        progress, seek, item, file,
+                        autoplay);
+                } else {
+                    resetPlayButton(playBtn);
+                    if (autoplay) stopPlaying(true);
+                    screen.err(autoplay
+                        ? "Next voice message could not "
+                            + "play. Please try again."
+                        : "Voice message could not play. "
+                            + "Please try again.");
+                }
+            }
+            public void onError(ApiClient.ApiException e) {
+                resetPlayButton(playBtn);
+                if (generation != autoplayGeneration) return;
+                if (autoplay) stopPlaying(true);
+                screen.err(autoplay
+                    ? (e.status == 0
+                        ? "Next voice message needs "
+                            + "internet. You are offline "
+                            + "now."
+                        : "Next voice message could not "
+                            + "play. Please try again.")
+                    : (e.status == 0
+                        ? "Voice message needs internet. "
+                            + "You are offline now."
+                        : e.getMessage()));
+            }
+            public void onCancelled() {
+                resetPlayButton(playBtn);
+                if (generation != autoplayGeneration) return;
+                if (autoplay) stopPlaying(true);
+                screen.announce(autoplay
+                    ? "Voice messages finished."
+                    : "Voice message download cancelled.");
+            }
+        });
     }
 
     /**
@@ -2102,72 +2636,26 @@ public final class VoiceNote {
                 Ui.focusForAccessibility(seek, 300);
             }
         };
+        final QueueItem[] itemHolder = new QueueItem[1];
         playBtn[0] = screen.buttonIn(block, "Play", 0,
                 new Ui.Action() {
             public void run() {
                 if (playingButton == playBtn[0]
                         && playingPlayer != null && !playingPaused) {
                     pausePlaying();
-                    
                     return;
                 }
                 if (playingButton == playBtn[0]
                         && playingPlayer != null && playingPaused) {
-                    try { playingPlayer.start(); }
-                    catch (Exception ignored) {}
-                    playingPaused = false;
-                    playBtn[0].setText("Pause");
-                    playBtn[0].setContentDescription("Pause");
-                    startTick(playingPlayer, progress, seek,
-                        playingDurationMs);
-                    
+                    resumePlaying();
                     return;
                 }
+                // A fresh tap starts this message's own
+                // consecutive run, ending any previous run.
                 stopPlaying();
                 Attachments.stopInlineAudio();
-                File cached = playableFile(act, audioPath);
-                if (cached != null) {
-                    startPlayback(act, screen, playBtn[0],
-                        progress, seek, label, audioPath, cached,
-                        durationMs, onPlayed);
-                    return;
-                }
-                // Not downloaded yet (offline earlier, or just
-                // arrived): download now, cache it, then play.
-                playBtn[0].setText("Loading");
-                playBtn[0].setContentDescription(
-                    "Loading voice message");
-                screen.announce("Downloading voice message.");
-                startVoiceDownload(act, audioPath, sizeBytes,
-                    new Attachments.TransferListener() {
-                    public void onDownloaded(File file) {
-                        if (file != null && file.exists()
-                                && file.length() > 0) {
-                            startPlayback(act, screen,
-                                playBtn[0], progress, seek,
-                                label, audioPath, file,
-                                durationMs, onPlayed);
-                        } else {
-                            resetPlayButton(playBtn[0]);
-                            screen.err("Voice message could "
-                                + "not play. Please try "
-                                + "again.");
-                        }
-                    }
-                    public void onError(
-                            ApiClient.ApiException e) {
-                        resetPlayButton(playBtn[0]);
-                        screen.err(e.status == 0
-                            ? "Voice message needs internet. "
-                                + "You are offline now."
-                            : e.getMessage());
-                    }
-                    public void onCancelled() {
-                        resetPlayButton(playBtn[0]);
-                        screen.announce("Voice message "
-                            + "download cancelled.");
-                    }
-                });
+                playQueueItem(act, screen, itemHolder[0],
+                    false);
             }
         });
         playBtn[0].setContentDescription("Play");
@@ -2187,6 +2675,9 @@ public final class VoiceNote {
         });
         block.addView(progress, Ui.matchWrapParams(act, 4));
         block.addView(seek, Ui.matchWrapParams(act, 4));
+        itemHolder[0] = registerQueueItem(screen, playBtn[0],
+            progress, seek, label, audioPath, durationMs,
+            sizeBytes, onPlayed);
     }
 
     private static void resetPlayButton(Button btn) {
@@ -2197,9 +2688,9 @@ public final class VoiceNote {
     private static void startPlayback(final MainActivity act,
             final Ui.Screen screen, final Button playBtn,
             final TextView progress, final SeekBar seek,
-            final String label, final String audioPath,
-            File file, final long knownDurationMs,
-            final Runnable onPlayed) {
+            final QueueItem item, File file,
+            final boolean autoplay) {
+        final String audioPath = item.audioPath;
         try {
             final MediaPlayer player = new MediaPlayer();
             player.setDataSource(file.getAbsolutePath());
@@ -2207,17 +2698,39 @@ public final class VoiceNote {
                 new MediaPlayer.OnCompletionListener() {
                     public void onCompletion(MediaPlayer mp) {
                         if (playingPlayer == player) {
-                            stopPlaying(true);
+                            finishCurrent(act, screen, item);
                         }
-                        screen.announce(
-                            "Voice message finished.");
+                    }
+                });
+            player.setOnErrorListener(
+                new MediaPlayer.OnErrorListener() {
+                    public boolean onError(MediaPlayer mp,
+                            int what, int extra) {
+                        if (playingPlayer == player) {
+                            stopPlaying(true);
+                            screen.err(autoplay
+                                ? "Next voice message could "
+                                    + "not play. Please try "
+                                    + "again."
+                                : "Voice message could not "
+                                    + "play. Please try "
+                                    + "again.");
+                        }
+                        return true;
                     }
                 });
             player.prepare();
             long total = player.getDuration();
-            if (total <= 0) total = knownDurationMs;
+            if (total <= 0) total = item.durationMs;
             final long totalMs = total;
-            long resumeAt = pausedPositions.containsKey(audioPath)
+            // An autoplayed message always plays from its
+            // start: a position saved by an earlier manual
+            // pause belongs to that manual listening, and
+            // the run must not skip the beginning. A
+            // manual tap still resumes where it paused
+            // (owner order 2026-12-22, unchanged).
+            long resumeAt = !autoplay
+                    && pausedPositions.containsKey(audioPath)
                 ? pausedPositions.get(audioPath) : 0;
             if (resumeAt > 0 && totalMs > 0
                     && resumeAt < totalMs) {
@@ -2232,19 +2745,32 @@ public final class VoiceNote {
             playingProgress = progress;
             playingSeek = seek;
             playingPath = audioPath;
+            playingItem = item;
+            playingScreen = screen;
+            playingAct =
+                new java.lang.ref.WeakReference<MainActivity>(
+                    act);
             playingPaused = false;
             playingDurationMs = totalMs;
+            chainCount = autoplay ? chainCount + 1 : 1;
             playBtn.setText("Pause");
             playBtn.setContentDescription("Pause");
             setProgressText(progress, resumeAt, totalMs);
-            if (onPlayed != null) onPlayed.run();
-            
+            // Foreground service + wake lock from the
+            // first message, so the whole consecutive run
+            // continues in the background / screen off.
+            VoicePlayService.start(act, true);
+            if (item.onPlayed != null) item.onPlayed.run();
             startTick(player, progress, seek, totalMs);
         } catch (Exception e) {
             stopPlaying();
             resetPlayButton(playBtn);
-            screen.err("Voice message could not play. "
-                + "Please try again.");
+            screen.err(autoplay
+                ? "Next voice message could not play. "
+                    + "Please try again."
+                : "Voice message could not play. "
+                    + "Please try again.");
         }
     }
+
 }

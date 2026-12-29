@@ -732,6 +732,24 @@ public interface ChatPushHandler {
                 "update", "");
             return;
         }
+        // A message report opens the reporter's own thread
+        // directly (its target is admin-chat:<user id>), never
+        // the section list (owner fault 2026-12-29). This must
+        // come before the generic admin-alert branch below,
+        // which used the raw target as a section name that no
+        // screen answers to.
+        if (ApiClient.isAdmin()
+                && "message_report".equals(type)
+                && !chat.isEmpty()) {
+            String reportText = body.isEmpty() ? title
+                : title.isEmpty() || body.startsWith(title)
+                    ? body : title + ": " + body;
+            BcwNotifications.showAdminAlert(ctx,
+                BcwNotifications.notificationId(
+                    "message-report/" + chat),
+                "chat-thread", chat, reportText);
+            return;
+        }
         if (ApiClient.isAdmin() && (type.contains("alert")
                 || type.contains("waiting")
                 || type.contains("approval")

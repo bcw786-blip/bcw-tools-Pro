@@ -474,6 +474,29 @@ public final class Ui {
         private Action topBackAction;
         private TextView statusView;
 
+        static boolean showTagline(String title) {
+            if (title == null) return false;
+            String t = title.trim();
+            return t.equals("BCW Tools Pro")
+                || t.equals("BCW Admin")
+                || t.equals("BCW Phone")
+                || t.equals("Tools")
+                || t.equals("Chat")
+                || t.equals("Community")
+                || t.equals("Settings")
+                || t.equals("My profile")
+                || t.equals("Account")
+                || t.equals("Live Voice Rooms")
+                || t.equals("BCW Live Studio")
+                || t.equals("BCW Jumbo Media Editor")
+                || t.equals("BCW Player")
+                || t.equals("BCW File Manager")
+                || t.equals("Messages")
+                || t.equals("Contacts")
+                || t.equals("Recent")
+                || t.equals("Recent logs");
+        }
+
         public Screen(MainActivity act, String title) {
             this.act = act;
             root = new LinearLayout(act);
@@ -517,10 +540,15 @@ public final class Ui {
             headingParams.leftMargin = dp(act, 10);
             headerRow.addView(headingView, headingParams);
             root.addView(headerRow, matchWrap(act, 0));
-            // Blind Communication World tagline: permanent on every
-            // screen, one swipe stop under the heading (heading keeps
-            // first focus), small muted centred text.
+            // Tagline on main screens/sections only (owner
+            // 2026-12-29 evening): not on Public chat, small
+            // screens or history. BCW Phone top sections
+            // (Messages, Contacts, Recent) keep it: their
+            // screen title is BCW Phone.
             taglineView = lineText(act, TAGLINE);
+            if (!showTagline(title)) {
+                taglineView.setVisibility(View.GONE);
+            }
             taglineView.setTextSize(14);
             taglineView.setTag("bcw_muted");
             taglineView.setTextColor(mutedColor(act));

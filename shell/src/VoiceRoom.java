@@ -75,11 +75,13 @@ public final class VoiceRoom {
         + "an approved event, on the host or admin phone, and "
         + "the room is always told first.";
 
-    // ---------- Home button (beside Chat, present count) ----------
+    // ---------- Home button (beside Chat) ----------
     /**
      * Add the Live Voice Room button to Home, right beside Chat.
-     * Returns null when the feature is hidden. The present count
-     * is polled while Home is the current screen.
+     * Returns null when the feature is hidden. No present count
+     * on Home (owner 2026-12-29 evening): rooms are separate, so
+     * a total present number means nothing here, and polling for
+     * it only wasted requests.
      */
     public static Button addHomeButton(final MainActivity act,
                                        final Ui.Screen screen) {
@@ -126,53 +128,6 @@ public final class VoiceRoom {
                         });
                 }
             });
-        if (!off) {
-            // Present-count poll, battery-audited: it runs only
-            // while this Home button is actually attached and
-            // the app is in front. The old version reposted
-            // itself every 20 s forever, so every Home rebuild
-            // left another permanent poll behind. Detach (any
-            // navigation away) stops it; Back reattaches the
-            // same button and the attach listener restarts it.
-            final Handler handler = new Handler(Looper.getMainLooper());
-            final Runnable[] poll = new Runnable[1];
-            poll[0] = new Runnable() {
-                public void run() {
-                    if (!btn.isAttachedToWindow()) return;
-                    if (act.isCurrent(screen) && act.isForeground()) {
-                        ApiClient.get(act, "/api/voice-room/rooms", true,
-                            new ApiClient.Callback() {
-                                public void onOk(JSONObject data) {
-                                    if (!act.isCurrent(screen)) return;
-                                    int present = presentCount(data);
-                                    String label = presentLabel(
-                                        "Live Voice Room", present);
-                                    if (!label.equals(
-                                            btn.getText().toString())) {
-                                        Ui.relabel(btn, label);
-                                    }
-                                }
-                                public void onError(
-                                        ApiClient.ApiException e) {
-                                    /* plain label offline */
-                                }
-                            });
-                    }
-                    handler.removeCallbacks(poll[0]);
-                    handler.postDelayed(poll[0], 20000);
-                }
-            };
-            btn.addOnAttachStateChangeListener(
-                new View.OnAttachStateChangeListener() {
-                    public void onViewAttachedToWindow(View v) {
-                        handler.removeCallbacks(poll[0]);
-                        poll[0].run();
-                    }
-                    public void onViewDetachedFromWindow(View v) {
-                        handler.removeCallbacks(poll[0]);
-                    }
-                });
-        }
         return btn;
     }
 
@@ -297,6 +252,13 @@ public final class VoiceRoom {
         }
         boolean meHost() {
             return VoiceEngine.firstBool(me, "isHost");
+        }
+        boolean adminPanelTakeMic() {
+            return VoiceEngine.firstBool(me,
+                "adminPanelTakeMic");
+        }
+        String roomKind() {
+            return VoiceEngine.firstStr(room, "kind");
         }
         boolean meCanMusic() {
             return VoiceEngine.firstBool(me, "canMusic");
@@ -662,10 +624,24 @@ public final class VoiceRoom {
             }
             recordingLine = screen.line("");
             recordingLine.setVisibility(android.view.View.GONE);
+            if (ApiClient.isAdmin()) {
+                screen.line("Admin monitoring. You are hidden "
+                    + "from the listener list and can see "
+                    + "everyone. "
+                    + (ApiClient.isOwner(act)
+                        ? "Take mic is available to you in "
+                            + "every room."
+                        : "Take mic appears only if the Owner "
+                            + "turned Admin default mic on; "
+                            + "otherwise you listen here and "
+                            + "take a mic from the public app."));
+            }
             screen.line(NOTICE);
 
             joinBtn = screen.button(ApiClient.isAdmin()
-                    ? "Join the voice room with admin mic"
+                    ? (ApiClient.isOwner(act)
+                        ? "Join room, admin monitoring, Take mic"
+                        : "Join room, admin monitoring, listen")
                     : "Join the voice room as listener",
                 new Ui.Action() {
                     public void run() { join(); }
@@ -795,6 +771,11 @@ public final class VoiceRoom {
                     // every watcher/receiver this screen owns.
                     // The room itself keeps playing as before.
                     endHold();
+                    if (!VoiceEngine.get().isJoined()) {
+                        act.getWindow().clearFlags(android.view
+                            .WindowManager.LayoutParams
+                            .FLAG_KEEP_SCREEN_ON);
+                    }
                     stopReaderWatcher();
                     unregisterHoldGuards();
                     lastFocusLabel = "";
@@ -1083,18 +1064,19 @@ public final class VoiceRoom {
                 new Ui.Screen(act, "More options");
             if (ApiClient.isAdmin()) {
                 more.subheading("Admin controls");
-                more.button("Voice Room admin controls",
+                more.button("Admin controls",
                     new Ui.Action() {
                         public void run() {
                             act.navShow(new Ui.Factory() {
                                 public Ui.Screen create() {
                                     return VoiceRoomAdmin
-                                        .hub(act);
+                                        .controls(act);
                                 }
                             });
                         }
                     });
-                if (ApiClient.can(act, "voiceRoomRecording")) {
+                if (ApiClient.can(act, "voiceRoomRecording")
+                        && state.eventActive()) {
                     more.hint("Recording is only during an "
                         + "approved event, saved as a file on "
                         + "this phone only. The room is told "
@@ -1156,6 +1138,15 @@ public final class VoiceRoom {
                     });
             }
             more.subheading("Room");
+            more.button("Report voice room", new Ui.Action() {
+                public void run() {
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return reportRoom(act);
+                        }
+                    });
+                }
+            });
             speakerBtn = more.button(
                 "Sound: speaker. Tap for earpiece",
                 new Ui.Action() {
@@ -1198,28 +1189,6 @@ public final class VoiceRoom {
                     new Ui.Action() {
                         public void run() {
                             toggleRecording();
-                        }
-                    });
-            }
-            if (!ApiClient.isAdmin()) {
-                more.subheading("Events");
-                more.button("Request an event", new Ui.Action() {
-                    public void run() {
-                        act.navShow(new Ui.Factory() {
-                            public Ui.Screen create() {
-                                return eventRequest(act);
-                            }
-                        });
-                    }
-                });
-                more.button("My event requests",
-                    new Ui.Action() {
-                        public void run() {
-                            act.navShow(new Ui.Factory() {
-                                public Ui.Screen create() {
-                                    return myEventRequests(act);
-                                }
-                            });
                         }
                     });
             }
@@ -1467,6 +1436,14 @@ public final class VoiceRoom {
                     ? "Stop recording and save the file"
                     : "Start recording the room");
             }
+            // Screen stays awake while participating in a
+            // Voice Room / holding Hold to talk (owner
+            // 2026-12-29 evening: timeout ended Hold).
+            if (joined || engine.isPttHeld()) {
+                act.getWindow().addFlags(android.view
+                    .WindowManager.LayoutParams
+                    .FLAG_KEEP_SCREEN_ON);
+            }
             paintPeople();
             paintSeats();
             paintChat();
@@ -1482,6 +1459,27 @@ public final class VoiceRoom {
                 barRelabel(seatBtn, "Mic seat",
                     "Take a mic seat");
                 barRelabel(muteBtn, "Mute", "Mute my mic");
+            } else if (!engine.hasMicSeat()
+                    && ApiClient.isAdmin()) {
+                myMicLine.setText(state.adminPanelTakeMic()
+                    ? "Admin monitoring. You are hidden from "
+                        + "the listener list. Tap Take mic "
+                        + "to speak."
+                    : "Admin monitoring. You are hidden from "
+                        + "the listener list and listening "
+                        + "only. Take mic is off for Admin "
+                        + "panel; take a mic from the public "
+                        + "app, or the Owner can turn Admin "
+                        + "default mic on.");
+                barRelabel(seatBtn,
+                    state.adminPanelTakeMic()
+                        ? "Take mic" : "Mic seat",
+                    state.adminPanelTakeMic()
+                        ? "Take mic"
+                        : "Take mic is off in Admin panel. "
+                            + "You are listening only");
+                barRelabel(muteBtn, "Mute",
+                    "Mute my mic. Take mic first");
             } else if (!engine.hasMicSeat()) {
                 myMicLine.setText("You are listening. "
                     + "Your mic is off."
@@ -1903,7 +1901,10 @@ public final class VoiceRoom {
             screen.ok("You are in the Live Voice Room. "
                 + presentLabel("Total", state.present) + "."
                 + (ApiClient.isAdmin()
-                    ? " Your admin mic is being opened."
+                    ? (state.adminPanelTakeMic()
+                        ? " Take mic is being opened."
+                        : " You are monitoring as a hidden "
+                            + "listener.")
                     : " Take a mic seat when you want to speak.")
                 + (rtcError.isEmpty() ? "" : " " + rtcError));
             if (state.mySeat() > 0) {
@@ -1915,9 +1916,11 @@ public final class VoiceRoom {
                     + "mic seat again.");
                 toggleSeat(-1);
             } else if (ApiClient.isAdmin()
+                    && state.adminPanelTakeMic()
                     && VoiceEngine.get().isJoined()) {
-                // Admin app: direct own admin mic outside the
-                // member seats, no listener step first.
+                // Owner, or Admin with Admin default mic On:
+                // Take mic directly. Other Admins monitor as
+                // hidden listeners only.
                 toggleSeat(-1);
             }
             if (reconnectHadSeat) {
@@ -1983,6 +1986,9 @@ public final class VoiceRoom {
                 });
             stopHeartbeat();
             VoiceEngine.get().leave();
+            act.getWindow().clearFlags(android.view
+                .WindowManager.LayoutParams
+                .FLAG_KEEP_SCREEN_ON);
             if (activeRoom == this) activeRoom = null;
             screen.ok("You left the voice room.");
             act.navBack();
@@ -3755,6 +3761,56 @@ public final class VoiceRoom {
         return screen;
     }
 
+    /** Whole-room report: host included, Admin monitoring
+     *  included. Written matter required, told at the field. */
+    private static Ui.Screen reportRoom(final MainActivity act) {
+        final Ui.Screen screen =
+            new Ui.Screen(act, "Report voice room");
+        screen.line("Report this whole voice room to the "
+            + "admin team. Write what happened. Your report "
+            + "is private.");
+        final EditText reason = screen.field("Reason for report",
+            Ui.INPUT_MULTILINE);
+        screen.placeStatus();
+        final Button[] sendBtn = new Button[1];
+        sendBtn[0] = screen.button("Send report to admin team",
+            new Ui.Action() {
+                public void run() {
+                    String text = reason.getText().toString().trim();
+                    if (text.isEmpty()) {
+                        screen.err("Write the reason first, "
+                            + "then send the report.");
+                        return;
+                    }
+                    screen.busy(sendBtn[0], true);
+                    ApiClient.post(act, "/api/voice-room/report",
+                        ApiClient.body("kind", "room",
+                            "reason", text),
+                        new ApiClient.Callback() {
+                            public void onOk(JSONObject data) {
+                                screen.busy(sendBtn[0], false);
+                                String msg = ApiClient.s(data,
+                                    "message");
+                                screen.ok(msg.isEmpty()
+                                    ? "Report sent to the admin "
+                                        + "team. Thank you."
+                                    : msg);
+                            }
+                            public void onError(
+                                    ApiClient.ApiException e) {
+                                screen.busy(sendBtn[0], false);
+                                screen.err("Report not sent. "
+                                    + e.getMessage());
+                            }
+                        });
+                }
+            });
+        screen.button("Back", new Ui.Action() {
+            public void run() { act.navBack(); }
+        });
+        return screen;
+    }
+
     private static Ui.Screen report(final MainActivity act,
                                     final JSONObject person,
                                     final String kind) {
@@ -4020,12 +4076,30 @@ public final class VoiceRoom {
         return roomsListScreen(act, true);
     }
 
+    /** Admin panel: same clean direct rooms list, only
+     *  Create official room at the bottom (owner evening). */
+    public static Ui.Screen adminRoomsScreen(
+            final MainActivity act) {
+        return roomsListScreen(act, false, true);
+    }
+
     private static Ui.Screen roomsListScreen(
             final MainActivity act, final boolean mine) {
+        return roomsListScreen(act, mine, false);
+    }
+
+    private static Ui.Screen roomsListScreen(
+            final MainActivity act, final boolean mine,
+            final boolean adminMode) {
         ApiClient.voiceRoomId = "";
         final Ui.Screen screen = new Ui.Screen(act,
             mine ? "My rooms" : "Live Voice Rooms");
-        screen.hint(mine
+        screen.hint(adminMode
+            ? "Admin monitoring. Official and event rooms "
+                + "first, then newest first. Tap a room to "
+                + "enter it hidden from the listener list. "
+                + "Create official room is at the bottom."
+            : mine
             ? "Newest created room first, older rooms below."
             : "Official and event rooms first, then newest "
                 + "room first, older rooms below. One swipe "
@@ -4035,7 +4109,18 @@ public final class VoiceRoom {
         box.setOrientation(LinearLayout.VERTICAL);
         screen.add(box);
         box.addView(Ui.loadingText(act));
-        if (!mine) {
+        if (adminMode) {
+            screen.button("Admin controls", new Ui.Action() {
+                public void run() {
+                    act.navShow(new Ui.Factory() {
+                        public Ui.Screen create() {
+                            return VoiceRoomAdmin.controls(act);
+                        }
+                    });
+                }
+            });
+        }
+        if (!mine && !adminMode) {
             screen.button("My rooms", new Ui.Action() {
                 public void run() {
                     act.navShow(new Ui.Factory() {
@@ -4064,52 +4149,79 @@ public final class VoiceRoom {
         // row (owner phone test 2026-12-29: never buried in
         // More inside a room).
         LinearLayout createBar = Ui.barRow(act);
-        if (!FeatureStates.isHidden(act,
-                FeatureStates.VOICE_ROOM_CREATE)) {
-            boolean canCreate = FeatureStates.isOn(act,
-                FeatureStates.VOICE_ROOM_CREATE)
-                || ApiClient.isAdmin();
-            Button createBtn = Ui.barButton(act,
-                canCreate ? "Create room"
-                    : "Create room, coming soon",
-                new Ui.Action() {
+        if (adminMode) {
+            Button officialBtn = Ui.barButton(act,
+                "Create official room", new Ui.Action() {
                     public void run() {
-                        if (!FeatureStates.isOn(act,
-                                FeatureStates.VOICE_ROOM_CREATE)
-                                && !ApiClient.isAdmin()) {
-                            screen.info(FeatureStates
-                                .comingSoonNotice(
-                                    "Create voice room"));
+                        if (!ApiClient.isOwner(act)) {
+                            screen.info("Only the Owner can "
+                                + "create the Official room. "
+                                + "Admins create a normal room "
+                                + "from the public app.");
                             return;
                         }
                         act.navShow(new Ui.Factory() {
                             public Ui.Screen create() {
-                                return createRoomScreen(act);
+                                return VoiceRoomAdmin
+                                    .createOfficial(act);
                             }
                         });
                     }
                 });
-            createBtn.setContentDescription(canCreate
-                ? "Create room. Make your own public or "
-                    + "private voice room; you are its host."
-                : "Create room, coming soon");
-            createBar.addView(createBtn, Ui.barParams(act, 1f));
-        }
-        Button eventBtn = Ui.barButton(act, "Create event",
-            new Ui.Action() {
-                public void run() {
-                    act.navShow(new Ui.Factory() {
-                        public Ui.Screen create() {
-                            return eventRequest(act);
+            officialBtn.setContentDescription(
+                "Create official room. Owner only. It "
+                + "appears as Official room, pinned at the "
+                + "top of the rooms list.");
+            createBar.addView(officialBtn,
+                Ui.barParams(act, 1f));
+        } else {
+            if (!FeatureStates.isHidden(act,
+                    FeatureStates.VOICE_ROOM_CREATE)) {
+                boolean canCreate = FeatureStates.isOn(act,
+                    FeatureStates.VOICE_ROOM_CREATE)
+                    || ApiClient.isAdmin();
+                Button createBtn = Ui.barButton(act,
+                    canCreate ? "Create room"
+                        : "Create room, coming soon",
+                    new Ui.Action() {
+                        public void run() {
+                            if (!FeatureStates.isOn(act,
+                                    FeatureStates.VOICE_ROOM_CREATE)
+                                    && !ApiClient.isAdmin()) {
+                                screen.info(FeatureStates
+                                    .comingSoonNotice(
+                                        "Create voice room"));
+                                return;
+                            }
+                            act.navShow(new Ui.Factory() {
+                                public Ui.Screen create() {
+                                    return createRoomScreen(act);
+                                }
+                            });
                         }
                     });
-                }
-            });
-        eventBtn.setContentDescription(
-            "Create event. Request an event room; the admin "
-            + "team approves it and you host it.");
-        createBar.addView(eventBtn, Ui.barParams(act, 1f));
-        screen.bottomBar = createBar;
+                createBtn.setContentDescription(canCreate
+                    ? "Create room. Make your own public or "
+                        + "private voice room; you are its host."
+                    : "Create room, coming soon");
+                createBar.addView(createBtn, Ui.barParams(act, 1f));
+            }
+            Button eventBtn = Ui.barButton(act, "Create event",
+                new Ui.Action() {
+                    public void run() {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return eventRequest(act);
+                            }
+                        });
+                    }
+                });
+            eventBtn.setContentDescription(
+                "Create event. Request an event room; the admin "
+                + "team approves it and you host it.");
+            createBar.addView(eventBtn, Ui.barParams(act, 1f));
+            screen.bottomBar = createBar;
+        }
         ApiClient.get(act, mine ? "/api/voice-room/rooms/mine"
                 : "/api/voice-room/rooms", true,
             new ApiClient.Callback() {
@@ -4119,9 +4231,13 @@ public final class VoiceRoom {
                     JSONArray arr = ApiClient.arr(data, "rooms");
                     if (arr.length() == 0) {
                         box.addView(Ui.lineText(act,
-                            "No voice rooms are running now. "
-                            + "Create room is at the bottom "
-                            + "of this screen."));
+                            adminMode
+                            ? "No voice rooms are running now. "
+                                + "Create official room is at "
+                                + "the bottom of this screen."
+                            : "No voice rooms are running now. "
+                                + "Create room is at the bottom "
+                                + "of this screen."));
                         return;
                     }
                     for (int i = 0; i < arr.length(); i++) {
@@ -4139,6 +4255,15 @@ public final class VoiceRoom {
                             + ("official".equals(kind)
                                 ? ", Official BCW room"
                                 : "event".equals(kind)
+                                ? (ApiClient.s(r, "startedAt")
+                                        .isEmpty()
+                                    ? ", Event room, approved, "
+                                        + "not started yet, starts "
+                                        + ApiClient.fmtDate(
+                                            ApiClient.s(r,
+                                                "eventStartsAt"))
+                                    : ", Event room, live")
+                                : "event".equals(kind)
                                 ? ", Event room"
                                 : priv ? ", Private room"
                                 : ", Public room")
@@ -4151,7 +4276,8 @@ public final class VoiceRoom {
                             0, new Ui.Action() {
                             public void run() {
                                 if (r.optBoolean(
-                                        "isPrivate", false)) {
+                                        "isPrivate", false)
+                                        && !adminMode) {
                                     act.navShow(
                                         new Ui.Factory() {
                                         public Ui.Screen create() {
@@ -4387,6 +4513,30 @@ public final class VoiceRoom {
         return screen;
     }
 
+    static void startEvent(final MainActivity act,
+            final Ui.Screen screen, final JSONObject r) {
+        ApiClient.post(act, "/api/voice-room/event-requests/"
+                + ApiClient.enc(ApiClient.s(r, "id")) + "/start",
+            new JSONObject(), new ApiClient.Callback() {
+                public void onOk(JSONObject data) {
+                    screen.ok(ApiClient.s(data, "message"));
+                    final String roomId =
+                        ApiClient.s(data, "roomId");
+                    if (!roomId.isEmpty()) {
+                        act.navShow(new Ui.Factory() {
+                            public Ui.Screen create() {
+                                return room(act, roomId,
+                                    ApiClient.s(data, "title"));
+                            }
+                        });
+                    }
+                }
+                public void onError(ApiClient.ApiException e) {
+                    screen.err(e.getMessage());
+                }
+            });
+    }
+
     public static Ui.Screen myEventRequests(
             final MainActivity act) {
         final Ui.Screen screen = new Ui.Screen(act,
@@ -4426,7 +4576,27 @@ public final class VoiceRoom {
                         String desc =
                             ApiClient.s(r, "description");
                         if (!desc.isEmpty()) label += ". " + desc;
+                        if ("approved".equals(
+                                ApiClient.s(r, "status"))) {
+                            label += ". On the chosen date tap "
+                                + "Start event; only then it "
+                                + "appears in Live Voice Rooms "
+                                + "and listeners can join.";
+                        }
                         box.addView(Ui.lineText(act, label));
+                        if ("approved".equals(
+                                ApiClient.s(r, "status"))) {
+                            final JSONObject req = r;
+                            screen.buttonIn(box,
+                                "Start event, "
+                                    + ApiClient.s(r, "title"),
+                                0, new Ui.Action() {
+                                    public void run() {
+                                        startEvent(act, screen,
+                                            req);
+                                    }
+                                });
+                        }
                     }
                 }
                 public void onError(ApiClient.ApiException e) {

@@ -688,6 +688,8 @@ public final class PublicScreens {
         if (!token.isEmpty()) ApiClient.setToken(act, token);
         String announcement = ApiClient.s(data, "announcement");
         ApiClient.putPref(act, "bcw_announcement", announcement);
+        ApiClient.putPref(act, "bcw_tester_update_notice",
+            ApiClient.s(data, "testerUpdateNotice"));
         InterfaceConfig.cache(act,
             ApiClient.obj(data, "extraControls"));
         saveUser(act, user);
@@ -810,6 +812,9 @@ public final class PublicScreens {
                     saveUser(act, ApiClient.obj(data, "user"));
                     ApiClient.putPref(act, "bcw_announcement",
                         ApiClient.s(data, "announcement"));
+                    ApiClient.putPref(act,
+                        "bcw_tester_update_notice",
+                        ApiClient.s(data, "testerUpdateNotice"));
                     InterfaceConfig.cache(act,
                         ApiClient.obj(data, "extraControls"));
                     if ("approved".equals(ApiClient.pref(act,
@@ -1900,6 +1905,12 @@ public final class PublicScreens {
             screen.line(announcement);
         }
         final int announcementEnd = screen.childCount();
+        String testerNotice = ApiClient.pref(act,
+            "bcw_tester_update_notice");
+        if (!testerNotice.isEmpty()) {
+            screen.subheading("Test update");
+            screen.line(testerNotice);
+        }
         String welcome = InterfaceConfig.homeWelcomeText(act);
         if (!welcome.isEmpty()) screen.line(welcome);
         String welcomeUr = InterfaceConfig.homeWelcomeTextUr(act);
@@ -2323,7 +2334,8 @@ public final class PublicScreens {
         // Owner 2026-12-24: Settings above Latest videos; Home
         // as clean as possible (no Account heading, no version,
         // no profile disclaimer, no Log out on Home).
-        screen.button("Settings", new Ui.Action() {
+        final Button settingsBtn =
+            screen.button("Settings", new Ui.Action() {
             public void run() {
                 act.navShow(new Ui.Factory() {
                     public Ui.Screen create() {
@@ -2333,84 +2345,28 @@ public final class PublicScreens {
             }
         });
         if (!videosHidden) {
-        screen.subheading(Lang.t(act, "latestVideos"));
-        if (videosComingSoon) {
-            screen.line(FeatureStates.comingSoonNotice("Latest videos"));
-        } else {
-        final android.widget.LinearLayout videosBox =
-            new android.widget.LinearLayout(act);
-        videosBox.setOrientation(android.widget.LinearLayout.VERTICAL);
-        screen.add(videosBox);
-        final android.widget.TextView loading =
-            Ui.loadingText(act);
-        videosBox.addView(loading);
-        ApiClient.get(act, "/api/videos", false, new ApiClient.Callback() {
-            public void onOk(JSONObject data) {
-                if (!act.isCurrent(screen)) return;
-                videosBox.removeAllViews();
-                JSONArray videos = ApiClient.arr(data, "videos");
-                if (videos.length() == 0) videos = ApiClient.arr(data, "items");
-                if (videos.length() == 0) {
-                    // YouTube blocks the server fetch; the phone can
-                    // read the public RSS feed directly.
-                    fetchVideosDirect(act, screen, videosBox);
-                    return;
-                }
-                for (int idx = 0; idx < Math.min(InterfaceConfig.latestVideosCount(act), videos.length()); idx++) {
-                    JSONObject v = videos.optJSONObject(idx);
-                    if (v == null) continue;
-                    String title = ApiClient.s(v, "title");
-                    if (title.isEmpty()) title = "Video";
-                    String published = ApiClient.fmtDate(ApiClient.s(v, "publishedAt"));
-                    String label = published.isEmpty() ? title : title + ", " + published;
-                    String url = ApiClient.s(v, "url");
-                    if (url.isEmpty()) {
-                        String id = ApiClient.s(v, "id");
-                        url = id.isEmpty() ? CHANNEL_URL + "/videos"
-                            : "https://www.youtube.com/watch?v=" + id;
-                    }
-                    final String videoUrl = url;
-                    Button btn = new Button(act);
-                    btn.setText(label);
-                    btn.setAllCaps(false);
-                    btn.setTextSize(17);
-                    btn.setGravity(android.view.Gravity.START
-                        | android.view.Gravity.CENTER_VERTICAL);
-                    btn.setMinHeight(Math.round(56
-                        * act.getResources().getDisplayMetrics().density));
-                    btn.setSoundEffectsEnabled(true);
-                    btn.setOnClickListener(new View.OnClickListener() {
-                        public void onClick(final View view) {
-                            Ui.activate(view, new Ui.Action() {
-                                public void run() {
-                                    openExternal(act, videoUrl);
-                                }
-                            });
-                        }
-                    });
-                    android.widget.LinearLayout.LayoutParams p =
-                        new android.widget.LinearLayout.LayoutParams(
-                            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                            android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
-                    p.topMargin = Math.round(10
-                        * act.getResources().getDisplayMetrics().density);
-                    videosBox.addView(btn, p);
-                }
+            // Settled swipe order, pinned explicitly so it
+            // cannot be paged over below the fold: Settings,
+            // then the Latest videos heading, then the first
+            // video (or the loading / error line) below it.
+            final TextView videosHeading =
+                screen.subheadingStop(
+                    Lang.t(act, "latestVideos"));
+            Ui.traversalAfter(videosHeading, settingsBtn);
+            if (videosComingSoon) {
+                TextView notice = screen.line(
+                    FeatureStates.comingSoonNotice(
+                        "Latest videos"));
+                Ui.traversalAfter(notice, videosHeading);
+            } else {
+                final android.widget.LinearLayout videosBox =
+                    new android.widget.LinearLayout(act);
+                videosBox.setOrientation(
+                    android.widget.LinearLayout.VERTICAL);
+                screen.add(videosBox);
+                new HomeVideos(act, screen, videosHeading,
+                    videosBox).load();
             }
-            public void onError(ApiClient.ApiException e) {
-                if (!act.isCurrent(screen)) return;
-                videosBox.removeAllViews();
-                if (e.status == 0) {
-                    videosBox.addView(Ui.lineText(act,
-                        Lang.t(act, "videosOffline")));
-                } else {
-                    videosBox.addView(Ui.lineText(act,
-                        Lang.t(act, "videosLoadFail")));
-                }
-            }
-        });
-
-        }
         }
         final int videosEnd = screen.childCount();
         applyHomeInterfaceOrder(act, screen,
@@ -5329,8 +5285,9 @@ public final class PublicScreens {
                             screen.insertAt(screen.root.indexOfChild(notice), empty);
                         }
                         screen.info("");
-                        focusFirstUnread(act, publicRoom, state,
-                            compose, data.optLong("seenSeq", 0));
+                        focusFirstUnread(act, screen, publicRoom,
+                            state, compose,
+                            data.optLong("seenSeq", 0));
                         postChatSeen(act, publicRoom,
                             state.lastSeq);
                     }
@@ -5501,13 +5458,57 @@ public final class PublicScreens {
         return v;
     }
 
+    /** Move TalkBack focus to a chat-open target and keep it
+     *  there (owner fault 2026-12-29: Public chat often opened
+     *  at the start). The old code asked for accessibility
+     *  focus once, on a message still off-screen at the top
+     *  scroll position; some screen readers silently refuse
+     *  focus for an off-screen stop, leaving the heading.
+     *  Scroll the target into sight first, then focus, and
+     *  retry briefly like the Back focus restore does. A
+     *  retry never steals focus the member has already moved
+     *  to another stop, and never acts on a covered screen.
+     *  Shared by every chat in both apps. */
+    public static void focusChatTarget(final MainActivity act,
+            final Ui.Screen screen, final View target) {
+        if (target == null || screen == null) return;
+        long[] delays = {0, 350, 1000};
+        for (final long delay : delays) {
+            target.postDelayed(new Runnable() {
+                public void run() {
+                    if (!act.isCurrent(screen)) return;
+                    if (target.isAccessibilityFocused()) return;
+                    View focused =
+                        screen.accessibilityFocusedStop();
+                    if (focused != null
+                            && focused != screen.headingView
+                            && focused != target) {
+                        return;
+                    }
+                    try {
+                        target.requestRectangleOnScreen(
+                            new android.graphics.Rect(0, 0,
+                                Math.max(1, target.getWidth()),
+                                Math.max(1, target.getHeight())),
+                            true);
+                    } catch (Exception ignored) {}
+                    if (target instanceof EditText) {
+                        Ui.focusView(target);
+                    } else {
+                        Ui.focusForAccessibility(target, 0);
+                    }
+                }
+            }, delay);
+        }
+    }
+
     /** Chat open focus (owner 2026-12-20): first unread message
      *  if any, otherwise the edit box at the bottom. Unread
      *  is measured from the later of the server seenSeq
      *  (read in either app) and this phone's saved mark. */
     private static void focusFirstUnread(MainActivity act,
-            boolean publicRoom, ChatState state, EditText compose,
-            long serverSeenSeq) {
+            Ui.Screen screen, boolean publicRoom, ChatState state,
+            EditText compose, long serverSeenSeq) {
         String key = publicRoom ? "bcw_chat_seen_public"
             : "bcw_chat_seen_adminthread";
         long localSeenSeq = 0;
@@ -5539,7 +5540,8 @@ public final class PublicScreens {
             noteAdminChatRead(1000000);
         }
         if (target != null) {
-            Ui.focusView(firstMessageStop(target));
+            focusChatTarget(act, screen,
+                firstMessageStop(target));
             return;
         }
         // No unread: end of chat, last message just above
@@ -5548,12 +5550,13 @@ public final class PublicScreens {
         // instead, never the top of the chat.
         act.scrollToBottom();
         if (compose.isEnabled()) {
-            Ui.focusView(compose);
+            focusChatTarget(act, screen, compose);
         } else if (!state.messageViews.isEmpty()) {
-            Ui.focusView(firstMessageStop(state.messageViews
-                .get(state.messageViews.size() - 1)));
+            focusChatTarget(act, screen,
+                firstMessageStop(state.messageViews
+                    .get(state.messageViews.size() - 1)));
         } else {
-            Ui.focusView(compose);
+            focusChatTarget(act, screen, compose);
         }
     }
 
@@ -6853,82 +6856,302 @@ public final class PublicScreens {
         for (String v : values) if (v != null && !v.isEmpty()) return v;
         return "";
     }
-    private static void fetchVideosDirect(final MainActivity act,
-            final Ui.Screen screen,
-            final android.widget.LinearLayout videosBox) {
-        new Thread(new Runnable() { public void run() {
-            final java.util.List<String[]> rows =
-                new java.util.ArrayList<String[]>();
-            try {
-                java.net.HttpURLConnection c = (java.net.HttpURLConnection)
-                    new java.net.URL("https://www.youtube.com/feeds/videos.xml"
-                        + "?channel_id=UCn70z4sRIpJiGURwGftUzyA")
-                        .openConnection();
-                c.setConnectTimeout(10000); c.setReadTimeout(10000);
-                c.setRequestProperty("User-Agent",
-                    "Mozilla/5.0 (Linux; Android 13)");
-                java.io.BufferedReader r = new java.io.BufferedReader(
-                    new java.io.InputStreamReader(c.getInputStream(),
-                        "UTF-8"));
-                StringBuilder sb = new StringBuilder(); String ln;
-                while ((ln = r.readLine()) != null) sb.append(ln);
-                r.close();
-                java.util.regex.Matcher m = java.util.regex.Pattern
-                    .compile("<entry>(.*?)</entry>",
-                        java.util.regex.Pattern.DOTALL)
-                    .matcher(sb.toString());
-                while (m.find() && rows.size() < InterfaceConfig.latestVideosCount(act)) {
-                    String e = m.group(1);
-                    String title = tag(e, "title");
-                    String id = tag(e, "yt:videoId");
-                    String pub = tag(e, "published");
-                    if (!title.isEmpty() && !id.isEmpty()) {
-                        rows.add(new String[] { unesc(title), id,
-                            pub.length() >= 10 ? pub.substring(0, 10) : "" });
+    /**
+     * Home Latest videos, one holder for the whole section.
+     *
+     * Faults this guards (owner report: swipe stuck after
+     * Settings, videos missing):
+     * - The old loading placeholder was not a swipe stop and
+     *   an empty server answer removed it before the direct
+     *   YouTube fetch even started, so below the heading
+     *   there was nothing to swipe to for seconds, or for
+     *   good when that fetch failed. Every state here --
+     *   loading, offline, failed, videos -- is a real swipe
+     *   stop pinned right after the heading, and the failed
+     *   states carry Try again plus the channel button, so
+     *   the section never dead-ends.
+     * - Cached and fresh answers both repainted the box even
+     *   when the videos were identical (the server "source"
+     *   field alone made the copy look changed), destroying
+     *   the very button TalkBack focus was on. Rows are now
+     *   painted only when the video ids actually change,
+     *   and a real change restores focus to the same video.
+     * - An empty or failed refresh never wipes videos that
+     *   are already showing, and the direct feed is tried
+     *   once per load, on an empty answer AND on a server
+     *   error (before, an error never tried it).
+     */
+    private static final class HomeVideos {
+        private final MainActivity act;
+        private final Ui.Screen screen;
+        private final View heading;
+        private final android.widget.LinearLayout box;
+        private String painted = "";
+        private boolean hasVideos;
+        private boolean directStarted;
+        private int generation;
+
+        HomeVideos(MainActivity act, Ui.Screen screen,
+                View heading,
+                android.widget.LinearLayout box) {
+            this.act = act;
+            this.screen = screen;
+            this.heading = heading;
+            this.box = box;
+        }
+
+        void load() {
+            final int gen = ++generation;
+            directStarted = false;
+            if (!hasVideos) {
+                paintMessage(Lang.t(act, "videosLoading"),
+                    false);
+            }
+            ApiClient.get(act, "/api/videos", false,
+                    new ApiClient.Callback() {
+                public void onOk(JSONObject data) {
+                    if (gen != generation
+                            || !act.isCurrent(screen)) return;
+                    JSONArray videos =
+                        ApiClient.arr(data, "videos");
+                    if (videos.length() == 0) {
+                        videos = ApiClient.arr(data, "items");
+                    }
+                    java.util.List<String[]> rows =
+                        new java.util.ArrayList<String[]>();
+                    int limit = Math.min(
+                        InterfaceConfig.latestVideosCount(act),
+                        videos.length());
+                    for (int idx = 0; idx < limit; idx++) {
+                        JSONObject v = videos.optJSONObject(idx);
+                        if (v == null) continue;
+                        String title = ApiClient.s(v, "title");
+                        if (title.isEmpty()) title = "Video";
+                        String published = ApiClient.fmtDate(
+                            ApiClient.s(v, "publishedAt"));
+                        String label = published.isEmpty()
+                            ? title
+                            : title + ", " + published;
+                        String id = ApiClient.s(v, "id");
+                        if (id.isEmpty()) {
+                            id = ApiClient.s(v, "videoId");
+                        }
+                        String url = ApiClient.s(v, "url");
+                        if (url.isEmpty()) {
+                            url = id.isEmpty()
+                                ? CHANNEL_URL + "/videos"
+                                : "https://www.youtube.com"
+                                    + "/watch?v=" + id;
+                        }
+                        rows.add(new String[] {
+                            id.isEmpty() ? url : id,
+                            label, url});
+                    }
+                    if (rows.isEmpty()) {
+                        // YouTube can block the server fetch;
+                        // the phone reads the public RSS feed
+                        // directly. Videos already showing
+                        // stay showing meanwhile.
+                        fetchDirect(gen);
+                        return;
+                    }
+                    paintRows(rows);
+                }
+                public void onError(
+                        ApiClient.ApiException e) {
+                    if (gen != generation
+                            || !act.isCurrent(screen)
+                            || hasVideos) return;
+                    if (e.status == 0) {
+                        paintMessage(
+                            Lang.t(act, "videosOffline"),
+                            true);
+                    } else {
+                        fetchDirect(gen);
                     }
                 }
-            } catch (Exception ignored) { }
-            act.runOnUiThread(new Runnable() { public void run() {
-                if (!act.isCurrent(screen)) return;
-                videosBox.removeAllViews();
-                if (rows.isEmpty()) {
-                    videosBox.addView(Ui.lineText(act,
-                        Lang.t(act, "noVideos")));
-                    return;
+            });
+        }
+
+        /** The stop TalkBack focus is on inside the box, or
+         *  null when focus is elsewhere on Home (a repaint
+         *  must never steal it from there). */
+        private View focusedInBox() {
+            View focused = screen.accessibilityFocusedStop();
+            View v = focused;
+            while (v != null) {
+                if (v == box) return focused;
+                android.view.ViewParent parent = v.getParent();
+                v = parent instanceof View ? (View) parent
+                    : null;
+            }
+            return null;
+        }
+
+        private android.widget.LinearLayout.LayoutParams
+                rowParams() {
+            android.widget.LinearLayout.LayoutParams p =
+                new android.widget.LinearLayout.LayoutParams(
+                    android.view.ViewGroup.LayoutParams
+                        .MATCH_PARENT,
+                    android.view.ViewGroup.LayoutParams
+                        .WRAP_CONTENT);
+            p.topMargin = Ui.dp(act, 10);
+            return p;
+        }
+
+        private void paintRows(
+                java.util.List<String[]> rows) {
+            StringBuilder sig = new StringBuilder("videos");
+            for (String[] row : rows) {
+                sig.append('\n').append(row[0]);
+            }
+            if (sig.toString().equals(painted)) {
+                hasVideos = true;
+                return;
+            }
+            View focused = focusedInBox();
+            String focusedKey = focused == null ? ""
+                : Ui.stableKeyOf(focused);
+            painted = sig.toString();
+            hasVideos = true;
+            box.removeAllViews();
+            View prev = heading;
+            View restore = null;
+            for (String[] row : rows) {
+                final String videoUrl = row[2];
+                Button btn = Ui.makeButton(act, row[1], 0,
+                    new Ui.Action() {
+                    public void run() {
+                        openExternal(act, videoUrl);
+                    }
+                });
+                Ui.setStableKey(btn, "home-video:" + row[0]);
+                box.addView(btn, rowParams());
+                Ui.traversalAfter(btn, prev);
+                prev = btn;
+                if (focused != null && restore == null
+                        && ("home-video:" + row[0])
+                            .equals(focusedKey)) {
+                    restore = btn;
                 }
-                for (String[] row : rows) {
-                    final String videoUrl =
-                        "https://www.youtube.com/watch?v=" + row[1];
-                    String label = row[2].isEmpty() ? row[0]
-                        : row[0] + ", " + ApiClient.fmtDate(row[2]);
-                    Button btn = new Button(act);
-                    btn.setText(label);
-                    btn.setAllCaps(false);
-                    btn.setTextSize(17);
-                    btn.setGravity(android.view.Gravity.START
-                        | android.view.Gravity.CENTER_VERTICAL);
-                    btn.setMinHeight(Math.round(56
-                        * act.getResources().getDisplayMetrics().density));
-                    btn.setSoundEffectsEnabled(true);
-                    btn.setOnClickListener(new View.OnClickListener() {
-                        public void onClick(final View view) {
-                            Ui.activate(view, new Ui.Action() {
-                                public void run() {
-                                    openExternal(act, videoUrl);
-                                }
-                            });
+            }
+            if (focused != null && box.getChildCount() > 0) {
+                Ui.focusForAccessibility(restore != null
+                    ? restore : box.getChildAt(0), 0);
+            }
+        }
+
+        private void paintMessage(String text,
+                boolean withActions) {
+            String sig = "message:" + text + ":"
+                + withActions;
+            if (sig.equals(painted)) return;
+            View focused = focusedInBox();
+            painted = sig;
+            hasVideos = false;
+            box.removeAllViews();
+            TextView line = Ui.lineText(act, text);
+            box.addView(line, rowParams());
+            Ui.traversalAfter(line, heading);
+            View prev = line;
+            if (withActions) {
+                Button retry = Ui.makeButton(act,
+                    Lang.t(act, "videosRetry"), 0,
+                    new Ui.Action() {
+                    public void run() { load(); }
+                });
+                box.addView(retry, rowParams());
+                Ui.traversalAfter(retry, prev);
+                prev = retry;
+                Button channel = Ui.makeButton(act,
+                    "Open Blind Communication World "
+                        + "on YouTube", 0,
+                    new Ui.Action() {
+                    public void run() {
+                        openExternal(act,
+                            CHANNEL_URL + "/videos");
+                    }
+                });
+                box.addView(channel, rowParams());
+                Ui.traversalAfter(channel, prev);
+            }
+            if (focused != null && box.getChildCount() > 0) {
+                Ui.focusForAccessibility(
+                    box.getChildAt(0), 0);
+            }
+        }
+
+        private void fetchDirect(final int gen) {
+            if (directStarted || hasVideos) return;
+            directStarted = true;
+            new Thread(new Runnable() { public void run() {
+                final java.util.List<String[]> rows =
+                    new java.util.ArrayList<String[]>();
+                try {
+                    java.net.HttpURLConnection c =
+                        (java.net.HttpURLConnection)
+                        new java.net.URL(
+                            "https://www.youtube.com/feeds/"
+                                + "videos.xml?channel_id="
+                                + "UCn70z4sRIpJiGURwGftUzyA")
+                            .openConnection();
+                    c.setConnectTimeout(10000);
+                    c.setReadTimeout(10000);
+                    c.setRequestProperty("User-Agent",
+                        "Mozilla/5.0 (Linux; Android 13)");
+                    java.io.BufferedReader r =
+                        new java.io.BufferedReader(
+                            new java.io.InputStreamReader(
+                                c.getInputStream(), "UTF-8"));
+                    StringBuilder sb = new StringBuilder();
+                    String ln;
+                    while ((ln = r.readLine()) != null) {
+                        sb.append(ln);
+                    }
+                    r.close();
+                    java.util.regex.Matcher m =
+                        java.util.regex.Pattern.compile(
+                            "<entry>(.*?)</entry>",
+                            java.util.regex.Pattern.DOTALL)
+                        .matcher(sb.toString());
+                    while (m.find() && rows.size()
+                            < InterfaceConfig
+                                .latestVideosCount(act)) {
+                        String e = m.group(1);
+                        String title = tag(e, "title");
+                        String id = tag(e, "yt:videoId");
+                        String pub = tag(e, "published");
+                        if (!title.isEmpty()
+                                && !id.isEmpty()) {
+                            String published =
+                                ApiClient.fmtDate(pub);
+                            String label =
+                                published.isEmpty()
+                                    ? unesc(title)
+                                    : unesc(title) + ", "
+                                        + published;
+                            rows.add(new String[] {id, label,
+                                "https://www.youtube.com"
+                                    + "/watch?v=" + id});
                         }
-                    });
-                    android.widget.LinearLayout.LayoutParams p =
-                        new android.widget.LinearLayout.LayoutParams(
-                            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                            android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
-                    p.topMargin = Math.round(10
-                        * act.getResources().getDisplayMetrics().density);
-                    videosBox.addView(btn, p);
-                }
-            }});
-        }}).start();
+                    }
+                } catch (Exception ignored) { }
+                act.runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (gen != generation
+                                || !act.isCurrent(screen)
+                                || hasVideos) return;
+                        if (rows.isEmpty()) {
+                            paintMessage(Lang.t(act,
+                                "videosLoadFail"), true);
+                        } else {
+                            paintRows(rows);
+                        }
+                    }
+                });
+            }}).start();
+        }
     }
 
     private static String tag(String xml, String name) {
